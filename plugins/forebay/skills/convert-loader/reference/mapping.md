@@ -56,6 +56,7 @@ correspondence is:
 | a seeded `Generator` | `Plan(seed=)` |
 | `len(loader)` | `len(pipe)` (epoch 0); `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)` |
 | one pass over the data | `for step, batch in pipe.epoch(e)` |
+| `for images, labels in loader` | `for step, batch in pipe.epoch(e)`, then `batch["image"]`, `batch["label"]` |
 | `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |
 
 ## Transforms

@@ -17,15 +17,15 @@ ds = forebay.Dataset("data/txt_ds")
 # The ops draw anew for each use, keyed by the plan seed and the sample's position. Here is one
 # caption at 4 positions.
 ops = (
-    forebay.Choice(),
-    forebay.TagShuffle(keep=1),
-    forebay.TagDropout(0.3, keep=1),
-    forebay.CaptionDropout(0.25, replacement="<empty>"),
+    forebay.text.Choice(),
+    forebay.text.TagShuffle(keep=1),
+    forebay.text.TagDropout(0.3, keep=1),
+    forebay.text.CaptionDropout(0.25, replacement="<empty>"),
 )
 for position in range(4):
     print(position, "->", apply(caption[0], ops, seed=0, position=position))
 
-# A toy word-level tokenizer, so that the example needs no download. forebay.Tokenizer takes any
+# A toy word-level tokenizer, so that the example needs no download. forebay.text.Tokenizer takes any
 # tokenizer.json.
 vocab = {
     w: i
@@ -40,7 +40,7 @@ pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0))
     .image()
     .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    .text("caption", *ops, tokenizer=forebay.Tokenizer(words, max_length=10))
+    .text("caption", *ops, tokenizer=forebay.text.Tokenizer(words, max_length=10))
     .to_numpy(0)
 )
 for step, batch in pipe:

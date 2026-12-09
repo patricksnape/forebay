@@ -18,7 +18,7 @@ def pipeline(
     root: str,
     batch: int,
     train: bool,
-    tokenizer: Callable[[Sequence[str]], Any] | forebay.Tokenizer,
+    tokenizer: Callable[[Sequence[str]], Any] | forebay.text.Tokenizer,
     column: str = "txt",
     ops: Sequence[forebay.text.TextOp] = (),
     shuffle: forebay.Shuffle = forebay.Shuffle.GLOBAL,

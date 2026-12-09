@@ -138,12 +138,12 @@ cache they gain little, and on data indexed in place as one file per sample they
 own read whatever the order: `tradeoffs()` shows 1.0 requests per sample for every candidate). Compare candidates
 with `pipe.tradeoffs()` first.
 
-- **Priming at training resolution.** `forebay.prime_for` re-encodes the data at the size the pipeline needs and
+- **Priming at training resolution.** `forebay.priming.prime_for` re-encodes the data at the size the pipeline needs and
   stores it in the order the plan reads it, which cuts decode work when the sources are much larger than the
   training resolution or expensive to decode (PNG, AVIF, long-GOP video), and turns many small reads into a few
   long ones:
   ```python
-  report = forebay.prime_for(pipe, "data/primed")     # measures the codec, verifies samples, writes, publishes
+  report = forebay.priming.prime_for(pipe, "data/primed")     # measures the codec, verifies samples, writes, publishes
   print(report.text())                                # sizes, chosen codecs, verification PSNR
   fast = report.pipeline                              # later runs: forebay.priming.primed_pipeline(pipe, "data/primed")
   ```

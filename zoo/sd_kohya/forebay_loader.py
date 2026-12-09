@@ -56,8 +56,8 @@ def pipeline(
         .transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())
         .text(
             "caption",
-            forebay.CaptionDropout(0.05),
-            forebay.TagShuffle(keep=1),
-            forebay.TagDropout(0.1, keep=1),
+            forebay.text.CaptionDropout(0.05),
+            forebay.text.TagShuffle(keep=1),
+            forebay.text.TagDropout(0.1, keep=1),
         )
     )

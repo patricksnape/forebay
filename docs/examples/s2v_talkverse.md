@@ -47,7 +47,7 @@ layout: 64 Kinetics-400 clips with audio, at three aspect ratios, with synthetic
 | text embedding | 24 / 24 bit-identical |
 
 Passing a third argument, a directory for a primed copy, runs the same check on data prepared by
-[`prime_for`][forebay.prime_for]. It passes too. The pixels are then 1.58 levels from TalkVerse's on average,
+[`prime_for`][forebay.priming.prime_for]. It passes too. The pixels are then 1.58 levels from TalkVerse's on average,
 which includes the rounding of the re-encode; the audio and the embeddings are unchanged.
 
 ## Throughput

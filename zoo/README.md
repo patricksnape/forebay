@@ -18,7 +18,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 ## Entries
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
-| flickr8k_clip | lance-deeplearning-recipes CLIP (Flickr8k) | list-of-strings text columns; forebay.Longest; GPU bilinear is not torchvision's (the loader resizes on the CPU) |
+| flickr8k_clip | lance-deeplearning-recipes CLIP (Flickr8k) | list-of-strings text columns; forebay.text.Longest; GPU bilinear is not torchvision's (the loader resizes on the CPU) |
 | cinic10_lance | lance-deeplearning-recipes CINIC-10 | plain binary columns of legacy Lance files read in place; category codes follow sorted values (they followed row order, so a primed dataset recoded labels) |
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
 | detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=forebay.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |

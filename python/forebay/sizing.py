@@ -26,12 +26,15 @@ too; elsewhere it runs on the batch.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
+from numpy.typing import ArrayLike
+
+from forebay._typing import I64
 from forebay.options import Crop, Fit, Interpolation
 
-__all__ = ["CenterCrop", "RandomResizedCrop", "Resize", "ResizeShortestEdge"]
+__all__ = ["CenterCrop", "RandomResizedCrop", "Resize", "ResizeShortestEdge", "short_edge_sizes"]
 
 
 def _hw(size: int | Sequence[int], what: str) -> tuple[int, int]:
@@ -240,3 +243,42 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
                      ops=head)
     raise ValueError(f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the chain "
                      f"as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; ResizeShortestEdge")
+
+
+def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], heights: Iterable[float],
+                     choices: Sequence[int], max_size: int) -> I64:
+    """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
+
+    The lane's first draw for the item (splitmix64 keyed by seed and position) picks the short side from
+    `choices`, then detectron2's `get_output_shape` gives the size.
+
+    Args:
+        seed: The plan seed.
+        positions: Each item's stream position.
+        widths: Each item's source width.
+        heights: Each item's source height.
+        choices: The short side lengths drawn from (`ResizeShortestEdge(sizes=)`).
+        max_size: Cap of the long side (`ResizeShortestEdge(max_size=)`).
+
+    Returns:
+        `int64 [N, 2]`: `(h, w)` per item."""
+    import numpy as np
+
+    M = 0xFFFFFFFFFFFFFFFF
+    out = []
+    for p, w, h in zip(np.asarray(positions, np.uint64).tolist(), widths, heights):
+        st = (int(seed) ^ (int(p) * 0xD1B54A32D192ED03)) & M
+        st = (st + 0x9E3779B97F4A7C15) & M
+        z = st
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
+        u = ((z ^ (z >> 31)) >> 11) / float(1 << 53)
+        size = float(choices[min(int(u * len(choices)), len(choices) - 1)])
+        w, h = float(w), float(h)
+        scale = size / min(w, h)
+        nh, nw = (size, scale * w) if h < w else (scale * h, size)
+        if max(nh, nw) > max_size:
+            k = max_size / max(nh, nw)
+            nh, nw = nh * k, nw * k
+        out.append((int(nh + 0.5), int(nw + 0.5)))
+    return np.asarray(out, np.int64).reshape(-1, 2)

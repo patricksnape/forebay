@@ -30,7 +30,7 @@ Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as
 | right eye corner left of left (upright faces) | 1.0 | 1.0 with pairs; 0.54 without |
 
 ## Throughput
-The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|

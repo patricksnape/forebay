@@ -29,17 +29,21 @@ with open("data/ann_meta.csv", "w", newline="") as f:
             ]
         )
 
-ann = forebay.annotate(ds, "meta")  # starts a new version of the annotation set "meta"
+ann = forebay.annotations.annotate(ds, "meta")  # starts a new version of the annotation set "meta"
 ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")  # a column parsed from each row's key
 ann.from_table(
     "data/ann_meta.csv",
     on="path",
-    columns={"split": forebay.Category(), "quality": forebay.Numeric(), "objects": forebay.Tags()},
+    columns={
+        "split": forebay.annotations.Category(),
+        "quality": forebay.annotations.Numeric(),
+        "objects": forebay.annotations.Tags(),
+    },
 )
 ann.derive("tier", lambda a: np.where(a["quality"] > 0.5, "high", "low"))
 print(ann.commit().split(".penstock/")[1])
 
-print(forebay.list_annotations(ds))
+print(forebay.annotations.list_annotations(ds))
 a = forebay.attributes(ds)  # per-row numpy arrays, with each column's kind and names
 print({k: a.kinds[k].value for k in sorted(a.keys())})
 print("animal:", a.names["animal"], "| objects:", a.names["objects"])

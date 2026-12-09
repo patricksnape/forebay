@@ -27,20 +27,20 @@ def test_fbzc_blobs_roundtrip_and_png_reencode():
     w, h = 33, 17
     rgb = bytes((i * 37 + i // 7) % 256 for i in range(w * h * 3))
     img = np.frombuffer(rgb, np.uint8).reshape(h, w, 3)
-    e = forebay.encode_blob(img)
+    e = forebay.writer.encode_blob(img)
     assert e[:4] == b"FBZC" and e[5] == 2  # rgb8 filter chosen from the array
     assert fb.decode_lossless(e, "fbzc") == (h, w, rgb)
-    assert forebay.decode_blob(e) == rgb
+    assert forebay.writer.decode_blob(e) == rgb
     flow = np.random.default_rng(0).standard_normal((9, 11, 2)).astype(np.float32)
-    f = forebay.encode_blob(flow, chunk=64)
+    f = forebay.writer.encode_blob(flow, chunk=64)
     assert f[5] == 1 and f[6] == 4  # shuffle by float32
-    assert np.array_equal(np.frombuffer(forebay.decode_blob(f), np.float32).reshape(flow.shape), flow)
+    assert np.array_equal(np.frombuffer(forebay.writer.decode_blob(f), np.float32).reshape(flow.shape), flow)
     p = _png(w, h, rgb)
     assert fb.decode_lossless(fb.png_to_fbzc(p), format="fbzc") == (h, w, rgb)
     with pytest.raises(ValueError):
         fb.decode_lossless(e, "zing")
     with pytest.raises(Exception):
-        fb.encode_blob(rgb[:-1], "rgb8", 0, w, h)
+        fb.writer.encode_blob(rgb[:-1], "rgb8", 0, w, h)
 
 
 def test_trace_context_manager(tmp_path):

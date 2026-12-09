@@ -6,7 +6,7 @@
 #   bench/train/ffcv_compare.sh OUT FOREBAY_PY FFCV_PY DATA_ROOT
 #
 # DATA_ROOT holds in500/train/folder (the ImageFolder), zoo/in500-index (forebay's index of it),
-# zoo/in500-mg160-primed (forebay.prime_for of the 160 px pipeline), and two FFCV betons written by
+# zoo/in500-mg160-primed (forebay.priming.prime_for of the 160 px pipeline), and two FFCV betons written by
 # bench/loadbench/loadbench/convert_ffcv.py: zoo/ffcv/in500-jpg500.beton (--max-res 500 --compress 1.0: JPEG only,
 # like the source) and zoo/ffcv/in500-p50-256.beton (--max-res 256 --compress 0.5: half raw pixels, FFCV's speed
 # recipe at about the training size).

@@ -43,8 +43,8 @@ forebay.index.table(
     files={"image": forebay.index.File()},
     scalars=["label", "kind", "origin", "group", "quality"],
 )
-forebay.annotate(forebay.Dataset("data/imb"), "tags").from_table(
+forebay.annotations.annotate(forebay.Dataset("data/imb"), "tags").from_table(
     {"image": [r["image"] for r in rows], "objects": [r["objects"] for r in rows]},
     on="image",
-    columns={"objects": forebay.Tags()},
+    columns={"objects": forebay.annotations.Tags()},
 ).commit()

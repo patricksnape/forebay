@@ -23,6 +23,13 @@ from typing import Any, Self, TypeAlias, TypeVar
 _T = TypeVar("_T")
 
 
+def public_name(t: type) -> str:
+    """Return the spelling users write for a forebay type: `forebay.X` at the top level, else its module's path."""
+    import forebay
+
+    return f"forebay.{t.__name__}" if t.__name__ in forebay.__all__ else f"{t.__module__}.{t.__name__}"
+
+
 class Option(Enum):
     """Base of forebay's option enums.
 
@@ -33,7 +40,7 @@ class Option(Enum):
     """
 
     def __repr__(self) -> str:
-        return f"forebay.{type(self).__name__}.{self.name}"
+        return f"{public_name(type(self))}.{self.name}"
 
     __str__ = __repr__
 
@@ -111,7 +118,7 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
             if any(x.value == v or x.name.lower() == v.lower() for x in e):
                 e.of(v, where)   # (raises: the hint names the member)
     shown = {t: ", ".join(repr(x) for x in t) for t in enums}  # (an enum by its members, other types by name)
-    names = ", ".join(shown.get(t, f"forebay.{t.__name__}") for t in types if t is not type(None))
+    names = ", ".join(shown.get(t, public_name(t)) for t in types if t is not type(None))
     pre = "strings are not accepted, " if isinstance(v, str) else ""
     raise TypeError(f"{where}: {pre}expected {names}{' or None' if type(None) in types else ''} (got {v!r})")
 
@@ -315,7 +322,7 @@ class ImageFormat(Option):
     AUTO = "auto"
     """Each image is JPEG or PNG, detected per image."""
     FBZC = "fbzc"
-    """Every image is an FBZC blob (written with `forebay.encode_blob`): exact like PNG, smaller, decodable on the GPU."""
+    """Every image is an FBZC blob (written with `forebay.writer.encode_blob`): exact like PNG, smaller, decodable on the GPU."""
 
 
 class Decompress(Option):
@@ -497,7 +504,7 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
 
 
 class BlobFilter(Option):
-    """The pre-compression filter of `forebay.encode_blob(filter=)`."""
+    """The pre-compression filter of `forebay.writer.encode_blob(filter=)`."""
     RGB8 = "rgb8"
     """For `uint8 [H, W, 3]` images."""
     SHUFFLE = "shuffle"
@@ -549,7 +556,7 @@ class Coords(Option):
 
 
 class Codec(Option):
-    """How a column's bytes decode (`forebay.Kind.codec`, the codecs of `forebay.priming.Image`, `forebay.VideoDecoder`)."""
+    """How a column's bytes decode (`forebay.kinds.Kind.codec`, the codecs of `forebay.priming.Image`, `forebay.VideoDecoder`)."""
     OPAQUE = "opaque"
     """Unknown data: bytes for `.python()`."""
     AUTO = "auto"
@@ -563,7 +570,7 @@ class Codec(Option):
     AVIF = "avif"
     """AVIF image."""
     FBZC = "fbzc"
-    """forebay's compressed blob (`forebay.encode_blob`): exact like PNG, decodable on the GPU."""
+    """forebay's compressed blob (`forebay.writer.encode_blob`): exact like PNG, decodable on the GPU."""
     RAW = "raw"
     """Raw tensor bytes; the `Kind`'s `dtype` and `shape` give the layout."""
     NPY = "npy"
@@ -585,7 +592,7 @@ class Codec(Option):
 
 
 class Role(Option):
-    """How a column behaves under joint geometric transforms (`forebay.Kind.role`; `forebay.geometric` targets)."""
+    """How a column behaves under joint geometric transforms (`forebay.kinds.Kind.role`; `forebay.geometric` targets)."""
     IMAGE = "image"
     """Resampled."""
     MASK = "mask"
@@ -618,7 +625,7 @@ class PrimeOrder(Option):
 
 
 class PrimeStore(Option):
-    """What `forebay.prime_for(store=)` stores."""
+    """What `forebay.priming.prime_for(store=)` stores."""
     COMPACT = "compact"
     """FBZC / JPEG at the lane's sizes."""
     OUTPUT = "output"
@@ -636,23 +643,23 @@ class Reads(Option):
 
 
 class Gop(Option):
-    """How `forebay.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
+    """How `forebay.gop.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
     AUTO = "auto"
-    """One GOP for the dataset (`forebay.choose_gop`)."""
+    """One GOP for the dataset (`forebay.gop.choose_gop`)."""
     PER_VIDEO = "per-video"
     """One per video (`choose_per_video`, under the same byte budget)."""
 
 
 class Encoder(Option):
-    """The H.264 encoder of `forebay.Video(encoder=)`."""
+    """The H.264 encoder of `forebay.gop.Video(encoder=)`."""
     X264 = "x264"
-    """libx264, on the CPU (in an ffmpeg program: `forebay.Video(ffmpeg=)`)."""
+    """libx264, on the CPU (in an ffmpeg program: `forebay.gop.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
     """NVENC, on the GPU (in-process; an NVIDIA GPU)."""
 
 
 class X264Preset(Option):
-    """libx264's trade between encoding speed and file size, for `forebay.Video(preset=)`, from fastest and largest to slowest and smallest."""
+    """libx264's trade between encoding speed and file size, for `forebay.gop.Video(preset=)`, from fastest and largest to slowest and smallest."""
     ULTRAFAST = "ultrafast"
     """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"
@@ -679,7 +686,7 @@ class X264Preset(Option):
 class AttrKind(Option):
     """The kind of an attribute, as reported in `Attributes.kinds`.
 
-    Annotations declare it with `forebay.Category()`, `forebay.Numeric()` or `forebay.Tags()`.
+    Annotations declare it with `forebay.annotations.Category()`, `forebay.annotations.Numeric()` or `forebay.annotations.Tags()`.
     """
     CATEGORY = "category"
     """Int codes with names."""

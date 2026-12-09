@@ -28,9 +28,9 @@ def build(coco_dir, lvis_json, out):
         cats.append(sorted(set(by_img[im["id"]])))
     os.makedirs(out, exist_ok=True)
     forebay.index.table(out, rows, files={"image": forebay.index.File()})
-    ann = forebay.annotate(forebay.Dataset(out), "lvis")
+    ann = forebay.annotations.annotate(forebay.Dataset(out), "lvis")
     ann.from_table({"image": [r["image"] for r in rows], "cats": [",".join(map(str, c)) for c in cats]},
-                   on="image", columns={"cats": forebay.Tags()})
+                   on="image", columns={"cats": forebay.annotations.Tags()})
     ann.commit()
     freq = {c["id"]: c["frequency"] for c in d["categories"]}
     json.dump({"cats": cats, "freq": freq, "image_id": [r["image_id"] for r in rows]},

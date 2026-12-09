@@ -84,7 +84,7 @@ class ClipExtra:
         dtype: Element dtype of the decoded blob.
         shape: Shape of one clip's decoded blob (without the batch dim).
         codec: [`forebay.Codec`][forebay.Codec] the blob is stored with: `RAW`, `SHUFFLE_ZSTD` or `FBZC`
-            (`forebay.encode_blob`).
+            (`forebay.writer.encode_blob`).
 
     Raises:
         TypeError: `dtype` or `codec` is a string / not a supported member.

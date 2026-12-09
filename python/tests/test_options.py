@@ -46,21 +46,21 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.Heatmaps(coords="continuous"), "forebay.Coords.CONTINUOUS")
     _rejects(lambda: fb.Balance("label", multi="sum"), "forebay.Multi.SUM")
     _rejects(lambda: fb.Distinct("video", policy="strict"), "forebay.RulePolicy.STRICT")
-    _rejects(lambda: fb.Kind("jpeg"), "forebay.Codec.JPEG")
-    _rejects(lambda: fb.Kind(fb.Codec.RAW, "vector_field"), "forebay.Role.VECTOR_FIELD")
-    _rejects(lambda: fb.Image("png"), "forebay.Codec.PNG")
-    _rejects(lambda: fb.Video(encoder="nvenc"), "forebay.Encoder.NVENC")
-    _rejects(lambda: fb.Video(gop="per-video"), "forebay.Gop.PER_VIDEO")
+    _rejects(lambda: fb.kinds.Kind("jpeg"), "forebay.Codec.JPEG")
+    _rejects(lambda: fb.kinds.Kind(fb.Codec.RAW, "vector_field"), "forebay.Role.VECTOR_FIELD")
+    _rejects(lambda: fb.priming.Image("png"), "forebay.Codec.PNG")
+    _rejects(lambda: fb.gop.Video(encoder="nvenc"), "forebay.options.Encoder.NVENC")
+    _rejects(lambda: fb.gop.Video(gop="per-video"), "forebay.options.Gop.PER_VIDEO")
     _rejects(lambda: fb.Out("y", "float32", (1,)), "forebay.DType.FLOAT32")
     _rejects(lambda: fb.Dataset("/d", kind="folder"), "forebay.SourceKind.FOLDER")
-    _rejects(lambda: fb.encode_blob(np.zeros(4, np.uint8), "none"), "forebay.BlobFilter.NONE")
+    _rejects(lambda: fb.writer.encode_blob(np.zeros(4, np.uint8), "none"), "forebay.BlobFilter.NONE")
     _rejects(lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"), "forebay.Coords.INDEX")
     _rejects(lambda: fb.geometric.apply_reference({"position": np.arange(1)}, (), {"x": "mask"}, 0), "forebay.Role.MASK")
 
 
 def test_subsets_are_checked():
     with pytest.raises(ValueError, match="forebay.Codec.JPEG"):
-        fb.Image(fb.Codec.H264)
+        fb.priming.Image(fb.Codec.H264)
     with pytest.raises(ValueError, match="forebay.SourceKind.MANIFEST"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
     with pytest.raises(ValueError, match="needs resize_on=forebay.ResizeOn.GPU"):
@@ -69,10 +69,10 @@ def test_subsets_are_checked():
 
 def test_wire_names_round_trip():
     assert all(m.value for e in Option.__subclasses__() for m in e)
-    k = fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, np.float32, (436, 1024, 2))
+    k = fb.kinds.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, np.float32, (436, 1024, 2))
     d = k.as_dict()
     assert d == {"codec": "raw", "role": "vector_field", "dtype": "float32", "shape": [436, 1024, 2]}
-    assert fb.Kind.from_dict(d) == k
+    assert fb.kinds.Kind.from_dict(d) == k
     for s in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(16), fb.Blocks(8), fb.Blocks(8, 64)):
         assert shuffle_from_wire(s.value) == s
     assert fb.Crop("center") is fb.Crop.CENTER   # (explicit parsing of a wire name: configs, CLIs)
@@ -99,11 +99,11 @@ def test_structured_specs_not_strings_or_tuples():
     from forebay.priming import Letterbox, ShortSide, Squash, Whole, _lane_geometry
     from forebay.plan_view import PlanView
 
-    _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "forebay.AttrKind.NUMERIC")
+    _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "forebay.options.AttrKind.NUMERIC")
     _rejects(lambda: PlanView({}, {}, source="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
-             "forebay.Lane.VIDEO")
-    _rejects(lambda: fb.Video(preset="slow"), "forebay.X264Preset.SLOW")
-    _rejects(lambda: fb.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
+             "forebay.options.Lane.VIDEO")
+    _rejects(lambda: fb.gop.Video(preset="slow"), "forebay.options.X264Preset.SLOW")
+    _rejects(lambda: fb.priming.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
     _rejects(lambda: fb.kernel.Kernel("m:f", {}, (), name="warp_{src}"), "forebay.kernel.Name")
     assert fb.kernel.Name("warp", "src").of({"src": "uint8"}) == "warp_u8"
     assert fb.kernel.Kernel("m:f", {}, (), name=fb.kernel.Name("warp", "src")).variant({"src": "float32"}) == "warp_f32"

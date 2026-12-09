@@ -52,11 +52,11 @@ threads and ranks. The tag ops follow the semantics of kohya's sd-scripts.
 
 | Op | Does | kohya / open_clip counterpart |
 |---|---|---|
-| [`forebay.Choice(sep="\n")`][forebay.Choice] | picks one of the caption's alternatives, uniformly | open_clip webdataset with several captions per image |
-| [`forebay.Longest(sep="\n")`][forebay.Longest] | picks the longest alternative, the first on a tie | the lance-deeplearning-recipes CLIP example |
-| [`forebay.TagShuffle(sep=",", keep=0)`][forebay.TagShuffle] | shuffles the tags, keeping the first `keep` in place | `shuffle_caption`, `keep_tokens` |
-| [`forebay.TagDropout(p, sep=",", keep=0)`][forebay.TagDropout] | drops each tag with probability `p`, never the first `keep` | `caption_tag_dropout_rate` |
-| [`forebay.CaptionDropout(p, replacement="")`][forebay.CaptionDropout] | replaces the whole caption with `replacement` with probability `p` | `caption_dropout_rate` (classifier-free guidance) |
+| [`forebay.text.Choice(sep="\n")`][forebay.text.Choice] | picks one of the caption's alternatives, uniformly | open_clip webdataset with several captions per image |
+| [`forebay.text.Longest(sep="\n")`][forebay.text.Longest] | picks the longest alternative, the first on a tie | the lance-deeplearning-recipes CLIP example |
+| [`forebay.text.TagShuffle(sep=",", keep=0)`][forebay.text.TagShuffle] | shuffles the tags, keeping the first `keep` in place | `shuffle_caption`, `keep_tokens` |
+| [`forebay.text.TagDropout(p, sep=",", keep=0)`][forebay.text.TagDropout] | drops each tag with probability `p`, never the first `keep` | `caption_tag_dropout_rate` |
+| [`forebay.text.CaptionDropout(p, replacement="")`][forebay.text.CaptionDropout] | replaces the whole caption with `replacement` with probability `p` | `caption_dropout_rate` (classifier-free guidance) |
 
 A column that holds a list of strings per row, such as Flickr8k's five captions in its Lance release,
 arrives as the items joined by newlines, so `Choice` and `Longest` pick among them as they are.
@@ -77,12 +77,12 @@ A tokenizer is any callable from a list of strings to an array or tensor of ids.
 `to_torch` this is a `torch.Tensor`, but unlike the images it is on the **host** (CPU). Move it with
 `.to(device)` in your step.
 
-- [`forebay.Tokenizer(source, max_length, pad_id=0, threads=1)`][forebay.Tokenizer] runs any Hugging Face
+- [`forebay.text.Tokenizer(source, max_length, pad_id=0, threads=1)`][forebay.text.Tokenizer] runs any Hugging Face
   `tokenizer.json` in Rust with the GIL released. Its source can be a transformers fast tokenizer, a
   `tokenizers.Tokenizer` (as above), a path to the JSON or a directory holding it, or a hub id, which needs
   `huggingface_hub`. It returns `int64 [B, max_length]`, truncated so that the special tokens are kept and
   padded with `pad_id`. It needs the `tokenizers` package.
-- `forebay.Tokenizer.clip(77)` is OpenAI CLIP's BPE with start and end tokens, loaded from the Hub
+- `forebay.text.Tokenizer.clip(77)` is OpenAI CLIP's BPE with start and end tokens, loaded from the Hub
   (`openai/clip-vit-base-patch32`). For "a photo of a cat" it gave
   `[49406, 320, 1125, 539, 320, 2368, 49407, 0, ...]` on the machine these pages were written on, with the
   model in its Hub cache.
@@ -94,14 +94,14 @@ Tokenizer workers remove that cap. They are set per stage by the stage's output 
 `forebay.Tuning(text={"caption_tokens": forebay.tuning.Text(workers=N)})`, and tokenize each batch in `N`
 spawned processes. The workers start with a stub main, so the pipeline's script does not need an
 `if __name__ == "__main__"` guard. `zoo/clip_wds` runs open_clip's tokenizer with 4 tokenizer workers, and
-its primed benchmark uses `forebay.Tokenizer` ([Performance](../performance/index.md)).
-`forebay.Tokenizer` objects pickle, being rebuilt from their `tokenizer.json`, so they also work with
+its primed benchmark uses `forebay.text.Tokenizer` ([Performance](../performance/index.md)).
+`forebay.text.Tokenizer` objects pickle, being rebuilt from their `tokenizer.json`, so they also work with
 tokenizer workers.
 
 ## Limits
 
 - The text stage is a `.map` stage on the consumer side of the pipeline, so it costs host time per batch.
-  The ops are cheap, and tokenization is the cost. `forebay.Tokenizer` runs a batch ahead on a helper
+  The ops are cheap, and tokenization is the cost. `forebay.text.Tokenizer` runs a batch ahead on a helper
   thread.
 - Text ops see strings, not tokens, so tags are dropped or shuffled before tokenization. There is no
   token-level augmentation.

@@ -1,14 +1,14 @@
 # Text
 
-::: forebay.Tokenizer
+::: forebay.text.Tokenizer
 
-::: forebay.Choice
+::: forebay.text.Choice
 
-::: forebay.Longest
+::: forebay.text.Longest
 
-::: forebay.TagShuffle
+::: forebay.text.TagShuffle
 
-::: forebay.TagDropout
+::: forebay.text.TagDropout
 
-::: forebay.CaptionDropout
+::: forebay.text.CaptionDropout
 

@@ -45,6 +45,17 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The top level of `forebay` holds what a training script writes: 89 names, and `dir(forebay)` lists them with
+  the submodules. Tools and specs for one task moved to their submodule, and the old top-level names are gone:
+  `forebay.priming` (`Image`, `plan_prime`, `prime_for`), `forebay.gop` (`Video`, `choose_gop`), `forebay.writer`
+  (`build_pack`, `encode_blob`, `decode_blob`), `forebay.annotations` (`annotate`, `list_annotations`,
+  `Category`, `Numeric`, `Tags`), `forebay.kinds` (`Kind`, `kinds`, `set_kinds`), `forebay.text` (`Choice`,
+  `Longest`, `TagShuffle`, `TagDropout`, `CaptionDropout`, `Tokenizer`), `forebay.schema` (`BatchSchema`,
+  `BatchField`), `forebay.sizing` (`short_edge_sizes`), and `forebay.options` for the enums `Gop`, `Encoder`,
+  `X264Preset`, `PrimeOrder`, `PrimeStore`, `AttrKind`, `FindingKind`, `Severity`, `Lane`, `Match` and `Option`.
+  `forebay.prime`, `forebay.attributes` and the transforms stay at the top level.
+- Iteration warns once per loop at the first sample that fails to read or decode (it is filled with another
+  sample and counted in `batch["failures"]`); `to_torch(max_failures=0)` raises instead.
 - `Plan` and `Dataset` refuse inputs they cannot read when they are built, with a message that names the fix:
   a source that is not a `forebay.Dataset` or `forebay.Pack` (a path string, a torchvision `ImageFolder`), torch
   `DataLoader` keywords (`batch_size=`, `drop_last=`, `sampler=`, `num_workers=` and others), `shuffle=True`, and

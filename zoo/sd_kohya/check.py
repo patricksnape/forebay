@@ -95,7 +95,7 @@ cap = "zoo_style, person, dog, frisbee, tree, grass, bench, kite"
 n = 40000
 random.seed(0)
 kc = [K.process_caption(cap) for _ in range(n)]
-ops = (forebay.CaptionDropout(0.05), forebay.TagShuffle(keep=1), forebay.TagDropout(0.1, keep=1))
+ops = (forebay.text.CaptionDropout(0.05), forebay.text.TagShuffle(keep=1), forebay.text.TagDropout(0.1, keep=1))
 fc = [T.apply(cap, ops, 0, p) for p in range(n)]
 tags = [t.strip() for t in cap.split(",")]
 

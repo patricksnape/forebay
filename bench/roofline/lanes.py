@@ -228,7 +228,7 @@ def main():
         if a.workload == "sintel-fbzc":
             primed = os.path.join(a.scratch, "roofline-sintel-fbzc" + ("" if a.chunk_kb == 8 else f"-{a.chunk_kb}k"))
             if not os.path.isdir(os.path.join(primed, "_forebay")):
-                spec = fb.Image(fb.Codec.FBZC, chunk_kb=a.chunk_kb)
+                spec = fb.priming.Image(fb.Codec.FBZC, chunk_kb=a.chunk_kb)
                 print(fb.prime(root, primed, transcode={"img1": spec, "img2": spec}).text())
             root, paths = primed, files_of(os.path.join(primed, "data"))   # (the primed media: data/*.arrow)
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)

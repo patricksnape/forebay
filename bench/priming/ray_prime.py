@@ -94,7 +94,7 @@ def main() -> None:
               + ", ".join(f"{k} {v:.1f} s" for k, v in results[name].items()), flush=True)
     if a.single:
         t = time.perf_counter()
-        forebay.prime_for(pipe, f"{a.out}/single", codec=forebay.Codec.JPEG, endpoint=a.endpoint, verify=0,
+        forebay.priming.prime_for(pipe, f"{a.out}/single", codec=forebay.Codec.JPEG, endpoint=a.endpoint, verify=0,
                           file_mb=a.file_mb, passes=1, workers=a.tasks * a.threads)
         print(f"single process (prime_for, {a.tasks * a.threads} threads, one pass): "
               f"{time.perf_counter() - t:.1f} s", flush=True)

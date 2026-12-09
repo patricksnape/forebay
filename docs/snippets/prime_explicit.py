@@ -1,7 +1,7 @@
 import forebay
 
 src = forebay.Dataset("data/ds")
-spec = forebay.Image(forebay.Codec.JPEG, short_side=128, quality=90)
+spec = forebay.priming.Image(forebay.Codec.JPEG, short_side=128, quality=90)
 
 # A dry run prints the cost report and writes nothing.
 print(
@@ -23,6 +23,6 @@ det = (
     .image()
     .transform(forebay.Resize(256), forebay.CenterCrop(224))
 )
-specs, lane, notes = forebay.plan_prime(det, codec=forebay.Codec.JPEG)
+specs, lane, notes = forebay.priming.plan_prime(det, codec=forebay.Codec.JPEG)
 print(notes)
 print(specs["image"].geometry)

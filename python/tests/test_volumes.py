@@ -20,7 +20,7 @@ def synth(shape=(40, 50, 37), seed=0):
 
 @needs_codec
 def test_encode_case_roundtrip():
-    from forebay import decode_blob
+    from forebay.writer import decode_blob
     from forebay.tools.ingest_volumes import encode_case
 
     img, lab = synth()

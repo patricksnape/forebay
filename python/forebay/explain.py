@@ -457,7 +457,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
             f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime('{uri}', NEW, order=pipe, "
-            "transcode={'media': forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)}) (forebay.choose_gop(pipe): the table only)",
+            "transcode={'media': forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)}) (forebay.gop.choose_gop(pipe): the table only)",
             gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align is Align.RANDOM else 1.0,
             kind=FindingKind.SPEED if loader_bound and vd.align is Align.RANDOM else FindingKind.QUALITY))
     # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often
@@ -605,7 +605,7 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
             f"the training loop waits and the decode threads are {100 * min(busy, 1):.0f}% busy decoding PNG. "
             "FBZC (forebay's chunked codec) is bit-exact, about PNG's size, and decompresses on the GPU "
             "(nvCOMP), so the CPU only copies compressed chunks and PCIe carries compressed bytes",
-            "re-encode each frame with forebay.encode_blob(rgb) (or _forebay.png_to_fbzc(png_bytes)), "
+            "re-encode each frame with forebay.writer.encode_blob(rgb) (or _forebay.png_to_fbzc(png_bytes)), "
             "pip install nvidia-libnvcomp-cu13, then .image(..., format=\"fbzc\")",
             gain=1.3))
     if loader_bound and busy > 0.8:

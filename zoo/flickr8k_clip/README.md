@@ -9,7 +9,7 @@ longest of the image's five captions, tokenised with bert-base-cased to 18 token
 forebay: the same Lance dataset, indexed in place (its images are a plain binary column in Lance's legacy file
 format). The image lane decodes each JPEG at full size and resizes on its CPU threads, whose filter is
 torchvision's antialiased bilinear; `.augment` normalises on the GPU. `.text` takes the longest caption
-(`forebay.Longest`, over the list-of-strings column) and tokenises it with `forebay.Tokenizer` built from the
+(`forebay.text.Longest`, over the list-of-strings column) and tokenises it with `forebay.text.Tokenizer` built from the
 same bert-base-cased tokenizer; a map stage adds BERT's attention mask and token types.
 
 Data: the [Flickr8k Lance dataset on Kaggle](https://www.kaggle.com/datasets/heyytanay/flickr-8k-lance) (CC0),
@@ -34,6 +34,6 @@ Throughput (`python zoo/flickr8k_clip/bench.py flickr8k.lance BAKE_DIR`), B 32, 
 As-is, forebay is bound by decoding the full-size JPEGs on the CPU (12 threads, 100% busy). Primed, the images
 are stored at 128 x 128 and the tokeniser on the training thread is the largest cost (1.7 ms per batch).
 
-Gaps found and fixed (this entry): `.text` takes list-of-strings columns, and `forebay.Longest` picks the
+Gaps found and fixed (this entry): `.text` takes list-of-strings columns, and `forebay.text.Longest` picks the
 longest alternative. Its GPU resize is forebay's own footprint-averaged bilinear, 1.4 levels from torchvision's
 on average, so the loader resizes on the CPU to match the recipe exactly.

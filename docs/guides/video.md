@@ -226,9 +226,9 @@ There are three levers, and the plan view's `decoded_per_shown` shows the effect
 2. A shorter GOP at encode time shrinks the lead-in, and the file grows.
 3. Both together.
 
-[`forebay.Video`][forebay.Video] is a transcode spec for [`forebay.prime`][forebay.prime]: H.264 with a
+[`forebay.gop.Video`][forebay.gop.Video] is a transcode spec for [`forebay.prime`][forebay.prime]: H.264 with a
 keyframe every `gop` seconds, optionally at a smaller short side.
-[`forebay.choose_gop`][forebay.choose_gop] picks the GOP by measurement rather than by a model. It
+[`forebay.gop.choose_gop`][forebay.gop.choose_gop] picks the GOP by measurement rather than by a model. It
 re-encodes a sample of your videos at every candidate GOP, plans your pipeline's own clips over each, and
 counts decoded frames exactly from the media. The winner is the cheapest decode whose size stays within
 the byte budget, by default 1.3 times the smallest re-encode's bytes. Ties go to the longer GOP.
@@ -256,12 +256,12 @@ The toy source has a 2 s GOP, so random starts decode 2.05 frames per frame show
 costs 19% more bytes and brings this down to 1.34, or to 1.0 with keyframe-aligned starts, where no frame
 is wasted. `starts/s` is the number of distinct keyframe starts per second of video. Keyframe-aligned
 starts can only choose from these, so a 2 s GOP gives a 4 s video only two start points. For
-keyframe-aligned pipelines, `forebay.Video(min_starts_per_s=)` (default 1.0 for them) keeps `choose_gop`
+keyframe-aligned pipelines, `forebay.gop.Video(min_starts_per_s=)` (default 1.0 for them) keeps `choose_gop`
 from choosing a GOP that makes starts too coarse. The bytes column is for tiny 128 x 128 toy clips, and
 real numbers depend on the content. `explain` quotes +33% bytes for a 0.5 s GOP on K400 at 320p, CRF 20.
 
-`forebay.prime(src, out, transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` runs the
-choice and the re-encode in one go. `forebay.Gop.PER_VIDEO` chooses one GOP per video under the same byte
+`forebay.prime(src, out, transcode={"media": forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)})` runs the
+choice and the re-encode in one go. `forebay.options.Gop.PER_VIDEO` chooses one GOP per video under the same byte
 budget. [Priming](../concepts/priming.md) covers the rest of `prime`: ordering, resume and verification. To
 re-encode on the way into a packed dataset instead, run
 `python -m forebay.tools.ingest_video OUT DIR --gop 0.5` ([Getting data in](ingest.md)).

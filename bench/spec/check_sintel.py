@@ -27,9 +27,9 @@ for pas in ("clean", "final"):
             rows.append({"img1": fr[i], "img2": fr[i + 1],
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo"),
                          "pass": pas, "scene": scene})
-flow_kind = fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2))
+flow_kind = fb.kinds.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2))
 fb.index.table(root, rows, files={"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12, kind=flow_kind)})
-print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds(root).items()})
+print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds.kinds(root).items()})
 
 
 def pipe(aug=True, **plan):

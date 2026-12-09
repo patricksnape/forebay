@@ -34,22 +34,22 @@ which rows appear, use [`Order`][forebay.Order].
 --8<-- "snippets/annotations_where.py:annotate"
 ```
 
-[`forebay.annotate(ds, name)`][forebay.annotate] starts a new version of the set `name`. You add columns
+[`forebay.annotations.annotate(ds, name)`][forebay.annotations.annotate] starts a new version of the set `name`. You add columns
 with the `from_*` methods and `derive`, and each is aligned to the dataset's rows as it is added. Nothing
 is written until `commit()`, which writes `v1`, then `v2`, and so on. Each column declares its kind:
 
 | Kind | Holds | Stored as | `where` | Weights |
 |---|---|---|---|---|
-| [`forebay.Category()`][forebay.Category] | discrete values (strings or ints) | int codes + names | `split == 'train'`, `animal in ['cat', 'dog']` | `Balance`, `Mixture`, `RepeatFactor`, `Homogeneous` / `Distinct` / `PerBatch` rules |
-| [`forebay.Numeric()`][forebay.Numeric] | numbers; NaN is missing | `float64` | `quality > 0.3`, `abs(x) < 2`, `isnan(x)` | `Weight` (NaN counts 0) |
-| [`forebay.Tags(sep=",")`][forebay.Tags] | several categories per row (a list, or a separator-joined string) | list of codes | `'car' in objects` | `Balance` (rarest tag, or `Multi.SUM`), `RepeatFactor` |
+| [`forebay.annotations.Category()`][forebay.annotations.Category] | discrete values (strings or ints) | int codes + names | `split == 'train'`, `animal in ['cat', 'dog']` | `Balance`, `Mixture`, `RepeatFactor`, `Homogeneous` / `Distinct` / `PerBatch` rules |
+| [`forebay.annotations.Numeric()`][forebay.annotations.Numeric] | numbers; NaN is missing | `float64` | `quality > 0.3`, `abs(x) < 2`, `isnan(x)` | `Weight` (NaN counts 0) |
+| [`forebay.annotations.Tags(sep=",")`][forebay.annotations.Tags] | several categories per row (a list, or a separator-joined string) | list of codes | `'car' in objects` | `Balance` (rarest tag, or `Multi.SUM`), `RepeatFactor` |
 
 The columns come from these methods:
 
 | Method | For |
 |---|---|
 | `from_paths(regex)` | the named groups of a regex searched in each row key (a path), such as `/(?P<subject>\d+)/(?P<take>\w+)\.mp4`. Columns are `Category` unless `kinds=` says otherwise; a row with no match gets `None` |
-| `from_table(table, on=, columns=)` | a CSV, Parquet or Arrow path, a pyarrow Table, a pandas DataFrame or a dict of lists, joined to rows by the key column `on`. `match=forebay.Match.BASENAME` compares file names only. Rows that match nothing are counted and printed. With `columns=None` every other column is taken, as `Category` for strings and `Numeric` for numbers |
+| `from_table(table, on=, columns=)` | a CSV, Parquet or Arrow path, a pyarrow Table, a pandas DataFrame or a dict of lists, joined to rows by the key column `on`. `match=forebay.options.Match.BASENAME` compares file names only. Rows that match nothing are counted and printed. With `columns=None` every other column is taken, as `Category` for strings and `Numeric` for numbers |
 | `from_table(..., start=, end=)` | a table whose rows are *intervals* in seconds, several per row, each with its own attributes (see [intervals](#intervals-for-video)) |
 | `from_coco(path)` | a COCO instances JSON, giving `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`), matched by file name |
 | `from_label_studio(path)` | a Label Studio JSON export, whose choices become `Category` (`Tags` when there are several) |
@@ -64,7 +64,7 @@ animal: ['cat', 'dog', 'fox', 'owl'] | objects: ['car', 'dog', 'person', 'tree']
 row 0: cat train 0.27 ['person']
 ```
 
-[`forebay.list_annotations(ds)`][forebay.list_annotations] lists the committed sets and their versions. The
+[`forebay.annotations.list_annotations(ds)`][forebay.annotations.list_annotations] lists the committed sets and their versions. The
 current manifest version holds the newest version of each set; older versions stay in the manifest versions
 that held them, until those are deleted.
 [`forebay.attributes(ds)`][forebay.attributes] loads the latest version of every set, or a pinned version

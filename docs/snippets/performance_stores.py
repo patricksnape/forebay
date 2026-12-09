@@ -2,7 +2,9 @@
 # modelled, and nothing is read.
 import forebay
 
-forebay.build_pack("data/images", "data/pack_perf")  # the toy images in one file, like a shard
+forebay.writer.build_pack(
+    "data/images", "data/pack_perf"
+)  # the toy images in one file, like a shard
 src = forebay.Pack("data/pack_perf")
 
 stores = {

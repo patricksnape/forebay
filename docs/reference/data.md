@@ -16,7 +16,7 @@
 
 ::: forebay.writer.List
 
-::: forebay.build_pack
+::: forebay.writer.build_pack
 
 ::: forebay.UnitTable
 
@@ -30,19 +30,19 @@
 
 ::: forebay.row_keys
 
-::: forebay.encode_blob
+::: forebay.writer.encode_blob
 
-::: forebay.decode_blob
+::: forebay.writer.decode_blob
 
-::: forebay.Kind
+::: forebay.kinds.Kind
 
 ## Column kinds { #forebay.kinds }
 
 ::: forebay.kinds.kinds
 
-::: forebay.set_kinds
+::: forebay.kinds.set_kinds
 
-::: forebay.annotate
+::: forebay.annotations.annotate
 
 ::: forebay.annotations.Annotator
 
@@ -50,13 +50,13 @@
 
 ::: forebay.annotations.Attributes
 
-::: forebay.list_annotations
+::: forebay.annotations.list_annotations
 
-::: forebay.Category
+::: forebay.annotations.Category
 
-::: forebay.Numeric
+::: forebay.annotations.Numeric
 
-::: forebay.Tags
+::: forebay.annotations.Tags
 
 ::: forebay.index
     options:

@@ -20,8 +20,8 @@ shuffling.
   ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)).
 - [`Pipeline.image`][forebay.Pipeline.image] decodes each image at full size and resizes it on its CPU
   threads, whose filter is torchvision's antialiased bilinear, so the pixels match the recipe's.
-- [`Pipeline.text`][forebay.Pipeline.text] reads the list of captions, [`forebay.Longest`][forebay.Longest]
-  takes the longest, and [`forebay.Tokenizer`][forebay.Tokenizer] tokenises it in Rust with the same
+- [`Pipeline.text`][forebay.Pipeline.text] reads the list of captions, [`forebay.text.Longest`][forebay.text.Longest]
+  takes the longest, and [`forebay.text.Tokenizer`][forebay.text.Tokenizer] tokenises it in Rust with the same
   bert-base-cased vocabulary. A map stage adds the attention mask and token types that BERT takes.
 
 ## Checked against the canonical loader
@@ -41,7 +41,7 @@ for every row the recipe's own dataset class provides the expected tokens and pi
 The workload is the 8,091 images of the Lance release at the recipe's batch of 32. Figures are samples/s in
 steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. Other work was running on the machine at the time, at a load average
 of about 5. "As-is" is forebay on the Lance dataset indexed in place with default settings. "Primed + tuned" is
-forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune].
+forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune].
 [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |

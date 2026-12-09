@@ -30,7 +30,7 @@ separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
   above installs them for your driver. PyTorch or JAX built for CUDA also bring the same libraries in their
   NVIDIA wheels.
 - Re-encoding video on the GPU when [priming](../concepts/priming.md) needs a GPU with the NVENC encoder. You
-  choose it with `forebay.Video(encoder=forebay.Encoder.NVENC)`. GeForce and RTX cards, T4, A10, A40, L4
+  choose it with `forebay.gop.Video(encoder=forebay.options.Encoder.NVENC)`. GeForce and RTX cards, T4, A10, A40, L4
   and L40 have NVENC. The A100 and H100 do not, so on those re-encode with x264, which is the default.
 
 ## Check the install
@@ -75,7 +75,7 @@ index video. If you use 0.1.0rc3, video indexing needs `ffprobe` on your `PATH`.
 For an x264 encode or an audio transcode during ingest, forebay calls the `ffmpeg` program. Install
 `ffmpeg` from your system's package manager (`apt install ffmpeg`, `brew install ffmpeg` or `winget install
 ffmpeg`), or use a static build. forebay looks for `ffmpeg` on your `PATH`. To use another executable, set its path
-with `forebay.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
+with `forebay.gop.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
 
 ## Docker
 

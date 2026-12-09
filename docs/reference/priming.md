@@ -2,9 +2,9 @@
 
 ::: forebay.prime
 
-::: forebay.prime_for
+::: forebay.priming.prime_for
 
-::: forebay.plan_prime
+::: forebay.priming.plan_prime
 
 ::: forebay.priming.shard
 
@@ -16,7 +16,7 @@
 
 ::: forebay.priming.Shard
 
-::: forebay.Image
+::: forebay.priming.Image
 
 ::: forebay.priming.Letterbox
 
@@ -30,9 +30,9 @@
 
 ::: forebay.priming.VerifyFailed
 
-::: forebay.Video
+::: forebay.gop.Video
 
-::: forebay.choose_gop
+::: forebay.gop.choose_gop
 
 ::: forebay.Tuning
 

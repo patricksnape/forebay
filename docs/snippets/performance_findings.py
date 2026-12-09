@@ -17,7 +17,9 @@ for step, batch in pipe:
         break
 
 report = pipe.explain(print_report=False)
-print("loader_bound:", report.loader_bound, "| kinds:", [k.value for k in forebay.FindingKind])
+print(
+    "loader_bound:", report.loader_bound, "| kinds:", [k.value for k in forebay.options.FindingKind]
+)
 for f in report.findings:
     print(f"[{f.kind.value:7}] gain {f.gain:.1f}  {f.title}")
     print("           do:", f.do[:90])

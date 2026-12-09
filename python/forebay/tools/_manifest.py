@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 def _kind_json(k: object) -> object:
-    """A column kind as the manifest's JSON stores it (a forebay.Kind, or already a dict)."""
+    """A column kind as the manifest's JSON stores it (a forebay.kinds.Kind, or already a dict)."""
     as_dict = getattr(k, "as_dict", None)
     return as_dict() if callable(as_dict) else k
 
@@ -280,7 +280,7 @@ def _scalar(v: Any) -> Any:
 #: The manifest's metadata (one row) and its columns (one row each), Arrow IPC like the rest of it.
 META_FILE = "meta.arrow"
 COLUMNS_FILE = "columns.arrow"
-#: Kind corrections recorded by `forebay.set_kinds` (the manifest is untouched).
+#: Kind corrections recorded by `forebay.kinds.set_kinds` (the manifest is untouched).
 KINDS_FILE = "kinds.arrow"
 #: Version 2: metadata in Arrow (meta.arrow + columns.arrow); version 1 kept it in a JSON file.
 FORMAT_VERSION = 2

@@ -229,6 +229,6 @@ Python's `zipfile` and pyarrow:
 | TFRecords, JSONL / text | [`forebay.index.tfrecord`][forebay.index.tfrecord], [`forebay.index.lines`][forebay.index.lines] |
 | a Lance dataset | [`forebay.lance.index`][forebay.lance.index] (needs pylance) |
 | columns in memory, or media re-encoded on the way in | [`forebay.writer`](../reference/data.md#forebay.writer) and the `ingest_*` tools |
-| a primed dataset | [`forebay.prime`][forebay.prime], [`forebay.prime_for`][forebay.prime_for] |
+| a primed dataset | [`forebay.prime`][forebay.prime], [`forebay.priming.prime_for`][forebay.priming.prime_for] |
 
 [Getting data in](../guides/ingest.md) has each in detail.

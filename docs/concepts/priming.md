@@ -14,7 +14,7 @@ Priming is optional: every other page of this site works on the data as it is.
 
 ## Priming in one call
 
-[`forebay.prime_for`][forebay.prime_for] writes a dataset laid out for the pipeline and returns a
+[`forebay.priming.prime_for`][forebay.priming.prime_for] writes a dataset laid out for the pipeline and returns a
 [`PrimeReport`][forebay.priming.PrimeReport]. Its `pipeline` attribute is the same pipeline, reading the primed dataset.
 
 ```python
@@ -27,7 +27,7 @@ Priming is optional: every other page of this site works on the data as it is.
 
 What happened:
 
-- [`forebay.plan_prime`][forebay.plan_prime] chose the transcode for the image column. The pipeline crops
+- [`forebay.priming.plan_prime`][forebay.priming.plan_prime] chose the transcode for the image column. The pipeline crops
   randomly, so the images are kept at a short side of 320 for a 224 output, which leaves 1.43x headroom
   for the crop.
 - The rows were written into Arrow files under `data/primed/data/` in the order that the pipeline's epoch 0
@@ -112,7 +112,7 @@ tuned-only rows), or where the lane needs source-resolution pixels.
 
 ## What prime_for chooses
 
-[`forebay.plan_prime`][forebay.plan_prime] returns `(specs, lane, notes)` without writing anything: the
+[`forebay.priming.plan_prime`][forebay.priming.plan_prime] returns `(specs, lane, notes)` without writing anything: the
 transcode for each column, the lane settings that change when reading the primed dataset, and the reasons.
 
 | Source pipeline | What the primed dataset stores |
@@ -144,7 +144,7 @@ So rows that are adjacent in the plan are adjacent on disk, and a run of them is
 all of their media. A training batch takes one range per block of adjacent rows it draws from (with
 [`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
 
-[`forebay.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's output
+[`forebay.options.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's output
 tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and they take
 about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops, and only for a sizing
 transform with `interpolation=forebay.Interpolation.AREA`. Priming resizes by area averaging, and the lane's
@@ -243,12 +243,12 @@ The order decides which rows sit next to each other, and so which rows one range
 
 | `order=` | Rows are written |
 |---|---|
-| [`forebay.PrimeOrder.STORAGE`][forebay.options.PrimeOrder] | in the dataset's order |
+| [`forebay.options.PrimeOrder.STORAGE`][forebay.options.PrimeOrder] | in the dataset's order |
 | an attribute name (`"class"`, `"scene"`) | grouped by that attribute, sorted by its value, with ties in dataset order |
 | a permutation of the row indices | in that order |
 | a `Pipeline` | in its plan's epoch-0 first-use order across all ranks, followed by the rows the epoch never uses; the same layout whichever rank primes |
 
-`forebay.PrimeOrder.PLAN` is not a value to pass; give the pipeline itself. Priming in a pipeline's plan order
+`forebay.options.PrimeOrder.PLAN` is not a value to pass; give the pipeline itself. Priming in a pipeline's plan order
 turns its shuffled epoch into long sequential reads. That is where the drop from 256 GETs to 1 above comes
 from, and why the zoo primes measure 0.02 to 0.04 GETs per sample on object storage
 ([Performance](../performance/index.md)).
@@ -258,7 +258,7 @@ original row, use [`source_rows`][forebay.source_rows] to look up the source ind
 
 ### Image transcodes
 
-[`forebay.Image`][forebay.Image] scales each image so that the short side is at most `short_side` and the
+[`forebay.priming.Image`][forebay.priming.Image] scales each image so that the short side is at most `short_side` and the
 long side at most `max_side`, then encodes it. It never upscales. Images are scaled with area interpolation,
 and masks with nearest-neighbour.
 
@@ -286,17 +286,17 @@ geometry from the pipeline, so you rarely write one.
 
 ### Video transcodes
 
-[`forebay.Video`][forebay.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
+[`forebay.gop.Video`][forebay.gop.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
 index. A random clip start decodes from the keyframe before it, so a short GOP cuts decode work. It also
 adds bytes, because there are more intra frames. The balance depends on the clips, so forebay measures it.
 
-With `forebay.Gop.AUTO`, the primed dataset re-encodes a sample of videos at each candidate GOP and plans the
+With `forebay.options.Gop.AUTO`, the primed dataset re-encodes a sample of videos at each candidate GOP and plans the
 pipeline's clips over each one with exact decoded-frame counts. It takes the cheapest decode whose bytes
-stay within the budget, 1.3x of the smallest. `forebay.Gop.PER_VIDEO` chooses a GOP for each video. A
+stay within the budget, 1.3x of the smallest. `forebay.options.Gop.PER_VIDEO` chooses a GOP for each video. A
 number of seconds, or a `{source row: seconds}` mapping, fixes it.
-[`forebay.choose_gop`][forebay.choose_gop] shows the table without priming.
+[`forebay.gop.choose_gop`][forebay.gop.choose_gop] shows the table without priming.
 
-The encoder is either libx264 or NVENC (`forebay.Encoder.NVENC`). libx264, with its preset and CRF, runs in
+The encoder is either libx264 or NVENC (`forebay.options.Encoder.NVENC`). libx264, with its preset and CRF, runs in
 the `ffmpeg` program because libx264 is GPL. NVENC runs in-process on the GPU. Both put keyframes on the
 same time grid: the first frame at or after each multiple of the GOP.
 
@@ -406,5 +406,5 @@ builds the table from the manifest.
 - The lossy checks use a PSNR floor of 30 dB, which rescaled high-frequency test patterns fail even when the
   encode is fine ([Checking a prime](#checking-a-prime)).
 
-Reference: [`forebay.prime`][forebay.prime], [`forebay.prime_for`][forebay.prime_for], [`forebay.plan_prime`][forebay.plan_prime],
-[`forebay.Image`][forebay.Image], [`forebay.Video`][forebay.Video], [`PrimeReport`][forebay.priming.PrimeReport].
+Reference: [`forebay.prime`][forebay.prime], [`forebay.priming.prime_for`][forebay.priming.prime_for], [`forebay.priming.plan_prime`][forebay.priming.plan_prime],
+[`forebay.priming.Image`][forebay.priming.Image], [`forebay.gop.Video`][forebay.gop.Video], [`PrimeReport`][forebay.priming.PrimeReport].

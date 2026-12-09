@@ -40,6 +40,8 @@ def pipeline(uri: str, tokenizer: object, batch: int = 32, seed: int = 0) -> for
         forebay.Pipeline(plan)
         .image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU)
         .transform(forebay.Resize(SIZE), forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
-        .text("captions", forebay.Longest(), tokenizer=forebay.Tokenizer(tokenizer, MAX_LEN))
+        .text(
+            "captions", forebay.text.Longest(), tokenizer=forebay.text.Tokenizer(tokenizer, MAX_LEN)
+        )
         .map(BertInputs())
     )

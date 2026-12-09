@@ -39,7 +39,7 @@ CASES = {
     "video": (["spdl-cpu8", "spdl-nvdec", "forebay-nvdec", "forebay-hybrid", "forebay-baked"], "frames/s", 200, 10),
     "vcls": (["spdl", "forebay", "forebay-hybrid", "forebay-baked"], "clips/s", 160, 10),
 }
-BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb.prime_for + fb.tune, cached
+BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb.priming.prime_for + fb.tune, cached
 
 
 def source_pipe(case, data, decode=None):
@@ -72,8 +72,8 @@ def prepare(case, data, store=None):
     PrimeStore name (CLI)."""
     import forebay as fb
 
-    store = fb.PrimeStore(store or "compact")
-    out = os.path.join(BAKED, case + ("-output" if store is fb.PrimeStore.OUTPUT else ""))
+    store = fb.options.PrimeStore(store or "compact")
+    out = os.path.join(BAKED, case + ("-output" if store is fb.options.PrimeStore.OUTPUT else ""))
     if os.path.exists(os.path.join(out, "tuning.json")):
         return
     pipe = source_pipe(case, data)
@@ -86,7 +86,7 @@ def prepare(case, data, store=None):
         return
     rows = range(200) if case == "video" else None
     t = time.monotonic()
-    rep = fb.prime_for(pipe, out, rows=rows, tmpdir=BAKED, verify=8, store=store)
+    rep = fb.priming.prime_for(pipe, out, rows=rows, tmpdir=BAKED, verify=8, store=store)
     bake_s = time.monotonic() - t
     print(rep.text(), flush=True)
     tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
@@ -213,8 +213,8 @@ def primed(case, data, store=None):
     import forebay as fb
     from forebay.priming import primed_pipeline
 
-    store = fb.PrimeStore(store or "compact")
-    out = os.path.join(BAKED, case + ("-output" if store is fb.PrimeStore.OUTPUT else ""))
+    store = fb.options.PrimeStore(store or "compact")
+    out = os.path.join(BAKED, case + ("-output" if store is fb.options.PrimeStore.OUTPUT else ""))
     return primed_pipeline(source_pipe(case, data), out).tuned(fb.Tuning.load(os.path.join(out, "tuning.json")))
 
 

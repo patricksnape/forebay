@@ -70,7 +70,9 @@ What corresponds to what:
 - A batch is a `dict`, not a tuple. It holds `batch["image"]` and `batch["label"]`, both already on the
   device and ready on your current CUDA stream. It also holds `row`, the dataset row of each sample, which
   is the key back to your own data, as well as `position` and the failure counters
-  ([What a batch contains](../concepts/model.md#what-a-batch-contains)).
+  ([What a batch contains](../concepts/model.md#what-a-batch-contains)). A loop written
+  `for images, labels in loader` becomes `for step, batch in pipe.epoch(e)` with
+  `images, labels = batch["image"], batch["label"]` as its first line.
 - There is no `.cuda(non_blocking=True)`, because the batch is made on the GPU. `pin_memory` has no
   counterpart because there is no host batch to pin; the lanes stage into their own pinned buffers.
 
@@ -154,6 +156,7 @@ correspondence is:
 | a seeded `Generator` | `Plan(seed=)` |
 | `len(loader)` | `len(pipe)` (epoch 0); `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)` |
 | one pass over the data | `for step, batch in pipe.epoch(e)` |
+| `for images, labels in loader` | `for step, batch in pipe.epoch(e)`, then `batch["image"]`, `batch["label"]` |
 | `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |
 
 ```python

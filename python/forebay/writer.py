@@ -21,9 +21,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from numpy.typing import ArrayLike
 
-from forebay import _table
+from forebay import _forebay, _table
 from forebay._paths import location
+from forebay.options import BlobFilter
 from forebay.tools import _manifest as M
 
 if TYPE_CHECKING:
@@ -61,7 +63,7 @@ class Writer:
         file_mb: Target media file size in MiB. Forebay finishes the current row group before starting a new file.
         overwrite: Replace a dataset already at `out` (else that is an error).
         builder: Recorded in the manifest as the tool that wrote it.
-        kinds: Blob column to its `forebay.Kind` (how lanes decode it), recorded in the manifest.
+        kinds: Blob column to its `forebay.kinds.Kind` (how lanes decode it), recorded in the manifest.
 
     Raises:
         FileExistsError: `out` holds a dataset and `overwrite` is false.
@@ -211,4 +213,62 @@ def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
     return vals
 
 
-__all__ = ["Blob", "ColumnType", "List", "Writer", "write"]
+__all__ = ["Blob", "ColumnType", "List", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
+
+
+def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
+    """Pack an ImageFolder tree (one directory per class) into `out`: `images.pack` + `images.idx`.
+
+    Args:
+        root: The ImageFolder directory.
+        out: Output directory.
+        shuffle_seed: Seed of the random order the images are written in; `None`: not shuffled.
+
+    Returns:
+        The number of images packed."""
+    return _forebay.build_pack(root, out, shuffle_seed)
+
+
+def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
+    """Encode an array as an FBZC blob: lossless, and chunked so that nvCOMP on the GPU, or the CPU, can decompress it.
+
+    Args:
+        data: The array.
+        filter: The `forebay.BlobFilter`. `None` chooses from the data: `uint8 [H, W, 3]` images get `RGB8`, to be read
+            with `.image(format=forebay.ImageFormat.FBZC)`; dtypes of more than one byte get `SHUFFLE` by element
+            size, such as float32 optical flow stored as a clips extra with `codec=forebay.Codec.FBZC`; anything else
+            gets `NONE`.
+        chunk: The chunk size, in bytes.
+        level: The zstd level. 3 encodes quickly; 19 is about 10% smaller for images and much slower to encode.
+
+    Returns:
+        The blob."""
+    import numpy as np
+
+    from forebay import _forebay
+
+    a = np.ascontiguousarray(data)
+    if filter is None:
+        if a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3:
+            filter = BlobFilter.RGB8
+        elif a.dtype.itemsize > 1:
+            filter = BlobFilter.SHUFFLE
+        else:
+            filter = BlobFilter.NONE
+    filter = BlobFilter.of(filter, "encode_blob(filter=)")
+    h, w = (a.shape[0], a.shape[1]) if filter is BlobFilter.RGB8 else (0, 0)
+    return _forebay.encode_blob(a.tobytes(), filter.value, a.dtype.itemsize if filter is BlobFilter.SHUFFLE else 0,
+                                w, h, chunk, level)
+
+
+def decode_blob(blob: bytes) -> bytes:
+    """Decode an FBZC blob on the CPU.
+
+    Args:
+        blob: A blob from [`encode_blob`][forebay.writer.encode_blob].
+
+    Returns:
+        The raw bytes; reshape with the dtype / shape you stored."""
+    from forebay import _forebay
+
+    return _forebay.decode_blob(blob)

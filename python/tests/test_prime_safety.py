@@ -50,7 +50,7 @@ def _images(pipe, steps=2):
 def test_output_prime_is_the_loaders_tensors(tmp_path, center):
     ds, _ = _ds(tmp_path)
     pipe = _pipe(ds, center=center)
-    rep = forebay.prime_for(pipe, str(tmp_path / "out"), store=forebay.PrimeStore.OUTPUT, verify=8)
+    rep = forebay.priming.prime_for(pipe, str(tmp_path / "out"), store=forebay.options.PrimeStore.OUTPUT, verify=8)
     v = rep.verify["image"]
     assert v["ok"] and v["loader_rows"] == 8 and v["loader_max_abs"] == 0, v
     a, b = _images(pipe), _images(rep.pipeline)
@@ -61,24 +61,24 @@ def test_output_prime_is_the_loaders_tensors(tmp_path, center):
 def test_output_prime_refuses_a_resize_it_cannot_reproduce(tmp_path):
     ds, _ = _ds(tmp_path, n=4)
     with pytest.raises(ValueError, match="interpolation=forebay.Interpolation.AREA"):
-        forebay.prime_for(_pipe(ds, forebay.Interpolation.BILINEAR), str(tmp_path / "out"),
-                          store=forebay.PrimeStore.OUTPUT)
+        forebay.priming.prime_for(_pipe(ds, forebay.Interpolation.BILINEAR), str(tmp_path / "out"),
+                          store=forebay.options.PrimeStore.OUTPUT)
 
 
 def test_lossless_source_stays_lossless_without_nvcomp(tmp_path, monkeypatch):
     ds, _ = _ds(tmp_path, n=4)
     monkeypatch.setattr(forebay, "_nvcomp_path", lambda: None)
-    specs, lane, notes = forebay.plan_prime(_pipe(ds))
+    specs, lane, notes = forebay.priming.plan_prime(_pipe(ds))
     assert specs["image"].codec is forebay.Codec.PNG and lane["image"] == {}
     assert "PNG" in notes[0]
-    specs, _, _ = forebay.plan_prime(_pipe(ds), codec=forebay.Codec.JPEG)  # (asked for: lossy)
+    specs, _, _ = forebay.priming.plan_prime(_pipe(ds), codec=forebay.Codec.JPEG)  # (asked for: lossy)
     assert specs["image"].codec is forebay.Codec.JPEG
 
 
 def test_a_failed_verify_leaves_the_last_version_current(tmp_path, monkeypatch):
     ds, _ = _ds(tmp_path, n=8)
     out = str(tmp_path / "out")
-    kw = {"transcode": {"image": forebay.Image(forebay.Codec.PNG, short_side=40)}, "verify": 4}
+    kw = {"transcode": {"image": forebay.priming.Image(forebay.Codec.PNG, short_side=40)}, "verify": 4}
     forebay.prime(ds, out, **kw)
     before = M.versions(f"{out}/_forebay")
     real = priming._image_job
@@ -102,7 +102,7 @@ def test_the_loader_check_withdraws_a_drifting_prime(tmp_path, monkeypatch):
     ds, _ = _ds(tmp_path, n=8)
     out = str(tmp_path / "out")
     pipe = _pipe(ds)
-    forebay.prime_for(pipe, str(tmp_path / "out"), store=forebay.PrimeStore.OUTPUT, verify=4)
+    forebay.priming.prime_for(pipe, str(tmp_path / "out"), store=forebay.options.PrimeStore.OUTPUT, verify=4)
     before = M.versions(f"{out}/_forebay")
     real = priming._image_job
 
@@ -113,7 +113,7 @@ def test_the_loader_check_withdraws_a_drifting_prime(tmp_path, monkeypatch):
     monkeypatch.setattr(priming, "_image_job", drift)
     monkeypatch.setattr(priming, "_verify_image", lambda *a: (True, []))  # (only the loader check can see it)
     with pytest.raises(priming.VerifyFailed, match="image"):
-        forebay.prime_for(pipe, out, store=forebay.PrimeStore.OUTPUT, verify=4, group_rows=4)
+        forebay.priming.prime_for(pipe, out, store=forebay.options.PrimeStore.OUTPUT, verify=4, group_rows=4)
     assert M.versions(f"{out}/_forebay") == before
 
 
@@ -191,7 +191,7 @@ def test_report_separates_payload_and_stored_bytes(tmp_path):
 def test_dry_run_estimates_the_stored_size(tmp_path):
     ds, _ = _ds(tmp_path, n=16)
     for kw in ({"group_rows": 1}, {"group_rows": 8},
-               {"group_rows": 4, "transcode": {"image": forebay.Image(forebay.Codec.PNG, short_side=40)}}):
+               {"group_rows": 4, "transcode": {"image": forebay.priming.Image(forebay.Codec.PNG, short_side=40)}}):
         est = forebay.prime(ds, str(tmp_path / "est"), dry_run=True, **kw)
         real = forebay.prime(ds, str(tmp_path / f"real{len(os.listdir(tmp_path))}"), **kw)
         assert abs(est.estimated_stored_bytes - real.stored_bytes) <= 0.05 * real.stored_bytes, (kw, est, real)

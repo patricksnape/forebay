@@ -22,6 +22,7 @@ import datetime
 import functools
 import collections
 import os
+import warnings
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 import dataclasses
@@ -33,11 +34,11 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from forebay import _forebay
-from forebay.options import (Align, AttrKind, PrimeOrder, PrimeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
-                             Decompress, Dist, DType, DTypeArg, Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat,
-                             Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, ResizeOn,
-                             Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
-                             VideoOutput, X264Preset, ShuffleSpec, check_option, dtype_of, shuffle_of)
+from forebay import options as _options
+from forebay.options import (Align, BlobFilter, Blobs, Blocks, Codec, Coords, Crop, Decompress, Dist, DType, DTypeArg,
+                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Last, MixupMode, Multi, OnError, Reads,
+                             ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
+                             VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import ClipExtra, Clips, ClipUnits
 from forebay._paths import location
@@ -98,18 +99,18 @@ def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RG
     codec = Codec.of_any(codec, "VideoDecoder(codec=)", (Codec.H264, Codec.HEVC))
     output = VideoOutput.of(output, "VideoDecoder(output=)")
     return _forebay.VideoDecoder(codec.value, output.value, size, device)
-from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
+from forebay.annotations import attributes
 from forebay import _working  # noqa: E402 (plan working sets)
 from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
 from forebay import lance  # noqa: E402 (forebay.lance: Lance datasets indexed in place; pylance on use)
 from forebay import writer  # noqa: E402 (forebay.writer: datasets written from values)
+from forebay import gop, kinds, priming, sizing, text  # noqa: E402 (submodules of the public API)
 from forebay._resume import ResumeState  # noqa: E402
-from forebay.priming import Image, prime, prime_for, plan_prime
+from forebay.priming import prime
 from forebay.tuning import Tuning, tune
-from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.sizing import CenterCrop, Fused, RandomResizedCrop, Resize, ResizeShortestEdge
-from forebay.schema import BatchField, BatchSchema
+from forebay import schema as _schema
 from forebay.augment import (BoxBlur, ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma,
                              RandomGrayscale, RandomNoise)
 from forebay.randaugment import RandAugment
@@ -131,8 +132,7 @@ _AugmentOp: TypeAlias = (RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAu
                          | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude)
 #: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
 _TransformOp: TypeAlias = Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | _AugmentOp
-from forebay.text import CaptionDropout, Choice, Longest, TagDropout, TagShuffle, Tokenizer
-from forebay.kinds import Kind, kinds, set_kinds
+from forebay import text as _text
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
@@ -149,14 +149,26 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "BatchSchema", "BatchField", "Resize", "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
-           "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
-           "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
-           "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
-           "data_parallel", "Rule", "Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
-           "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
-           "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode", "MixupMode", "Coords", "Codec",
-           "Role", "BlobFilter", "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
+__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
+           "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
+           "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
+           "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Dataset", "Pack",
+           "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
+           "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
+           "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "Windows", "Clips", "ClipUnits",
+           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi",
+           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short",
+           "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
+           "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads"]
+
+#: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
+_SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
+               "mosaic", "options", "priming", "randaugment", "schema", "sizing", "text", "tuning", "writer")
+
+
+def __dir__() -> list[str]:
+    """List the public API: `__all__` and the submodules, without the names this module imports for itself."""
+    return sorted(__all__ + list(_SUBMODULES))
 
 
 def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
@@ -181,14 +193,14 @@ def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
     return size, idx
 
 
-def _resolve_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, AttrKind]]:
+def _resolve_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, _options.AttrKind]]:
     """{name: (numpy per-row (per-unit: Intervals / Windows) values, kind)} of the pipeline's fields."""
     attrs = pipe.unit_attributes() or pipe.attributes()
-    out: dict[str, tuple[NDArray, AttrKind]] = {}
+    out: dict[str, tuple[NDArray, _options.AttrKind]] = {}
     for n in pipe._fields:
         if n not in attrs:
             raise ValueError(f"fields: unknown attribute {n!r} (have {sorted(attrs.keys())})")
-        if attrs.kinds[n] is AttrKind.TAGS:
+        if attrs.kinds[n] is _options.AttrKind.TAGS:
             raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
         out[n] = (attrs[n], attrs.kinds[n])
     return out
@@ -258,7 +270,7 @@ class _Stats(TypedDict):
     first_samples: NotRequired[int]
     #: Monotonic ns at the end of the consumer's last step (tracing only).
     step_ns: NotRequired[int]
-    #: Failed samples so far (a failure budget is set).
+    #: Failed samples so far (absent until the first).
     failures: NotRequired[int]
     #: Per map stage: (host ns, calls).
     map_ns: NotRequired[dict[str, tuple[int, int]]]
@@ -292,7 +304,7 @@ class _LaneSnapshot:
         return str(self._io)
 
 
-def _lane_fields(fields: Mapping[str, tuple[NDArray, AttrKind]] | None) -> list[tuple[str, NDArray, str]] | None:
+def _lane_fields(fields: Mapping[str, tuple[NDArray, _options.AttrKind]] | None) -> list[tuple[str, NDArray, str]] | None:
     """Return `fields` as a lane's `fields=` argument.
 
     Each column's values as bytes, which the lane gathers and uploads with every batch. None when there are no
@@ -301,7 +313,7 @@ def _lane_fields(fields: Mapping[str, tuple[NDArray, AttrKind]] | None) -> list[
         return None
     out = []
     for n, (v, kind) in fields.items():
-        dt = "float32" if kind is AttrKind.NUMERIC else "int64"
+        dt = "float32" if kind is _options.AttrKind.NUMERIC else "int64"
         out.append((n, np.ascontiguousarray(v, dt).view(np.uint8), dt))
     return out
 
@@ -440,18 +452,6 @@ def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
         return {"gpu_decompress": False, "nvcomp_lib": None}
     return {"gpu_decompress": True, "nvcomp_lib": lib}
 
-
-def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
-    """Pack an ImageFolder tree (one directory per class) into `out`: `images.pack` + `images.idx`.
-
-    Args:
-        root: The ImageFolder directory.
-        out: Output directory.
-        shuffle_seed: Seed of the random order the images are written in; `None`: not shuffled.
-
-    Returns:
-        The number of images packed."""
-    return _forebay.build_pack(root, out, shuffle_seed)
 
 
 def _check_local(uri: str, what: str) -> None:
@@ -2405,8 +2405,8 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
 
-    def text(self, column: str, *ops: Choice | Longest | TagShuffle | TagDropout | CaptionDropout,
-             tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None) -> Pipeline:
+    def text(self, column: str, *ops: _text.Choice | _text.Longest | _text.TagShuffle | _text.TagDropout | _text.CaptionDropout,
+             tokenizer: Callable[[Sequence[str]], Array] | _text.Tokenizer | None = None, out: str | None = None) -> Pipeline:
         """Add a string column to each batch, after applying text ops and, optionally, a tokenizer.
 
         `batch[column]` is a list of strings. The ops come from `forebay.text`: `Choice`, `Longest`, `TagShuffle`,
@@ -2422,7 +2422,7 @@ class Pipeline:
             column: The string column.
             *ops: The text ops, applied in the order given.
             tokenizer: A function from a list of strings to a tensor, such as `open_clip.get_tokenizer(...)`, or a
-                `forebay.Tokenizer`. Its output is `batch[out]`. `None` adds no tokens.
+                `forebay.text.Tokenizer`. Its output is `batch[out]`. `None` adds no tokens.
             out: The batch key of the tokens, which also names the stage in `forebay.Tuning(text=)`. `None` means
                 `f"{column}_tokens"`.
 
@@ -2491,7 +2491,7 @@ class Pipeline:
         """Batches produced (and mapped) ahead on helper threads.
 
         to_torch(prefetch=) when set, else 2 without map
-        stages, with only forebay's own stages, or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
+        stages, with only forebay's own stages, or when a map stage does GIL-free host work (e.g. .text with forebay.text.Tokenizer: ~8 ms per batch of 256 in
         Rust, then off the consumer's path; CLIP primed: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
         12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
         GIL: a helper thread gained 0-3%)."""
@@ -2891,7 +2891,7 @@ class Pipeline:
             "io": [lane.io_stats() for lane in st["lanes"]],
         }
 
-    def batch_schema(self) -> BatchSchema:
+    def batch_schema(self) -> _schema.BatchSchema:
         """Describe the batches this pipeline delivers: each key, and its kind, dtype, shape and device.
 
         Forebay builds a separate iterator, takes its first batch (the one the pipeline would deliver next) and
@@ -2988,8 +2988,7 @@ class Pipeline:
             st["last"] = now
             if st["steps"] == 1:  # time to the first batch (planning, lane start-up)
                 st["first"], st["first_samples"] = now, st["samples"]
-            if self._max_failures is not None or self._max_failure_rate is not None:
-                self._check_failures(st, item)
+            self._check_failures(st, item)
             yield item
 
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
@@ -3048,13 +3047,23 @@ class Pipeline:
         return post
 
     def _check_failures(self, st: _Stats, item: _Step) -> None:
-        """Raise once the failure budget (to_torch max_failures / max_failure_rate) is exceeded."""
+        """Warn at the loop's first failed sample, and raise once the failure budget is exceeded.
+
+        The budget is `to_torch(max_failures=, max_failure_rate=)`."""
         bs = item[1] if isinstance(item[1], list) else [item[1]]
         # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
         # (the batch filled from the following ones).
-        st["failures"] = st.get("failures", 0) + sum(
-            int(b.get("failures", 0) or 0) + int(b.get("skipped", 0) or 0) for b in bs if isinstance(b, dict))
+        new = sum(int(b.get("failures", 0) or 0) + int(b.get("skipped", 0) or 0) for b in bs if isinstance(b, dict))
+        if not new:
+            return
+        before = st.get("failures", 0)
+        st["failures"] = before + new
         f, n = st["failures"], st["samples"]
+        if not before and self._max_failures != 0:
+            warnings.warn(f"forebay: {new} sample(s) of step {item[0]} failed to read or decode and were filled with "
+                          "other samples (batch['failures'] and batch['skipped'] count them); pipe.explain() shows "
+                          "the lanes' counters, and to_torch(max_failures=0) raises instead. Warned once per loop.",
+                          RuntimeWarning, skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),))
         if self._max_failures is not None and f > self._max_failures:
             raise RuntimeError(f"forebay: {f} failed samples in {n} delivered exceeds max_failures="
                                f"{self._max_failures} (failed slots were filled with other samples; "
@@ -3064,7 +3073,7 @@ class Pipeline:
                                f"{self._max_failure_rate:.2%}")
 
     def check(self, plan: bool = True, steps: int = 300, print_report: bool = True,
-              raise_on: Severity | None = Severity.ERROR) -> CheckReport:
+              raise_on: _options.Severity | None = _options.Severity.ERROR) -> CheckReport:
         """Find problems with this pipeline's spec and plan, before reading a byte (see `forebay.check`).
 
         Rules the data cannot meet, oversampling without reuse, self-defeating windows, and with `plan` the
@@ -4059,7 +4068,7 @@ class Pipeline:
             for c in columns:
                 if c not in attrs:
                     raise ValueError(f"columns: unknown attribute {c!r} (have {sorted(attrs.keys())})")
-                if attrs.kinds[c] is AttrKind.TAGS:
+                if attrs.kinds[c] is _options.AttrKind.TAGS:
                     view.samples[c] = np.asarray([",".join(map(str, attrs[c][r].tolist())) for r in rows])
                 else:
                     view.samples[c] = attrs[c][rows]
@@ -4103,7 +4112,7 @@ class Pipeline:
                 a = np.asarray(columns.pop(k), np.int64).reshape(-1, 3)
                 for i, ax in enumerate("dhw"):
                     columns[f"{k}_{ax}"] = a[:, i]
-            return PlanView(columns, steps_t, kind=Lane.PATCHES, shuffle=shuf,
+            return PlanView(columns, steps_t, kind=_options.Lane.PATCHES, shuffle=shuf,
                             epoch_samples=patch_planner.epoch_patches, **common)
         if self._more_images or (self._tensors and self._image is not None):  # (as _iterate: several lanes)
             return self._plan_view_lanes(steps, start, shuffle)
@@ -4111,20 +4120,20 @@ class Pipeline:
             tensor_args, tensor_kw = self._tensor_args()
             tensor_planner = _forebay.TensorPlanner(*tensor_args, **tensor_kw)
             samples, steps_t = tensor_planner.tables(steps, start=start, shuffle=wire)
-            return PlanView(samples, steps_t, kind=Lane.TENSOR, shuffle=shuf,
+            return PlanView(samples, steps_t, kind=_options.Lane.TENSOR, shuffle=shuf,
                             epoch_samples=self._epoch_uses(tensor_planner), **common)
         if self._video is not None:
             video_args, video_kw = self._video_args()
             video_planner = _forebay.VideoPlanner(*video_args, **video_kw)
             samples, steps_t = video_planner.tables(steps, start=start, resolve=resolve, shuffle=wire,
                                                     media_sample=media_sample)
-            return PlanView(samples, steps_t, kind=Lane.VIDEO, shuffle=shuf,
+            return PlanView(samples, steps_t, kind=_options.Lane.VIDEO, shuffle=shuf,
                             epoch_samples=self._epoch_uses(video_planner), resolved=resolve, **common)
         if self._audio is not None:
             audio_args, audio_kw = self._audio_args()
             audio_planner = _forebay.AudioPlanner(*audio_args, **audio_kw)
             samples, steps_t = audio_planner.tables(steps, start=start, shuffle=wire)
-            return PlanView(samples, steps_t, kind=Lane.AUDIO, shuffle=shuf,
+            return PlanView(samples, steps_t, kind=_options.Lane.AUDIO, shuffle=shuf,
                             epoch_samples=self._epoch_uses(audio_planner), **common)
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
@@ -4132,7 +4141,7 @@ class Pipeline:
         image_kw.update(self._image_pool_kw(planner=True))
         image_planner = _forebay.ImagePlanner(*image_args, **image_kw)
         samples, steps_t = image_planner.tables(steps, start=start, shuffle=wire)
-        return PlanView(samples, steps_t, kind=Lane.IMAGE, shuffle=shuf,
+        return PlanView(samples, steps_t, kind=_options.Lane.IMAGE, shuffle=shuf,
                         epoch_samples=self._epoch_uses(image_planner), **common)
 
     def ceiling(self, step: Callable[[Batch], object] | None = None, steps: int = 50, warmup: int = 5,
@@ -4329,44 +4338,6 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
     return np.arange(a.rows, dtype=np.int64)
 
 
-def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], heights: Iterable[float],
-                     choices: Sequence[int], max_size: int) -> I64:
-    """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
-
-    The lane's first draw for the item (splitmix64 keyed by seed and position) picks the short side from
-    `choices`, then detectron2's `get_output_shape` gives the size.
-
-    Args:
-        seed: The plan seed.
-        positions: Each item's stream position.
-        widths: Each item's source width.
-        heights: Each item's source height.
-        choices: The short side lengths drawn from (`ResizeShortestEdge(sizes=)`).
-        max_size: Cap of the long side (`ResizeShortestEdge(max_size=)`).
-
-    Returns:
-        `int64 [N, 2]`: `(h, w)` per item."""
-    import numpy as np
-
-    M = 0xFFFFFFFFFFFFFFFF
-    out = []
-    for p, w, h in zip(np.asarray(positions, np.uint64).tolist(), widths, heights):
-        st = (int(seed) ^ (int(p) * 0xD1B54A32D192ED03)) & M
-        st = (st + 0x9E3779B97F4A7C15) & M
-        z = st
-        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
-        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
-        u = ((z ^ (z >> 31)) >> 11) / float(1 << 53)
-        size = float(choices[min(int(u * len(choices)), len(choices) - 1)])
-        w, h = float(w), float(h)
-        scale = size / min(w, h)
-        nh, nw = (size, scale * w) if h < w else (scale * h, size)
-        if max(nh, nw) > max_size:
-            k = max_size / max(nh, nw)
-            nh, nw = nh * k, nw * k
-        out.append((int(nh + 0.5), int(nw + 0.5)))
-    return np.asarray(out, np.int64).reshape(-1, 2)
-
 
 def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | None = None) -> None:
     """Set process-wide debug switches.
@@ -4428,48 +4399,3 @@ def _nvtx_range(name: str) -> contextlib.AbstractContextManager[object]:
     if not _NVTX:
         _NVTX.append(bool(getattr(_forebay, "nvtx_enabled", lambda: False)()))
     return _nvtx_active(name) if _NVTX[0] else contextlib.nullcontext()
-
-
-def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
-    """Encode an array as an FBZC blob: lossless, and chunked so that nvCOMP on the GPU, or the CPU, can decompress it.
-
-    Args:
-        data: The array.
-        filter: The `forebay.BlobFilter`. `None` chooses from the data: `uint8 [H, W, 3]` images get `RGB8`, to be read
-            with `.image(format=forebay.ImageFormat.FBZC)`; dtypes of more than one byte get `SHUFFLE` by element
-            size, such as float32 optical flow stored as a clips extra with `codec=forebay.Codec.FBZC`; anything else
-            gets `NONE`.
-        chunk: The chunk size, in bytes.
-        level: The zstd level. 3 encodes quickly; 19 is about 10% smaller for images and much slower to encode.
-
-    Returns:
-        The blob."""
-    import numpy as np
-
-    from forebay import _forebay
-
-    a = np.ascontiguousarray(data)
-    if filter is None:
-        if a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3:
-            filter = BlobFilter.RGB8
-        elif a.dtype.itemsize > 1:
-            filter = BlobFilter.SHUFFLE
-        else:
-            filter = BlobFilter.NONE
-    filter = BlobFilter.of(filter, "encode_blob(filter=)")
-    h, w = (a.shape[0], a.shape[1]) if filter is BlobFilter.RGB8 else (0, 0)
-    return _forebay.encode_blob(a.tobytes(), filter.value, a.dtype.itemsize if filter is BlobFilter.SHUFFLE else 0,
-                                w, h, chunk, level)
-
-
-def decode_blob(blob: bytes) -> bytes:
-    """Decode an FBZC blob on the CPU.
-
-    Args:
-        blob: A blob from [`encode_blob`][forebay.encode_blob].
-
-    Returns:
-        The raw bytes; reshape with the dtype / shape you stored."""
-    from forebay import _forebay
-
-    return _forebay.decode_blob(blob)

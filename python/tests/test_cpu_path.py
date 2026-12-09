@@ -323,7 +323,7 @@ def clipds(tmp_path_factory):
             q.write_bytes(flow.tobytes())
             raw.append(str(q))
             z = tmp / f"{e}_{t:02d}.fbzc"
-            z.write_bytes(fb.encode_blob(flow))
+            z.write_bytes(fb.writer.encode_blob(flow))
             fbzc.append(str(z))
     out = str(tmp / "ds")
     fb.index.table(out, {"image": frames, "flow": raw, "flowz": fbzc}, files={"image": fb.index.File(), "flow": fb.index.File(), "flowz": fb.index.File()})

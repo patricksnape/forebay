@@ -27,7 +27,7 @@ the items of that step. It has no shuffle buffer and no iterator state. That buy
 ### From the plan to priming
 
 If the order of reads is known before training, the data can be rewritten in that order. That is
-[priming](priming.md). [`forebay.prime_for`][forebay.prime_for] writes the rows in the order the pipeline's
+[priming](priming.md). [`forebay.priming.prime_for`][forebay.priming.prime_for] writes the rows in the order the pipeline's
 epoch reads them, at the resolution and in the codec it decodes fastest. A shuffled epoch over files
 scattered across a store then becomes long sequential reads of a few large objects. In the
 [priming](priming.md) example, 256 requests become 1, and the zoo's primed datasets make 0.02 to 0.04 requests per sample from object
@@ -94,14 +94,14 @@ so the GPU decompresses one blob's frames in parallel (with nvCOMP), or several 
 
 The frames are what make decompression fast. On an RTX 2060 SUPER with nvCOMP, six Sintel flow fields per call
 decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Primes store lossless
-sources as FBZC, and [`forebay.encode_blob`][forebay.encode_blob] writes it for any array.
+sources as FBZC, and [`forebay.writer.encode_blob`][forebay.writer.encode_blob] writes it for any array.
 
 Priming helps here too: re-encoding at the training resolution makes each sample smaller and faster to
 decode. Storing ImageNet at a short side of 320 for 224 crops, rather than at full resolution, and tuning
 the runtime knobs raised the zoo's ImageNet pipeline from 11.2k to 17.8k images/s.
 
 The uncompressed choice still exists where it fits. A deterministic pipeline over data that sits in local
-RAM can prime its exact output tensors (`store=forebay.PrimeStore.OUTPUT`). These read at PCIe speed with no
+RAM can prime its exact output tensors (`store=forebay.options.PrimeStore.OUTPUT`). These read at PCIe speed with no
 decode, at about 2.5x the bytes of compressed lossless storage. They are the exception for local,
 RAM-resident data, not the default.
 

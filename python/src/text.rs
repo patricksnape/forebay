@@ -1,4 +1,4 @@
-//! Tokenizers in Rust for the text stage (forebay.Tokenizer): any HuggingFace tokenizer.json
+//! Tokenizers in Rust for the text stage (forebay.text.Tokenizer): any HuggingFace tokenizer.json
 //! (the tokenizers crate transformers' fast tokenizers are built on), whole batches encoded in
 //! parallel with the GIL released, padded / truncated to a fixed length.
 use pyo3::exceptions::PyValueError;

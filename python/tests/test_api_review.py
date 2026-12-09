@@ -107,7 +107,7 @@ def test_batch_schema_describes_the_next_batch_and_changes_nothing(ds):
     p = fb.Pipeline(_plan(ds)).image().tensor("mask", fb.DType.UINT8, (16, 16)).to_numpy()
     s = p.batch_schema()
     assert s.step == 0 and {"image", "mask", "label", "row", "position", "epoch", "failures"} <= set(s)
-    assert s["image"] == fb.BatchField("array", "ndarray", "uint8", (2, 3, 16, 16), "cpu")
+    assert s["image"] == fb.schema.BatchField("array", "ndarray", "uint8", (2, 3, 16, 16), "cpu")
     assert s["mask"].shape == (2, 16, 16) and s["failures"].kind == "count"
     assert "image" in str(s) and "uint8" in str(s)
     assert p.state_dict()["step"] == 0 and next(iter(p))[0] == 0  # (the pipeline's position is unchanged)
@@ -132,7 +132,7 @@ def test_targets_are_checked_on_the_finished_pipeline(tmp_path):
         masks.append(str(tmp_path / f"{i}.mask"))
     root = str(tmp_path / "ds")
     fb.index.table(root, {"image": paths, "mask": masks}, files={"image": fb.index.File(), "mask": fb.index.File()})
-    fb.set_kinds(root, {"mask": fb.Kind(role=fb.Role.MASK)})
+    fb.kinds.set_kinds(root, {"mask": fb.kinds.Kind(role=fb.Role.MASK)})
     # The mask is added after the decoder-side resize: the check runs again when the pipeline is built.
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=2, seed=0)).image().transform(fb.Resize((8, 8)))
          .tensor("mask", fb.DType.UINT8, (16, 16)))

@@ -6,7 +6,7 @@ embeddings, one file per sample, as musubi-tuner / finetrainers write them).
     python -m forebay.tools.ingest_tensors OUT_URI FILE_OR_DIR... [--keys latent,text] [--seed 0]
 
 Each tensor key becomes a blob column of its raw bytes (little endian, row-major), stored in the media files
-(`forebay.writer`); its dtype and shape are the column's kind (`forebay.Kind(forebay.Codec.RAW, dtype=,
+(`forebay.writer`); its dtype and shape are the column's kind (`forebay.kinds.Kind(forebay.Codec.RAW, dtype=,
 shape=)`), which the tensor lane reads. Every file must hold the listed keys with the same dtype and shape.
 """
 

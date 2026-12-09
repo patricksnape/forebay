@@ -1,7 +1,7 @@
 """CLIP on webdataset shards: OpenCLIP's wds pipeline vs forebay (index_shards + image + text).
 Checks: every key once per epoch in both; for the same keys, identical caption tokens and eval
 images close (forebay bilinear + libjpeg-turbo vs PIL bicubic); captions chosen among a sample's
-alternatives uniformly (forebay.Choice) and deterministically; train crops at scale (0.9, 1).
+alternatives uniformly (forebay.text.Choice) and deterministically; train crops at scale (0.9, 1).
 python zoo/clip_wds/check.py SHARDS_DIR (from prepare.py)"""
 import os
 import sys
@@ -50,17 +50,17 @@ r.check("every key once per epoch (forebay; reference too)", sorted(seen[:n]) ==
 r.check("caption tokens identical for the same key", tok_eq == len(seen), equal=tok_eq, of=len(seen))
 r.check("eval images close to OpenCLIP's (PSNR on normalised range ~4)", np.median(ps) > 25, median_db=float(np.median(ps)),
         p5_db=float(np.percentile(ps, 5)))
-# forebay.Tokenizer (HF tokenizers in Rust, CLIP's tokenizer.json) == open_clip's tokenizer on every
+# forebay.text.Tokenizer (HF tokenizers in Rust, CLIP's tokenizer.json) == open_clip's tokenizer on every
 # caption of every sample (the primed + tuned bench row uses it: no tokenizer processes).
 all_caps = [a.strip() for c in column_strings(forebay.Dataset(root), "captions") for a in (c or "").split("\n") if a.strip()]
-ftok = forebay.Tokenizer.clip()
+ftok = forebay.text.Tokenizer.clip()
 same = sum(int((tok(all_caps[i:i + 256]).numpy() == ftok(all_caps[i:i + 256])).all(1).sum())
            for i in range(0, len(all_caps), 256))
-r.check("forebay.Tokenizer.clip() tokens == open_clip's (every caption)", same == len(all_caps), equal=same,
+r.check("forebay.text.Tokenizer.clip() tokens == open_clip's (every caption)", same == len(all_caps), equal=same,
         of=len(all_caps))
 # Choice: uniform over each sample's captions, deterministic per (seed, position).
 caps = column_strings(forebay.Dataset(root), "captions")
-pc = forebay_loader.pipeline(root, B, True, None, column="captions", ops=(forebay.Choice("\n"),))
+pc = forebay_loader.pipeline(root, B, True, None, column="captions", ops=(forebay.text.Choice("\n"),))
 it = iter(pc.to_torch("cuda:0"))
 picks, again = [], []
 for i, (_, b) in enumerate(it):

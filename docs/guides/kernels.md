@@ -134,7 +134,7 @@ time for draws, launches and uploads adds to every step, even when the GPU is id
 that take a large share of the loop's wait.
 
 Python stages hold the GIL, so a helper thread does not help them. A stage that does GIL-free work, such
-as `.text` with `forebay.Tokenizer`, is prefetched on helper threads by default. In practice, batch-level
+as `.text` with `forebay.text.Tokenizer`, is prefetched on helper threads by default. In practice, batch-level
 torch code is fine in a `.map`, but per-sample Python loops are not; use `.python` or a kernel for those.
 
 ## `.python`: your function on each sample

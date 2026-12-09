@@ -107,7 +107,7 @@ Each issue has a severity, a title, a detail with the measured number, and a fix
 alone, and `.text()` gives the printed form.
 
 `check()` raises [`forebay.check.CheckFailed`][forebay.check.CheckFailed], which carries the report, when it
-finds an error. `raise_on=forebay.Severity.WARNING` fails on warnings too, and `raise_on=None` only returns the
+finds an error. `raise_on=forebay.options.Severity.WARNING` fails on warnings too, and `raise_on=None` only returns the
 report. A rule counts as unmet when fewer than its `min_share` of planned batches (0.95 by default) meet it;
 lower it, as in `forebay.Distinct(min_share=0.8)`, to accept a plan that sometimes breaks the rule. The spec
 checks also run when iteration starts, as Python warnings, and do not stop it.

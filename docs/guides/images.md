@@ -134,7 +134,7 @@ the bottleneck.
 The format of each encoded image is detected per image. The default, `forebay.ImageFormat.AUTO`, accepts
 JPEG and PNG in any mix within a column, and AVIF; `ava256` reads its camera AVIFs through this lane, and
 they are decoded whole on the CPU. `ImageFormat.FBZC` is for columns of FBZC blobs written with
-[`forebay.encode_blob`][forebay.encode_blob]. FBZC is lossless like PNG, and it is decompressed in chunks
+[`forebay.writer.encode_blob`][forebay.writer.encode_blob]. FBZC is lossless like PNG, and it is decompressed in chunks
 on the GPU with nvCOMP, so PCIe carries compressed bytes. The default decompression,
 `forebay.Decompress.AUTO`, uses nvCOMP when `nvidia-libnvcomp-cu13` or `-cu12` is installed, and the CPU
 otherwise. FBZC is the only format you have to name. WebP is a recognised [`forebay.Codec`][forebay.Codec],
@@ -196,7 +196,7 @@ With a window plan ([`forebay.Window`][forebay.Window]), the canvas is the large
 batch, rounded up. Otherwise it is the largest canvas possible. In the example above, `max_size=192`
 rounded to 32 is 192, so the batch is `192 x 192` even though no image fills it. `detection_lvis` uses
 window plans with `Homogeneous("orient")` to get tight canvases.
-[`forebay.short_edge_sizes`][forebay.short_edge_sizes] recomputes the resized shapes of items from the
+[`forebay.sizing.short_edge_sizes`][forebay.sizing.short_edge_sizes] recomputes the resized shapes of items from the
 seed, for moving boxes in a `.map` stage. `detection_yolo` sets `sizes`, `max_size` and `divisibility` all
 to 640 to get letterboxed 640 images for its mosaic.
 

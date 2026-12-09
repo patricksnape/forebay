@@ -311,7 +311,7 @@ machinery:
 - `io_limit` is the number of concurrent IO requests (default 16).
 - `prefetch` is how many batches are gathered, and passed through `.map` stages, ahead on helper
   threads (default 2, or 0 when the pipeline has Python stages that hold the GIL; `.text` with a
-  `forebay.Tokenizer` releases it).
+  `forebay.text.Tokenizer` releases it).
 
 These knobs live in a [`forebay.Tuning`][forebay.Tuning], which the output call takes: `io_limit` in its
 `io` section, the others in its `loader` section. Set them by hand or measure them for the machine with

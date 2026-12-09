@@ -1,7 +1,7 @@
 import forebay
 
 # Writes images.pack and images.idx, in a random order.
-n = forebay.build_pack("data/images", "data/ing_pack")
+n = forebay.writer.build_pack("data/images", "data/ing_pack")
 print(n, "images packed")
 
 pipe = (

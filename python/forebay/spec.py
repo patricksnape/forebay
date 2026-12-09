@@ -47,7 +47,7 @@ class AttrsLike(Protocol):
 
     @property
     def kinds(self) -> Mapping[str, AttrKind]:
-        """Each attribute's [`AttrKind`][forebay.AttrKind]."""
+        """Each attribute's [`AttrKind`][forebay.options.AttrKind]."""
         ...
 
     @property
@@ -710,7 +710,7 @@ class UnitAttributes:
 
     Args:
         values: Attribute name to array, in unit order.
-        kinds: Attribute name to [`AttrKind`][forebay.AttrKind].
+        kinds: Attribute name to [`AttrKind`][forebay.options.AttrKind].
         names: Category names by code, per category or tags attribute.
         row: The video (dataset row) of each unit.
         start: Each unit's start, in seconds.

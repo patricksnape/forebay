@@ -81,7 +81,7 @@ def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3,
 
     Returns:
         `(image blob, label blob, index blob)`."""
-    from forebay import encode_blob
+    from forebay.writer import encode_blob
     from forebay.options import BlobFilter
 
     img = _image_dtype(np.asarray(image))

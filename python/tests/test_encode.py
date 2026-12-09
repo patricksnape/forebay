@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or not shutil.which("ffmpeg"),
     reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg")
 
-ENCODERS = [fb.Encoder.X264, fb.Encoder.NVENC]
+ENCODERS = [fb.options.Encoder.X264, fb.options.Encoder.NVENC]
 
 
 def _clip(path, hue=0, seconds=2):
@@ -48,7 +48,7 @@ def test_encode_video_errors(tmp_path):
     with pytest.raises(RuntimeError, match="no-such-ffmpeg"):
         encode_video(src, str(tmp_path / "x.mp4"), gop=0.5, ffmpeg="no-such-ffmpeg")
     with pytest.raises(RuntimeError, match="missing.mp4"):
-        encode_video(str(tmp_path / "missing.mp4"), str(tmp_path / "y.mp4"), gop=0.5, encoder=fb.Encoder.NVENC)
+        encode_video(str(tmp_path / "missing.mp4"), str(tmp_path / "y.mp4"), gop=0.5, encoder=fb.options.Encoder.NVENC)
 
 
 @pytest.mark.parametrize("encoder", ENCODERS)
@@ -61,6 +61,6 @@ def test_prime_reencode_verifies(tmp_path, encoder):
     ds = str(tmp_path / "ds.lance")
     ingest_video.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
     rep = fb.prime(ds, str(tmp_path / "primed"),
-                  transcode={"media": fb.Video(gop=0.5, encoder=encoder)}, verify=3)
+                  transcode={"media": fb.gop.Video(gop=0.5, encoder=encoder)}, verify=3)
     v = rep.verify["media"]
     assert v["ok"] and v["mode"] == "psnr" and v["rows"] == 3, v

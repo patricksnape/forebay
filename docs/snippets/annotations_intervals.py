@@ -9,7 +9,7 @@ ds = forebay.Dataset(root)
 videos = sorted(glob.glob(os.path.abspath("data/videos/*/*.mp4")))
 
 # Time ranges in seconds, several per video, each with its own attributes.
-ann = forebay.annotate(ds, "actions")
+ann = forebay.annotations.annotate(ds, "actions")
 ann.from_table(
     {
         "path": [v for v in videos for _ in (0, 1)],
@@ -21,7 +21,7 @@ ann.from_table(
     on="path",
     start="t0",
     end="t1",
-    columns={"action": forebay.Category(), "score": forebay.Numeric()},
+    columns={"action": forebay.annotations.Category(), "score": forebay.annotations.Numeric()},
 )
 ann.commit()
 

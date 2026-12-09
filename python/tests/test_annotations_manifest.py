@@ -43,10 +43,10 @@ def _shards_dataset(tmp_path):
 def test_annotate_manifest_dataset(tmp_path, make):
     ds = make(tmp_path)
     key, keys = fb.annotations.row_keys(ds)
-    ann = fb.annotate(ds, "meta")
+    ann = fb.annotations.annotate(ds, "meta")
     ann.from_table({key: keys, "quality": [float(i) / len(keys) for i in range(len(keys))],
                     "split": ["train" if i % 3 else "held" for i in range(len(keys))]},
-                   on=key, columns={"quality": fb.Numeric(), "split": fb.Category()})
+                   on=key, columns={"quality": fb.annotations.Numeric(), "split": fb.annotations.Category()})
     out = ann.commit()
     assert out.endswith("/_forebay/v00000002.penstock/annotations/meta/v1")
     a = fb.attributes(ds)
@@ -57,13 +57,13 @@ def test_annotate_manifest_dataset(tmp_path, make):
     train = a.names["split"].index("train")
     assert (view.samples["split"] == train).all() and (view.samples["quality"] > 0.2).all()
     # A second version.
-    ann2 = fb.annotate(ds, "meta")
-    ann2.from_table({key: keys, "quality": [0.5] * len(keys)}, on=key, columns={"quality": fb.Numeric()})
+    ann2 = fb.annotations.annotate(ds, "meta")
+    ann2.from_table({key: keys, "quality": [0.5] * len(keys)}, on=key, columns={"quality": fb.annotations.Numeric()})
     ann2.commit()
-    assert fb.list_annotations(ds)["meta"] == [1, 2]
+    assert fb.annotations.list_annotations(ds)["meta"] == [1, 2]
     assert np.allclose(fb.attributes(ds)["quality"], 0.5)
 
 
 def test_http_refuses():
     with pytest.raises(ValueError, match="read-only"):
-        fb.annotate(fb.Dataset("http://127.0.0.1:1/x"), "meta")
+        fb.annotations.annotate(fb.Dataset("http://127.0.0.1:1/x"), "meta")

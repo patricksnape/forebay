@@ -12,7 +12,7 @@ The canonical loader is OpenCLIP's `get_wds_dataset` in `open_clip_train/data.py
 
 - [`Pipeline.image`][forebay.Pipeline.image] does the training crop at 224 with a scale range of (0.9, 1.0), and a centre crop for evaluation. Bicubic interpolation selects the antialiased bicubic filter of PIL and torchvision on both the GPU and the CPU resize paths.
 - [`forebay.Normalize`][forebay.Normalize] applies the CLIP mean and std.
-- [`Pipeline.text`][forebay.Pipeline.text] tokenizes a column. Any callable tokenizer works; here open_clip's runs in worker processes. [`forebay.Tokenizer`][forebay.Tokenizer] is forebay's own Rust tokenizer, and `forebay.Tokenizer.clip()` gives the same tokens as open_clip's, as the check shows. For several captions per sample, write `.text("captions", forebay.Choice("\n"))`. [`Choice`][forebay.Choice] picks one caption per use, deterministically.
+- [`Pipeline.text`][forebay.Pipeline.text] tokenizes a column. Any callable tokenizer works; here open_clip's runs in worker processes. [`forebay.text.Tokenizer`][forebay.text.Tokenizer] is forebay's own Rust tokenizer, and `forebay.text.Tokenizer.clip()` gives the same tokens as open_clip's, as the check shows. For several captions per sample, write `.text("captions", forebay.text.Choice("\n"))`. [`Choice`][forebay.text.Choice] picks one caption per use, deterministically.
 
 Text can also live outside the tars. One option is files plus a csv, parquet or jsonl table: index them with `index_table(root, "meta.parquet", files={"image": File()})`, then read the caption with `.text("caption")`. Another is a Lance table with an image blob column and a caption column. Parquet with embedded image bytes, in the Hugging Face, LAION and DataComp style, cannot be read as byte ranges. Ingest it once with `python -m forebay.tools.ingest_parquet OUT 'train-*.parquet' --blob image`. [`forebay.index.table`][forebay.index.table] has the details.
 
@@ -27,7 +27,7 @@ Text can also live outside the tars. One option is files plus a csv, parquet or 
 | `Choice` over 5 captions | uniform (0.199-0.203 over 50k draws), deterministic |
 
 ## Throughput
-The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|

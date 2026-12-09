@@ -1,7 +1,7 @@
 """GOP selection for video primes: pick the keyframe interval from how a pipeline reads its clips.
 
-    spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
-    report = forebay.choose_gop(pipe, spec)                    # the table, without priming
+    spec = forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
+    report = forebay.gop.choose_gop(pipe, spec)                    # the table, without priming
     forebay.prime(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
 
 Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
@@ -43,7 +43,7 @@ class Video:
     make the files larger. [`choose_gop`][forebay.gop.choose_gop] measures that trade for a pipeline's clips.
 
     ```python
-    spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
+    spec = forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
     forebay.prime(src, out, transcode={"media": spec})           # re-encodes media, rebuilds its media index
     ```
 
@@ -51,20 +51,20 @@ class Video:
         gop: The keyframe interval. One of:
 
             - a number of seconds;
-            - `forebay.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for `pipeline`;
-            - `forebay.Gop.PER_VIDEO`, one interval per video, chosen by `choose_per_video` within the same byte
+            - `forebay.options.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for `pipeline`;
+            - `forebay.options.Gop.PER_VIDEO`, one interval per video, chosen by `choose_per_video` within the same byte
               budget;
             - `{source row: seconds}`, an interval for each video;
             - `None`, the encoder's own keyframe placement.
         short_side: The encode's short side, at most this many pixels. A smaller video is not scaled up.
             `None` keeps the source size.
         crf: The constant rate factor; lower is better quality. With NVENC, its constant-quality level.
-        preset: The libx264 speed and size preset, a `forebay.X264Preset`.
-        encoder: `forebay.Encoder.X264` encodes on the CPU; `forebay.Encoder.NVENC` encodes in-process on an
+        preset: The libx264 speed and size preset, a `forebay.options.X264Preset`.
+        encoder: `forebay.options.Encoder.X264` encodes on the CPU; `forebay.options.Encoder.NVENC` encodes in-process on an
             NVIDIA GPU.
-        ffmpeg: The ffmpeg program that runs `forebay.Encoder.X264`. libx264 is GPL-licensed, so Forebay never
+        ffmpeg: The ffmpeg program that runs `forebay.options.Encoder.X264`. libx264 is GPL-licensed, so Forebay never
             links it and runs the encode in this program instead. NVENC needs no ffmpeg program.
-        candidates: The intervals, in seconds, that `forebay.Gop.AUTO` and `PER_VIDEO` choose among.
+        candidates: The intervals, in seconds, that `forebay.options.Gop.AUTO` and `PER_VIDEO` choose among.
         budget: The bytes the chosen interval may cost, as a multiple of the smallest candidate re-encode. With
             `PER_VIDEO`, a multiple of the longest interval's re-encode.
         sample: The number of videos re-encoded at every candidate interval to measure them.
@@ -96,15 +96,15 @@ class Video:
     workers: int = 4
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "forebay.Video(encoder=)"))
-        X264Preset.of(self.preset, "forebay.Video(preset=)")
-        check_option(self.gop, (Gop, int, float, dict, type(None)), "forebay.Video(gop=)")
+        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "forebay.gop.Video(encoder=)"))
+        X264Preset.of(self.preset, "forebay.gop.Video(preset=)")
+        check_option(self.gop, (Gop, int, float, dict, type(None)), "forebay.gop.Video(gop=)")
 
 
 def _need_ffmpeg(spec: Video, what: str) -> None:
     if spec.encoder is Encoder.X264 and shutil.which(spec.ffmpeg) is None:
-        raise RuntimeError(f"{what} with forebay.Encoder.X264 need the ffmpeg program ({spec.ffmpeg!r} not found); "
-                           "forebay.Encoder.NVENC needs none")
+        raise RuntimeError(f"{what} with forebay.options.Encoder.X264 need the ffmpeg program ({spec.ffmpeg!r} not found); "
+                           "forebay.options.Encoder.NVENC needs none")
 
 
 class GopRow(TypedDict):
@@ -287,7 +287,7 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
                     keys.append(len(kf))
                 yield IL._batch(rows)
 
-    writer.write(out, sch, batches(), overwrite=True, builder="forebay.choose_gop")
+    writer.write(out, sch, batches(), overwrite=True, builder="forebay.gop.choose_gop")
     global _LAST_KEYFRAMES
     _LAST_KEYFRAMES = sum(keys)  # (last call's keyframe count: the start-point check)
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
@@ -311,7 +311,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     longer interval.
 
     ```python
-    report = forebay.choose_gop(pipe, forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe))   # the table, without priming
+    report = forebay.gop.choose_gop(pipe, forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe))   # the table, without priming
     print(report.text())
     ```
 
@@ -402,7 +402,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
 
 @dataclass
 class PerVideoReport:
-    """The result of choosing one GOP per video (`forebay.Gop.PER_VIDEO`).
+    """The result of choosing one GOP per video (`forebay.options.Gop.PER_VIDEO`).
 
     Args:
         gops: Source row to its chosen GOP in seconds.

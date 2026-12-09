@@ -20,8 +20,8 @@ def attrs():
     for i in range(n):
         tags[i] = np.asarray([0, 1] if i < 20 else [0], np.int32)  # tag 1 on 2% of rows
     return Attributes({"g": g.astype(np.int32), "split": split, "q": q, "tags": tags},
-                      {"g": fb.AttrKind.CATEGORY, "split": fb.AttrKind.CATEGORY, "q": fb.AttrKind.NUMERIC,
-                       "tags": fb.AttrKind.TAGS},
+                      {"g": fb.options.AttrKind.CATEGORY, "split": fb.options.AttrKind.CATEGORY, "q": fb.options.AttrKind.NUMERIC,
+                       "tags": fb.options.AttrKind.TAGS},
                       {"g": list(range(10)), "split": ["train", "heldout"], "tags": ["common", "rare"]}, {}, n)
 
 
@@ -46,7 +46,7 @@ def test_where_matches_numpy_semantics():
     q = a["q"].copy()
     q[::7] = np.nan
     b = Attributes({**{k: a[k] for k in a.keys()}, "q": q, "x": np.arange(1000) - 500},
-                   {**a.kinds, "x": fb.AttrKind.NUMERIC}, a.names, {}, 1000)
+                   {**a.kinds, "x": fb.options.AttrKind.NUMERIC}, a.names, {}, 1000)
     x, g = b["x"], b["g"]
     with np.errstate(invalid="ignore"):
         cases = {
@@ -143,10 +143,10 @@ def video_attrs():
     """3 videos (10 s, 3 s, 7.5 s) with a category; 4 intervals with an action and a score."""
     it = {"row": np.array([0, 0, 2, 1]), "start": np.array([1.0, 5.0, 0.0, 0.5]),
           "end": np.array([4.0, 9.5, 7.5, 1.5]), "action": np.array([0, 1, 1, 0], np.int32),
-          "score": np.array([0.9, 0.2, 0.5, 0.7]), "kinds": {"action": fb.AttrKind.CATEGORY, "score": fb.AttrKind.NUMERIC},
+          "score": np.array([0.9, 0.2, 0.5, 0.7]), "kinds": {"action": fb.options.AttrKind.CATEGORY, "score": fb.options.AttrKind.NUMERIC},
           "names": {"action": ["run", "jump"]}}
     return Attributes({"duration_s": np.array([10.0, 3.0, 7.5]), "src": np.array([0, 1, 0], np.int32)},
-                      {"duration_s": fb.AttrKind.NUMERIC, "src": fb.AttrKind.CATEGORY}, {"src": ["a", "b"]}, {"ev": it}, 3)
+                      {"duration_s": fb.options.AttrKind.NUMERIC, "src": fb.options.AttrKind.CATEGORY}, {"src": ["a", "b"]}, {"ev": it}, 3)
 
 
 def test_unit_attributes():

@@ -4,14 +4,14 @@ The view is any forebay manifest: Lance, indexed files / shards / records, union
 
 ```python
 report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
-                 transcode={"img1": forebay.Image(forebay.Codec.FBZC), "img2": forebay.Image(forebay.Codec.FBZC)})
+                 transcode={"img1": forebay.priming.Image(forebay.Codec.FBZC), "img2": forebay.priming.Image(forebay.Codec.FBZC)})
 report = forebay.prime(src, "s3://bucket/imnet-primed", order=pipe, endpoint=E,
-                 transcode={"image": forebay.Image(forebay.Codec.JPEG, short_side=320, quality=90)}, verify=64)
+                 transcode={"image": forebay.priming.Image(forebay.Codec.JPEG, short_side=320, quality=90)}, verify=64)
 pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("sintel-primed/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)
 ```
 
 Layout: `OUT/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
-`forebay.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
+`forebay.options.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
 epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous
 range. A blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes
 share) is stored once, at its first use; the other uses' slots are null. `OUT/_forebay` is the logical manifest: the dataset's rows (in the
@@ -19,9 +19,9 @@ new order) pointing at those blobs, their scalar columns and kinds, and `source_
 in the original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it).
 `OUT` may be local or `s3://` (`endpoint=`).
 
-Transcodes per column, run on a worker pool: `forebay.Image(codec, short_side / max_side, quality)` (JPEG /
+Transcodes per column, run on a worker pool: `forebay.priming.Image(codec, short_side / max_side, quality)` (JPEG /
 PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
-`forebay.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.Video(gop, short_side, encoder)` (H.264 with a
+`forebay.priming.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.gop.Video(gop, short_side, encoder)` (H.264 with a
 measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
 duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and
 compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
@@ -137,8 +137,8 @@ class Image:
     with nearest neighbour.
 
     ```python
-    forebay.Image(forebay.Codec.JPEG, short_side=320, quality=90)
-    forebay.Image(forebay.Codec.FBZC)    # lossless, decodable on the GPU
+    forebay.priming.Image(forebay.Codec.JPEG, short_side=320, quality=90)
+    forebay.priming.Image(forebay.Codec.FBZC)    # lossless, decodable on the GPU
     ```
 
     Args:
@@ -151,7 +151,7 @@ class Image:
         chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
             decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
         geometry: A deterministic image lane's resize, done here instead of at load time: `Letterbox`,
-            `ShortSide`, `Squash` or `Whole`. `forebay.prime_for` sets it. Each image is stored at the size the
+            `ShortSide`, `Squash` or `Whole`. `forebay.priming.prime_for` sets it. Each image is stored at the size the
             lane would resize it to, with dimensions of the same parity as the output so that the lane's
             centring offsets are whole pixels, and the lane then copies pixels one to one.
 
@@ -170,13 +170,13 @@ class Image:
     geometry: Geometry | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.Image(codec=)",
+        object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.priming.Image(codec=)",
                                                        (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
         if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
-            raise TypeError("forebay.Image(geometry=): forebay.prime Letterbox, ShortSide, Squash or Whole "
+            raise TypeError("forebay.priming.Image(geometry=): forebay.prime Letterbox, ShortSide, Squash or Whole "
                             f"(got {self.geometry!r})")
         if self.codec is Codec.RAW and not self.geometry:
-            raise ValueError("Image(forebay.Codec.RAW) stores a deterministic lane's output: needs geometry (forebay.prime_for sets it)")
+            raise ValueError("Image(forebay.Codec.RAW) stores a deterministic lane's output: needs geometry (forebay.priming.prime_for sets it)")
 
     @property
     def lossless(self) -> bool:
@@ -294,13 +294,13 @@ def _order(rows_tbl: "_table.Table", order: "PrimeOrder | str | Sequence[int] | 
     if order is PrimeOrder.STORAGE:
         return np.arange(n)
     if order is PrimeOrder.PLAN:
-        raise ValueError("order=forebay.PrimeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to prime")
+        raise ValueError("order=forebay.options.PrimeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to prime")
     if isinstance(order, str):
         if any(order == o.value for o in PrimeOrder) and order not in rows_tbl:
             PrimeOrder.of(order, "prime(order=)")   # (raises, naming the member)
         col = _table.tolist(rows_tbl[order])
         return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
-    raise ValueError("order: forebay.PrimeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
+    raise ValueError("order: forebay.options.PrimeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
 
 
 #: Samples per plan view while `_plan_order` walks an epoch: its memory is bounded by this, not the epoch.
@@ -403,17 +403,17 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
 
     ```python
     report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
-                     transcode={"img1": forebay.Image(forebay.Codec.FBZC), "img2": forebay.Image(forebay.Codec.FBZC)})
+                     transcode={"img1": forebay.priming.Image(forebay.Codec.FBZC), "img2": forebay.priming.Image(forebay.Codec.FBZC)})
     ```
 
     Args:
         src: The dataset to prime: a URI, a `forebay.Dataset` or a `Pack`.
         out: The output directory, or an `s3://` prefix at the same endpoint.
-        order: The row order of the primed dataset. One of `forebay.PrimeOrder.STORAGE`; an attribute name to
+        order: The row order of the primed dataset. One of `forebay.options.PrimeOrder.STORAGE`; an attribute name to
             group rows by, such as `"scene"`; a permutation of the row indices; or a `Pipeline`, whose epoch-0
             order of first use is taken.
         columns: The blob columns to prime. `None` primes all of the source's.
-        transcode: A `forebay.Image` or `forebay.Video` transcode for each column that should be re-encoded.
+        transcode: A `forebay.priming.Image` or `forebay.gop.Video` transcode for each column that should be re-encoded.
             Other columns are copied byte for byte. A video column needs its `<column>_index` column, which is
             rebuilt.
         group_rows: The rows per row group, whose values of each column form one contiguous range. Match it to
@@ -444,8 +444,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     Raises:
         VerifyFailed: `verify` found a mismatch; the output's previous version stays current.
         RuntimeError: A source object changed while the prime ran.
-        TypeError: A `transcode` value is not a `forebay.Image` or `forebay.Video`, or an option is a string.
-        ValueError: `order` is not a permutation or a known column, a `forebay.Image` targets a column that is
+        TypeError: A `transcode` value is not a `forebay.priming.Image` or `forebay.gop.Video`, or an option is a string.
+        ValueError: `order` is not a permutation or a known column, a `forebay.priming.Image` targets a column that is
             not an image or mask, a video column has no media index, or `out` is a URL.
     """
     if file_mb is None:  # (a file is built in memory before it is written; on a store it is also held while it uploads)
@@ -476,8 +476,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         if isinstance(v, Image) and (role.get(c, Role.IMAGE) not in (Role.IMAGE, Role.MASK)
                                      or (k is not None and k.codec in (Codec.RAW, Codec.NPY, Codec.UTF8, Codec.H264,
                                                                        Codec.HEVC))):
-            raise ValueError(f"transcode {c}: forebay.Image on a {k.codec if k else '?'} {role.get(c)!r} column "
-                             "(images and masks only; forebay.set_kinds if the kind is wrong)")
+            raise ValueError(f"transcode {c}: forebay.priming.Image on a {k.codec if k else '?'} {role.get(c)!r} column "
+                             "(images and masks only; forebay.kinds.set_kinds if the kind is wrong)")
     perm = _plan_order(order, n_src) if isinstance(order, Pipeline) else _order(rows_tbl, order, n_src)
     if rows is not None:
         perm = perm[np.isin(perm, np.asarray(rows, np.int64))]
@@ -498,7 +498,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         if v.gop is Gop.PER_VIDEO:
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
-                raise ValueError(f"transcode {c}: forebay.Video(gop=forebay.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
+                raise ValueError(f"transcode {c}: forebay.gop.Video(gop=forebay.options.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
             pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
             pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], endpoint,
                                                      column=c)
@@ -507,7 +507,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         elif v.gop is Gop.AUTO:
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
-                raise ValueError(f"transcode {c}: forebay.Video(gop=forebay.Gop.AUTO) needs pipeline= (or order=pipe)")
+                raise ValueError(f"transcode {c}: forebay.gop.Video(gop=forebay.options.Gop.AUTO) needs pipeline= (or order=pipe)")
             gop_report = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir,
                                     endpoint=endpoint, rows=perm.tolist() if rows is not None else None, column=c)
             gop_reports[c] = gop_report
@@ -896,7 +896,7 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
 
 def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
               store: PrimeStore = PrimeStore.COMPACT) -> "tuple[dict[str, Image | Video], dict[str, LaneChange], list[str]]":
-    """Plan what `forebay.prime_for` would do for `pipe`.
+    """Plan what `forebay.priming.prime_for` would do for `pipe`.
 
     Deterministic image resizes (letterbox, squash, centre crops) are done by the primed dataset, at exactly
     the lane's sizes, resized by area averaging. Random crops keep 1.43x headroom (short side 320 for 224 outputs).
@@ -909,7 +909,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         pipe: Pipeline whose inputs, sampling order and output sizes determine the layout.
         codec: Image codec: `forebay.Codec.JPEG`, `FBZC` or `PNG`. `None`: FBZC if nvCOMP is installed,
             else JPEG for a lossy source and PNG for a lossless one.
-        store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
+        store: `forebay.options.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.options.PrimeStore.OUTPUT`
             (deterministic image lanes store their exact output tensors, raw `uint8 [3, H, W]`, read
             by the tensor lane at PCIe bandwidth with no decode; about 2.5x the bytes of compact
             FBZC).
@@ -919,7 +919,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         change for the primed pipeline, and notes saying what was chosen and why.
 
     Raises:
-        ValueError: `store=forebay.PrimeStore.OUTPUT` and an image lane has random crops or resizes with a filter
+        ValueError: `store=forebay.options.PrimeStore.OUTPUT` and an image lane has random crops or resizes with a filter
             other than `Interpolation.AREA` (priming's resize).
         TypeError: `codec` or `store` is a string.
     """
@@ -950,13 +950,13 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
             short_edge = (int(max(im.crop_resize[:-2])), int(im.crop_resize[-2]))
         if store is PrimeStore.OUTPUT:
             if g is None:
-                raise ValueError(f"store=forebay.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
+                raise ValueError(f"store=forebay.options.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
             if im.interpolation is not Interpolation.AREA:
                 raise ValueError(
-                    f"store=forebay.PrimeStore.OUTPUT: {im.column} resizes with {im.interpolation}, and priming "
+                    f"store=forebay.options.PrimeStore.OUTPUT: {im.column} resizes with {im.interpolation}, and priming "
                     "resizes by area averaging, so the stored tensors would not be the lane's. Use "
                     "interpolation=forebay.Interpolation.AREA on the sizing transform, or "
-                    "store=forebay.PrimeStore.COMPACT")
+                    "store=forebay.options.PrimeStore.COMPACT")
             specs[im.column] = Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
@@ -1258,7 +1258,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     encodings and contains a pipeline that reads the new dataset.
 
     ```python
-    report = forebay.prime_for(pipe, "imnet-primed/")
+    report = forebay.priming.prime_for(pipe, "imnet-primed/")
     fast = report.pipeline
     ```
 
@@ -1272,7 +1272,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
             pipeline's, row by row: they must be byte-identical for `store=OUTPUT` and for a lossless codec when the
             lane resizes with `Interpolation.AREA`. A failure withdraws the new version. 0: skip.
         frames: FBZC frame size in KiB, or `None` to measure it on this GPU (`choose_frames`).
-        store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
+        store: `forebay.options.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.options.PrimeStore.OUTPUT`
             (the lane's exact output tensors; see `plan_prime`).
         **kw: `forebay.prime`'s `columns`, `group_rows`, `file_mb`, `dry_run`, `endpoint`, `rows`,
             `tmpdir`, `verify`, `workers`. `columns` defaults to the blob columns the pipeline's
@@ -1451,7 +1451,7 @@ class Shard:
         first_row: Its first row in the primed dataset.
         rows: Its rows.
         fingerprint: The prime it belongs to (a shard of an older prime of `out` is refused).
-        gpu: Whether it encodes on the GPU (`forebay.Encoder.NVENC`): schedule it on a GPU machine.
+        gpu: Whether it encodes on the GPU (`forebay.options.Encoder.NVENC`): schedule it on a GPU machine.
         endpoint: The object-store endpoint.
         stage: A first-pass task of a two-pass prime: it reads a range of the source in storage order and stages
             the transcoded blobs for the shards (`first_row` and `rows` are then 0); it writes no media.
@@ -1541,13 +1541,13 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
 
     The plan, with its row order, unique blobs, transcodes and shard boundaries, is saved as Arrow tables under
     `OUT/_forebay/prime/`, so `run` and `commit` need only `out`. A shard is a run of whole row groups holding about
-    `file_mb` of source bytes. `forebay.prime` and `forebay.prime_for` run all three steps on one machine.
+    `file_mb` of source bytes. `forebay.prime` and `forebay.priming.prime_for` run all three steps on one machine.
 
     Args:
-        source: A `Pipeline`, primed as `forebay.prime_for` does with its transcodes, order and columns; or a
+        source: A `Pipeline`, primed as `forebay.priming.prime_for` does with its transcodes, order and columns; or a
             dataset, primed as `forebay.prime` does.
         out: The primed dataset's directory or `s3://` prefix.
-        **kw: For a pipeline, `forebay.prime_for`'s arguments (`codec`, `frames`, `store`, and `prime`'s). For a
+        **kw: For a pipeline, `forebay.priming.prime_for`'s arguments (`codec`, `frames`, `store`, and `prime`'s). For a
             dataset, `forebay.prime`'s (`order`, `columns`, `transcode`, `group_rows`, `file_mb`, `endpoint`,
             `rows`, `tmpdir`, `passes`).
 
@@ -1749,7 +1749,7 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
         out: The primed dataset.
         codec: The primed dataset's image codec. `None` reads it from the primed dataset's kinds.
         endpoint: The object-store endpoint of `out`.
-        store: The `forebay.PrimeStore` of the primed dataset. `None` reads it from the kinds, where raw image
+        store: The `forebay.options.PrimeStore` of the primed dataset. `None` reads it from the kinds, where raw image
             columns mean an output prime.
         reads: How to read the primed dataset when `pipe` has no window plan of its own. `forebay.Reads.BLOCKS` reads
             whole blocks, through `block_plan`'s window plan with reuse 1. `ITEMS` reads item by item. `AUTO` uses

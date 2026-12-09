@@ -40,7 +40,7 @@ recipe's own dataset class provides the label and the pixels.
 The workload is the 90,000-image test split of the Lance release at the recipe's batch of 64. Figures are
 samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. Other work was running on the machine at the time, at
 a load average of about 6. "As-is" is forebay on the Lance dataset indexed in place with default settings.
-"Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from
+"Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from
 [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |

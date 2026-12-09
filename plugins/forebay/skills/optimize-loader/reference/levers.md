@@ -41,14 +41,14 @@ reads. Then work through the levers in order:
    machine, an image pipeline reading a primed dataset ran at 11.1k, 22.2k and 25.2k images/s with 6, 12 and
    16 threads. On the desktop's LVIS run, 6 threads beat 9 or 12, because SMT added nothing at 800 x 1333. The best value
    depends on the machine, which is why it is a runtime knob.
-2. **Prime at the training size.** [`forebay.prime_for(pipe, out)`](https://forebay.readthedocs.io/en/latest/concepts/priming/) rewrites the dataset in the
+2. **Prime at the training size.** [`forebay.priming.prime_for(pipe, out)`](https://forebay.readthedocs.io/en/latest/concepts/priming/) rewrites the dataset in the
    order the pipeline reads it, at the resolution it needs (a short side about 1.43x the output for random
    crops), so decode touches fewer pixels. `image_cls_timm` went from 15,102 images/s as it is to 29,179
    primed and tuned, and `metric_learning` from 28,986 to 33,014. `prime_for` prints the primed size: check
    that it still fits in the page cache, or you are in the [next section](https://forebay.readthedocs.io/en/latest/concepts/performance/#local-nvme-larger-than-ram).
 3. **A cheaper codec.** For lossless frames, PNG decode is the CPU cost. `format=forebay.ImageFormat.FBZC`
    decompresses on the GPU instead, and `explain` suggests it. For a deterministic pipeline, without random
-   crops, `store=forebay.PrimeStore.OUTPUT` stores the output tensors raw. They are read with no decode, at
+   crops, `store=forebay.options.PrimeStore.OUTPUT` stores the output tensors raw. They are read with no decode, at
    PCIe speed, for about 2.5x the bytes of compact FBZC ([Priming](https://forebay.readthedocs.io/en/latest/concepts/priming/#what-prime_for-chooses)).
 4. **The GPU's decoders.** Set `jpeg=forebay.Jpeg.GPU` or `HARDWARE`
    ([Images](https://forebay.readthedocs.io/en/latest/guides/images/#decoding-and-resizing)). The desktop's GPU has no hardware JPEG engine,
@@ -71,7 +71,7 @@ them. The plan view shows this cost before any IO, as `over_read` in `plan_view(
 in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 MB of images
 ([Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/#measure-it)). On a real dataset the gap grows with the dataset's size.
 
-- **Prime in plan order.** `forebay.prime_for` writes the rows in the order epoch 0 reads them, so a shuffled
+- **Prime in plan order.** `forebay.priming.prime_for` writes the rows in the order epoch 0 reads them, so a shuffled
   epoch becomes long sequential reads. That took the toy set from 256 GETs to 1, and gives 0.02 to 0.04 GETs
   per sample on the zoo's object-store runs. `batch["row"]` then names primed rows
   ([Priming](https://forebay.readthedocs.io/en/latest/concepts/priming/#order)).
@@ -104,8 +104,8 @@ on the desktop (12 cores, RTX 2060 SUPER, other jobs running), at batch 256 with
 | `forebay.Blocks(256, 16)` | 2,837 | 0.60 |
 | `forebay.Blocks(256, 16)`, `read_arena_mb=1024` | 4,703 | 0.17 |
 | `forebay.Window(reuse=1, pool_mb=256, block_mb=)` 2, 8, 32 MB | 7,572, 8,188, 8,586 | 0.051, 0.013, 0.008 |
-| `forebay.prime_for` copy on the same store, `reads=forebay.Reads.BLOCKS` | 9,893 to 10,056 | 0.007 |
-| `forebay.prime_for` copy, `reads=forebay.Reads.ITEMS` | 2,015 to 2,021 | 0.90 to 0.97 |
+| `forebay.priming.prime_for` copy on the same store, `reads=forebay.Reads.BLOCKS` | 9,893 to 10,056 | 0.007 |
+| `forebay.priming.prime_for` copy, `reads=forebay.Reads.ITEMS` | 2,015 to 2,021 | 0.90 to 0.97 |
 
 Every shape kept the batch mix of a global shuffle (the largest class held 1.2% of a batch), because the stored
 order is random.
@@ -119,7 +119,7 @@ The levers, in order:
    `read_arena_mb / 4` (256 MiB by default), or raise `forebay.tuning.Image(read_arena_mb=)`. A dataset
    ingested in source order has a meaningful stored order (by class, speaker or video), and runs would batch
    near-duplicates. Prime it instead, which keeps the shuffle.
-2. **Prime onto the store.** `forebay.prime_for(pipe, "s3://...")` writes a copy in the order the plan reads it
+2. **Prime onto the store.** `forebay.priming.prime_for(pipe, "s3://...")` writes a copy in the order the plan reads it
    and measures its codec on the store itself. Read it with `reads=forebay.Reads.BLOCKS`: item reads keep one
    request per sample. `group_rows` from 16 to 256 made no difference.
 3. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Write the data
@@ -147,7 +147,7 @@ Start with the defaults, run `pipe.explain()`, and change what its first finding
 
 - run `forebay.tune` once per machine and pipeline shape, and pass the result with
   `pipe.to_torch(..., tuning=forebay.Tuning.load(path))` or `pipe.tuned(t)`;
-- run `forebay.prime_for` when the loader is decode-bound;
+- run `forebay.priming.prime_for` when the loader is decode-bound;
 - run `ceiling(step)` to see how far a faster loader could go.
 
 A tuning belongs to one machine and one pipeline shape, so tune again after priming or after changing GPU.
@@ -350,7 +350,7 @@ when the stage takes a third of the wait. The table lists every message the code
 | Decode on idle CPU cores too (decode=HYBRID) (speed) | video | NVDEC binds while the CPU is idle | `.video(decode=forebay.VideoDecode.HYBRID)`, `forebay.tuning.Video(cpu_decoders=N)` |
 | Use more NVDEC sessions (sessions=N) (speed) | video | the sessions are busy but mostly not waiting on the engine | `forebay.tuning.Video(sessions=N)` |
 | Start clips on keyframes (align=forebay.Align.KEYFRAME) (speed or quality) | video | lead-in decoding before each clip | `.video(align=forebay.Align.KEYFRAME)`; starts fall on the GOP grid |
-| Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | prime a re-encoded copy: `forebay.prime(..., transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` |
+| Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | prime a re-encoded copy: `forebay.prime(..., transcode={"media": forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)})` |
 | Store a downscaled copy (speed) | video | the sources are much larger than the output | re-ingest or prime downscaled |
 | Pre-crop the videos to the crop regions (speed) | video | whole frames are decoded for small crops | crop while ingesting, or store frames as JPEG rows with `.image(clips=...)` |
 | Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |

@@ -311,7 +311,7 @@ See [Video](video.md) for the video lane.
 
 ## Image packs
 
-[`forebay.build_pack(root, out)`][forebay.build_pack] packs an ImageFolder tree, in a random order, into
+[`forebay.writer.build_pack(root, out)`][forebay.writer.build_pack] packs an ImageFolder tree, in a random order, into
 `images.pack` and `images.idx`. [`forebay.Pack`][forebay.Pack] is the matching source. A pack is the
 simplest single-file layout, and [Shuffling and IO cost](../concepts/shuffle.md) uses it to show what each
 shuffle reads.
@@ -350,7 +350,7 @@ Credentials come from the usual AWS environment. This example needs a bucket, so
 
 ## Blobs, codecs and kinds
 
-A blob column holds bytes that the lanes decode according to its **kind**. A [`forebay.Kind`][forebay.Kind]
+A blob column holds bytes that the lanes decode according to its **kind**. A [`forebay.kinds.Kind`][forebay.kinds.Kind]
 has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `FBZC`, `RAW`, `NPY`, `H264`, `HEVC`, `FLAC`,
 `WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
 transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors also carry a `dtype` and a
@@ -358,11 +358,11 @@ transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors
 
 The indexers infer the kind from the extension. For example, `.jpg` is a JPEG image, a `.flo` file read at
 offset 12 is a raw `float32` vector field, and `.npy`, `.mp4` and `.flac` are recognised too. Anything
-unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds(ds)`][forebay.kinds.kinds] reads the
-kinds, and [`forebay.set_kinds(ds, {...})`][forebay.set_kinds] records corrections as a new manifest version,
+unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds.kinds(ds)`][forebay.kinds.kinds] reads the
+kinds, and [`forebay.kinds.set_kinds(ds, {...})`][forebay.kinds.set_kinds] records corrections as a new manifest version,
 which later versions keep.
 
-[`forebay.encode_blob`][forebay.encode_blob] and [`forebay.decode_blob`][forebay.decode_blob] write and
+[`forebay.writer.encode_blob`][forebay.writer.encode_blob] and [`forebay.writer.decode_blob`][forebay.writer.decode_blob] write and
 read FBZC, forebay's own exact, chunked compression. The chunks decompress on the GPU with nvCOMP, so PCIe
 carries compressed bytes. FBZC suits what JPEG cannot hold: lossless images (`uint8 [H, W, 3]`, read with
 `.image(format=forebay.ImageFormat.FBZC)`), float32 optical flow and masks. Level 3 encodes fast, and level

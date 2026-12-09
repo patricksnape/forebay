@@ -32,9 +32,9 @@ def build(root, out):
             cats.append(cs)
     os.makedirs(out, exist_ok=True)
     forebay.index.table(out, rows, files={"lidar": forebay.index.File()} | {c: forebay.index.File() for c in CAMS})
-    ann = forebay.annotate(forebay.Dataset(out), "av2")
+    ann = forebay.annotations.annotate(forebay.Dataset(out), "av2")
     ann.from_table({"lidar": [r["lidar"] for r in rows], "cats": [",".join(map(str, c)) for c in cats]},
-                   on="lidar", columns={"cats": forebay.Tags()})
+                   on="lidar", columns={"cats": forebay.annotations.Tags()})
     ann.commit()
     json.dump({"cats": cats, "names": names}, open(os.path.join(out, "av2_meta.json"), "w"))
     return len(rows), names

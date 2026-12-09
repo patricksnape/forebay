@@ -17,7 +17,7 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 
 - Repeats are integer weights on the [`forebay.Plan`][forebay.Plan]. Each image gets that many uses per epoch, and the epoch size is their sum.
 - [`Pipeline.image`][forebay.Pipeline.image] takes kohya's resolutions as aspect buckets, and `forebay.Resize(None, fit=forebay.Fit.COVER)` opens the transform chain. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `bucket_of` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
-- [`Pipeline.text`][forebay.Pipeline.text] applies [`CaptionDropout`][forebay.CaptionDropout], [`TagShuffle`][forebay.TagShuffle] and [`TagDropout`][forebay.TagDropout] in kohya's order, each keyed by the plan seed.
+- [`Pipeline.text`][forebay.Pipeline.text] applies [`CaptionDropout`][forebay.text.CaptionDropout], [`TagShuffle`][forebay.text.TagShuffle] and [`TagDropout`][forebay.text.TagDropout] in kohya's order, each keyed by the plan seed.
 
 ## Checked against the canonical loader
 `python zoo/sd_kohya/check.py DATA` runs the check.
@@ -36,7 +36,7 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 | which tag leads after shuffle (TV) | | 0.006 |
 
 ## Throughput
-The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|

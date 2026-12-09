@@ -120,7 +120,7 @@ def main(argv: list[str]) -> int:
             print(f"g{g}: reusing {out}", flush=True)
         except Exception:  # noqa: BLE001 (absent: make it)
             t0 = time.time()
-            rep = forebay.prime_for(pipeline(ds), out, group_rows=g, endpoint=E)
+            rep = forebay.priming.prime_for(pipeline(ds), out, group_rows=g, endpoint=E)
             print(f"g{g}: primed in {time.time() - t0:.0f} s; {rep.stored_bytes / 1e9:.2f} GB", flush=True)
         for reads in (forebay.Reads.ITEMS, forebay.Reads.BLOCKS):
             name = f"primed g{g} {reads.name.lower()}"

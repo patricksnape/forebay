@@ -15,7 +15,7 @@ for i in range(800):
     jpegs.append(buf.getvalue())
     classes.append(["cat", "dog", "fox", "owl"][rng.integers(4)])
 schema = {"image": writer.Blob(), "class": str}
-kinds = {"image": forebay.Kind(forebay.Codec.JPEG, forebay.Role.IMAGE)}
+kinds = {"image": forebay.kinds.Kind(forebay.Codec.JPEG, forebay.Role.IMAGE)}
 with writer.Writer("data/reuse_ds", schema, kinds=kinds, overwrite=True) as w:
     w.write({"image": jpegs, "class": classes})
 ds = forebay.Dataset("data/reuse_ds")

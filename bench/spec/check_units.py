@@ -33,8 +33,8 @@ with open(csv, "w") as f:
             f.write(f"{k},{a:.3f},{b:.3f},{rng.choice(['run', 'jump', 'sit', 'wave'], p=[.55, .25, .15, .05])},"
                     f"{rng.random():.3f}\n")
             n_ev += 1
-ann = fb.annotate(ds, SET)
-ann.from_table(csv, on="key", start="start", end="end", columns={"action": fb.Category(), "conf": fb.Numeric()})
+ann = fb.annotations.annotate(ds, SET)
+ann.from_table(csv, on="key", start="start", end="end", columns={"action": fb.annotations.Category(), "conf": fb.annotations.Numeric()})
 ann.commit()
 fb.annotations._CACHE.clear()
 attrs = fb.attributes(ds)

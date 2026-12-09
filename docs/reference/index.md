@@ -9,7 +9,7 @@ Everything public is under `import forebay`. The pages group the API by job.
 | [Plan and sampling](plan.md) | `forebay.Plan`, shuffle modes, balance, mixtures, rules |
 | [Transforms](augment.md) | sizing transforms, geometric and photometric ops, RandAugment, Mixup, Mosaic, heatmaps, clips |
 | [Text](text.md) | tokenizer and caption ops |
-| [Prime and tuning](priming.md) | `forebay.prime`, `forebay.prime_for`, `forebay.Tuning`, `forebay.tune` |
+| [Prime and tuning](priming.md) | `forebay.prime`, `forebay.priming.prime_for`, `forebay.Tuning`, `forebay.tune` |
 | [Lance datasets](lance.md) | `forebay.lance`: indexing a Lance dataset in place (pylance) |
 | [SQL](sql.md) | query dataset labels and inspect planned samples and steps |
 | [Diagnostics](diagnostics.md) | `explain()`, `check()`, `tradeoffs()`, the plan view |

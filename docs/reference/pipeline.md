@@ -181,4 +181,4 @@ A custom Python collator can return its own batch type.
 
 ::: forebay.Budget
 
-::: forebay.short_edge_sizes
+::: forebay.sizing.short_edge_sizes

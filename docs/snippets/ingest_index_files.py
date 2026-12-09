@@ -7,7 +7,7 @@ forebay.index.files("data/ing_glob", "data/images/**/*.jpg", label="parent")
 ds = forebay.Dataset("data/ing_glob")
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
-print(forebay.kinds(ds))
+print(forebay.kinds.kinds(ds))
 print(a.label("class", int(a["label"][0])), "<- name of the first row's class")
 
 # A list of paths (or a .txt with one path per line), another column name, no labels.

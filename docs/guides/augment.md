@@ -77,8 +77,8 @@ column, which writes `float32` in `[0, 1]`, or in the `Normalize` range, or anot
 | `NONE` | nothing: labels, embeddings and text are untouched |
 
 You can name the targets and their roles explicitly, as in `targets={"column": forebay.Role...}`.
-Otherwise they come from the dataset's column kinds ([`forebay.kinds`][forebay.kinds.kinds] and
-[`forebay.set_kinds`][forebay.set_kinds]), and a plain `image` column is an image.
+Otherwise they come from the dataset's column kinds ([`forebay.kinds.kinds`][forebay.kinds.kinds] and
+[`forebay.kinds.set_kinds`][forebay.kinds.set_kinds]), and a plain `image` column is an image.
 
 ```python
 --8<-- "snippets/augment_targets.py"

@@ -1,10 +1,10 @@
 r"""Annotations: attributes you sample over, stored beside a dataset and bound to its version.
 
 ```python
-ann = forebay.annotate(ds, "labels")                         # a new version of annotation set "labels"
+ann = forebay.annotations.annotate(ds, "labels")                         # a new version of annotation set "labels"
 ann.from_paths(r"/(?P<subject>\d+)/(?P<take>\w+)\.mp4")  # columns parsed from the row key (a path)
-ann.from_table("meta.csv", on="path", columns={"split": forebay.Category(), "quality": forebay.Numeric()})
-ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": forebay.Category()})
+ann.from_table("meta.csv", on="path", columns={"split": forebay.annotations.Category(), "quality": forebay.annotations.Numeric()})
+ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": forebay.annotations.Category()})
 ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
 ann.commit()                                            # a new manifest version holding annotations/labels/v1
 
@@ -81,10 +81,10 @@ TableLike: TypeAlias = "str | pa.Table | pd.DataFrame | Mapping[str, Sequence[An
 
 
 def _kind_of(k: ColumnKind) -> AttrKind:
-    """The AttrKind of a column declaration (forebay.Category() / Numeric() / Tags())."""
+    """The AttrKind of a column declaration (forebay.annotations.Category() / Numeric() / Tags())."""
     m = {Category: AttrKind.CATEGORY, Numeric: AttrKind.NUMERIC, Tags: AttrKind.TAGS}.get(type(k))
     if m is None:
-        raise TypeError(f"annotation column kind: expected forebay.Category(), forebay.Numeric() or forebay.Tags() (got {k!r})")
+        raise TypeError(f"annotation column kind: expected forebay.annotations.Category(), forebay.annotations.Numeric() or forebay.annotations.Tags() (got {k!r})")
     return m
 
 
@@ -183,7 +183,7 @@ def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
 
 @dataclass
 class Annotator:
-    """Build one new version of an annotation set. Create one with [`forebay.annotate`][forebay.annotate].
+    """Build one new version of an annotation set. Create one with [`forebay.annotations.annotate`][forebay.annotations.annotate].
 
     Columns are aligned to the dataset's rows as they are added, and nothing is written until `commit()`. The
     `forebay.annotations` module describes annotation sets and their versions.
@@ -291,8 +291,8 @@ class Annotator:
                 numbers.
             start: The table column of interval starts, in seconds.
             end: The table column of interval ends, in seconds.
-            match: How `on` values are matched to row keys ([`forebay.Match`][forebay.Match]);
-                `forebay.Match.BASENAME` compares file names.
+            match: How `on` values are matched to row keys ([`forebay.options.Match`][forebay.options.Match]);
+                `forebay.options.Match.BASENAME` compares file names.
 
         Returns:
             This annotator.
@@ -300,14 +300,14 @@ class Annotator:
         Raises:
             ValueError: `on` is not a column of the table, only one of `start` and `end` is given, or a
                 column is given twice.
-            TypeError: `match` is not an `forebay.Match` member, or `table` is of an unsupported type.
+            TypeError: `match` is not an `forebay.options.Match` member, or `table` is of an unsupported type.
         """
         t = _read_table(table)
         if on not in t:
             raise ValueError(f"table has no column {on!r}")
         rows, miss = self._rows_of(t[on], Match.of(match, "from_table(match=)"))
         if miss:
-            print(f"forebay.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
+            print(f"forebay.annotations.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
         skip = {on, start, end}
         cols: Mapping[str, ColumnKind] = columns or {c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip}
         if start is not None or end is not None:
@@ -795,7 +795,7 @@ class Attributes:
 
     Args:
         values: Attribute name to array, in row order.
-        kinds: Attribute name to [`AttrKind`][forebay.AttrKind].
+        kinds: Attribute name to [`AttrKind`][forebay.options.AttrKind].
         names: Category names by code, per category or tags attribute.
         intervals: Set name to its interval table: `{"row", "start", "end", columns..., "kinds": {column:
             AttrKind}, "names"}`.

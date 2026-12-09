@@ -29,9 +29,9 @@ def test_core_workflow_without_pyarrow(tmp_path):
         fb.index.files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", label="parent")
         ds = fb.Dataset(f"{{root}}/a")
         keys = fb.row_keys(ds)
-        ann = fb.annotate(ds, "q")
+        ann = fb.annotations.annotate(ds, "q")
         ann.from_table({{"source": keys, "quality": [i / 10 for i in range(6)], "split": ["tr"] * 4 + ["va"] * 2}},
-                       on="source", columns={{"quality": fb.Numeric(), "split": fb.Category()}})
+                       on="source", columns={{"quality": fb.annotations.Numeric(), "split": fb.annotations.Category()}})
         ann.commit()
         a = fb.attributes(ds)
         assert list(a["quality"]) == [i / 10 for i in range(6)] and a.names["split"] == ["tr", "va"]

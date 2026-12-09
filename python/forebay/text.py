@@ -6,7 +6,7 @@ newlines, the separator `Choice` and `Longest` split alternatives on.
 
 ```python
 pipe = (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-        .text("txt", forebay.Choice("\n"), forebay.TagShuffle(keep=1), forebay.CaptionDropout(0.05),
+        .text("txt", forebay.text.Choice("\n"), forebay.text.TagShuffle(keep=1), forebay.text.CaptionDropout(0.05),
               tokenizer=open_clip.get_tokenizer("ViT-B-32")))
 for step, b in pipe:  # b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's output
     ...
@@ -308,7 +308,7 @@ def _tokenizer_json(source: object) -> str:
     if to_str is not None:
         return str(to_str())
     if not isinstance(source, (str, os.PathLike)):
-        raise TypeError(f"forebay.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, got {source!r}")
+        raise TypeError(f"forebay.text.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, got {source!r}")
     path = os.fspath(source)
     if os.path.isdir(path):
         path = os.path.join(path, "tokenizer.json")
@@ -316,7 +316,7 @@ def _tokenizer_json(source: object) -> str:
         try:
             from huggingface_hub import hf_hub_download
         except ImportError as e:
-            raise ValueError(f"forebay.Tokenizer: {source!r} is no local file; install huggingface_hub to fetch it "
+            raise ValueError(f"forebay.text.Tokenizer: {source!r} is no local file; install huggingface_hub to fetch it "
                              "from the Hub, or pass a tokenizer.json path") from e
         path = hf_hub_download(str(source), "tokenizer.json")
     with open(path, encoding="utf-8") as f:
@@ -331,7 +331,7 @@ class Tokenizer:
     returns int64 `[len(texts), max_length]`, truncated keeping the special tokens and padded with `pad_id`.
 
     ```python
-    .text("txt", tokenizer=forebay.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
+    .text("txt", tokenizer=forebay.text.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
     ```
 
     Args:
@@ -418,7 +418,7 @@ class Text:
         ops: The text ops, run in order.
         seed: The plan seed.
         source: The dataset or pack the column is read from.
-        tokenizer: A callable from a list of texts to an array or tensor, or an `forebay.Tokenizer`. `None`: no
+        tokenizer: A callable from a list of texts to an array or tensor, or an `forebay.text.Tokenizer`. `None`: no
             tokens.
         out: The batch key of the tokens. `None`: `<column>_tokens`.
         workers: Tokenizer processes. 0: tokenize in the calling process.
@@ -435,7 +435,7 @@ class Text:
                 raise TypeError(f"text: unknown op {o!r}")
         self.column, self.ops, self.seed, self.source = column, tuple(ops), seed, source
         self.tokenizer, self.out = tokenizer, out or f"{column}_tokens"
-        #: GIL-free host work (forebay.Tokenizer runs in Rust): the pipeline maps it a batch ahead.
+        #: GIL-free host work (forebay.text.Tokenizer runs in Rust): the pipeline maps it a batch ahead.
         self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
         self._strings: StringColumn | None = None

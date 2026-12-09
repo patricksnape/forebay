@@ -10,10 +10,10 @@ pipe = (
 )
 
 # A video prime: H.264 re-encoded with a keyframe every 0.5 s, rows in the pipeline's read order.
-# forebay.Gop.AUTO would measure the GOP for these clips instead. The short side is kept because
+# forebay.options.Gop.AUTO would measure the GOP for these clips instead. The short side is kept because
 # verify compares frames with a PSNR floor, which a rescaled synthetic test pattern does not meet.
 report = forebay.prime(
-    src, "data/vid-primed", order=pipe, transcode={"video": forebay.Video(gop=0.5)}, verify=4
+    src, "data/vid-primed", order=pipe, transcode={"video": forebay.gop.Video(gop=0.5)}, verify=4
 )
 print(report.text())
 

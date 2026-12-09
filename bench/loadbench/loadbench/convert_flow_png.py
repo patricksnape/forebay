@@ -4,7 +4,7 @@ and its flow to the next frame as a byte-shuffled zstd float32 blob (empty on a 
     python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|fbzc]
         [--flow shuffle|fbzc]
 
---frames fbzc / --flow fbzc store frames / flow as FBZC blobs (forebay.encode_blob: rgb8 / shuffle
+--frames fbzc / --flow fbzc store frames / flow as FBZC blobs (forebay.writer.encode_blob: rgb8 / shuffle
 filters, independent 32 KiB zstd chunks): exact, decompressed on the GPU (nvCOMP) or the CPU. Read with
 .image(format=fb.ImageFormat.FBZC).transform(forebay.RandomResizedCrop(224), forebay.HFlip()) and the clips extra codec "fbzc".
 

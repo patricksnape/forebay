@@ -49,7 +49,7 @@ class File:
         offset: Bytes to skip at the start of each file (a header, e.g. `12` for a `.flo` payload).
         length: Bytes to read after `offset`. `None`: to the end of the file.
         root: The directory or URI relative paths resolve against. `None`: the dataset.
-        kind: The [`Kind`][forebay.Kind] of the column. `None`: inferred from the first file's extension.
+        kind: The [`Kind`][forebay.kinds.Kind] of the column. `None`: inferred from the first file's extension.
     """
 
     offset: int = 0

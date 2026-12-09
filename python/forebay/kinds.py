@@ -153,7 +153,7 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
         `kinds(ds)`, after the update.
 
     Raises:
-        TypeError: A value of `mapping` is not an `forebay.Kind`.
+        TypeError: A value of `mapping` is not an `forebay.kinds.Kind`.
         ValueError: The dataset is read-only (`http`).
     """
     from forebay.tools import _manifest as M
@@ -165,7 +165,7 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
     dest = uri.rstrip("/") + "/_forebay"
     for c, k in mapping.items():
         if not isinstance(k, Kind):
-            raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an forebay.Kind")
+            raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an forebay.kinds.Kind")
     if M.split(uri)[0] in ("http", "https"):
         raise ValueError(f"{uri}: read-only (http): set kinds on a local or s3:// copy of the manifest")
     cur = _overrides(dest, endpoint)

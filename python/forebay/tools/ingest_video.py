@@ -68,10 +68,10 @@ def encode_video(path: str, dst: str, gop: float | None = None, short_side: int 
     Keyframes are placed every `gop` seconds on a fixed time grid, with no keyframes added at scene cuts, and the
     short side is scaled down to at most `short_side`. The encoder is one of two:
 
-    - `forebay.Encoder.X264`, the default, runs libx264 in the `ffmpeg` program, because libx264 is GPL-licensed
-      and Forebay does not link it. It uses `preset`, a `forebay.X264Preset` that defaults to `VERYFAST`, and the
+    - `forebay.options.Encoder.X264`, the default, runs libx264 in the `ffmpeg` program, because libx264 is GPL-licensed
+      and Forebay does not link it. It uses `preset`, a `forebay.options.X264Preset` that defaults to `VERYFAST`, and the
       constant rate factor `crf`.
-    - `forebay.Encoder.NVENC` encodes in-process on an NVIDIA GPU, with preset p4, constant quality `crf`, and the
+    - `forebay.options.Encoder.NVENC` encodes in-process on an NVIDIA GPU, with preset p4, constant quality `crf`, and the
       keyframes forced as IDR frames.
 
     Args:
@@ -81,7 +81,7 @@ def encode_video(path: str, dst: str, gop: float | None = None, short_side: int 
         short_side: The largest short side, in pixels. `None` keeps the source size.
         crf: The constant rate factor with x264, or the constant-quality level with NVENC.
         preset: The x264 preset. `None` means `VERYFAST`.
-        encoder: The `forebay.Encoder`. `None` means `X264`.
+        encoder: The `forebay.options.Encoder`. `None` means `X264`.
         ffmpeg: The ffmpeg program that runs x264.
 
     Returns:

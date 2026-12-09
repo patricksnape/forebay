@@ -64,7 +64,7 @@ def main() -> None:
             t = time.perf_counter()
             extra = ({} if "Lance" in name else
                      {"_group_rows": GROUP, **({"_file_mb": 256} if "256 MB" in name else {})})
-            rep = forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG, **kw, **extra)
+            rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, **kw, **extra)
             print(f"{name}: primed {rep.out_bytes / 1e9:.2f} GB in {time.perf_counter() - t:.0f} s", flush=True)
     if not a.out.startswith("s3://"):
         _bench.warm(*outs.values())

@@ -9,12 +9,12 @@ pipe = (
 )
 
 # plan_prime shows what prime_for would do, without IO and without writing anything.
-specs, lane, notes = forebay.plan_prime(pipe, codec=forebay.Codec.JPEG)
+specs, lane, notes = forebay.priming.plan_prime(pipe, codec=forebay.Codec.JPEG)
 print(notes)
 
 # prime_for writes the rows in the pipeline's epoch-0 read order and the images at the size it reads.
 # Naming the codec skips prime_for's own measurement of JPEG against FBZC on this machine.
-report = forebay.prime_for(pipe, "data/primed", codec=forebay.Codec.JPEG, verify=8)
+report = forebay.priming.prime_for(pipe, "data/primed", codec=forebay.Codec.JPEG, verify=8)
 print(report.text())
 print(f"source {report.source_bytes / 1e6:.1f} MB -> primed {report.out_bytes / 1e6:.1f} MB")
 

@@ -82,3 +82,24 @@ def test_dataset_len_rows_and_classes(tmp_path):
     # One row, decoded, as the record's docstring shows.
     _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=1, rows=[2], last=forebay.Last.PARTIAL)).image().to_numpy()))
     assert b["image"].shape[-2:] == (6, 8) and list(b["row"]) == [2]
+
+
+def test_first_failed_sample_warns_once(tmp_path):
+    import warnings
+
+    for i in range(6):
+        _write(str(tmp_path / "img" / f"{i}.jpg"), 8, 6, "JPEG")
+    (tmp_path / "img" / "6.jpg").write_bytes(b"\xff\xd8" + b"\0" * 64 + b"\xff\xd9")
+    rows = {"image": [str(tmp_path / "img" / f"{i}.jpg") for i in range(7)], "width": [8] * 7, "height": [6] * 7}
+    forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=7, shuffle=forebay.Shuffle.NONE)
+    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((6, 8)))
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        loop = iter(pipe.to_numpy())
+        failed = sum(int(next(loop)[1]["failures"]) for _ in range(3))
+        loop.close()
+    ours = [w for w in rec if "failed to read or decode" in str(w.message)]
+    assert failed == 3 and len(ours) == 1 and ours[0].filename == __file__
+    with pytest.raises(RuntimeError, match="exceeds max_failures=0"):
+        next(iter(pipe.to_numpy(max_failures=0)))

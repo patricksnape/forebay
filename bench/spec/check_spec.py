@@ -21,9 +21,9 @@ with open(csv, "w") as f:
     f.write("path,split,quality\n")
     for k in keys:
         f.write(f"{k},{'train' if rng.random() < 0.9 else 'heldout'},{rng.random():.4f}\n")
-ann = fb.annotate(ds, "meta")
+ann = fb.annotations.annotate(ds, "meta")
 ann.from_paths(r"/folder/(?P<wnid>\d{4})/")
-ann.from_table(csv, on="path", columns={"split": fb.Category(), "quality": fb.Numeric()})
+ann.from_table(csv, on="path", columns={"split": fb.annotations.Category(), "quality": fb.annotations.Numeric()})
 ann.derive("superclass", lambda a: a["label"] // 50)
 print("committed", ann.commit())
 attrs = fb.attributes(ds)
@@ -68,10 +68,10 @@ for name, w, check in [
     print(f"{name}: heldout share {check(v):.3f}; epoch rows {v.epoch_samples}")
 
 # 5. RepeatFactor over a rare-class tag set.
-ann = fb.annotate(ds, "tags")
+ann = fb.annotations.annotate(ds, "tags")
 rare = rng.random(len(keys)) < 0.01
 ann.from_table({"path": keys, "objects": [("rare,common" if r else "common") for r in rare]}, on="path",
-               columns={"objects": fb.Tags()})
+               columns={"objects": fb.annotations.Tags()})
 ann.commit()
 p = fb.Pipeline(fb.Plan(ds, batch=64, weights=fb.RepeatFactor("objects", thresh=0.1))).image().transform(fb.RandomResizedCrop(224), fb.HFlip())
 v = p.plan_view(steps=200)

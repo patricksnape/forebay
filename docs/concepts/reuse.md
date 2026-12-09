@@ -12,7 +12,7 @@ cache of the plan itself. `plan_view` shows the effect of most of them before yo
 | [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.Window(reuse=k))` | `plan_view`: reads and bytes per step |
 | [decoded pools](#decoded-pools-one-decode-several-uses) | the read and the decode | `gpu_pool_mb=` for images and video, `decoded_pool_mb=` for audio and patches | `plan_view`: pool hits (`resolve=True` for images and video) |
 | [the page cache](#the-page-cache-warm-epochs) | the read from storage | local datasets that fit in RAM | `fincore`; `prime_for` says whether the data fits |
-| [at rest](#at-rest-priming) | storing and moving the bytes twice | `forebay.prime`, `forebay.prime_for` | the prime report: unique blobs, sharing |
+| [at rest](#at-rest-priming) | storing and moving the bytes twice | `forebay.prime`, `forebay.priming.prime_for` | the prime report: unique blobs, sharing |
 | [the plan's working set](#the-plans-working-set) | compiling the plan again | automatic for row-level plans | `~/.cache/forebay/working` |
 
 ## In the plan: oversampling

@@ -53,7 +53,7 @@ def forebay_run(pipe):
 asis = L.pipeline(root, B, train=True, tokenizer=tok)
 w, _ = _bench.best_workers(canonical)
 # Primed + tuned: also forebay's Rust tokenizer (the same tokens: check.py), no tokenizer processes.
-rust_tok = L.pipeline(root, B, train=True, tokenizer=forebay.Tokenizer.clip(), tokenize_workers=0)
+rust_tok = L.pipeline(root, B, train=True, tokenizer=forebay.text.Tokenizer.clip(), tokenize_workers=0)
 primed_only = _bench.primed(rust_tok, bake_dir, tune=False)  # (what priming alone buys)
 primed = _bench.primed(rust_tok, bake_dir)
 _bench.warm(root, bake_dir)
