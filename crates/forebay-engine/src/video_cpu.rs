@@ -528,12 +528,13 @@ impl CpuWorker {
             let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
             let uv = host.add(pw * he);
             for y in 0..ch {
-                let u = f.data[1].add(y * f.linesize[1] as usize);
-                let v = f.data[2].add(y * f.linesize[2] as usize);
-                let row = uv.add(y * pw);
-                for x in 0..cw {
-                    *row.add(2 * x) = *u.add(x);
-                    *row.add(2 * x + 1) = *v.add(x);
+                // Row slices and zipped iterators: the compiler vectorises the interleave (a raw
+                // pointer loop ran at a tenth of the speed).
+                let u = std::slice::from_raw_parts(f.data[1].add(y * f.linesize[1] as usize), cw);
+                let v = std::slice::from_raw_parts(f.data[2].add(y * f.linesize[2] as usize), cw);
+                let row = std::slice::from_raw_parts_mut(uv.add(y * pw), 2 * cw);
+                for ((o, a), b) in row.as_chunks_mut::<2>().0.iter_mut().zip(u).zip(v) {
+                    *o = [*a, *b];
                 }
             }
         }

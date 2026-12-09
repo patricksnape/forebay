@@ -2385,7 +2385,7 @@ class Pipeline:
         """Batches produced (and mapped) ahead on helper threads.
 
         to_torch(prefetch=) when set, else 2 without map
-        stages, with only forebay's own stages on a device pipeline, or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
+        stages, with only forebay's own stages, or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
         Rust, then off the consumer's path; CLIP primed: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
         12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
         GIL: a helper thread gained 0-3%)."""
@@ -2398,20 +2398,21 @@ class Pipeline:
             return 2
         if any(getattr(f, "host_work", False) for f in self._maps):
             return 2
-        # Only forebay's own stages on a device pipeline: their work is kernel launches, so a helper thread takes it
-        # off the training loop (ImageNet-500, .augment RandAugment + Normalize + RandomErasing, ResNet-style step on
-        # an RTX 2060 SUPER: 12.0k inline, 15.0k with 2 ahead). A user .map keeps running inline: its Python holds the
-        # GIL, and it may not expect another thread.
+        # Only forebay's own stages: on a device pipeline their work is kernel launches, and on the CPU native work on
+        # the stage pool with the GIL released, so a helper thread takes it off the training loop (ImageNet-500,
+        # .augment RandAugment + Normalize + RandomErasing, ResNet-style step on an RTX 2060 SUPER: 12.0k inline, 15.0k
+        # with 2 ahead). A user .map keeps running inline: its Python holds the GIL, and it may not expect another
+        # thread.
         from forebay.augment import Augment
-        from forebay.geometric import Geometric
+        from forebay.geometric import FollowCrops, Geometric
         from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
         from forebay.offsets import Offsets
 
-        builtin = (Geometric, Augment, Offsets, MosaicStage, KernelStage, HeatmapStage, MixupStage)
-        if self._device is not None and all(isinstance(f, builtin) for f in self._maps):
+        builtin = (Geometric, FollowCrops, Augment, Offsets, MosaicStage, KernelStage, HeatmapStage, MixupStage)
+        if all(isinstance(f, builtin) for f in self._maps):
             return 2
         return 0
 

@@ -50,10 +50,11 @@ class Loader:
             video clips, at the cost of less slack when the consumer's step time varies.
         prefetch: The batches gathered, and passed through map stages, ahead of time on helper threads. The
             default is 2 when there are no map stages, so that the lanes' uploads and kernels are issued off the
-            training loop's thread and its host synchronisations do not delay them. It is also 2 when a stage
-            does host work that releases the GIL, such as `.text` with a `forebay.Tokenizer`. Otherwise it is 0,
-            and Python stages that hold the GIL run on the iterating thread. Each prefetched batch holds two more
-            lane output buffers.
+            training loop's thread and its host synchronisations do not delay them. It is also 2 when every stage
+            is one of forebay's own, such as `.transform`, whose work releases the GIL on the CPU as on the GPU,
+            and when a stage does host work that releases the GIL, such as `.text` with a `forebay.Tokenizer`.
+            Otherwise it is 0, and Python stages that hold the GIL run on the iterating thread. Each prefetched
+            batch holds two more lane output buffers.
     """
 
     threads: int | None = None

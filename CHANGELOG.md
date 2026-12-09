@@ -39,6 +39,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- CPU pipelines whose stages are all forebay's own (`.transform` and the other built-in stages) run them two batches
+  ahead on a helper thread, as GPU pipelines do: their native work releases the GIL. A CPU pipeline with
+  RandomResizedCrop, HFlip, ColorJitter and Normalize and a 5 ms training step went from 128 to 196 steps per second.
+- The CPU image path converts resized pixels to planar with AVX2 when the CPU has it (one thread: 3,130 to 4,150
+  images per second with RandomResizedCrop on the toy set); the CPU video decoder interleaves chroma for the GPU
+  with vectorised rows (about 230 microseconds less CPU per 1080p frame; decode-bound here, so the same frame rate);
+  audio packets decode straight into the clip's samples.
 - Fewer copies and allocations on the CPU paths: FBZC blobs decode with each thread's zstd context, unfiltered
   ones straight into the output; the CPU resize scratch grows once instead of being zeroed per item; built-in CPU
   stages with outputs of several sizes (mixup, geometric targets) keep a recycled buffer for each instead of

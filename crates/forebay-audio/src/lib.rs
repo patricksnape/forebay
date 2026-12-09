@@ -239,8 +239,7 @@ pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
         params.sample_rate.unwrap_or(0),
         params.channels.as_ref().map_or(0, |c| c.count() as u32),
     );
-    let mut samples = Vec::new();
-    let mut scratch = Vec::new();
+    let mut samples: Vec<f32> = Vec::new();
     while let Some(pkt) = reader.next_packet()? {
         if pkt.track_id != id {
             continue;
@@ -250,9 +249,10 @@ pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
             rate = buf.spec().rate();
             channels = buf.spec().channels().count() as u32;
         }
-        scratch.clear();
-        buf.copy_to_vec_interleaved(&mut scratch);
-        samples.extend_from_slice(&scratch);
+        // Each packet straight into the end of the clip's samples (no intermediate buffer).
+        let at = samples.len();
+        samples.resize(at + buf.samples_interleaved(), 0.0);
+        buf.copy_to_slice_interleaved(&mut samples[at..]);
     }
     Ok(Audio {
         sample_rate: rate,
