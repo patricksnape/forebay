@@ -81,7 +81,7 @@ class Writer:
         if "://" not in self.out:
             os.makedirs(os.path.join(self.out, "data"), exist_ok=True)
         self._pending: list[list[bytes]] = []  # per row: its blob values
-        self._groups: list[list[tuple[bytes, bytes, bytes]]] = []
+        self._groups: list[list[tuple[list[bytes], bytes, bytes]]] = []  # (per column: the rows' values, offsets, valid)
         self._group_rows: list[int] = []
         self._size = 0
         self._loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in self.blobs}
@@ -120,7 +120,7 @@ class Writer:
             vals = [r[ci] for r in self._pending]
             offs = np.zeros(len(vals) + 1, np.int64)
             np.cumsum([len(v) for v in vals], out=offs[1:])
-            group.append((b"".join(vals), offs.tobytes(), b""))
+            group.append((vals, offs.tobytes(), b""))
             self._size += int(offs[-1])
         self._groups.append(group)
         self._group_rows.append(len(self._pending))
@@ -130,14 +130,12 @@ class Writer:
 
     def _flush(self) -> None:
         from forebay import _forebay
-        from forebay._shards import _put_file
 
         if not self._groups:
             return
         if self.blobs:
-            data, ranges = _forebay.media_write(self.blobs, self._groups)
             path = f"{self.out.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
-            _put_file(path, data, self.endpoint)
+            _, ranges = _forebay.media_write(self.blobs, self._groups, path, self.endpoint)  # (written in Rust)
             for ci, c in enumerate(self.blobs):
                 offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64).tolist()
                 lens = np.frombuffer(ranges[ci][1], np.uint64).astype(np.int64).tolist()

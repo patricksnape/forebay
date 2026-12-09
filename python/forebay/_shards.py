@@ -735,9 +735,9 @@ def framing_bytes(cols: int, group_rows: Sequence[int], files: int) -> int:
     from forebay import _forebay
 
     def size(groups: int, rows: int) -> int:
-        empty = (b"", np.zeros(rows + 1, np.int64).tobytes(), b"")
-        data, _ = _forebay.media_write([f"c{i}" for i in range(cols)], [[empty] * cols] * groups)
-        return len(data)
+        empty = ([b""] * rows, np.zeros(rows + 1, np.int64).tobytes(), b"")
+        size, _ = _forebay.media_write([f"c{i}" for i in range(cols)], [[empty] * cols] * groups)
+        return size
 
     counts: dict[int, int] = {}
     for r in group_rows:
@@ -801,12 +801,12 @@ def _write_shard(spec: Spec, i: int, got: _Produced) -> int:
                     here.append(-1)
             offs = np.zeros(len(vals) + 1, np.int64)
             np.cumsum([len(v) for v in vals], out=offs[1:])
-            group.append((b"".join(vals), offs.tobytes(), b"" if all(valid) else bytes(valid)))
+            group.append((vals, offs.tobytes(), b"" if all(valid) else bytes(valid)))
             here_c.append(np.asarray(here, np.int64))
         groups.append(group)
         slots.append(here_c)
     assert seen.all(), "a blob of the shard has no slot in its rows"
-    data, ranges = _forebay.media_write(list(cols), groups)
+    size, ranges = _forebay.media_write(list(cols), groups, spec.data_path(i), spec.endpoint)  # (written in Rust)
     u_off = np.zeros(u1 - u0, np.int64)
     u_len = np.zeros(u1 - u0, np.int64)
     for ci in range(len(cols)):
@@ -820,13 +820,12 @@ def _write_shard(spec: Spec, i: int, got: _Produced) -> int:
             u_off[h[w] - u0] = offs[at:at + k][w]
             u_len[h[w] - u0] = lens[at:at + k][w]
             at += k
-    _put_file(spec.data_path(i), data, spec.endpoint)
     stats = np.full((u1 - u0, len(_STATS)), np.nan)
     for u, st in got.stats.items():
         stats[u - u0] = st
     _table.write(spec.done_path(i), {"blob": np.arange(u0, u1, dtype=np.int64), "offset": u_off, "len": u_len,
                                      **{k: stats[:, j] for j, k in enumerate(_STATS)}}, spec.endpoint,
-                 metadata={"file_bytes": str(len(data))})
+                 metadata={"file_bytes": str(size)})
     return int(u_len.sum())
 
 

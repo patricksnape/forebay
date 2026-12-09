@@ -451,10 +451,20 @@ fn store_put(
     endpoint: Option<&str>,
     create: bool,
 ) -> PyResult<()> {
+    put_owned(py, uri, data.to_vec(), endpoint, create)
+}
+
+/// [`store_put`] of bytes Rust already owns (moved into the write, not copied).
+pub(crate) fn put_owned(
+    py: Python<'_>,
+    uri: &str,
+    data: Vec<u8>,
+    endpoint: Option<&str>,
+    create: bool,
+) -> PyResult<()> {
     if split_penstock(uri).is_some_and(|(_, m)| !m.is_empty()) {
         return Err(read_only(uri));
     }
-    let data = data.to_vec();
     let exists = || pyo3::exceptions::PyFileExistsError::new_err(uri.to_string());
     match locate(uri, endpoint)? {
         Loc::Local(p) => {
@@ -744,30 +754,41 @@ fn arrow_decode<'py>(
     Ok(out)
 }
 
-/// One column of one row group from Python: `(values, offsets, valid)` as bytes.
-type MediaColumnIn = (Vec<u8>, Vec<u8>, Vec<u8>);
+/// One column of one row group from Python: `(values, offsets, valid)`: the rows' values as a list of bytes
+/// (concatenated here, once), offsets as little-endian int64 bytes, valid one byte per row.
+type MediaColumnIn<'py> = (Vec<Bound<'py, PyAny>>, Vec<u8>, Vec<u8>);
 
-/// A media file's bytes and, per column, `(offsets, lengths)` of its rows (little-endian uint64 bytes).
-type MediaWritten<'py> = (
-    Bound<'py, PyBytes>,
-    Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
-);
+/// Per column, `(offsets, lengths)` of its rows in a media file (little-endian uint64 bytes).
+type MediaRangesOut<'py> = Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>;
 
 /// A primed media file (`forebay_manifest::write_media`): `groups` are row groups, each a list per column of
-/// `(values, offsets, valid)` (bytes; offsets little-endian int64, rows + 1; valid one byte per row, empty:
-/// every row holds a value). Returns the file's bytes and per column
-/// `(offsets, lengths)` of its rows in the file (little-endian uint64 bytes).
+/// `(values, offsets, valid)` (values: a list of bytes per row; offsets little-endian int64, rows + 1; valid one
+/// byte per row, empty: every row holds a value). Writes the file to `out` (local path or object URI; None: not
+/// written, e.g. to measure it) and returns its size and per column `(offsets, lengths)` of its rows in the file
+/// (little-endian uint64 bytes).
 #[pyfunction]
+#[pyo3(signature = (names, groups, out=None, endpoint=None))]
 fn media_write<'py>(
     py: Python<'py>,
     names: Vec<String>,
-    groups: Vec<Vec<MediaColumnIn>>,
-) -> PyResult<MediaWritten<'py>> {
+    groups: Vec<Vec<MediaColumnIn<'py>>>,
+    out: Option<&str>,
+    endpoint: Option<&str>,
+) -> PyResult<(usize, MediaRangesOut<'py>)> {
     let groups: Vec<forebay_manifest::MediaGroup> = groups
         .into_iter()
         .map(|g| {
             g.into_iter()
-                .map(|(v, o, valid)| {
+                .map(|(vals, o, valid)| {
+                    // (any bytes-like value, read in place: bytes, bytearray, memoryview, NumPy)
+                    let held = vals
+                        .iter()
+                        .map(|b| crate::borrowed::Borrowed::<u8>::get(b, "media_write(values)"))
+                        .collect::<PyResult<Vec<_>>>()?;
+                    let mut v = Vec::with_capacity(held.iter().map(|b| b.slice().len()).sum());
+                    for b in &held {
+                        v.extend_from_slice(b.slice());
+                    }
                     let valid: Vec<bool> = valid.iter().map(|&b| b != 0).collect();
                     let offs: Vec<i64> = o
                         .as_chunks::<8>()
@@ -775,15 +796,19 @@ fn media_write<'py>(
                         .iter()
                         .map(|x| i64::from_le_bytes(*x))
                         .collect();
-                    (v, offs, valid)
+                    Ok((v, offs, valid))
                 })
-                .collect()
+                .collect::<PyResult<_>>()
         })
-        .collect();
+        .collect::<PyResult<_>>()?;
     let (bytes, ranges) = py
-        .detach(|| forebay_manifest::write_media(&names, &groups))
+        .detach(|| forebay_manifest::write_media(&names, groups))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let out = ranges
+    let size = bytes.len();
+    if let Some(out) = out {
+        put_owned(py, out, bytes, endpoint, false)?;
+    }
+    let ranges = ranges
         .iter()
         .map(|r| {
             let o: Vec<u8> = r.iter().flat_map(|x| x.0.to_le_bytes()).collect();
@@ -791,7 +816,7 @@ fn media_write<'py>(
             (PyBytes::new(py, &o), PyBytes::new(py, &l))
         })
         .collect();
-    Ok((PyBytes::new(py, &bytes), out))
+    Ok((size, ranges))
 }
 
 /// Encode columns `[(name, column)]` (the module docs' forms) as an Arrow IPC file, zstd-compressed, in batches

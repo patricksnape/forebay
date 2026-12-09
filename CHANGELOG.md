@@ -39,6 +39,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Writing media files (`forebay.writer.Writer`, priming) copies each stored byte twice instead of about seven times:
+  the values go to Rust as they are, and Rust writes the file. Writing 2 GiB of 1 MiB blobs to a local disk went
+  from 169 to about 270 MiB/s, with a peak of 2.2 GiB of memory instead of 4.2 GiB.
 - `forebay.tune` also tries `io.inline_first` (on or off) for local sources, where reading page-cache hits on the
   calling task instead of a task of their own depends on the machine.
 - Mosaic returns a batch's output boxes and classes from Rust packed, and splits them into the per-image arrays in

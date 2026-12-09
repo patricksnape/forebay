@@ -1848,8 +1848,8 @@ def store_list_modified(uri: str, endpoint: str | None = ...) -> list[tuple[str,
 def arrow_decode(data: bytes, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
     """Decode an Arrow IPC file into column buffers (see forebay._table)."""
 
-def media_write(names: Sequence[str], groups: Sequence[Sequence[tuple[bytes, bytes, bytes]]]
-                ) -> tuple[bytes, list[tuple[bytes, bytes]]]: ...
+def media_write(names: Sequence[str], groups: Sequence[Sequence[tuple[Sequence[Buffer], bytes, bytes]]],
+                out: str | None = ..., endpoint: str | None = ...) -> tuple[int, list[tuple[bytes, bytes]]]: ...
 def arrow_encode(columns: Sequence[tuple[str, tuple[Any, ...]]], batch_rows: int = ...,
                  metadata: dict[str, str] | None = ...) -> bytes:
     """Encode column buffers as a zstd-compressed Arrow IPC file (see forebay._table)."""

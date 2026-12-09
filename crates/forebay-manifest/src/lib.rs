@@ -888,7 +888,7 @@ pub type MediaGroup = Vec<(Vec<u8>, Vec<i64>, Vec<bool>)>;
 /// written bytes (and checked against the values).
 pub fn write_media(
     names: &[String],
-    groups: &[MediaGroup],
+    groups: Vec<MediaGroup>,
 ) -> Result<(Vec<u8>, MediaRanges), ManifestError> {
     use arrow::array::LargeBinaryArray;
     use arrow::buffer::OffsetBuffer;
@@ -900,6 +900,8 @@ pub fn write_media(
             .collect::<Vec<_>>(),
     ));
     let mut w = FileWriter::try_new_with_options(Vec::new(), &schema, IpcWriteOptions::default())?;
+    // (The values move into the arrays, which are kept to check the written file against.)
+    let mut written: Vec<RecordBatch> = Vec::with_capacity(groups.len());
     for g in groups {
         if g.len() != names.len() {
             return Err(ManifestError::Invalid(format!(
@@ -909,45 +911,49 @@ pub fn write_media(
             )));
         }
         let cols: Vec<ArrayRef> = g
-            .iter()
+            .into_iter()
             .map(|(values, offsets, valid)| {
                 let nulls = (!valid.is_empty() && valid.iter().any(|v| !v))
-                    .then(|| arrow::buffer::NullBuffer::from(valid.clone()));
+                    .then(|| arrow::buffer::NullBuffer::from(valid));
                 Arc::new(LargeBinaryArray::new(
-                    OffsetBuffer::new(offsets.clone().into()),
-                    Buffer::from(values.clone()),
+                    OffsetBuffer::new(offsets.into()),
+                    Buffer::from(values),
                     nulls,
                 )) as ArrayRef
             })
             .collect();
-        w.write(&RecordBatch::try_new(schema.clone(), cols)?)?;
+        let batch = RecordBatch::try_new(schema.clone(), cols)?;
+        w.write(&batch)?;
+        written.push(batch);
     }
     w.finish()?;
-    let bytes = w.into_inner()?;
-    let buf = Buffer::from(bytes.clone());
-    let base = buf.as_ptr() as usize;
+    let buf = Buffer::from(w.into_inner()?);
+    let (base, len) = (buf.as_ptr() as usize, buf.len());
     let mut ranges: MediaRanges = vec![Vec::new(); names.len()];
-    for (batch, g) in decode_ipc(buf.clone())?.iter().zip(groups) {
-        for (c, (values, offsets, _)) in g.iter().enumerate() {
+    for (batch, input) in decode_ipc(buf.clone())?.iter().zip(&written) {
+        for (c, rc) in ranges.iter_mut().enumerate() {
             let a = batch.column(c).as_binary::<i64>();
+            let want = input.column(c).as_binary::<i64>();
             let start = a.values().as_ptr() as usize;
-            if start < base || start + a.values().len() > base + bytes.len() {
+            if start < base || start + a.values().len() > base + len {
                 return Err(ManifestError::Invalid(
                     "the IPC reader copied a buffer: values are not byte ranges of the file".into(),
                 ));
             }
             let start = (start - base) as u64;
-            for w in offsets.windows(2) {
-                ranges[c].push((start + w[0] as u64, (w[1] - w[0]) as u64));
+            for w in want.value_offsets().windows(2) {
+                rc.push((start + w[0] as u64, (w[1] - w[0]) as u64));
             }
-            let (s, e) = (start as usize, start as usize + values.len());
-            if bytes[s..e] != values[..] {
+            if a.values().as_slice() != want.values().as_slice() {
                 return Err(ManifestError::Invalid(
                     "a written value differs from its input".into(),
                 ));
             }
         }
     }
+    drop(written);
+    // (The decoded batches are gone, so the file's buffer is ours alone again: no copy.)
+    let bytes = buf.into_vec::<u8>().unwrap_or_else(|b| b.to_vec());
     Ok((bytes, ranges))
 }
 
@@ -1219,7 +1225,7 @@ mod tests {
                 .collect()
         };
         let groups = vec![group(1, 4), group(9, 3), group(50, 1)];
-        let (bytes, ranges) = write_media(&names, &groups).unwrap();
+        let (bytes, ranges) = write_media(&names, groups.clone()).unwrap();
         for (c, r) in ranges.iter().enumerate() {
             assert_eq!(r.len(), 8);
             let mut row = 0;
