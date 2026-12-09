@@ -384,7 +384,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
     for name, ov in strategies.items():
         p = _apply(pipe, ov)
         v = p.plan_view(steps=steps)
-        d = diversity(v)
+        d = diversity(v, p._label_distribution())
         s = v.summary()
         e = v.estimate(decode_ms_per_sample=decode_ms_per_sample, decode_threads=decode_threads, **storage)
         wf = np.asarray(v.steps.get("well_formed", np.ones(len(v.steps["step"]), bool)), bool).mean()

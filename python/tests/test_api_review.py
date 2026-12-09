@@ -225,3 +225,86 @@ def test_consecutive_epochs_carry_the_stream_position(tmp_path):
     r.load_state_dict(state)
     restored = [b_["row"].tolist() for _, b_ in r.epoch(1)]
     assert consecutive == continuous == restored, (consecutive, continuous, restored)
+
+
+def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
+    import shutil
+
+    from PIL import Image
+
+    paths = []
+    for i in range(32):
+        Image.fromarray(np.full((8, 8, 3), i, np.uint8)).save(tmp_path / f"{i}.png")
+        paths.append(str(tmp_path / f"{i}.png"))
+
+    def dataset(name, labels):
+        root = str(tmp_path / name)
+        fb.index.table(root, {"image": paths, "label": labels}, files={"image": fb.index.File()})
+        return fb.Dataset(root)
+
+    def pipe(ds):
+        return fb.Pipeline(fb.Plan(ds, batch=4, seed=0, where="label == 1")).image().to_numpy()
+
+    a = dataset("a", [i % 2 for i in range(32)])
+    b = dataset("b", [1 - i % 2 for i in range(32)])  # (the same rows and keys, the labels inverted)
+    p = pipe(a)
+    next(iter(p))
+    state = p.state_dict()
+    with pytest.raises(ValueError, match="sampled_by"):
+        pipe(b).load_state_dict(state)
+    shutil.copytree(tmp_path / "a", tmp_path / "moved")  # (a moved copy samples the same rows: it resumes)
+    q = pipe(fb.Dataset(str(tmp_path / "moved")))
+    q.load_state_dict(state)
+    assert next(iter(q))[0] == 1
+
+
+def test_the_plan_view_reads_every_lane(tmp_path):
+    from PIL import Image
+
+    paths, extra = [], []
+    for i in range(4):
+        Image.fromarray(np.full((8, 8, 3), i * 50, np.uint8)).save(tmp_path / f"{i}.png")
+        (tmp_path / f"{i}.t").write_bytes(bytes([i]))
+        paths.append(str(tmp_path / f"{i}.png"))
+        extra.append(str(tmp_path / f"{i}.t"))
+    root = str(tmp_path / "ds")
+    fb.index.table(root, {"image": paths, "t": extra}, files={"image": fb.index.File(), "t": fb.index.File()})
+    plan = fb.Plan(fb.Dataset(root), batch=4, seed=0, shuffle=fb.Shuffle.NONE)
+    images = fb.Pipeline(plan).image().plan_view(steps=1)
+    both = fb.Pipeline(plan).image().tensor("t", fb.DType.UINT8, (1,)).plan_view(steps=1)
+    png = int(images.samples["bytes"].sum())
+    assert int(both.samples["bytes_image"].sum()) == png and int(both.samples["bytes_tensors"].sum()) == 4
+    assert int(both.samples["bytes"].sum()) == png + 4
+    assert int(both.steps["gets"][0]) == int(both.steps["gets_image"][0]) + int(both.steps["gets_tensors"][0])
+
+
+def test_the_prime_order_is_the_global_plans_on_every_rank(ds):
+    from forebay.priming import _plan_order
+
+    def order(rank):
+        plan = fb.Plan(ds, batch=4, seed=0, rank=rank)
+        return _plan_order(fb.Pipeline(plan).image(), 16).tolist()
+
+    one = order((1, 0))
+    assert sorted(one) == list(range(16))
+    assert order((2, 0)) == one and order((2, 1)) == one and order((4, 3)) == one
+
+
+def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
+    from PIL import Image
+
+    from forebay.tools.plan_metrics import diversity
+
+    paths = []
+    for i in range(64):
+        Image.fromarray(np.full((8, 8, 3), i, np.uint8)).save(tmp_path / f"{i}.png")
+        paths.append(str(tmp_path / f"{i}.png"))
+    root = str(tmp_path / "ds")
+    fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)]}, files={"image": fb.index.File()})
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=4, seed=0, shuffle=fb.Shuffle.NONE)).image()
+    view = pipe.plan_view(steps=8)  # (storage order: classes 0 and 1 only)
+    window = diversity(view)
+    planned = diversity(view, pipe._label_distribution())
+    assert window["baseline"] == "window" and window["missing_labels"] is None
+    assert planned["baseline"] == "plan" and planned["missing_labels"] == 2
+    assert planned["diversity"] < window["diversity"] and planned["diversity"] < 0.8

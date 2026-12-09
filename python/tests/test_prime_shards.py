@@ -95,3 +95,19 @@ def test_two_passes_stage_then_write_the_same_dataset(tmp_path):
     # One call does both passes too.
     rep = forebay.prime(ds, str(tmp_path / "three"), passes=2, **kw)
     assert np.array_equal(_pixels(p, 12), _pixels(forebay.Dataset(rep.out), 12))
+
+
+def test_a_worker_checks_its_own_shard_without_listing(tmp_path, monkeypatch):
+    from forebay import _table
+
+    ds = _ds(tmp_path, n=32)
+    kw = {"transcode": {"image": forebay.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0, "group_rows": 8}
+    shards = priming.shard(ds, str(tmp_path / "b"), **kw)
+    assert priming.run(shards[0]) > 0
+    listings = []
+    real = _table.listing
+    monkeypatch.setattr(_table, "listing", lambda *a, **k: listings.append(a) or real(*a, **k))
+    assert priming.run(shards[0]) == 0  # (a retry of a finished shard: two lookups, no listing)
+    assert listings == []
+    os.remove(shards[0].out + "/data/" + priming._shards.load(shards[0].out).data_path(0).rsplit("/", 1)[-1])
+    assert priming.run(shards[0]) > 0  # (its media file is gone: the retry writes it again)

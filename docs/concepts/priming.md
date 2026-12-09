@@ -246,7 +246,7 @@ The order decides which rows sit next to each other, and so which rows one range
 | [`forebay.PrimeOrder.STORAGE`][forebay.options.PrimeOrder] | in the dataset's order |
 | an attribute name (`"class"`, `"scene"`) | grouped by that attribute, sorted by its value, with ties in dataset order |
 | a permutation of the row indices | in that order |
-| a `Pipeline` | in its epoch-0 first-use order, followed by the rows the epoch never uses |
+| a `Pipeline` | in its plan's epoch-0 first-use order across all ranks, followed by the rows the epoch never uses; the same layout whichever rank primes |
 
 `forebay.PrimeOrder.PLAN` is not a value to pass; give the pipeline itself. Priming in a pipeline's plan order
 turns its shuffled epoch into long sequential reads. That is where the drop from 256 GETs to 1 above comes

@@ -304,17 +304,18 @@ def _order(rows_tbl: "_table.Table", order: "PrimeOrder | str | Sequence[int] | 
 
 
 def _plan_order(pipe: "Pipeline", n: int) -> I64:
-    """Rows in the order a pipeline's epoch 0 reads them (first use), then the never-used ones."""
-    a, b = pipe.epoch_bounds(0)
-    view = pipe.plan_view(steps=b - a, start=a)
-    seen: set[int] = set()
-    out: list[int] = []
-    for r in view.samples["row"].tolist():
-        if r not in seen:
-            seen.add(r)
-            out.append(r)
-    out += [r for r in range(n) if r not in seen]
-    return np.asarray(out, np.int64)
+    """Rows in the order the plan's epoch 0 reads them (first use), then the never-used ones.
+
+    The global sequence, whichever rank asks: the plan with one rank, whose steps hold every rank's samples, so
+    every rank lays out the same prime."""
+    from dataclasses import replace
+
+    whole = replace(pipe, plan=replace(pipe.plan, rank=(1, 0)))
+    a, b = whole.epoch_bounds(0)
+    rows = np.asarray(whole.plan_view(steps=b - a, start=a).samples["row"], np.int64)
+    _, first = np.unique(rows, return_index=True)
+    used = rows[np.sort(first)]
+    return np.concatenate([used, np.setdiff1d(np.arange(n, dtype=np.int64), used, assume_unique=True)])
 
 
 def _scale(h: int, w: int, spec: "Image") -> tuple[int, int]:
@@ -1583,10 +1584,10 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
     if spec.fingerprint != shard.fingerprint:
         raise ValueError(f"shard {shard.index} is from another prime of {shard.out} (re-shard)")
     if shard.stage:
-        if shard.index in _shards.done_stages(spec):
+        if _shards.stage_done(spec, shard.index):
             return 0
         return _shards.run_stage(spec, shard.index, workers, tmpdir)
-    if shard.index in _shards.done_shards(spec):
+    if _shards.shard_done(spec, shard.index):  # (its own two objects: a retry costs the same at any shard count)
         return 0
     if spec.stages and len(_shards.done_stages(spec)) < spec.stages:
         raise RuntimeError(f"shard {shard.index}: the staging tasks of {shard.out} have not all run "

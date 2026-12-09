@@ -375,6 +375,28 @@ def _list(d: str, endpoint: str | None) -> dict[str, int]:
         return {}
 
 
+def _exists(uri: str, endpoint: str | None) -> bool:
+    try:
+        _table.size(uri, endpoint)
+    except (FileNotFoundError, OSError):
+        return False
+    return True
+
+
+def shard_done(spec: Spec, i: int) -> bool:
+    """Whether shard `i`'s done table and media file exist.
+
+    Two lookups of known objects, not listings, so a worker's check costs the same however many shards are done
+    (`done_shards` lists them all, for the coordinator). Both names carry the prime's fingerprint; `commit` also
+    checks the media file's size."""
+    return _exists(spec.done_path(i), spec.endpoint) and _exists(spec.data_path(i), spec.endpoint)
+
+
+def stage_done(spec: Spec, j: int) -> bool:
+    """Whether staging task `j`'s done table exists (one lookup; `done_stages` lists them all)."""
+    return _exists(spec.stage_done_path(j), spec.endpoint)
+
+
 def done_shards(spec: Spec) -> set[int]:
     """The shards whose done tables and media files exist (two listings).
 

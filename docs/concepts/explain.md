@@ -161,7 +161,7 @@ The table above is the primed toy set, modelled as object storage at 25 ms per G
 | `samples/s`, `bound` | the estimated rate and the binding stage (io, decode, h2d or train) |
 | `GET/smp`, `MB/smp`, `$/epoch` | requests and bytes per sample, and the GET cost of an epoch at S3 prices |
 | `read/use` | fetched bytes over the bytes the samples use: below 1 means reuse, above 1 means over-read |
-| `divers.` | distinct labels per batch against i.i.d. sampling, where 1 is as random as i.i.d. |
+| `divers.` | distinct labels per batch against i.i.d. sampling from the plan's label distribution (after `where`, `rows` and the weights), where 1 is as random as i.i.d. |
 | `rule ok` | the share of batches that meet the plan's rule |
 | `pool` | the share of decode work that a decoded pool serves |
 | `*` | on the Pareto set: no other plan is faster, uses fewer GETs and mixes as well at once |

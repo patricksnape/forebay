@@ -25,7 +25,8 @@ import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypeAlias, TypedDict, Unpack, cast, runtime_checkable
+from typing import (TYPE_CHECKING, Any, NotRequired, Protocol, Self, TypeAlias, TypedDict, Unpack, cast,
+                    runtime_checkable)
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -1974,6 +1975,26 @@ class Pipeline:
         ua: UnitAttributes = self._state["_units"]
         return ua
 
+    def _label_distribution(self) -> NDArray | None:
+        """The plan's intended label frequencies, or None when the rows have no labels or the plan samples units.
+
+        Each label's expected uses per epoch, after `where`, `rows` and the weights."""
+        if self.plan.units is not None:
+            return None
+        try:
+            a = self.attributes()
+        except (FileNotFoundError, KeyError, ValueError):  # (no attribute table)
+            return None
+        if "label" not in a:
+            return None
+        labels = np.asarray(a["label"], np.int64)
+        w_list, _, _, _ = self._spec()
+        w = np.ones(len(labels)) if w_list is None else np.asarray(w_list, np.float64)
+        if len(w) != len(labels):
+            return None
+        keep = (labels >= 0) & (w > 0)
+        return np.bincount(labels[keep], weights=w[keep]) if keep.any() else None
+
     def _spec(self) -> tuple[list[float] | None, str | None, str, list[int] | None]:
         """(weights list or None, the lanes' rule and policy names (rule None: no rule), groups list or None)."""
         from forebay.spec import Homogeneous, Term, compile_weights, rule_groups
@@ -3061,28 +3082,59 @@ class Pipeline:
             total += np.asarray(rows[f"{c}.len"], np.int64)
         return tuple(int(x) for x in total)
 
+    def _lane_subs(self) -> list[tuple[str, Self]]:
+        """The one-lane pipelines a pipeline of several lanes runs, as `(name, pipeline)`.
+
+        Each image column, then the tensors (`"tensors"`). Execution and `plan_view` both use them, so a preview reads what the lanes read. Every lane plans the same
+        rows, by the bytes of all their columns when a window or rule groups the reads; the first delivers the
+        fields."""
+        p = self.plan
+        specs = ([self._image] if self._image is not None else []) + list(self._more_images)
+        wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
+        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _fields=self._fields if i == 0 else (),
+                                   _maps=(), _window_lens=wl)) for i, m in enumerate(specs)]
+        if self._tensors:
+            subs.append(("tensors", replace(self, _image=None, _more_images=(), _fields=(), _maps=(),
+                                            _window_lens=wl)))
+        return subs
+
+    def _plan_view_lanes(self, steps: int, start: int | None, shuffle: ShuffleSpec | None) -> PlanView:
+        """The plan view of a pipeline of several lanes.
+
+        The first lane's samples and steps, with every lane's bytes and requests as columns of their own
+        (`bytes_<lane>`, `gets_<lane>`, ...) and summed into `bytes`, `reads`, `gets` and `fetched`."""
+        from forebay.plan_view import PlanView
+
+        views = [(name, sub._plan_view(steps, start, shuffle)) for name, sub in self._lane_subs()]
+        first = views[0][1]
+        samples, steps_t = dict(first.samples), dict(first.steps)
+        for name, v in views:
+            if not np.array_equal(v.samples["row"], first.samples["row"]):
+                raise RuntimeError(f"forebay: plan_view: the {name} lane plans other rows than the {views[0][0]} lane")
+            samples[f"bytes_{name}"] = v.samples["bytes"]
+            for k in ("reads", "bytes", "gets", "fetched"):
+                if k in v.steps:
+                    steps_t[f"{k}_{name}"] = v.steps[k]
+        samples["bytes"] = np.sum([np.asarray(v.samples["bytes"], np.int64) for _, v in views], axis=0)
+        for k in ("reads", "bytes", "gets", "fetched"):
+            if all(k in v.steps for _, v in views):
+                steps_t[k] = np.sum([np.asarray(v.steps[k], np.int64) for _, v in views], axis=0)
+        return PlanView(samples, steps_t, kind=first.kind, shuffle=first.shuffle, epoch_samples=first.epoch_samples,
+                        source=first.source, batch=first.batch, ceiling=first.ceiling)
+
     def _iter_multi(self, lanes: list[_Lane]) -> _Gen:
         """Several lanes over one plan (image columns + tensors), advanced in lockstep.
 
         Every lane
         plans the same rows per step (checked), their batches merge (shared keys once; failures
         summed; colliding keys prefixed with the lane's column), then .fields()."""
-        p = self.plan
         if any(m.buckets for m in ([self._image] if self._image is not None else []) + list(self._more_images)):
             raise ValueError("several lanes in one pipeline cannot use image buckets (each lane would batch "
                              "its own shapes)")
-        specs = ([self._image] if self._image is not None else []) + list(self._more_images)
-        wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
-        th = self._lane_threads(len(specs))
-        # (the first lane delivers the fields: the lanes plan the same rows)
-        subs = [(m.column, _checked(replace(self, _image=m, _more_images=(), _tensors=(),
-                                            _fields=self._fields if i == 0 else (), _maps=(), _window_lens=wl,
-                                            _threads=th))) for i, m in enumerate(specs)]
-        gens = [sub._iter_image(lanes) for _, sub in subs]
-        if self._tensors:
-            tsub = _checked(replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _window_lens=wl))
-            gens.append(tsub._iter_tensors(lanes))
-            subs.append(("tensors", tsub))
+        th = self._lane_threads(len(self._more_images) + (self._image is not None))
+        subs = [(name, _checked(sub if name == "tensors" else replace(sub, _threads=th)))
+                for name, sub in self._lane_subs()]
+        gens = [sub._iter_tensors(lanes) if name == "tensors" else sub._iter_image(lanes) for name, sub in subs]
         shared = {"row", "position", "epoch", "label", "_valid"}
         while True:
             outs = [next(g) for g in gens]
@@ -3888,6 +3940,8 @@ class Pipeline:
                     columns[f"{k}_{ax}"] = a[:, i]
             return PlanView(columns, steps_t, kind=Lane.PATCHES, shuffle=shuf,
                             epoch_samples=patch_planner.epoch_patches, **common)
+        if self._more_images or (self._tensors and self._image is not None):  # (as _iterate: several lanes)
+            return self._plan_view_lanes(steps, start, shuffle)
         if self._tensors:
             tensor_args, tensor_kw = self._tensor_args()
             tensor_planner = _forebay.TensorPlanner(*tensor_args, **tensor_kw)

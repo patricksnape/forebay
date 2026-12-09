@@ -2,10 +2,12 @@
 
 A plan is a function of its fields and its dataset's rows; resuming is only sound on the same function. The
 fingerprint hashes every field that determines the item stream (not `rank`: a run may resume on another number
-of GPUs) and the dataset's identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed
-or re-primed one with other rows does not)."""
+of GPUs), the dataset's identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed
+or re-primed one with other rows does not) and the values of the attributes the plan samples by (those `where`
+names, and those its weights, batch rule and units read: the same rows with other labels do not resume)."""
 from __future__ import annotations
 
+import ast
 import dataclasses
 import enum
 import hashlib
@@ -70,12 +72,84 @@ def _dataset_identity(plan: Plan) -> str:
     return f"{len(keys)} rows, keys {_fingerprint(keys)}"
 
 
+def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
+    """`(attributes, interval annotation sets)` the plan's sampling reads.
+
+    The names in `where`, the `attr` of its weight terms and batch rule (a rule without one groups by `label`),
+    and the interval sets its units cut."""
+    names: set[str] = set()
+    sets: set[str] = set()
+    if plan.where:
+        names |= {n.id for n in ast.walk(ast.parse(plan.where, mode="eval")) if isinstance(n, ast.Name)}
+
+    def walk(v: object) -> None:
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif dataclasses.is_dataclass(v) and not isinstance(v, type):
+            for f in dataclasses.fields(v):
+                x = getattr(v, f.name)
+                if f.name == "attr":
+                    names.add(x if isinstance(x, str) else "label")
+                elif f.name in ("set", "within") and isinstance(x, str):
+                    sets.add(x)
+                else:
+                    walk(x)
+
+    walk(plan.weights)
+    walk(plan.rule)
+    walk(plan.units)
+    return names, sets
+
+
+def _values_digest(h: Any, v: object) -> None:
+    """Feed a column's values into the hash `h` (arrays by their bytes, Python objects by their JSON)."""
+    a = np.asarray(v) if not isinstance(v, np.ndarray) else v
+    if a.dtype != object:
+        a = np.ascontiguousarray(a)
+        h.update(f"{a.dtype}{a.shape}".encode())
+        h.update(a.tobytes())
+    else:
+        h.update(json.dumps(a.tolist(), sort_keys=True, default=str).encode())
+
+
+def _sampling_identity(plan: Plan) -> str | None:
+    """A digest of the values of the attributes the plan samples by (see `_sampled_by`); None when it reads none."""
+    names, sets = _sampled_by(plan)
+    if not names and not sets:
+        return None
+    from forebay.annotations import attributes
+
+    try:
+        attrs = attributes(plan.source)
+    except (FileNotFoundError, KeyError):  # (no attribute table: the sampling reads only the manifest's labels)
+        return None
+    h = hashlib.sha256()
+    for n in sorted(names):
+        if n in attrs:
+            h.update(n.encode() + b"\0")
+            _values_digest(h, attrs[n])
+            if n in attrs.names:  # (a category's codes mean its names)
+                _values_digest(h, np.asarray(attrs.names[n], dtype=object))
+    for name in sorted(sets):
+        cols = attrs.intervals.get(name)
+        if cols is not None:
+            h.update(f"intervals:{name}".encode() + b"\0")
+            for c in sorted(cols):
+                h.update(c.encode() + b"\0")
+                _values_digest(h, cols[c])
+    return h.hexdigest()[:32]
+
+
 def fingerprint(plan: Plan) -> tuple[str, dict[str, str]]:
     """`(fingerprint, short form of each field)` of `plan` (see the module docs).
 
     Raises:
         TypeError: The plan holds a Python function (a curriculum `Order`)."""
     fields: dict[str, str] = {"dataset": _dataset_identity(plan)}
+    sampled = _sampling_identity(plan)
+    if sampled is not None:
+        fields["sampled_by"] = sampled
     from forebay._working import selected_rows
 
     for f in dataclasses.fields(plan):

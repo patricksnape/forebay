@@ -25,6 +25,11 @@ class Diversity(TypedDict):
     distinct_iid: float
     #: distinct labels per batch / the i.i.d. expectation.
     diversity: float
+    #: What the expectation draws from: "plan" (the plan's intended label distribution) or "window" (the viewed
+    #: samples' own labels, when no distribution is known: a window that misses labels still scores high).
+    baseline: str
+    #: Labels the plan intends to use that no viewed batch holds (None with the "window" baseline).
+    missing_labels: int | None
     top_share_p95: float
     next_overlap: float
     pair_recurrence: float | None
@@ -34,8 +39,11 @@ class Diversity(TypedDict):
     step: NDArray
 
 
-def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
+def diversity(view: "PlanView", intended: NDArray | None = None) -> Diversity:
     """Per-batch label diversity against i.i.d. sampling, temporal and cross-epoch structure.
+
+    `intended`: each label's expected uses per epoch under the plan (`Pipeline._label_distribution()`), the
+    distribution the i.i.d. expectation draws from; None falls back to the viewed samples' own labels.
 
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
@@ -47,9 +55,15 @@ def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
     steps, labels, rows, epochs = steps[order], labels[order], rows[order], epochs[order]
     uniq_steps, start = np.unique(steps, return_index=True)
     bounds = list(start) + [len(steps)]
-    # Label frequencies of the dataset (default: of the viewed samples).
-    base = labels if labels_all is None else labels_all
-    _, freq = np.unique(base, return_counts=True)
+    # The label frequencies batches are compared with: the plan's intended ones, else the viewed samples' own.
+    missing: int | None = None
+    if intended is not None and np.asarray(intended).sum() > 0:
+        want = np.asarray(intended, np.float64)
+        freq = want[want > 0]
+        seen = np.unique(labels[labels >= 0])
+        missing = int(np.setdiff1d(np.nonzero(want > 0)[0], seen).size)
+    else:
+        freq = np.unique(labels, return_counts=True)[1].astype(np.float64)
     batch = int(np.median(np.diff(np.asarray(bounds))))
     exp = expected_distinct(freq.astype(float), batch)
     distinct = np.empty(len(uniq_steps))
@@ -109,6 +123,8 @@ def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
         "distinct_mean": float(distinct.mean()),
         "distinct_iid": float(exp),
         "diversity": float(distinct.mean() / exp),
+        "baseline": "window" if missing is None else "plan",
+        "missing_labels": missing,
         "top_share_p95": float(np.percentile(top_share, 95)),
         "next_overlap": float(overlap.mean()) if len(overlap) else 0.0,
         "pair_recurrence": recur,

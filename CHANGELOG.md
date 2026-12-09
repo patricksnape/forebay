@@ -108,6 +108,24 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `priming.run(shard)` checked whether its shard was done by listing every done marker and media file of the
+  prime, so a run's listings grew with the square of its shards. A worker looks up its own shard's two objects;
+  the coordinator's `pending` and `commit` still list and check everything.
+- The label diversity `tradeoffs()` and the plan report give each candidate compared a window's batches with the
+  window's own labels, so a window that never showed half the classes still scored as diverse. It compares them
+  with the plan's intended label distribution (after `where`, `rows` and the weights), and the metrics report
+  `baseline` (`"plan"`, or `"window"` when no labels are known) and `missing_labels`.
+- `prime_for` laid rows out from the calling rank's share of each step, then the rest in source order, so two
+  ranks wrote different layouts for one plan. It lays out the global plan's epoch-0 order whichever rank calls it,
+  computed with arrays rather than a Python set of every row.
+- `plan_view()` of a pipeline with several lanes, such as `.image().tensor(...)` or two image columns, showed one
+  lane's reads, so an estimate could miss the larger input. It reads the lanes as execution runs them: each lane's
+  bytes and requests are columns of their own (`bytes_image`, `gets_tensors`, ...) and their sums are `bytes`,
+  `reads`, `gets` and `fetched`.
+- A checkpoint loaded into a dataset with the same rows but other values in the attributes the plan samples by,
+  such as inverted labels under `where="label == 1"`, resumed on other rows. The plan fingerprint also covers
+  those attributes' values (the names in `where`, and the attributes of the weights, batch rule and units), so
+  such a checkpoint is refused; a moved copy still resumes.
 - `prime_for` treated an image column with no recorded codec (common in packed Lance, Parquet and WebDataset
   sources) as lossless and primed JPEGs as FBZC without measuring. It now reads the codec from the first bytes of a
   few images.
