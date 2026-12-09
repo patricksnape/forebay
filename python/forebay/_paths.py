@@ -3,6 +3,16 @@ from __future__ import annotations
 
 import os
 
+_SCHEMES = ("file", "s3", "http", "https")
+_SCHEME_HINTS = {
+    "gs": "Google Cloud Storage serves the S3 API: use s3://bucket/prefix with "
+          "endpoint=\"https://storage.googleapis.com\" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.",
+    "gcs": "Google Cloud Storage serves the S3 API: use s3://bucket/prefix with "
+           "endpoint=\"https://storage.googleapis.com\" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.",
+    "hf": "Download the Hugging Face dataset (huggingface_hub.snapshot_download) and index the local copy with "
+          "forebay.index, or read its files over https://huggingface.co/datasets/<repo>/resolve/<revision>/.",
+}
+
 
 def location(uri: str) -> str:
     """Return `uri` with a local path made absolute (`~` expanded); URLs (`s3://`, `http://`, ...) unchanged.
@@ -14,7 +24,15 @@ def location(uri: str) -> str:
         uri: A local path or a URL.
 
     Returns:
-        The absolute local path, or `uri` itself for a URL."""
+        The absolute local path, or `uri` itself for a URL.
+
+    Raises:
+        ValueError: `uri` is a URL whose scheme forebay does not read (forebay reads local paths, `file://`,
+            `s3://` and `http(s)://`)."""
     if "://" in uri:
+        scheme = uri.split("://", 1)[0].lower()
+        if scheme not in _SCHEMES:
+            raise ValueError(f"{uri!r}: forebay reads local paths, s3:// and http(s):// URLs, not {scheme}://. "
+                             + _SCHEME_HINTS.get(scheme, ""))
         return uri
     return os.path.abspath(os.path.expanduser(uri))

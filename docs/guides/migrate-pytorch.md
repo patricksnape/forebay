@@ -14,6 +14,7 @@ what has no counterpart. A coding agent can do the conversion for you and check 
 | torch | forebay |
 |---|---|
 | `Dataset` with `__getitem__` over files | [`index_files` / `index_table`](ingest.md) (a manifest, nothing copied); per-sample Python: [`Pipeline.python`][forebay.Pipeline.python] |
+| `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
 | `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
 | `batch_size`, `collate_fn` | `Plan(batch=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
@@ -328,8 +329,9 @@ pipelines are checked to deliver the same batches as their canonical loaders.
 
 ## What has no forebay equivalent
 
-- **A `Dataset` object you index in Python at run time.** There is no `ds[i]`, no `random_split` over
-  objects, and no `ConcatDataset` of arbitrary classes. A dataset is a manifest built once. `.python` calls
+- **A `Dataset` object you index in Python at run time.** `ds[i]` on a `forebay.Dataset` returns the row's
+  manifest record, not decoded data. There is no `random_split` over objects, and no `ConcatDataset` of
+  arbitrary classes. A dataset is a manifest built once. `.python` calls
   your code per sample, but each sample must be addressable by a row of the manifest.
 - **`IterableDataset` and unbounded streams.** The plan needs the sample count and positions, so a source
   is indexed first. WebDataset shards, TFRecord files and JSONL files are indexed in place

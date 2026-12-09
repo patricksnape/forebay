@@ -221,6 +221,8 @@ def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
             hint = None
         if hint is not None:
             raise TypeError(f"{where}: strings are not accepted, pass {hint!r} (got {v!r})")
+    if isinstance(v, bool):
+        raise TypeError(f"{where}: pass forebay.Shuffle.GLOBAL or forebay.Shuffle.NONE, not {v!r}")
     v = check_option(v, SHUFFLES, where)
     assert isinstance(v, (Shuffle, Runs, Blocks))  # (check_option raised otherwise)
     return v

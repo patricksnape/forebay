@@ -41,3 +41,12 @@ def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
     assert _blobs("data/ds", 6) == want
     assert _blobs(str(tmp_path / "data" / "ds"), 6) == want
     assert fb.Dataset("data/ds").uri == str(tmp_path / "data" / "ds")
+
+
+@pytest.mark.parametrize("uri, hint", [("gs://bucket/ds", "storage.googleapis.com"),
+                                       ("hf://datasets/x/y", "snapshot_download"), ("az://c/ds", "")])
+def test_unread_url_schemes_are_refused_when_built(uri, hint):
+    for make in (fb.Dataset, fb.Pack):
+        with pytest.raises(ValueError, match="forebay reads local paths, s3:// and http") as e:
+            make(uri)
+        assert hint in str(e.value)

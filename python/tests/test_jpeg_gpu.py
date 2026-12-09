@@ -11,12 +11,15 @@ from forebay import _forebay
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
                          reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
+# A placeholder source: the checks here read no data.
+_UNREAD = fb.Dataset(os.path.dirname(os.path.abspath(__file__)))
+
 
 def test_hardware_needs_gpu_resize():
     with pytest.raises(ValueError, match="resize"):
-        fb.Pipeline(fb.Plan(None)).image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(64), fb.HFlip())
+        fb.Pipeline(fb.Plan(_UNREAD)).image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(64), fb.HFlip())
     with pytest.raises(TypeError, match="forebay.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
-        fb.Pipeline(fb.Plan(None)).image(jpeg="nvjpeg").transform(fb.RandomResizedCrop(64), fb.HFlip())
+        fb.Pipeline(fb.Plan(_UNREAD)).image(jpeg="nvjpeg").transform(fb.RandomResizedCrop(64), fb.HFlip())
 
 
 def _folder(tmp_path, n=48):

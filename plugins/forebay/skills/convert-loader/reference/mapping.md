@@ -100,8 +100,9 @@ pipelines are checked to deliver the same batches as their canonical loaders.
 
 ## What has no forebay equivalent
 
-- **A `Dataset` object you index in Python at run time.** There is no `ds[i]`, no `random_split` over
-  objects, and no `ConcatDataset` of arbitrary classes. A dataset is a manifest built once. `.python` calls
+- **A `Dataset` object you index in Python at run time.** `ds[i]` on a `forebay.Dataset` returns the row's
+  manifest record, not decoded data. There is no `random_split` over objects, and no `ConcatDataset` of
+  arbitrary classes. A dataset is a manifest built once. `.python` calls
   your code per sample, but each sample must be addressable by a row of the manifest.
 - **`IterableDataset` and unbounded streams.** The plan needs the sample count and positions, so a source
   is indexed first. WebDataset shards, TFRecord files and JSONL files are indexed in place

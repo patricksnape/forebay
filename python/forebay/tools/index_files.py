@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -270,6 +271,8 @@ IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif")
 def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
     """(width, height) of each local image from its header, or `None` if any cannot be read (no partial columns).
 
+    Warns, naming the first few, when any header cannot be read.
+
     The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF and ICC
     segments); a file whose header lies further in is read whole. Threads: the parser releases the GIL."""
     from concurrent.futures import ThreadPoolExecutor
@@ -289,7 +292,14 @@ def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
 
     with ThreadPoolExecutor(max_workers=min(32, (os.cpu_count() or 4) * 2)) as ex:
         sizes = list(ex.map(one, paths, chunksize=64))
-    return None if any(s is None for s in sizes) else [s for s in sizes if s is not None]
+    bad = [p for p, s in zip(paths, sizes) if s is None]
+    if bad:
+        warnings.warn(f"forebay.index: {len(bad)} of {len(paths)} images have no readable header "
+                      f"({', '.join(bad[:3])}{', ...' if len(bad) > 3 else ''}), so the manifest records no "
+                      "width and height; fix or remove them and index again to record the sizes",
+                      skip_file_prefixes=(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),))
+        return None
+    return [s for s in sizes if s is not None]
 
 
 def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media") -> dict[str, list[Any]]:

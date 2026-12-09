@@ -20,7 +20,8 @@ def _files_dataset(tmp_path):
             (img / c / f"{c}{i}.jpg").write_bytes(b"\xff\xd8" + os.urandom(64) + b"\xff\xd9")
     root = str(tmp_path / "ds")
     os.makedirs(root)
-    fb.index.files(root, str(img / "**" / "*.jpg"), label="parent")
+    with pytest.warns(UserWarning, match="no readable header"):  # (stand-in bytes, not images)
+        fb.index.files(root, str(img / "**" / "*.jpg"), label="parent")
     return fb.Dataset(root)
 
 

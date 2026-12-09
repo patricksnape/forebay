@@ -81,20 +81,20 @@ def test_plan_rejects_bad_shuffle(tmp_path):
 
     for bad in (True, "random", "runs:", "block:", "runs:x"):
         with pytest.raises(TypeError, match="shuffle"):
-            fb.Plan(None, shuffle=bad)
+            fb.Plan(fb.Dataset(str(tmp_path)), shuffle=bad)
     for s, hint in (("global", "forebay.Shuffle.GLOBAL"), ("runs:64", "forebay.Runs(64)"), ("block:8,64", "forebay.Blocks(8, 64)")):
         with pytest.raises(TypeError, match=re.escape(hint)):
-            fb.Plan(None, shuffle=s)
+            fb.Plan(fb.Dataset(str(tmp_path)), shuffle=s)
     for ok in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(64), fb.Blocks(8), fb.Blocks(8, 64)):
-        assert fb.Plan(None, shuffle=ok).shuffle == ok
+        assert fb.Plan(fb.Dataset(str(tmp_path)), shuffle=ok).shuffle == ok
     with pytest.raises(ValueError):
         fb.Runs(0)
 
 
-def test_default_threads_follow_cores(monkeypatch):
+def test_default_threads_follow_cores(monkeypatch, tmp_path):
     import forebay as fb
 
-    p = fb.Pipeline(fb.Plan(None))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path))))
     host.limits(cores=3)
     assert p._threads is None and p._worker_threads() == min(3, host.cores())
     assert p._lane_threads(2) == 2                      # cores shared among lanes, at least 2

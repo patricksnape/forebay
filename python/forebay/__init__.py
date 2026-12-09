@@ -19,6 +19,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import datetime
+import functools
 import collections
 import os
 import weakref
@@ -481,7 +482,8 @@ class Dataset:
 
     Raises:
         TypeError: `kind` is not a `SourceKind` member.
-        ValueError: `kind` is a source kind that `Dataset` does not support.
+        ValueError: `kind` is a source kind that `Dataset` does not support, or `uri` is a URL forebay does not
+            read (local paths, `s3://` and `http(s)://` are read).
         FileNotFoundError: The local dataset directory does not exist."""
 
     uri: str
@@ -493,6 +495,61 @@ class Dataset:
         SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.MANIFEST, SourceKind.FOLDER))
         object.__setattr__(self, "uri", location(self.uri))
         _check_local(self.uri, "Dataset")
+
+    def __bool__(self) -> bool:
+        """A dataset is always true, even with no rows (`len` reads the manifest)."""
+        return True
+
+    def __len__(self) -> int:
+        """Return the number of rows in the dataset's current manifest."""
+        from forebay.annotations import dataset_rows
+
+        return dataset_rows(self)
+
+    def __getitem__(self, row: int) -> dict[str, Any]:
+        """Return one row's manifest record: its `source` path or URL, label and other attributes.
+
+        This reads the current manifest on each call. It is for looking at a few rows; for every row use
+        [`attributes`][forebay.attributes] or [`sql`][forebay.Dataset.sql]. A record holds no decoded media:
+        to look at a row's decoded image, run a one-row pipeline, for example
+        `forebay.Pipeline(forebay.Plan(ds, batch=1, rows=[row], last=forebay.Last.PARTIAL)).image().to_numpy()`.
+
+        Args:
+            row: The row number; negative numbers count from the end.
+
+        Returns:
+            The row's scalar columns, by name.
+
+        Raises:
+            IndexError: `row` is out of range."""
+        from forebay.annotations import _manifest_scalars
+
+        t = _manifest_scalars(self)
+        n = t.num_rows
+        if not -n <= row < n:
+            raise IndexError(f"{self.uri}: row {row} out of range for {n} rows")
+        r = row % n
+        return {c: (v[r].item() if hasattr(v[r], "item") else v[r]) for c, v in t.items()}
+
+    @property
+    def classes(self) -> list[str]:
+        """Return the class names in label order: `classes[label]` is the name of label `label`.
+
+        `forebay.index.files(label="parent")` records each row's `label` (a code) and `class` (its directory
+        name), as torchvision's `ImageFolder.classes`.
+
+        Raises:
+            ValueError: The manifest has no `label` and `class` columns."""
+        from forebay.annotations import _manifest_scalars
+
+        t = _manifest_scalars(self)
+        if "label" not in t or "class" not in t:
+            raise ValueError(f"{self.uri}: the manifest has no label and class columns (index.files(label=\"parent\") "
+                             "records them)")
+        names: dict[int, str] = {}
+        for code, name in zip(np.asarray(t["label"], np.int64).tolist(), t["class"]):
+            names.setdefault(code, str(name))
+        return [names.get(i, "") for i in range(max(names) + 1)] if names else []
 
     def manifest_path(self) -> str:
         """Return where the dataset's current manifest is: its newest version's penstock.
@@ -557,6 +614,7 @@ class Pack:
         kind: Always `forebay.SourceKind.PACK`.
 
     Raises:
+        ValueError: `uri` is a URL forebay does not read (local paths, `s3://` and `http(s)://` are read).
         FileNotFoundError: `uri` is a local path that does not exist."""
 
     uri: str
@@ -765,6 +823,53 @@ class Order:
         return cls(source, keys=True)
 
 
+def _check_source(source: object) -> None:
+    """Raise TypeError naming the fix for a `Plan` source that is not a `Dataset` or `Pack`."""
+    if isinstance(source, (Dataset, Pack)):
+        return
+    if isinstance(source, (str, os.PathLike)):
+        raise TypeError(f"Plan(source={str(source)!r}): pass forebay.Dataset({str(source)!r})")
+    root = getattr(source, "root", None)
+    if isinstance(root, (str, os.PathLike)):
+        raise TypeError(f"Plan(source=): {type(source).__name__} is not a forebay dataset. Index its files once with "
+                        f"forebay.index.files(out, \"{root}/**/*.jpg\", label=\"parent\") and pass "
+                        "forebay.Dataset(out)")
+    raise TypeError(f"Plan(source=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
+                    "Index the data once with forebay.index (files, shards or records) and pass forebay.Dataset(out)")
+
+
+#: Keyword arguments of torch's DataLoader that `Plan` spells differently, and what to pass instead.
+_PLAN_TORCH_ARGS = {
+    "batch_size": "pass batch=, the global batch over all ranks (batch_size x world size)",
+    "drop_last": "pass last=forebay.Last.DROP for drop_last=True, last=forebay.Last.PARTIAL for drop_last=False",
+    "sampler": "pass weights=, rows= or order= (forebay.Order)",
+    "batch_sampler": "pass order= (forebay.Order) with batch=",
+    "generator": "pass seed=",
+    "num_workers": "threads are a runtime setting, forebay.Tuning(loader=forebay.tuning.Loader(threads=)), "
+                   "measured by forebay.tune",
+    "pin_memory": "batches arrive on the output device that .to_torch(device) names",
+    "collate_fn": "batches are dicts; per-batch code goes in Pipeline.map",
+    "world_size": "pass rank=(world_size, rank)",
+    "num_replicas": "pass rank=(num_replicas, rank)",
+}
+
+
+def _torch_keyword_hints[T: type](cls: T) -> T:
+    """Wrap `cls.__init__` so torch DataLoader keywords raise a TypeError that names forebay's spelling."""
+    init: Callable[..., None] = vars(cls)["__init__"]
+
+    @functools.wraps(init)
+    def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
+        for k in kwargs:
+            if k in _PLAN_TORCH_ARGS:
+                raise TypeError(f"{cls.__name__}() takes no {k}=: {_PLAN_TORCH_ARGS[k]}")
+        init(self, *args, **kwargs)
+
+    setattr(cls, "__init__", __init__)
+    return cls
+
+
+@_torch_keyword_hints
 @dataclass(frozen=True)
 class Plan:
     """Select the samples for each training step.
@@ -810,7 +915,8 @@ class Plan:
             weights, filters, row selection, epoch size, window, batch rule or `Segments`.
 
     Raises:
-        TypeError: An option or sampling specification has the wrong type.
+        TypeError: An option or sampling specification has the wrong type, `source` is not a `Dataset` or
+            `Pack`, or a torch `DataLoader` keyword such as `batch_size` is passed (the message names forebay's).
         ValueError: The batch or epoch size is invalid, the rank is out of range,
             or an explicit order conflicts with another sampling option."""
 
@@ -832,6 +938,7 @@ class Plan:
     def __post_init__(self) -> None:
         from forebay.spec import Rule
 
+        _check_source(self.source)
         shuffle_of(self.shuffle)
         check_option(self.rule, (Rule, type(None)), "Plan(rule=)")
         check_option(self.last, (Last,), "Plan(last=)")
@@ -1407,8 +1514,9 @@ class Pipeline:
         if "width" not in a.keys() or "height" not in a.keys():
             raise ValueError("Pipeline.image: the images keep their stored size until a transform sizes them, and "
                              "this dataset records no image sizes (width, height) to check that they are all one "
-                             "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)), "
-                             "or index the files with forebay.index.files, which records the sizes")
+                             "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)). "
+                             "forebay.index.files records the sizes of local images when every file's header "
+                             "reads, and warns which files it could not read")
         both = np.stack([np.asarray(a["height"], np.int64), np.asarray(a["width"], np.int64)], 1)
         shapes, counts = np.unique(both, axis=0, return_counts=True)
         if len(shapes) != 1:

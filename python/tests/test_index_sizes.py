@@ -4,6 +4,7 @@ import os
 import pathlib
 
 import numpy as np
+import pytest
 from PIL import Image
 
 import forebay
@@ -52,3 +53,32 @@ def test_given_sizes_are_kept(tmp_path):
     forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
     attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
     assert int(attrs["width"][0]) == 999 and int(attrs["height"][0]) == 7
+
+
+def test_unreadable_header_warns_and_names_the_file(tmp_path):
+    _write(str(tmp_path / "img" / "a" / "0.jpg"), 20, 10, "JPEG")
+    (tmp_path / "img" / "a" / "1.jpg").write_bytes(b"not a jpeg")
+    with pytest.warns(UserWarning, match=r"1 of 2 images have no readable header \(.*1\.jpg\)") as rec:
+        forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), label="parent")
+    assert rec[0].filename == __file__  # points at the caller, not forebay's internals
+    attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
+    assert "width" not in attrs
+
+
+def test_dataset_len_rows_and_classes(tmp_path):
+    for rel in ("dog/0.jpg", "cat/0.jpg", "cat/1.jpg"):
+        _write(str(tmp_path / "img" / rel), 8, 6, "JPEG")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), label="parent")
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    assert len(ds) == 3 and ds.classes == ["cat", "dog"]
+    keys = forebay.row_keys(ds)
+    for r in range(3):
+        rec = ds[r]
+        assert rec["source"] == keys[r] and ds.classes[rec["label"]] == rec["class"]
+        assert isinstance(rec["label"], int) and (rec["width"], rec["height"]) == (8, 6)
+    assert ds[-1] == ds[2]
+    with pytest.raises(IndexError):
+        ds[3]
+    # One row, decoded, as the record's docstring shows.
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=1, rows=[2], last=forebay.Last.PARTIAL)).image().to_numpy()))
+    assert b["image"].shape[-2:] == (6, 8) and list(b["row"]) == [2]

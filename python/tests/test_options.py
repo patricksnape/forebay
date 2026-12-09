@@ -1,5 +1,6 @@
 """Options are enums and specs (forebay.options): strings are rejected with a hint naming the member, and
 members carry the wire names manifests and the Rust lanes use."""
+import os
 import re
 
 import numpy as np
@@ -8,6 +9,9 @@ import pytest
 import forebay as fb
 from forebay.options import Option, shuffle_from_wire
 
+# A placeholder source: the checks here read no data.
+_UNREAD = fb.Dataset(os.path.dirname(os.path.abspath(__file__)))
+
 
 def _rejects(fn, hint):
     with pytest.raises(TypeError, match=re.escape(hint)):
@@ -15,11 +19,11 @@ def _rejects(fn, hint):
 
 
 def test_strings_are_rejected_with_the_member_to_pass():
-    p = fb.Pipeline(fb.Plan(None))
-    _rejects(lambda: fb.Plan(None, shuffle="global"), "forebay.Shuffle.GLOBAL")
-    _rejects(lambda: fb.Plan(None, shuffle="runs:64"), "forebay.Runs(64)")
-    _rejects(lambda: fb.Plan(None, shuffle="block:8,64"), "forebay.Blocks(8, 64)")
-    _rejects(lambda: fb.Plan(None, rule="distinct"), "forebay.Rule")
+    p = fb.Pipeline(fb.Plan(_UNREAD))
+    _rejects(lambda: fb.Plan(_UNREAD, shuffle="global"), "forebay.Shuffle.GLOBAL")
+    _rejects(lambda: fb.Plan(_UNREAD, shuffle="runs:64"), "forebay.Runs(64)")
+    _rejects(lambda: fb.Plan(_UNREAD, shuffle="block:8,64"), "forebay.Blocks(8, 64)")
+    _rejects(lambda: fb.Plan(_UNREAD, rule="distinct"), "forebay.Rule")
     _rejects(lambda: p.image().transform(fb.Resize((224, 224), fit="contain")), "forebay.Fit.CONTAIN")
     _rejects(lambda: p.image(jpeg="hardware").transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.Jpeg.HARDWARE")
     _rejects(lambda: p.image(resize_on="cpu").transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.ResizeOn.CPU")
@@ -60,7 +64,7 @@ def test_subsets_are_checked():
     with pytest.raises(ValueError, match="forebay.SourceKind.MANIFEST"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
     with pytest.raises(ValueError, match="needs resize_on=forebay.ResizeOn.GPU"):
-        fb.Pipeline(fb.Plan(None)).image(jpeg=fb.Jpeg.GPU, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(224), fb.HFlip())
+        fb.Pipeline(fb.Plan(_UNREAD)).image(jpeg=fb.Jpeg.GPU, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(224), fb.HFlip())
 
 
 def test_wire_names_round_trip():
@@ -79,7 +83,7 @@ def test_dtypes_from_libraries():
     assert fb.In("x", np.dtype("int64")).dtype is fb.DType.INT64
     torch = pytest.importorskip("torch")
     assert fb.Out("y", torch.bfloat16, (1,)).dtype is fb.DType.BFLOAT16
-    assert fb.Pipeline(fb.Plan(None)).tensor("x", torch.float16)._tensors[0][1] is fb.DType.FLOAT16
+    assert fb.Pipeline(fb.Plan(_UNREAD)).tensor("x", torch.float16)._tensors[0][1] is fb.DType.FLOAT16
 
 
 def test_rules_over_labels_or_attributes():
@@ -105,7 +109,7 @@ def test_structured_specs_not_strings_or_tuples():
     assert fb.kernel.Kernel("m:f", {}, (), name=fb.kernel.Name("warp", "src")).variant({"src": "float32"}) == "warp_f32"
 
     def geometry(*ops):
-        return _lane_geometry(fb.Pipeline(fb.Plan(None)).image().transform(*ops)._image)
+        return _lane_geometry(fb.Pipeline(fb.Plan(_UNREAD)).image().transform(*ops)._image)
     # Resize(256) is the short side (torchvision Resize(256) + CenterCrop(224)), not a squash to 256 x 224
     assert geometry(fb.Resize(256), fb.CenterCrop(224)) == ShortSide(256, (224, 224))
     assert geometry(fb.Resize((256, 320)), fb.CenterCrop(224)) == Squash((256, 320), (224, 224))
@@ -124,3 +128,22 @@ def test_device_strings_as_torch_writes_them():
     assert [_device_index(d) for d in ("cpu", "cpu:0", "cpu:3", None, "cuda", "cuda:1", 2)] == [None] * 4 + [0, 1, 2]
     with pytest.raises(ValueError, match="'cpu:N'"):
         _device_index("gpu:0")
+
+
+def test_plan_names_forebay_spelling_of_dataloader_keywords(tmp_path):
+    ds = fb.Pack(str(tmp_path))
+    for kw, hint in [("batch_size", "pass batch=, the global batch"), ("drop_last", "pass last=forebay.Last.DROP"),
+                     ("sampler", "pass weights=, rows= or order="), ("num_workers", "threads are a runtime setting"),
+                     ("pin_memory", "batches arrive on the output device")]:
+        _rejects(lambda: fb.Plan(ds, **{kw: 1}), f"Plan() takes no {kw}=: {hint}")
+    _rejects(lambda: fb.Plan(fb.Pack(str(tmp_path)), shuffle=True), "pass forebay.Shuffle.GLOBAL or forebay.Shuffle.NONE")
+
+
+def test_plan_source_must_be_a_forebay_dataset(tmp_path):
+    _rejects(lambda: fb.Plan(str(tmp_path)), f"pass forebay.Dataset({str(tmp_path)!r})")
+
+    class ImageFolder:
+        root = str(tmp_path)
+
+    _rejects(lambda: fb.Plan(ImageFolder()), f'forebay.index.files(out, "{tmp_path}/**/*.jpg", label="parent")')
+    _rejects(lambda: fb.Plan(object()), "expected a forebay.Dataset or forebay.Pack, got object")

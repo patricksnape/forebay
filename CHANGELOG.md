@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Dataset` has `len(ds)` (its rows), `ds.classes` (the class names in label order, as torchvision's
+  `ImageFolder.classes`) and `ds[i]` (row `i`'s manifest record: its source, label and attributes).
 - [Training frameworks](https://forebay.readthedocs.io/en/latest/guides/trainers/): a complete, tested script for
   PyTorch Lightning, Lightning Fabric, Accelerate, the Transformers `Trainer`, Keras 3 and JAX with Flax. Each
   shards with the plan's rank and saves the pipeline's position in the framework's checkpoint; the tests run
@@ -42,6 +44,12 @@ All notable changes to forebay are recorded here. The format follows
 - `forebay.Interpolation.NEAREST`: the source pixel under each output pixel's centre, for masks and label maps.
 
 ### Changed
+
+- `Plan` and `Dataset` refuse inputs they cannot read when they are built, with a message that names the fix:
+  a source that is not a `forebay.Dataset` or `forebay.Pack` (a path string, a torchvision `ImageFolder`), torch
+  `DataLoader` keywords (`batch_size=`, `drop_last=`, `sampler=`, `num_workers=` and others), `shuffle=True`, and
+  URLs other than local paths, `s3://` and `http(s)://` (`gs://` and `hf://` name what to use instead).
+- `forebay.index.files` warns which images have no readable header when it cannot record `width` and `height`.
 
 - Window plans free each delivered step's batch, and count copies in an array instead of a hash map: a long
   epoch keeps only the steps between delivery and read-ahead.
