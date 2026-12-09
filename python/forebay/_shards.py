@@ -23,14 +23,14 @@ import concurrent.futures as cf
 import hashlib
 import os
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
 from forebay import _forebay, _table
-from forebay._typing import I64
+from forebay._typing import I64, NDArray
 from forebay.options import Codec, Encoder, Role, X264Preset
 from forebay.tools import _manifest as M
 
@@ -78,6 +78,9 @@ class Spec:
     t_order: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     t_end: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     fingerprint: str = ""
+    #: A task's view (`load_task`): each of its blobs' staging task, and its staging task's blobs in read order.
+    b_stage: I64 | None = None
+    stage_blobs: I64 | None = None
 
     @property
     def shards(self) -> int:
@@ -104,6 +107,47 @@ class Spec:
     def stage_done_path(self, j: int) -> str:
         """Staging task `j`'s done table."""
         return f"{self.out.rstrip('/')}/{PRIME_DIR}/done/{self.fingerprint}-stage-{j:05d}.arrow"
+
+
+class Part:
+    """The values of some ids of a global index space: a task's view of one of the plan's arrays.
+
+    `part[k]` gives what `whole[k]` would for ids `k` it holds (an int or an array of them), so a worker indexes its
+    shard's blobs and rows by their global ids without the whole plan. It supports nothing else of an array."""
+
+    def __init__(self, ids: NDArray, values: NDArray) -> None:
+        self.ids = np.asarray(ids, np.int64)
+        self.values = np.asarray(values)
+        # (a contiguous range, as a shard's rows and blobs are: an offset, no search)
+        n = len(self.ids)
+        self.base = int(self.ids[0]) if n and int(self.ids[-1]) - int(self.ids[0]) == n - 1 else None
+
+    def __getitem__(self, k: Any) -> Any:
+        if self.base is not None:
+            if isinstance(k, (int, np.integer)):  # (a worker's per-row lookups: plain arithmetic)
+                j = int(k) - self.base
+                if 0 <= j < len(self.ids):
+                    return self.values[j]
+                raise KeyError(f"prime task view: id {k} outside the task")
+            i = np.asarray(k) - self.base
+            if np.any(i < 0) or np.any(i >= len(self.ids)):
+                raise KeyError(f"prime task view: ids outside the task ({k})")
+            return self.values[i]
+        if not len(self.ids):
+            if np.size(k):
+                raise KeyError(f"prime task view: ids outside the task ({k})")
+            return self.values[np.asarray(k, np.int64)]
+        i = np.minimum(np.searchsorted(self.ids, k), len(self.ids) - 1)
+        if not np.all(self.ids[i] == k):
+            raise KeyError(f"prime task view: ids outside the task ({k})")
+        return self.values[i]
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    def items(self) -> Iterator[tuple[int, Any]]:
+        """`(id, value)` pairs."""
+        return zip(self.ids.tolist(), self.values.tolist())
 
 
 def object_tags(uris: Sequence[str], endpoint: str | None = None) -> list[str]:
@@ -302,8 +346,11 @@ def _tables(spec: Spec) -> dict[str, dict[str, Any]]:
     }
 
 
-def save(spec: Spec) -> None:
-    """Fingerprint the plan and write it under `OUT/_forebay/prime/`; `spec.arrow` goes last."""
+def save(spec: Spec, tasks: bool = False) -> None:
+    """Fingerprint the plan and write it under `OUT/_forebay/prime/`; `spec.arrow` goes last.
+
+    `tasks`: also write each shard's and staging task's slice of the plan (`_save_tasks`), so a worker reads only
+    its own (`load_task`)."""
     root = f"{spec.out.rstrip('/')}/{PRIME_DIR}"
     encoded = {k: _table.encode(v) for k, v in _tables(spec).items()}
     h = hashlib.blake2b(digest_size=16)
@@ -317,6 +364,8 @@ def save(spec: Spec) -> None:
         os.makedirs(f"{root}/done", exist_ok=True)
     for k, b in encoded.items():
         _table.put(f"{root}/{k}.arrow", b, spec.endpoint)
+    if tasks:
+        _save_tasks(spec)
     _table.write(f"{root}/spec.arrow", {
         "version": np.asarray([SPEC_VERSION], np.int64), "fingerprint": [spec.fingerprint],
         "source": [spec.src_uri], "source_version": [spec.source_version], "endpoint": [spec.endpoint], "out": [spec.out],
@@ -324,6 +373,114 @@ def save(spec: Spec) -> None:
         "derived": [[spec.derived.get(c, "") for c in spec.cols]],
         "group_rows": np.asarray([spec.group_rows], np.int64), "passes": np.asarray([spec.passes], np.int64)},
         spec.endpoint)
+
+
+def _task_path(spec_or_out: "Spec | str", kind: str, i: int, part: str, fingerprint: str = "") -> str:
+    out, fp = ((spec_or_out.out, spec_or_out.fingerprint) if isinstance(spec_or_out, Spec)
+               else (spec_or_out, fingerprint))
+    return f"{out.rstrip('/')}/{PRIME_DIR}/task/{fp}-{kind}-{i:05d}-{part}.arrow"
+
+
+def _save_tasks(spec: Spec) -> None:
+    """Write each task's slice of the plan.
+
+    A shard's rows (their blob per column) and blobs, a staging task's blobs, and the source objects those blobs
+    read. Written in parallel; the paths carry the fingerprint."""
+    derived = _derived_of(spec) if spec.derived else {}
+    stage = None
+    if spec.stages:  # (derived index blobs are produced with their video: no staging task of their own)
+        stage = np.where(spec.b_vu >= 0, -1, stage_of(spec, np.arange(len(spec.b_col), dtype=np.int64)))
+
+    def blobs(ids: I64) -> tuple[dict[str, Any], dict[str, Any]]:
+        objs = np.unique(spec.b_obj[ids])
+        tbl = {"id": ids, "column": spec.b_col[ids], "object": spec.b_obj[ids], "offset": spec.b_off[ids],
+               "len": spec.b_len[ids], "video": spec.b_vu[ids], "first_row": spec.b_first[ids],
+               "source_row": spec.b_srow[ids],
+               "stage": stage[ids] if stage is not None else np.full(len(ids), -1, np.int64)}
+        o = {"id": objs, "uri": [spec.objects[int(x)] for x in objs],
+             "tag": [spec.tags[int(x)] for x in objs] if spec.tags else [""] * len(objs)}
+        return tbl, o
+
+    def shard(i: int) -> None:
+        r0, r1 = int(spec.s_first[i]), int(spec.s_first[i] + spec.s_rows[i])
+        tbl, o = blobs(np.arange(int(spec.s_u0[i]), int(spec.s_u1[i]), dtype=np.int64))
+        _table.write(_task_path(spec, "shard", i, "rows"),
+                     {"row": np.arange(r0, r1, dtype=np.int64), **{f"ref.{c}": spec.refs[c][r0:r1] for c in spec.cols}},
+                     spec.endpoint)
+        _table.write(_task_path(spec, "shard", i, "blobs"), tbl, spec.endpoint)
+        _table.write(_task_path(spec, "shard", i, "objects"), o, spec.endpoint)
+
+    def staging(j: int) -> None:
+        t0 = 0 if j == 0 else int(spec.t_end[j - 1])
+        us = spec.t_order[t0:int(spec.t_end[j])]
+        ids = np.unique(np.concatenate([us, np.asarray([d for u in us.tolist() for d in derived.get(u, ())],
+                                                       np.int64)]))
+        tbl, o = blobs(ids)
+        _table.write(_task_path(spec, "stage", j, "order"), {"blob": us}, spec.endpoint)
+        _table.write(_task_path(spec, "stage", j, "blobs"), tbl, spec.endpoint)
+        _table.write(_task_path(spec, "stage", j, "objects"), o, spec.endpoint)
+
+    if "://" not in spec.out:
+        os.makedirs(f"{spec.out.rstrip('/')}/{PRIME_DIR}/task", exist_ok=True)
+    with cf.ThreadPoolExecutor(16) as pool:
+        list(pool.map(shard, range(spec.shards)))
+        list(pool.map(staging, range(spec.stages)))
+
+
+def load_task(out: str, endpoint: str | None, i: int, stage: bool = False) -> Spec:
+    """Read one task's view of the plan saved under `OUT/_forebay/prime/`: shard `i`, or staging task `i`.
+
+    The small tables (transcodes, shard and stage bounds) whole; the rows, blobs and objects only the task's, as
+    `Part`s indexed by global ids. A plan saved without task slices (`forebay.prime`) is read whole.
+
+    Raises:
+        FileNotFoundError: `out` has no saved plan."""
+    root = f"{out.rstrip('/')}/{PRIME_DIR}"
+    head = _table.read(f"{root}/spec.arrow", endpoint)
+    if int(head["version"][0]) != SPEC_VERSION:
+        raise ValueError(f"{root}: a priming plan from another forebay version; shard it again")
+    fp = _table.tolist(head["fingerprint"])[0]
+    kind = "stage" if stage else "shard"
+    try:
+        b = _table.read(_task_path(out, kind, i, "blobs", fp), endpoint)
+    except FileNotFoundError:
+        return load(out, endpoint)
+    o = _table.read(_task_path(out, kind, i, "objects", fp), endpoint)
+    t = {k: _table.read(f"{root}/{k}.arrow", endpoint) for k in ("transcodes", "gops", "shards", "stages")}
+    cols = list(_table.tolist(head["columns"])[0])
+    derived = {c: v for c, v in zip(cols, _table.tolist(head["derived"])[0]) if v}
+
+    def i64(a: Any) -> I64:
+        return np.asarray(a, np.int64)
+
+    ids, oids = i64(b["id"]), i64(o["id"])
+
+    def part(col: str) -> I64:
+        return cast("I64", Part(ids, i64(b[col])))  # (indexed by global ids, as the whole plan's arrays are)
+
+    refs: dict[str, I64] = {}
+    stage_blobs: I64 | None = None
+    if stage:
+        stage_blobs = i64(_table.read(_task_path(out, kind, i, "order", fp), endpoint)["blob"])
+    else:
+        r = _table.read(_task_path(out, kind, i, "rows", fp), endpoint)
+        rows = i64(r["row"])
+        refs = {c: cast("I64", Part(rows, i64(r[f"ref.{c}"]))) for c in cols}
+    s_ = t["shards"]
+    tags = _table.tolist(o["tag"])
+    return Spec(
+        src_uri=_table.tolist(head["source"])[0], endpoint=_table.tolist(head["endpoint"])[0],
+        out=_table.tolist(head["out"])[0], cols=cols, roles=[Role(x) for x in _table.tolist(head["roles"])[0]],
+        derived=derived, transcode=decode_transcodes(t["transcodes"], t["gops"]),
+        group_rows=int(head["group_rows"][0]), perm=np.zeros(0, np.int64), refs=refs,
+        b_col=part("column"), b_obj=part("object"), b_off=part("offset"), b_len=part("len"), b_vu=part("video"),
+        b_first=part("first_row"), b_srow=part("source_row"),
+        objects=cast("list[str]", Part(oids, np.asarray(_table.tolist(o["uri"]), dtype=object))),
+        tags=cast("list[str]", Part(oids, np.asarray(tags, dtype=object)) if any(tags) else []),
+        source_version=_table.tolist(head["source_version"])[0],
+        s_first=i64(s_["first_row"]), s_rows=i64(s_["rows"]), s_u0=i64(s_["first_blob"]), s_u1=i64(s_["end_blob"]),
+        passes=int(head["passes"][0]), t_end=i64(t["stages"]["end"]), fingerprint=fp,
+        b_stage=part("stage"), stage_blobs=stage_blobs)
 
 
 _CACHE: dict[tuple[str, str | None], Spec] = {}
@@ -461,8 +618,11 @@ class _Produced:
 def _derived_of(spec: Spec) -> dict[int, list[int]]:
     """Video blob to the rebuilt media index blobs that come from its encode."""
     out: dict[int, list[int]] = {}
-    for d in np.flatnonzero(spec.b_vu >= 0).tolist():
-        out.setdefault(int(spec.b_vu[d]), []).append(d)
+    vu = spec.b_vu
+    pairs = (((i, v) for i, v in cast(Part, vu).items() if v >= 0) if spec.b_stage is not None  # (a task's view)
+             else ((d, int(vu[d])) for d in np.flatnonzero(vu >= 0).tolist()))
+    for d, v in pairs:
+        out.setdefault(v, []).append(d)
     return out
 
 
@@ -475,7 +635,9 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
 
     cols, transcode = spec.cols, spec.transcode
     role = dict(zip(cols, spec.roles))
-    uri_of = [_obj_uri(spec.src_uri, o) for o in spec.objects]
+    uri_of: Mapping[int, str] | Sequence[str] = (
+        {k: _obj_uri(spec.src_uri, v) for k, v in cast(Part, spec.objects).items()} if spec.b_stage is not None
+        else [_obj_uri(spec.src_uri, o) for o in spec.objects])  # (a task's view: its objects, by id)
     probes = PROBES.get(spec.fingerprint, {})
     derived = _derived_of(spec) if spec.derived else {}
     out = _Produced()
@@ -483,6 +645,10 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
     nw = workers or max([v.workers for v in transcode.values()] or [1])
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
     ua = np.asarray(us, np.int64)
+    # Read in storage order, so each READ_BLOBS chunk covers one region of the source: in the order given (a
+    # shard's first-use order, shuffled), every chunk's merged ranges would span whole objects again.
+    if len(ua):
+        ua = ua[np.lexsort((spec.b_off[ua], spec.b_obj[ua]))]
     reader = cf.ThreadPoolExecutor(READ_THREADS)
     try:
         for lo in range(0, len(ua), READ_BLOBS):
@@ -527,7 +693,8 @@ MERGE_GAP = 256 << 10
 MERGE_MAX = 64 << 20
 
 
-def _read_blobs(spec: Spec, us: I64, uri_of: Sequence[str], pool: cf.ThreadPoolExecutor) -> dict[int, bytes]:
+def _read_blobs(spec: Spec, us: I64, uri_of: Mapping[int, str] | Sequence[str], pool: cf.ThreadPoolExecutor
+                ) -> dict[int, bytes]:
     """Return the source bytes of blobs `us`, read several ranges at a time.
 
     The blobs are sorted by location and nearby ones merged into one ranged read; each read asks for exactly its
@@ -679,6 +846,8 @@ def _put_file(path: str, data: bytes, endpoint: str | None) -> None:
 
 def stage_of(spec: Spec, blobs: Any) -> I64:
     """The staging task that reads each (non-derived) blob."""
+    if spec.b_stage is not None:  # (a task's view: recorded per blob)
+        return np.asarray(spec.b_stage[blobs], np.int64)
     pos = np.empty(len(spec.b_col), np.int64)
     pos[spec.t_order] = np.arange(len(spec.t_order))
     return np.asarray(np.searchsorted(spec.t_end, pos[blobs], "right"), np.int64)
@@ -709,8 +878,11 @@ def run_stage(spec: Spec, j: int, workers: int | None = None, tmpdir: str | None
 
     Returns:
         Bytes staged."""
-    t0 = 0 if j == 0 else int(spec.t_end[j - 1])
-    us = spec.t_order[t0:int(spec.t_end[j])]
+    if spec.stage_blobs is not None:  # (a task's view)
+        us = spec.stage_blobs
+    else:
+        t0 = 0 if j == 0 else int(spec.t_end[j - 1])
+        us = spec.t_order[t0:int(spec.t_end[j])]
     got = _produce(spec, us.tolist(), workers, tmpdir)
     ids = np.asarray(sorted(got.values), np.int64)
     dest = shard_of(spec, ids)

@@ -551,7 +551,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         _shards.cut_stages(spec, file_mb << 20)
     elif spec.passes != 1:
         raise ValueError(f"prime(passes={passes}): 1 or 2")
-    _shards.save(spec)
+    _shards.save(spec, tasks=_shard_only)
     if _shard_only:
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
@@ -1653,7 +1653,7 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
         ValueError: The task belongs to an older prime of its `out`.
         RuntimeError: A shard of a two-pass prime ran before every staging task, or a local source object
             changed since the prime was planned."""
-    spec = _shards.load(shard.out, shard.endpoint)
+    spec = _shards.load_task(shard.out, shard.endpoint, shard.index, shard.stage)  # (its own slice of the plan)
     if spec.fingerprint != shard.fingerprint:
         raise ValueError(f"shard {shard.index} is from another prime of {shard.out} (re-shard)")
     if shard.stage:

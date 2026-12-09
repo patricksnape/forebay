@@ -61,10 +61,23 @@ def _canon(v: Any) -> Any:
 
 
 def _dataset_identity(plan: Plan) -> str:
-    """The dataset's rows, by key: equal for a moved copy, different for other rows or another order."""
+    """The dataset's rows, by key: equal for a moved copy, different for other rows or another order.
+
+    A manifest records the digest when it is written (`row_key_digest`); other sources hash their keys here."""
     from forebay import row_keys
     from forebay.annotations import _fingerprint
+    from forebay.tools import _manifest as M
 
+    uri = getattr(plan.source, "uri", None)
+    if isinstance(uri, str):
+        try:
+            recorded = M.read_meta(M.manifest_path(uri.rstrip("/") + "/_forebay", getattr(plan.source, "endpoint",
+                                                                                          None)),
+                                   getattr(plan.source, "endpoint", None)).get("row_keys")
+        except (FileNotFoundError, OSError, ValueError):
+            recorded = None
+        if recorded:
+            return str(recorded)
     try:
         keys = row_keys(plan.source)
     except Exception:  # noqa: BLE001 (a source without keys: its row count, at least)

@@ -342,8 +342,10 @@ Here `run` is a remote function that calls `priming.run(s)` on a worker.
 
 `shard` takes what `prime_for` takes (a pipeline) or what `prime` takes (a dataset and its options). It
 saves the plan as Arrow tables under `_forebay/prime/` in the output: the row order, the unique blobs, the
-transcodes and the shard boundaries. So `run` and `commit` need nothing but the output's location. A shard is
-a run of whole row groups holding about `file_mb` of source bytes, and it writes one media file.
+transcodes and the shard boundaries, and for each task its own slice of them. So `run` and `commit` need nothing
+but the output's location, and a worker reads only its task's rows, blobs and source objects, so its memory does
+not grow with the dataset. A shard is a run of whole row groups holding about `file_mb` of source bytes, and it
+writes one media file.
 
 Failures are cheap to recover from:
 

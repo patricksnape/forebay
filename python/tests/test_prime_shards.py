@@ -111,3 +111,26 @@ def test_a_worker_checks_its_own_shard_without_listing(tmp_path, monkeypatch):
     assert listings == []
     os.remove(shards[0].out + "/data/" + priming._shards.load(shards[0].out).data_path(0).rsplit("/", 1)[-1])
     assert priming.run(shards[0]) > 0  # (its media file is gone: the retry writes it again)
+
+
+@pytest.mark.parametrize("passes", [1, 2])
+def test_a_worker_reads_only_its_slice_of_the_plan(tmp_path, monkeypatch, passes):
+    from forebay import _table
+
+    ds = _ds(tmp_path, n=32, repeat=True)  # (blobs shared across shards)
+    kw = {"transcode": {"image": forebay.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0, "group_rows": 8,
+          "passes": passes}
+    forebay.prime(ds, str(tmp_path / "a"), **kw)
+    priming.shard(ds, str(tmp_path / "b"), **kw)
+    read = []
+    real = _table.read
+    monkeypatch.setattr(_table, "read", lambda uri, *a, **k: read.append(uri) or real(uri, *a, **k))
+    priming._shards._CACHE.clear()
+    while todo := priming.pending(str(tmp_path / "b")):
+        for s in todo:
+            read.clear()
+            priming.run(s)  # (a shard of reused blobs writes none: they were written at their first use)
+            whole = [u for u in read if u.rsplit("/", 1)[-1] in ("rows.arrow", "blobs.arrow", "objects.arrow")]
+            assert whole == [], whole  # (the task's own rows, blobs and objects only)
+    b = priming.commit(str(tmp_path / "b"))
+    assert np.array_equal(_pixels(forebay.Dataset(str(tmp_path / "a"))), _pixels(b))

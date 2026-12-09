@@ -308,3 +308,12 @@ def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
     assert window["baseline"] == "window" and window["missing_labels"] is None
     assert planned["baseline"] == "plan" and planned["missing_labels"] == 2
     assert planned["diversity"] < window["diversity"] and planned["diversity"] < 0.8
+
+
+def test_the_row_key_digest_is_recorded_when_the_manifest_is_written(ds):
+    from forebay.annotations import _fingerprint
+    from forebay.tools import _manifest as M
+
+    meta = M.read_meta(M.manifest_path(ds.uri + "/_forebay"))
+    keys = fb.row_keys(ds)
+    assert meta["row_keys"] == f"{len(keys)} rows, keys {_fingerprint(keys)}"

@@ -33,6 +33,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A shard worker (`priming.run(shard)`) reads only its own slice of the plan: `priming.shard` writes each shard's
+  and staging task's rows, blobs and source objects, and a worker loads those instead of the whole plan. On a
+  prime of 10 million rows, a worker of a 65,000-row shard decodes 5.8 MB of plan tables instead of about 730 MB
+  and peaks at 133 MB (`bench/prime_memory.py`, one machine).
+- A manifest records the digest of its rows' keys when it is written, and a checkpoint's plan fingerprint reads it
+  instead of hashing every key in Python.
 - Planning a prime runs no per-row Python: the blob table is built with sorts, and the plan order views the epoch
   a million samples at a time. On a million rows, `prime(dry_run=True)` peaks at 269 MB above import instead of
   474 MB and takes 1.95 seconds instead of 5.0; on ten million, 1.9 GB and 44 seconds (`bench/prime_memory.py`,
@@ -112,6 +118,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A prime shard read its blobs in its rows' order, so with a shuffled order each chunk of reads spanned whole
+  source objects again: a 65,000-row shard of tiny blobs read 4 GB to use 1 MB. It reads them in storage order
+  (280 MB in 16 ranges for the same shard).
 - `priming.run(shard)` checked whether its shard was done by listing every done marker and media file of the
   prime, so a run's listings grew with the square of its shards. A worker looks up its own shard's two objects;
   the coordinator's `pending` and `commit` still list and check everything.

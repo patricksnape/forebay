@@ -288,11 +288,29 @@ def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
     return out
 
 
+def row_key_digest(columns: Mapping[str, Any]) -> str | None:
+    """The digest of the rows' keys (`source`, else `id`), recorded when a manifest is written.
+
+    A checkpoint's plan fingerprint names the dataset by it (`forebay._resume`), so resuming reads one value of
+    the manifest instead of hashing every key. Equal to `forebay.annotations._fingerprint` of `forebay.row_keys`;
+    None without a key column."""
+    import hashlib
+
+    for c in ("source", "id"):
+        if c in columns:
+            v = columns[c]
+            keys = [str(k) for k in (v.tolist() if hasattr(v, "tolist") else v)]
+            h = hashlib.sha256(("\0".join(keys) + "\0").encode() if keys else b"")
+            return f"{len(keys)} rows, keys {h.hexdigest()[:32]}"
+    return None
+
+
 def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     """`(meta.arrow, columns.arrow)` of a manifest's metadata, the dict `read_meta` returns."""
     m = {"format_version": np.asarray([FORMAT_VERSION], np.uint32), "dataset_uri": [str(meta["dataset_uri"])],
          "dataset_version": np.asarray([int(meta.get("dataset_version", 0))], np.uint64),
-         "rows": np.asarray([int(meta["rows"])], np.uint64), "builder": [str(meta.get("builder", ""))]}
+         "rows": np.asarray([int(meta["rows"])], np.uint64), "builder": [str(meta.get("builder", ""))],
+         **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {})}
     blobs, text = list(meta.get("blob_columns", [])), set(meta.get("text_columns", []))
     names = blobs + [c for c in meta.get("scalar_columns", []) if c not in blobs]
     roles = ["blob" if c in blobs else "text" if c in text else "scalar" for c in names]
@@ -399,7 +417,7 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
 
     Returns:
         `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
-        kinds}`.
+        kinds, row_keys}` (`row_keys`: the rows' key digest, `row_key_digest`).
 
     Raises:
         FileNotFoundError: No manifest there."""
@@ -413,7 +431,8 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
             "blob_columns": [n for n, r in zip(names, roles) if r == "blob"],
             "scalar_columns": [n for n, r in zip(names, roles) if r != "blob"],
             "text_columns": [n for n, r in zip(names, roles) if r == "text"],
-            "kinds": decode_kinds(c)}
+            "kinds": decode_kinds(c),
+            "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None}
 
 
 #: Grouped location index (see `write_manifest(group_rows=)`): per group and blob column the chunk's object and base
@@ -864,7 +883,7 @@ def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Map
                                          required=["fragment_id", "first_row", "rows"]))
     meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
                   "dataset_version": int(dataset_version), "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
-                  "text_columns": list(text), "builder": builder,
+                  "text_columns": list(text), "builder": builder, "row_keys": row_key_digest({**scalars, **rows}),
                   "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()}}
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)
