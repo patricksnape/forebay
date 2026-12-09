@@ -364,20 +364,20 @@ def _batch_tensors(x: object, is_array: Callable[[object], bool]) -> Iterator[Ar
 
 
 def _device_index(device: _DeviceArg | None) -> int | None:
-    """The CUDA ordinal of `device` ("cuda:1", "cuda", 1, a torch.device), or None for the CPU (None, "cpu").
+    """The CUDA ordinal of `device` ("cuda:1", "cuda", 1, a torch.device), or None for the CPU (None, "cpu", "cpu:0").
 
     Without
     importing torch (configuring a pipeline does not need it; iterating does)."""
     if device is None or isinstance(device, int):
         return device
     if isinstance(device, str):
-        if device == "cpu":
+        if device == "cpu" or device.startswith("cpu:") and device[4:].isdigit():  # (torch's "cpu:0" is the CPU)
             return None
         if device == "cuda":
             return 0
         if device.startswith("cuda:") and device[5:].isdigit():
             return int(device[5:])
-        raise ValueError(f"device: 'cuda', 'cuda:N', 'cpu', an index or a torch.device, got {device!r}")
+        raise ValueError(f"device: 'cuda', 'cuda:N', 'cpu', 'cpu:N', an index or a torch.device, got {device!r}")
     if getattr(device, "type", "cuda") == "cpu":  # torch.device
         return None
     return getattr(device, "index", None) or 0

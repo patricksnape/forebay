@@ -1,7 +1,9 @@
 """The docs' code examples (docs/snippets/*.py) run as written in one scratch directory, where the `make_*.py`
 ones have made the toy data the others read. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+import importlib.util
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -44,9 +46,11 @@ NEEDS = {"manifest_read.py": "ingest_shards.py"}
 @pytest.mark.parametrize("name", _snippets())
 def test_snippet(name, workdir):
     src = (SNIPPETS / name).read_text()
-    for dep in ("cupy", "jax"):
-        if f"import {dep}" in src:
-            pytest.importorskip(dep)
+    # (optional libraries: the outputs pages' and the training frameworks' examples)
+    for dep in ("cupy", "jax", "flax", "lightning", "accelerate", "transformers", "keras"):
+        # (found, not imported: Keras imported here, without the snippet's backend, would import TensorFlow)
+        if re.search(rf"^(import|from) {dep}\b", src, re.M) and importlib.util.find_spec(dep) is None:
+            pytest.skip(f"{dep} is not installed")
     if name in NEEDS:
         dep = _run(NEEDS[name], workdir)
         assert dep.returncode == 0, f"{NEEDS[name]} (needed by {name}):\n{dep.stderr[-4000:]}"

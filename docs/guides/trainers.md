@@ -1,0 +1,165 @@
+# Training frameworks
+
+A forebay pipeline is not a `torch.utils.data.DataLoader`, and none of these frameworks needs one. Each section
+below is a complete script that trains a small classifier on the toy images from
+[Read your first batch](../getting-started/first-pipeline.md). Each script checks the two things that go
+wrong when a loader is fitted into a framework. First, every rank reads its own share of each global
+batch. Second, a run resumed from a mid-run checkpoint trains on the same samples as the run that was not
+interrupted. forebay ships none of this code: each script shows the few lines a framework needs.
+
+## What every framework needs
+
+- **forebay shards, the framework does not.** Build the plan with the framework's world size and rank,
+  `Plan(rank=(world_size, rank))`. Turn off the framework's own sharding (Lightning's
+  `use_distributed_sampler=False`), and do not pass the pipeline to a call that wraps DataLoaders
+  (`fabric.setup_dataloaders`, `accelerator.prepare`).
+- **Batches are already on the device.** `to_torch(device)` with the framework's device for this rank
+  (`trainer.strategy.root_device`, `fabric.device`, `accelerator.device`, `TrainingArguments.device`).
+  The framework's own move to the device then has nothing to do.
+- **`Plan(batch=)` is the global batch**, over every rank: each rank gets `batch // world_size`.
+- **The pipeline's position goes into the checkpoint, next to the weights.** `pipe.state_dict()` is the
+  step the training loop has consumed, and `pipe.load_state_dict()` makes the pipeline continue from it.
+  The same seed then gives the same samples and the same augmentation draws. Save at an optimizer step:
+  a framework that fetches a gradient-accumulation group ahead has trained on all of it by then.
+- **Evaluation is its own finite pipeline**, with `last=forebay.Last.PARTIAL` and `pipe.epoch(0)` for
+  each pass over the set.
+
+| Framework | How batches go in | Where the position is saved | Several processes |
+|---|---|---|---|
+| [PyTorch Lightning](#pytorch-lightning) | a `Batches` object from the DataModule | Lightning's checkpoint, from `Batches.state_dict` | `devices=N` |
+| [Lightning Fabric](#lightning-fabric) | your loop over the pipeline | `fabric.save`, with `pipe.state_dict()` | `devices=N` |
+| [Accelerate](#hugging-face-accelerate) | your loop over the pipeline | `accelerator.save_state`, as a registered object | `accelerate launch`, `torchrun` |
+| [Transformers `Trainer`](#transformers-trainer) | `get_train_dataloader` returns a `Batches` | a callback, next to each checkpoint | `torchrun` |
+| [Keras 3](#keras-3) | a generator for `fit` | a callback at an epoch's end | one process |
+| [JAX and Flax](#jax-and-flax) | your loop; one global `jax.Array` per step | your checkpoint, with `pipe.state_dict()` | `jax.distributed` |
+
+## PyTorch Lightning
+
+The pipelines are built in the DataModule's `setup`, where the trainer's rank and device are known. A
+`Batches` object wraps each one: one epoch per pass, batch dicts, and the position as state. Lightning
+calls `state_dict` when it saves a checkpoint and `load_state_dict` when it resumes.
+
+```python
+--8<-- "snippets/trainer_lightning.py"
+```
+
+`python trainer_lightning.py` trains on one GPU, `--devices 4` on four, and `--devices 2 --cpu` on two CPU
+processes:
+
+```text
+rank 0: 18 batches of 32, val acc 0.50
+rank 0: resumed after batch 9, the same rows as the first run: True
+world size 1: no row is in two ranks' shares of a step: True
+```
+
+`max_steps` counts optimizer steps. With `accumulate_grad_batches=2` and 7 batches an epoch, Lightning also
+steps at each epoch's odd last batch, so optimizer step 5 comes after batch 9.
+
+## Lightning Fabric
+
+The loop is yours, so the pipeline needs no wrapper: the loop iterates it, and the checkpoint holds its
+`state_dict()`. Put the state dict in the checkpoint, not the pipeline itself: `fabric.save` rebuilds
+dataclasses, and a `Pipeline` is a frozen one.
+
+```python
+--8<-- "snippets/trainer_fabric.py"
+```
+
+```text
+rank 0: 20 batches of 32; resumed at batch 10, same rows: True
+world size 1: no row is in two ranks' shares of a step: True
+```
+
+## Hugging Face Accelerate
+
+`accelerator.prepare` takes the model and the optimizer. `accelerator.register_for_checkpointing(pipe)`
+puts the pipeline's position into every `save_state` and restores it in `load_state`. An `Accelerator`
+keeps every object registered with it, so resume in a new process, as a real resume is:
+
+```python
+--8<-- "snippets/trainer_accelerate.py"
+```
+
+```text
+$ python trainer_accelerate.py
+rank 0: 20 batches of 32, state saved at optimizer step 5 (batch 10)
+world size 1: no row is in two ranks' shares of a step: True
+$ python trainer_accelerate.py --resume ckpt-accelerate/step5
+rank 0: resumed at batch 10, the same rows as the first run: True
+```
+
+Several GPUs: `accelerate launch --multi_gpu --num_processes 4 trainer_accelerate.py`, or `torchrun`.
+
+## Transformers `Trainer`
+
+A `Trainer` subclass returns the pipelines from `get_train_dataloader` and `get_eval_dataloader`, and
+computes the loss from forebay's batch dict. Three `TrainingArguments` matter:
+
+- `ignore_data_skip=True`. On resume the Trainer otherwise reads and discards the epoch's batches up to
+  the checkpoint. The pipeline continues from its saved step instead.
+- `label_names=["label"]`, forebay's key, so evaluation goes through `compute_loss`.
+- `eval_dataset` must be set for evaluation during training. The pipeline serves as one.
+
+A callback saves the position next to each checkpoint and restores it when training begins. The Trainer
+measures the epoch's length before that, so it plans with the whole epoch. `Batches.set_epoch` follows the
+Trainer's epochs, and after a resume its length is the steps left in that epoch.
+
+```python
+--8<-- "snippets/trainer_transformers.py"
+```
+
+```text
+$ python trainer_transformers.py
+rank 0: 18 batches of 32, eval loss 1.11, checkpoint at step 5
+world size 1: no row is in two ranks' shares of a step: True
+$ python trainer_transformers.py --resume ckpt-hf/checkpoint-5
+rank 0: resumed after batch 9, the same rows as the first run: True
+```
+
+Several GPUs: `torchrun --nproc_per_node 4 trainer_transformers.py`.
+
+## Keras 3
+
+With the PyTorch backend, forebay's tensors are Keras's tensors. `fit` takes a generator, with
+`steps_per_epoch` equal to forebay's epoch length. `fit` resumes only at an epoch's start
+(`initial_epoch`), so the pipeline's position is saved at an epoch's end.
+
+```python
+--8<-- "snippets/trainer_keras.py"
+```
+
+```text
+21 batches of 32, val accuracy 0.88
+resumed after epoch 0: 14 more batches, the same rows as the first run: True
+```
+
+## JAX and Flax
+
+`to_jax(device)` delivers each process's share of the global batch on its device, and
+`jax.make_array_from_process_local_data` joins the shares into one global `jax.Array`, sharded over the
+mesh's `data` axis. The mesh's axes are `Auto`: with explicit sharding, JAX cannot tell how a weight's
+gradient, summed over the sharded batch, should be sharded. The checkpoint here is the model and optimizer
+state as host arrays with `pipe.state_dict()`; with Orbax, save the pipeline's state dict next to the
+arrays.
+
+```python
+--8<-- "snippets/trainer_jax.py"
+```
+
+```text
+process 0: 20 batches of 32; resumed after batch 10, same rows: True
+world size 1: no row is in two ranks' shares of a step: True
+```
+
+On several hosts, run the script on each with `--processes N --process-id i`, and the first host's address
+in `jax.distributed.initialize`.
+
+## How these are checked
+
+The documentation's tests run each script as shown. `python/tests/test_trainers.py` runs them as several
+CPU processes: two Lightning and Fabric ranks, two Accelerate, `Trainer` and JAX processes, and Keras on
+the CPU. It checks that the ranks share no row within a step and that each resumed run trains on the rows
+of the uninterrupted one. The `Trainer` resume is checked in one process: the `Trainer` saves the optimizer
+state of CPU processes on the device `cpu:0`, which `torch.load` cannot load back. The versions checked are
+PyTorch 2.14.1, Lightning 2.6.6, Accelerate 1.16.0, Transformers 4.57.6, Keras 3.16.0, JAX 0.12.1, Flax
+0.12.12 and Optax 0.2.9.

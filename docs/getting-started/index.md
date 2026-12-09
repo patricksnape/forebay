@@ -6,8 +6,9 @@ a training loop. A custom Python transform can run inside the pipeline.
 
 For a live stream of unknown length or a sampler that changes after every model step, see the
 [limits of the PyTorch migration](../guides/migrate-pytorch.md#what-has-no-forebay-equivalent).
-If a trainer manages placement or sharding for you, check the
-[Lightning and Accelerate integration notes](../help/faq.md#pytorch-lightning-accelerate-a-dataloader-api).
+If a trainer manages placement or sharding for you, see
+[Training frameworks](../guides/trainers.md): Lightning, Fabric, Accelerate, the Transformers `Trainer`, Keras 3 and
+JAX.
 
 1. [Install forebay](install.md) for CPython 3.12 or later and check which devices it can use.
 2. [Read your first batch](first-pipeline.md) from a folder of JPEG images. The example runs on the CPU with NumPy and includes a PyTorch variant for CUDA.

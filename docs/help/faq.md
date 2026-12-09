@@ -191,12 +191,11 @@ these and the other IO knobs for your pipeline and machine. `max_batches_out` af
 
 ### PyTorch Lightning / Accelerate / a `DataLoader` API
 
-A forebay pipeline is not a `torch.utils.data.DataLoader`. It yields `(step, batch)` pairs where `batch`
-is a dict, it already puts the batch on the GPU, and it shards by the plan's rank. In a custom loop the
-change is one line, `for step, batch in pipe`. For a framework that wants an iterable of batches, wrap each
-epoch as `(batch for _, batch in pipe.epoch(e))` and leave the sharding to forebay. Do not also hand it to a
-`DistributedSampler`, and tell the framework not to replace the sampler or move the batch. This combination
-has not been tested in this repository, so check that the framework does not re-shard or copy.
+A forebay pipeline is not a `torch.utils.data.DataLoader`, and the frameworks do not need one.
+[Training frameworks](../guides/trainers.md) has a complete script each for Lightning, Fabric, Accelerate, the
+Transformers `Trainer`, Keras 3 and JAX with Flax. Each one shards with the plan's rank, not the framework's
+sampler, and saves the pipeline's position in the framework's checkpoint. The scripts are checked on several
+processes.
 
 ### JAX, TensorFlow, CuPy
 

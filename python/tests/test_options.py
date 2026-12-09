@@ -113,3 +113,14 @@ def test_structured_specs_not_strings_or_tuples():
     assert geometry(fb.Resize((224, 224))) == Whole((224, 224))
     assert geometry(fb.RandomResizedCrop(224), fb.HFlip()) is None   # (random crops)
     assert ShortSide(256, (224, 224)).size(480, 640) == (256, 342)
+
+
+def test_device_strings_as_torch_writes_them():
+    """Trainers hand over torch's device names: "cpu:0" (Accelerate's CPU processes) is the CPU."""
+    import pytest
+
+    from forebay import _device_index
+
+    assert [_device_index(d) for d in ("cpu", "cpu:0", "cpu:3", None, "cuda", "cuda:1", 2)] == [None] * 4 + [0, 1, 2]
+    with pytest.raises(ValueError, match="'cpu:N'"):
+        _device_index("gpu:0")

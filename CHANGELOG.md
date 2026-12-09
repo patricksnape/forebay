@@ -9,6 +9,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- [Training frameworks](https://forebay.readthedocs.io/en/latest/guides/trainers/): a complete, tested script for
+  PyTorch Lightning, Lightning Fabric, Accelerate, the Transformers `Trainer`, Keras 3 and JAX with Flax. Each
+  shards with the plan's rank and saves the pipeline's position in the framework's checkpoint; the tests run
+  them on two processes and resume them mid-run.
 - `Pipeline.diversity()` measures how well a plan mixes its batches over windows spread through its first epochs
   and across its ranks, one window straddling each epoch boundary, against the plan's intended distribution: the
   lowest and median diversity, the groups a window held none of, and the steps between repeated uses of a row.
@@ -164,6 +168,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `to_torch("cpu:0")` (torch's name for the CPU, which Accelerate's CPU processes report) is the CPU; it raised.
 - Window plans composed an epoch again each time its read-ahead into the next epoch and the consumer took turns,
   because the plan kept one composed epoch. On a 10^7-row dataset whose epoch is one window, the first batch took
   52 s and 4.4 GB, and 30,000 steps did not finish in 54 minutes. The plan keeps three epochs: 11 s and 1.9 GB to
