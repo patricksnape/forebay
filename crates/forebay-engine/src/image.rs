@@ -151,11 +151,7 @@ fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<A
     let blob = m
         .blob(name)
         .ok_or_else(|| Error::Other(format!("manifest has no `{name}` blob column")))?;
-    let objects: Vec<Arc<str>> = m
-        .objects_at(uri)
-        .iter()
-        .map(|o| Arc::from(o.as_str()))
-        .collect();
+    let objects: Vec<Arc<str>> = m.objects_at(uri);
     Ok((objects, Items::manifest(Arc::new(m), blob)))
 }
 
@@ -3021,6 +3017,11 @@ impl ImagePlanner {
         )
     }
 
+    /// Step `s` was delivered (see crate::release_delivered).
+    pub fn delivered(&self, s: u64) {
+        crate::release_delivered(self.model.window.as_deref(), s);
+    }
+
     /// This rank's real items in step `s` (see crate::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
         crate::valid_items(
@@ -4985,7 +4986,10 @@ impl ImageLane {
             crops,
             flips,
             epochs: self.planner.epochs_of(&b.positions),
-            valid: self.planner.valid(b.step),
+            valid: {
+                self.planner.delivered(b.step);
+                self.planner.valid(b.step)
+            },
             units: if b.units.is_empty() {
                 b.rows.clone()
             } else {

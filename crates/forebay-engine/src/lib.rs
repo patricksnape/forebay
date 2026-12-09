@@ -71,6 +71,14 @@ pub fn epoch_first_step(
     }
 }
 
+/// Step `s` was delivered: a window plan frees the batches before it ([`forebay_plan::WindowPlan::
+/// release_before`]), so a long epoch keeps only the steps between delivery and read-ahead.
+pub fn release_delivered(window: Option<&forebay_plan::WindowPlan>, s: u64) {
+    if let Some(wp) = window {
+        wp.release_before(s);
+    }
+}
+
 /// This rank's real items in step `s` (all of its local batch but in a `Last::Partial` epoch's
 /// last step, whose padding the consumer trims).
 pub fn valid_items(
@@ -121,6 +129,11 @@ impl<U: forebay_plan::Units> BatchEpochs<U> {
             self.global_batch,
             positions,
         )
+    }
+
+    /// Step `s` was delivered (see [`release_delivered`]).
+    pub fn delivered(&self, s: u64) {
+        release_delivered(self.window.as_deref(), s);
     }
 
     /// This rank's real items in step `s`.

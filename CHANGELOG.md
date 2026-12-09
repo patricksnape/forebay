@@ -39,6 +39,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Window plans free each delivered step's batch, and count copies in an array instead of a hash map: a long
+  epoch keeps only the steps between delivery and read-ahead.
+- Reading a manifest's columns into Python copies each value once instead of about five times, and decodes only the
+  columns asked for; a local dataset's stored bytes are summed over its memory-mapped manifest (10^7 rows: 632 to
+  93 MB). Object paths are shared between the manifest and the lanes instead of copied for each lane.
 - Writing media files (`forebay.writer.Writer`, priming) copies each stored byte twice instead of about seven times:
   the values go to Rust as they are, and Rust writes the file. Writing 2 GiB of 1 MiB blobs to a local disk went
   from 169 to about 270 MiB/s, with a peak of 2.2 GiB of memory instead of 4.2 GiB.
@@ -159,6 +164,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Window plans composed an epoch again each time its read-ahead into the next epoch and the consumer took turns,
+  because the plan kept one composed epoch. On a 10^7-row dataset whose epoch is one window, the first batch took
+  52 s and 4.4 GB, and 30,000 steps did not finish in 54 minutes. The plan keeps three epochs: 11 s and 1.9 GB to
+  the first batch, 19 s for the 30,000 steps.
 - An `http://` dataset served on a port could not be read on Windows: its manifest was mirrored into a local
   directory named after the URL, `:` included, which Windows refuses (os error 123). The mirror's directory name is
   valid on every platform, and the manifest and media-index caches find the home directory on Windows too.

@@ -707,11 +707,7 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
             })
         })
         .collect::<Result<_>>()?;
-    let objects: Vec<Arc<str>> = m
-        .objects_at(&cfg.uri)
-        .iter()
-        .map(|o| Arc::from(o.as_str()))
-        .collect();
+    let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
     let locs = crate::rows::Locs::of(Arc::new(m), cols);
     let n = locs.len() as u64;
     if n == 0 {
@@ -1941,6 +1937,7 @@ impl PatchLane {
         self.next += 1;
         let positions: Vec<u64> = bt.slots.iter().map(|s| s.position).collect();
         let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(step));
+        self.epochs.delivered(step);
         Ok(PatchBatch {
             step,
             image,

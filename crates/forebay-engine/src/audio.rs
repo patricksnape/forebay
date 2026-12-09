@@ -386,11 +386,7 @@ fn open_audio(
     let bl = m
         .blob(&cfg.blob)
         .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", cfg.blob)))?;
-    let objects: Vec<Arc<str>> = m
-        .objects_at(&cfg.uri)
-        .iter()
-        .map(|o| Arc::from(o.as_str()))
-        .collect();
+    let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
     let n = m.len();
     let bucketed = !cfg.bucket_edges.is_empty();
     let has_duration = n > 0 && m.value(0, "duration").is_some();
@@ -1369,7 +1365,10 @@ impl AudioLane {
             lengths,
             rows: b.rows.clone(),
             epochs: self.epochs.epochs(&b.positions),
-            valid: self.epochs.valid(b.step),
+            valid: {
+                self.epochs.delivered(b.step);
+                self.epochs.valid(b.step)
+            },
             positions: b.positions.clone(),
             bucket: b.bucket,
             failures: b.fails.load(Relaxed),

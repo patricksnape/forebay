@@ -215,7 +215,11 @@ struct Progress {
     first: Vec<Use>,
     /// (batch index, real uses) of a Partial epoch's padded last batch.
     padded: Option<(usize, usize)>,
-    copy_next: FastMap<u64, u32>,
+    /// Each unit's next copy index this epoch, by unit (zero-allocated when the first window is composed: the
+    /// pages of units no window reaches stay unbacked, as with sparse weights).
+    copy_next: Vec<u32>,
+    /// Batches before this one were released (their uses freed): see WindowPlan::release_before.
+    released: usize,
     next_window: u32,
     done: bool,
 }
@@ -229,9 +233,14 @@ pub struct WindowPlan {
     repeats: Repeats,
     /// First global step of epoch e (grown on demand).
     starts: Mutex<Vec<u64>>,
-    cache: Mutex<Option<(u32, Arc<Epoch>)>>,
+    /// The epochs being composed, newest last: readers of one epoch (the consumer) and read-ahead into the next
+    /// (the IO task) share them; one slot made each evict the other's epoch, which was then composed again.
+    cache: Mutex<std::collections::VecDeque<(u32, Arc<Epoch>)>>,
     last: Last,
 }
+
+/// Epochs kept composed: the one being delivered, the next one read ahead, and the one before for late readers.
+const EPOCHS_KEPT: usize = 3;
 
 fn bits(seed: u64, a: u32, b: u32, c: u32, tag: u32) -> [u32; 4] {
     philox4x32_10([a, b, c, tag], key(seed))
@@ -265,7 +274,7 @@ impl WindowPlan {
             layout,
             repeats,
             starts: Mutex::new(vec![0]),
-            cache: Mutex::new(None),
+            cache: Mutex::new(std::collections::VecDeque::new()),
             last: Last::Wrap,
         }
     }
@@ -362,20 +371,45 @@ impl WindowPlan {
 
     fn epoch(&self, e: u32) -> Arc<Epoch> {
         let mut c = self.cache.lock().unwrap();
-        if let Some((ce, ep)) = &*c
-            && *ce == e
-        {
+        if let Some((_, ep)) = c.iter().find(|(ce, _)| *ce == e) {
             return ep.clone();
         }
         let ep = Arc::new(self.prologue(e));
-        *c = Some((e, ep.clone()));
+        if c.len() == EPOCHS_KEPT {
+            // (the lowest epoch: readers move forward, so it is the one least likely to be asked for again)
+            let i = (0..c.len()).min_by_key(|&i| c[i].0).unwrap();
+            c.remove(i);
+        }
+        c.push_back((e, ep.clone()));
         ep
+    }
+
+    /// Free the uses of the batches before step `s`, and the epochs before its own: every step before `s` has been
+    /// delivered, so only a replay asks for them again (and recomposes them). Keeps a long epoch's memory to the
+    /// steps between delivery and read-ahead instead of all of its batches.
+    pub fn release_before(&self, s: u64) {
+        let (e, k) = self.locate(s);
+        let mut c = self.cache.lock().unwrap();
+        c.retain(|(ce, _)| *ce >= e);
+        if let Some((_, ep)) = c.iter().find(|(ce, _)| *ce == e) {
+            let mut p = ep.progress.lock().unwrap();
+            let k = (k as usize).min(p.batches.len());
+            let from = p.released.min(k);
+            for b in &mut p.batches[from..k] {
+                b.1 = Vec::new();
+            }
+            p.released = p.released.max(k);
+        }
     }
 
     /// The global batch of step `s`.
     pub fn batch(&self, s: u64) -> WindowBatch {
         let (e, k) = self.locate(s);
-        let ep = self.epoch(e);
+        let mut ep = self.epoch(e);
+        if (k as usize) < ep.progress.lock().unwrap().released {
+            // (a released step asked for again: composed anew, on an epoch of its own)
+            ep = Arc::new(self.prologue(e));
+        }
         let (window, uses, well_formed, real) = {
             let mut p = ep.progress.lock().unwrap();
             assert!(
@@ -557,6 +591,9 @@ impl WindowPlan {
             ..
         } = p;
         let (a, z) = (window_starts[w as usize], window_starts[w as usize + 1]);
+        if copy_next.is_empty() {
+            *copy_next = vec![0; lay.units() as usize];
+        }
         // The window's uses.
         let mut uses: Vec<Use> = Vec::new();
         for ri in a..z {
@@ -575,7 +612,7 @@ impl WindowPlan {
                 let jj = (j as u64 + off) % m;
                 let n = c / m + u64::from(jj < c % m);
                 for _ in 0..n {
-                    let cp = copy_next.entry(u).or_insert(0);
+                    let cp = &mut copy_next[u as usize];
                     uses.push(Use {
                         unit: u,
                         copy: *cp,
@@ -587,11 +624,13 @@ impl WindowPlan {
         }
         stats.uses += uses.len() as u64;
         // Phase keys: a unit's uses spread evenly over the window.
-        let mut count: FastMap<u64, u32> = FastMap::default();
+        let mut count: FastMap<u64, u32> =
+            FastMap::with_capacity_and_hasher(uses.len(), Default::default());
         for x in &uses {
             *count.entry(x.unit).or_insert(0) += 1;
         }
-        let mut seen: FastMap<u64, u32> = FastMap::default();
+        let mut seen: FastMap<u64, u32> =
+            FastMap::with_capacity_and_hasher(count.len(), Default::default());
         let mut keyed: Vec<(f64, Use)> = uses
             .into_iter()
             .map(|x| {
@@ -1256,6 +1295,49 @@ mod tests {
                 !p.done && p.next_window < p.stats.windows,
                 "step 0 composed the whole epoch"
             );
+        }
+    }
+
+    /// Readers of the next epoch (read-ahead) do not evict the epoch being delivered: going back to it finds its
+    /// composition where it was, instead of composing it again.
+    #[test]
+    fn read_ahead_into_the_next_epoch_keeps_this_one() {
+        let p = plan(3000, 40, None, 2, 64, Rule::None);
+        let e1 = p.epoch_start(1);
+        p.batch(0);
+        let ep0 = p.epoch(0);
+        let windows0 = ep0.progress.lock().unwrap().next_window;
+        assert!(windows0 > 0);
+        for s in [e1, e1 + 1, 1, e1 + 2, 2] {
+            p.batch(s);
+        }
+        assert!(Arc::ptr_eq(&ep0, &p.epoch(0)), "epoch 0 was composed again");
+        assert!(ep0.progress.lock().unwrap().next_window >= windows0);
+        // (Three epochs kept: reading a fourth evicts the lowest.)
+        let e3 = p.epoch_start(3);
+        p.batch(e3);
+        assert!(!Arc::ptr_eq(&ep0, &p.epoch(0)));
+    }
+
+    /// Releasing delivered steps frees their uses; asking for one again recomposes the same batch.
+    #[test]
+    fn released_steps_recompose_the_same_batches() {
+        let full = plan(3000, 40, None, 2, 64, Rule::None);
+        let n = full.epoch_steps(0) + full.epoch_steps(1);
+        let want: Vec<_> = (0..n).map(|s| full.batch(s).uses).collect();
+        let p = plan(3000, 40, None, 2, 64, Rule::None);
+        for s in 0..n {
+            assert_eq!(p.batch(s).uses, want[s as usize]);
+            if s >= 3 {
+                p.release_before(s - 2);
+            }
+        }
+        let ep = p.epoch(1);
+        let pr = ep.progress.lock().unwrap();
+        assert!(pr.released > 0 && pr.batches[..pr.released].iter().all(|b| b.1.is_empty()));
+        drop(pr);
+        for s in [0, 5, n / 2] {
+            assert_eq!(p.batch(s).uses, want[s as usize], "step {s} after release");
         }
     }
 

@@ -437,11 +437,7 @@ fn manifest_rows(
     let ib = m
         .blob(&index_col)
         .ok_or_else(|| Error::Other(format!("manifest has no `{index_col}` blob")))?;
-    let objects: Vec<Arc<str>> = m
-        .objects_at(uri)
-        .iter()
-        .map(|o| Arc::from(o.as_str()))
-        .collect();
+    let objects: Vec<Arc<str>> = m.objects_at(uri);
     let num = |r: u64, c: &str| -> Option<f64> {
         use arrow::datatypes::{Float32Type, Float64Type};
         let a = m.value(r, c)?;
@@ -3940,6 +3936,7 @@ impl VideoLane {
         let shape = b.shape;
         let positions = b.positions.lock().unwrap().clone();
         let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(b.step));
+        self.epochs.delivered(b.step);
         Ok(VideoBatch {
             step: b.step,
             frames,

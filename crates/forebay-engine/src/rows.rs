@@ -242,11 +242,7 @@ impl RowSource {
                     .ok_or_else(|| Error::Other(format!("manifest has no blob column `{c}`")))
             })
             .collect::<Result<_>>()?;
-        let objects: Vec<Arc<str>> = m
-            .objects_at(&cfg.uri)
-            .iter()
-            .map(|o| Arc::from(o.as_str()))
-            .collect();
+        let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
         let locs = Locs::of(Arc::new(m), cols);
         let n = locs.len() as u64;
         if n == 0 {

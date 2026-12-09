@@ -59,7 +59,7 @@ __all__ = [
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
     "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
-    "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
+    "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
@@ -1784,6 +1784,8 @@ class CpuHeatmapExec:
     def run(self, points: DLPack, *, pool: CpuPool) -> HostTensor: ...
 
 def manifest_open(dir: str, cache_dir: str | None = ...) -> int: ...
+def manifest_blob_bytes(dir: str) -> int:
+    """The stored bytes of a local manifest: its blob lengths summed in place."""
 def build_pack(root: str, out: str, shuffle_seed: int | None = ...) -> int: ...
 def encode_blob(data: bytes, filter: str = ..., elem: int = ..., width: int = ..., height: int = ...,
                 chunk: int = ..., level: int = ...) -> bytes: ...

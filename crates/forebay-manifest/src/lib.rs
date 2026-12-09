@@ -832,7 +832,8 @@ impl Grouped {
 /// A memory-mapped manifest.
 pub struct Manifest {
     pub meta: Meta,
-    objects: Vec<String>,
+    /// Object paths, shared with the lanes that read them (a files-in-place dataset holds one per row).
+    objects: Vec<Arc<str>>,
     fragments: Vec<(u64, u64, u64)>,
     batches: Vec<RecordBatch>,
     /// Cumulative row counts: batch `i` holds rows `starts[i]..starts[i + 1]`.
@@ -1017,7 +1018,7 @@ impl Manifest {
             .column(0)
             .as_string::<i32>()
             .iter()
-            .map(|s| s.unwrap_or("").to_string())
+            .map(|s| Arc::from(s.unwrap_or("")))
             .collect();
         let fb = files.small(FRAGMENTS)?;
         let fc = |i: usize| fb.column(i).as_primitive::<UInt64Type>().values().to_vec();
@@ -1040,7 +1041,22 @@ impl Manifest {
     pub fn is_empty(&self) -> bool {
         self.meta.rows == 0
     }
-    pub fn objects(&self) -> &[String] {
+    /// The dataset's stored bytes: every row's blob lengths, summed in place (no copy of the length columns).
+    pub fn blob_bytes(&self) -> u64 {
+        if self.grouped.is_some() {
+            let n = self.meta.blob_columns.len();
+            return (0..self.len())
+                .map(|r| (0..n).map(|c| self.location(r, c).len as u64).sum::<u64>())
+                .sum();
+        }
+        self.blobs
+            .iter()
+            .flat_map(|c| &c.len)
+            .map(|a| a.values().iter().map(|&l| l as u64).sum::<u64>())
+            .sum()
+    }
+
+    pub fn objects(&self) -> &[Arc<str>] {
         &self.objects
     }
 
@@ -1048,7 +1064,8 @@ impl Manifest {
     /// relative to the store root of the URI the manifest was built from (`meta.dataset_uri`), so a
     /// dataset copied elsewhere (a local build uploaded to S3, or a moved directory) is rebased onto
     /// its new root. Objects outside the old root are kept as they are.
-    pub fn objects_at(&self, dataset_uri: &str) -> Vec<String> {
+    /// Shared with the manifest (no copy of a path) where the root is unchanged.
+    pub fn objects_at(&self, dataset_uri: &str) -> Vec<Arc<str>> {
         let (old, new) = (store_root(&self.meta.dataset_uri), store_root(dataset_uri));
         if old == new {
             return self.objects.clone();
@@ -1062,7 +1079,7 @@ impl Manifest {
                     } else {
                         rest.to_string()
                     };
-                    format!("{new}{rest}").trim_start_matches('/').to_string()
+                    Arc::from(format!("{new}{rest}").trim_start_matches('/'))
                 }
                 _ => o.clone(),
             })
@@ -1376,19 +1393,19 @@ mod tests {
         w.finish(&objs, &[], meta).unwrap();
         let m = Manifest::open(dir.path()).unwrap();
         // Built locally, read from S3 (local -> bucket prefix) or from a moved directory.
-        assert_eq!(m.objects_at("/home/u/ds"), objs.to_vec());
+        let at = |u: &str| {
+            m.objects_at(u)
+                .iter()
+                .map(|o| o.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at("/home/u/ds"), objs.to_vec());
         assert_eq!(
-            m.objects_at("s3://bench/flow/ds"),
+            at("s3://bench/flow/ds"),
             ["flow/ds/data/a.blob", "elsewhere/b.blob"]
         );
-        assert_eq!(
-            m.objects_at("s3://bench"),
-            ["data/a.blob", "elsewhere/b.blob"]
-        );
-        assert_eq!(
-            m.objects_at("/mnt/x"),
-            ["mnt/x/data/a.blob", "elsewhere/b.blob"]
-        );
+        assert_eq!(at("s3://bench"), ["data/a.blob", "elsewhere/b.blob"]);
+        assert_eq!(at("/mnt/x"), ["mnt/x/data/a.blob", "elsewhere/b.blob"]);
     }
 
     #[test]

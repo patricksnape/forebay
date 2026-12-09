@@ -160,11 +160,7 @@ fn manifest_locs(
                 .ok_or_else(|| Error::Other(format!("manifest has no blob column `{}`", s.name)))
         })
         .collect::<Result<_>>()?;
-    let objects: Vec<Arc<str>> = m
-        .objects_at(uri)
-        .iter()
-        .map(|o| Arc::from(o.as_str()))
-        .collect();
+    let objects: Vec<Arc<str>> = m.objects_at(uri);
     Ok((objects, Locs::of(Arc::new(m), cols)))
 }
 
@@ -1295,6 +1291,7 @@ impl TensorLane {
             self.cfg.rank,
             step,
         );
+        crate::release_delivered(self.window.as_deref(), step);
         Ok(TensorBatch {
             step,
             tensors,

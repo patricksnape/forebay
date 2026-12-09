@@ -3732,6 +3732,17 @@ fn manifest_open(py: Python<'_>, dir: &str, cache_dir: Option<&str>) -> PyResult
     })
 }
 
+/// The stored bytes of the local manifest in `dir` (a `_forebay` directory or a version): its blob lengths summed
+/// in place (forebay_manifest::Manifest::blob_bytes).
+#[pyfunction]
+fn manifest_blob_bytes(py: Python<'_>, dir: &str) -> PyResult<u64> {
+    py.detach(|| {
+        forebay_manifest::Manifest::open(dir)
+            .map(|m| m.blob_bytes())
+            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+    })
+}
+
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
@@ -3909,6 +3920,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(trace_record, m)?)?;
     m.add_function(wrap_pyfunction!(encode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_open, m)?)?;
+    m.add_function(wrap_pyfunction!(manifest_blob_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(decode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;

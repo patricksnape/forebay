@@ -153,7 +153,12 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
 def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
     """The total of the manifest's blob lengths: its `.len` columns alone, not the whole table.
 
-    A grouped manifest keeps its lengths in its location index, which is read instead."""
+    A grouped manifest keeps its lengths in its location index, which is read instead. A local manifest is
+    summed in Rust, over its memory-mapped columns."""
+    if "://" not in manifest_path or manifest_path.startswith("file://"):
+        from forebay import _forebay
+
+        return int(_forebay.manifest_blob_bytes(manifest_path.removeprefix("file://")))
     d = current(manifest_path, endpoint)
     cols = [f"{c}.len" for c in read_meta(d, endpoint)["blob_columns"]]
     if not cols:

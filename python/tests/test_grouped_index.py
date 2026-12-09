@@ -57,3 +57,26 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
     _, b = next(it)
     it.close()
     assert [int(x) for x in np.asarray(b["n"]).ravel()] == [i % 256 for i in range(10)]
+
+
+def test_blob_bytes_counts_every_row(tmp_path, monkeypatch):
+    """The stored bytes, summed in Rust over the manifest in place: a grouped manifest (a value shared by two rows
+    counts for both, as the rows read it) and a table of files agree with the rows' lengths."""
+    monkeypatch.setattr(M, "PART_ROWS", 8)
+    rng = np.random.default_rng(1)
+    n = 37
+    obj = np.repeat(np.arange(4), 10)[:n]
+    off = np.cumsum(rng.integers(1, 1000, n)) + 5
+    ln = rng.integers(0, 900, n)
+    obj[30], off[30], ln[30] = obj[2], off[2], ln[2]
+    blobs = {"img": (obj.tolist(), off.tolist(), ln.tolist())}
+    os.makedirs(tmp_path / "g")
+    M.write_manifest(str(tmp_path / "g"), blobs, {"label": np.arange(n)}, ["a", "b", "c", "d"], "test", group_rows=4)
+    assert M.blob_bytes(str(tmp_path / "g" / "_forebay")) == int(ln.sum())
+    paths = []
+    for i in range(5):
+        p = tmp_path / f"f{i}.bin"
+        p.write_bytes(b"x" * (100 * i + 3))
+        paths.append(str(p))
+    forebay.index.table(str(tmp_path / "t"), {"x": paths, "label": list(range(5))}, files={"x": forebay.index.File()})
+    assert M.blob_bytes(str(tmp_path / "t" / "_forebay")) == sum(100 * i + 3 for i in range(5))
