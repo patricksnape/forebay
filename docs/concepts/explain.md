@@ -120,15 +120,15 @@ checks also run when iteration starts, as Python warnings, and do not stop it.
 [error] Distinct rule met in 0.0% of batches: over 300 planned steps, below min_share=0.95 (policy forebay.RulePolicy.CARRY)
     fix: smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute; or Distinct(..., min_share=...) to accept the plan
 ['error'] 1
-plan                                                        samples/s   bound  GET/smp  MB/smp read/use  $/epoch divers. rule ok   pool
-  shuffle=forebay.Shuffle.GLOBAL, no window                     56523      io    0.035   0.012     7.47   0.0000    1.00       -      -
-  shuffle=forebay.Runs(32), no window                           78512      io    0.031   0.002     1.00   0.0000    1.00       -      -
-* window(reuse=1, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
-* window(reuse=4, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
-* window(reuse=1, pool=256MB, block=8MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
-* window(reuse=4, pool=256MB, block=8MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
-* window(reuse=1, pool=256MB, block=32MB)                      485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
-* window(reuse=4, pool=256MB, block=32MB)                      485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
+plan                                                        samples/s   bound  GET/smp  MB/smp read/use  $/epoch divers. div.min missing rule ok   pool
+  shuffle=forebay.Shuffle.GLOBAL, no window                     56523      io    0.035   0.012     7.47   0.0000    1.00    1.00       0       -      -
+  shuffle=forebay.Runs(32), no window                           78512      io    0.031   0.002     1.00   0.0000    1.00    1.00       0       -      -
+* window(reuse=1, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
+* window(reuse=4, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
+* window(reuse=1, pool=256MB, block=8MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
+* window(reuse=4, pool=256MB, block=8MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
+* window(reuse=1, pool=256MB, block=32MB)                      485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
+* window(reuse=4, pool=256MB, block=32MB)                      485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
 * = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)
 ```
 
@@ -161,7 +161,8 @@ The table above is the primed toy set, modelled as object storage at 25 ms per G
 | `samples/s`, `bound` | the estimated rate and the binding stage (io, decode, h2d or train) |
 | `GET/smp`, `MB/smp`, `$/epoch` | requests and bytes per sample, and the GET cost of an epoch at S3 prices |
 | `read/use` | fetched bytes over the bytes the samples use: below 1 means reuse, above 1 means over-read |
-| `divers.` | distinct labels per batch against i.i.d. sampling from the plan's label distribution (after `where`, `rows` and the weights), where 1 is as random as i.i.d. |
+| `divers.`, `div.min` | distinct labels per batch against i.i.d. sampling from the plan's label distribution (after `where`, `rows` and the weights), where 1 is as random as i.i.d.: the median and the lowest over windows spread through the first two epochs and the ranks |
+| `missing` | the most labels the plan uses that one window held none of |
 | `rule ok` | the share of batches that meet the plan's rule |
 | `pool` | the share of decode work that a decoded pool serves |
 | `*` | on the Pareto set: no other plan is faster, uses fewer GETs and mixes as well at once |

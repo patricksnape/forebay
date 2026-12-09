@@ -52,8 +52,11 @@ class TradeoffRow(TypedDict):
         read_per_use: The bytes fetched divided by the bytes the samples use. Below 1 means reads are reused;
             above 1 means bytes are read and not used.
         usd_per_epoch: The cost of one epoch's GET requests, at object-storage prices.
-        diversity: Distinct labels per batch, relative to independent sampling, where 1 is as random as
-            independent draws. `None` when there are no labels.
+        diversity: Distinct labels per batch relative to independent sampling from the plan's label distribution,
+            where 1 is as random as independent draws: the median over windows spread through the first epochs
+            and the ranks (`forebay.tools.plan_metrics.diversity_across`). `None` when there are no labels.
+        diversity_min: The lowest window's diversity: where the plan mixes worst.
+        missing: The most labels the plan uses that one window held none of.
         well_formed: The share of batches that meet the plan's rule. `None` when there is no rule.
         distinct_units: The number of distinct units in the planned steps.
         pool_hits: The decoded pool's share of the decode work. `None` when there is no pool.
@@ -70,6 +73,8 @@ class TradeoffRow(TypedDict):
     read_per_use: float
     usd_per_epoch: float
     diversity: float | None
+    diversity_min: float | None
+    missing: int | None
     well_formed: float | None
     distinct_units: int | None
     pool_hits: float | None
@@ -113,6 +118,7 @@ def _pareto(rows: list[TradeoffRow]) -> None:
     """Mark rows not dominated on (samples_per_s up, gets_per_sample down, diversity up)."""
     def key(r: TradeoffRow) -> tuple[float, float, float]:
         div = r.get("diversity")
+        div = r.get("diversity_min", div)  # (a plan is as good as its worst window)
         return (r["samples_per_s"], -r["gets_per_sample"], div if div is not None else 0.0)
 
     ks = [key(r) for r in rows]
@@ -130,7 +136,7 @@ class Tradeoffs(list[TradeoffRow]):
     def text(self) -> str:
         """Return the table of candidates, Pareto rows marked with `*`."""
         head = f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} {'read/use':>8} " \
-               f"{'$/epoch':>8} {'divers.':>7} {'rule ok':>7} {'pool':>6}"
+               f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'missing':>7} {'rule ok':>7} {'pool':>6}"
         lines = [head]
         for r in self:
             def f(v: object, fmt: str) -> str:  # (a float, or None: not applicable)
@@ -140,6 +146,7 @@ class Tradeoffs(list[TradeoffRow]):
             lines.append(f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} {f(r['samples_per_s'], '10.0f')} "
                          f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} {f(r['mb_per_sample'], '7.3f')} "
                          f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} {f(r['diversity'], '7.2f')} "
+                         f"{f(r.get('diversity_min'), '7.2f')} {f(r.get('missing'), '7d')} "
                          f"{f(r['well_formed'], '7.1%')} {f(r.get('pool_hits'), '6.0%')}")
         lines.append("* = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)")
         return "\n".join(lines)
@@ -174,7 +181,7 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
         A `Tradeoffs` with one row per candidate.
     """
     from forebay.check import _rule_share, _units_and_groups
-    from forebay.tools.plan_metrics import diversity
+    from forebay.tools.plan_metrics import diversity_across
 
     rows = Tradeoffs()
     for c in candidates or default_candidates(pipe):
@@ -190,9 +197,10 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
             float(st["bytes"].sum()) if "bytes" in st else math.nan
         gets = float(st["gets"].sum()) if "gets" in st else math.nan
         epoch_uses = view.epoch_samples
-        div = None
+        div = div_min = missing = None
         if "label" in sm and (np.asarray(sm["label"]) >= 0).any() and len(np.unique(sm["label"])) > 1:
-            div = diversity(view, p._label_distribution())["diversity"]
+            across = diversity_across(p, steps=min(steps, 50))
+            div, div_min, missing = across["diversity_median"], across["diversity_min"], across["missing_max"]
         _, rule, groups = _units_and_groups(p)
         wf = _rule_share(rule, groups, sm, "unit" if "unit" in sm else "row")
         pool = None
@@ -204,7 +212,8 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
             "binding": est["binding"], "gets_per_sample": gets / n, "mb_per_sample": fetched / n / 1e6,
             "read_per_use": fetched / used if used else math.nan,
             "usd_per_epoch": gets / n * epoch_uses / 1000 * USD_PER_1000_GET,
-            "diversity": div, "well_formed": wf, "distinct_units": s.get("distinct_units"),
+            "diversity": div, "diversity_min": div_min, "missing": missing,
+            "well_formed": wf, "distinct_units": s.get("distinct_units"),
         })
     _pareto(rows)
     if print_report:

@@ -8,6 +8,7 @@ import numpy as np
 from forebay._typing import NDArray
 
 if TYPE_CHECKING:
+    from forebay import Pipeline
     from forebay.plan_view import PlanView
 
 
@@ -39,16 +40,17 @@ class Diversity(TypedDict):
     step: NDArray
 
 
-def diversity(view: "PlanView", intended: NDArray | None = None) -> Diversity:
-    """Per-batch label diversity against i.i.d. sampling, temporal and cross-epoch structure.
+def diversity(view: "PlanView", intended: NDArray | None = None, groups: NDArray | None = None) -> Diversity:
+    """Per-batch diversity of the samples' groups against i.i.d. sampling, temporal and cross-epoch structure.
 
-    `intended`: each label's expected uses per epoch under the plan (`Pipeline._label_distribution()`), the
-    distribution the i.i.d. expectation draws from; None falls back to the viewed samples' own labels.
+    `groups`: each viewed sample's group (a category attribute's code per sample); None means its label.
+    `intended`: each group's expected uses per epoch under the plan (`Pipeline._distribution()`), the distribution
+    the i.i.d. expectation draws from; None falls back to the viewed samples' own groups.
 
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
     steps = np.asarray(sm["step"])
-    labels = np.asarray(sm["label"])
+    labels = np.asarray(sm["label"] if groups is None else groups)
     rows = np.asarray(sm["row"])
     epochs = np.asarray(sm["epoch"])
     order = np.argsort(steps, kind="stable")
@@ -133,3 +135,82 @@ def diversity(view: "PlanView", intended: NDArray | None = None) -> Diversity:
         "distinct_per_step": distinct,
         "step": uniq_steps,
     }
+
+
+class Window(TypedDict):
+    """One window of `diversity_across`."""
+
+    epoch: int
+    rank: int
+    start: int
+    diversity: float
+    missing: int | None
+
+
+class Across(TypedDict):
+    """`diversity_across`: diversity over windows spread through a plan's epochs and ranks."""
+
+    by: str
+    baseline: str
+    windows: list[Window]
+    diversity_min: float
+    diversity_median: float
+    #: The most intended groups any one window held none of (None with the "window" baseline).
+    missing_max: int | None
+    #: Steps between consecutive uses of one row within a window (None when no row repeats in a window).
+    repeat_steps_min: int | None
+    repeat_steps_median: float | None
+
+
+def diversity_across(pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs: int = 2,
+                     by: str | None = None) -> Across:
+    """Diversity of a plan's batches in windows spread through its first `epochs` epochs and across its ranks.
+
+    One window of `steps` steps measures only where it is: a plan can mix well at its start and cluster later,
+    or on another rank. The windows start evenly through each epoch, one straddles each epoch boundary, and they
+    take the ranks of a data-parallel plan in turn. Each is compared with the plan's intended distribution of
+    `by` (`Pipeline._distribution`): a category attribute, such as a camera or source, or `None` for the attribute
+    the plan's batch rule groups by, else the label.
+
+    Raises:
+        ValueError: `by` is not a category attribute of the dataset."""
+    from dataclasses import replace
+
+    dist = pipe._distribution(by)
+    codes, intended = (None, None) if dist is None else dist
+    world = pipe.plan.rank[0]
+    starts: list[tuple[int, int]] = []  # (epoch, first step)
+    per = max(1, windows // max(epochs, 1))
+    for e in range(epochs):
+        a, b = pipe.epoch_bounds(e)
+        span = max(b - a - steps, 0)
+        starts += [(e, a + span * i // max(per - 1, 1)) for i in range(per)]
+        if e + 1 < epochs:
+            starts.append((e, max(a, b - steps // 2)))  # (across the epoch boundary)
+    out: list[Window] = []
+    gaps: list[int] = []
+    for i, (e, s0) in enumerate(starts):
+        rank = i % world
+        p = pipe if world == 1 else replace(pipe, plan=replace(pipe.plan, rank=(world, rank)))
+        v = p.plan_view(steps=steps, start=s0)
+        rows = np.asarray(v.samples["row"], np.int64)
+        if not len(rows):
+            continue
+        d = diversity(v, intended, None if codes is None else codes[rows])
+        out.append({"epoch": e, "rank": rank, "start": int(s0), "diversity": d["diversity"],
+                    "missing": d["missing_labels"]})
+        st = np.asarray(v.samples["step"], np.int64)
+        order = np.lexsort((st, rows))
+        r, t = rows[order], st[order]
+        same = r[1:] == r[:-1]
+        gaps += (t[1:] - t[:-1])[same].tolist()
+    divs = [w["diversity"] for w in out]
+    missing = [w["missing"] for w in out if w["missing"] is not None]
+    attr = by if by is not None else (pipe.plan.rule.attr if pipe.plan.rule is not None and
+                                      pipe.plan.rule.attr is not None else "label")
+    return {"by": attr, "baseline": "plan" if intended is not None else "window", "windows": out,
+            "diversity_min": float(min(divs)) if divs else float("nan"),
+            "diversity_median": float(np.median(divs)) if divs else float("nan"),
+            "missing_max": max(missing) if missing else None,
+            "repeat_steps_min": min(gaps) if gaps else None,
+            "repeat_steps_median": float(np.median(gaps)) if gaps else None}

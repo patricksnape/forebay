@@ -269,8 +269,15 @@ pub fn encode(data: &[u8], filter: Filter, chunk: usize, level: i32) -> Result<V
     Ok(out)
 }
 
+thread_local! {
+    /// Each decoding thread's zstd context, made once and reused for every blob it decodes.
+    static DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Decode an FBZC blob on the CPU into `out` (exactly `total` bytes): decompress every chunk into
-/// `scratch`, then undo the filter. (The GPU path decompresses with nvCOMP and undoes the filter in
+/// `scratch`, then undo the filter (unfiltered blobs decompress straight into `out`). The zstd
+/// context is the calling thread's, reused. (The GPU path decompresses with nvCOMP and undoes the filter in
 /// a kernel; the bytes are identical.)
 pub fn decode_into(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<Header> {
     let h = parse(b)?;
@@ -281,21 +288,39 @@ pub fn decode_into(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<He
             h.total
         )));
     }
-    scratch.resize(h.total, 0);
-    let mut dz = zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?;
-    for (i, r) in h.frames.iter().enumerate() {
-        let dst = &mut scratch[i * h.chunk..i * h.chunk + h.chunk_len(i)];
-        let got = dz
-            .decompress_to_buffer(&b[r.clone()], dst)
-            .map_err(|e| Error::Zstd(format!("chunk {i}: {e}")))?;
-        if got != h.chunk_len(i) {
-            return Err(Error::Format(format!(
-                "chunk {i}: {got} bytes, expected {}",
-                h.chunk_len(i)
-            )));
-        }
+    // Filter::None: chunks decompress straight into `out`; the others into `scratch`, then unfiltered.
+    let direct = matches!(h.filter, Filter::None);
+    if !direct && scratch.len() < h.total {
+        scratch.resize(h.total, 0); // (grown, never shrunk: zeroed once, not per blob)
     }
-    undo_filter(h.filter, scratch, out)?;
+    DECOMPRESSOR.with(|cell| -> Result<()> {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?);
+        }
+        let dz = slot.as_mut().expect("set above");
+        for (i, r) in h.frames.iter().enumerate() {
+            let (a, n) = (i * h.chunk, h.chunk_len(i));
+            let dst = if direct {
+                &mut out[a..a + n]
+            } else {
+                &mut scratch[a..a + n]
+            };
+            let got = dz
+                .decompress_to_buffer(&b[r.clone()], dst)
+                .map_err(|e| Error::Zstd(format!("chunk {i}: {e}")))?;
+            if got != n {
+                return Err(Error::Format(format!(
+                    "chunk {i}: {got} bytes, expected {n}"
+                )));
+            }
+        }
+        Ok(())
+    })?;
+    if direct {
+        return Ok(h);
+    }
+    undo_filter(h.filter, &mut scratch[..h.total], out)?;
     Ok(h)
 }
 

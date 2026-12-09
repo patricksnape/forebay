@@ -153,6 +153,10 @@ options:
     options:
       heading_level: 3
 
+::: forebay.Pipeline.diversity
+    options:
+      heading_level: 3
+
 ::: forebay.Pipeline.tradeoffs
     options:
       heading_level: 3

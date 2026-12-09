@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from forebay.plan_view import Ceiling, EstimateKw, PlanView
     from forebay.python_stage import Sample, _Python
     from forebay.spec import UnitAttributes
+    from forebay.tools.plan_metrics import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
 
 #: A device as to_torch takes it: a CUDA index, "cuda" / "cuda:N" / "cpu" or a torch.device.
@@ -1975,28 +1976,58 @@ class Pipeline:
         ua: UnitAttributes = self._state["_units"]
         return ua
 
-    def _label_distribution(self) -> NDArray | None:
-        """The plan's intended label frequencies, or None when the rows have no labels or the plan samples units.
+    def _distribution(self, by: str | None = None) -> tuple[I64, NDArray] | None:
+        """Each row's group under `by`, and the plan's intended uses per epoch of each group.
 
-        Each label's expected uses per epoch, after `where`, `rows` and the weights."""
+        `by`: a category attribute or one of integer values, such as a camera or source; `None` groups by the
+        attribute the plan's batch rule groups by, else by `label`. The intended uses are the rows' expected uses after `where`, `rows` and
+        the weights, summed per group. None when the rows have no such attribute or the plan samples units.
+
+        Raises:
+            ValueError: `by` names an attribute that does not group rows (fractions or tags)."""
         if self.plan.units is not None:
             return None
+        attr = by if by is not None else (self.plan.rule.attr if self.plan.rule is not None and
+                                          self.plan.rule.attr is not None else "label")
         try:
             a = self.attributes()
         except (FileNotFoundError, KeyError, ValueError):  # (no attribute table)
             return None
-        if "label" not in a:
+        if attr not in a:
+            if by is not None:
+                raise ValueError(f"diversity by {by!r}: the dataset has no such attribute (have {sorted(a.keys())})")
             return None
-        labels = np.asarray(a["label"], np.int64)
-        w_list, _, _, _ = self._spec()
-        w = np.ones(len(labels)) if w_list is None else np.asarray(w_list, np.float64)
-        if len(w) != len(labels):
-            return None
-        keep = (labels >= 0) & (w > 0)
-        return np.bincount(labels[keep], weights=w[keep]) if keep.any() else None
+        from forebay.spec import _groups
 
-    def _spec(self) -> tuple[list[float] | None, str | None, str, list[int] | None]:
-        """(weights list or None, the lanes' rule and policy names (rule None: no rule), groups list or None)."""
+        try:  # (grouped as the batch rules group: a category, or integer values)
+            codes_or_none, tags, _ = _groups(a, attr)
+        except ValueError as e:
+            raise ValueError(f"diversity by {attr!r}: {e}") from e
+        if codes_or_none is None or tags is not None:
+            raise ValueError(f"diversity by {attr!r}: tags give a row several groups; group by a category")
+        codes = np.asarray(codes_or_none).astype(np.int64)
+        import warnings
+
+        with warnings.catch_warnings():  # (the spec's rule warnings are raised where the plan is checked, once)
+            warnings.simplefilter("ignore")
+            w_list, _, _, _ = self._spec()
+        w = np.ones(len(codes)) if w_list is None else np.asarray(w_list, np.float64)
+        if len(w) != len(codes):
+            return None
+        keep = (codes >= 0) & (w > 0)
+        if not keep.any():
+            return None
+        return codes, np.bincount(codes[keep], weights=w[keep])
+
+    def _label_distribution(self) -> NDArray | None:
+        """The plan's intended label frequencies (`_distribution()`'s), or None."""
+        d = self._distribution()
+        return None if d is None else d[1]
+
+    def _spec(self) -> tuple[NDArray | None, str | None, str, NDArray | None]:
+        """(weights or None, the lanes' rule and policy names (rule None: no rule), groups or None).
+
+        Weights are float64 and groups uint32 arrays: the planners read them through the buffer protocol."""
         from forebay.spec import Homogeneous, Term, compile_weights, rule_groups
 
         p = self.plan
@@ -2004,7 +2035,8 @@ class Pipeline:
             # Variable-size batches: every batch one bucket (strict: never mixed shapes).
             if p.rule is not None:
                 raise ValueError("image buckets set the batch rule (one bucket per batch): drop rule=")
-            groups = self._image_buckets().tolist()
+            bucket_groups = np.ascontiguousarray(self._image_buckets(), np.uint32)
+            bucket_w: NDArray | None = None
             if p.where is not None or p.rows is not None or isinstance(p.weights, Term) or p.epoch_size is not None:
                 attrs: Attributes | UnitAttributes = self.attributes()
                 wa = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None,
@@ -2013,19 +2045,20 @@ class Pipeline:
                     wa = wa * np.asarray(p.weights, float)
                 if p.epoch_size is not None:
                     wa = wa * (p.epoch_size / wa.sum())
-                w = wa.tolist()
-            else:
-                w = None if p.weights is None else [float(x) for x in p.weights]
-            return w, Homogeneous().spec(), RulePolicy.STRICT.value, groups
+                bucket_w = np.ascontiguousarray(wa, np.float64)
+            elif p.weights is not None:
+                bucket_w = np.asarray(p.weights, np.float64)
+            return bucket_w, Homogeneous().spec(), RulePolicy.STRICT.value, bucket_groups
         rule = None if p.rule is None else p.rule.spec()
         policy = RulePolicy.CARRY.value if p.rule is None else p.rule.policy.value
         on_attr = p.rule is not None and p.rule.attr is not None
         uses_attrs = (p.where is not None or p.rows is not None or isinstance(p.weights, Term) or on_attr
                       or p.epoch_size is not None)
         if not uses_attrs:
-            w = None if p.weights is None or isinstance(p.weights, Term) else [float(x) for x in p.weights]
-            self._check_label_rule(None if w is None else np.asarray(w))
-            return w, rule, policy, None
+            plain_w = (None if p.weights is None or isinstance(p.weights, Term)
+                       else np.asarray(p.weights, np.float64))
+            self._check_label_rule(plain_w)
+            return plain_w, rule, policy, None
         # The working set (expected uses per row) is cached per plan and dataset version: a hit skips loading the
         # attributes unless a rule groups by one.
         wkey = None if on_attr else _working.key(p)
@@ -2034,7 +2067,7 @@ class Pipeline:
             w = cached
             if p.rule is not None:
                 self._check_label_rule(w)
-            return w.tolist(), rule, policy, None
+            return np.ascontiguousarray(w, np.float64), rule, policy, None
         units = self.unit_attributes()
         attrs = units or self.attributes()
         keep = None
@@ -2059,7 +2092,8 @@ class Pipeline:
             vid = np.asarray(p.units.video, np.int64)
             w = w[vid]
             groups = None if groups is None else groups[vid]
-        return w.tolist(), rule, policy, None if groups is None else groups.tolist()
+        return (np.ascontiguousarray(w, np.float64), rule, policy,
+                None if groups is None else np.ascontiguousarray(groups, np.uint32))
 
     def _check_label_rule(self, w: NDArray | None) -> None:
         """Check a batch rule over the rows' labels (`attr=None`) against the labels of the kept rows (`w > 0`)."""
@@ -2946,6 +2980,32 @@ class Pipeline:
 
         return check(self, plan=plan, steps=steps, print_report=print_report, raise_on=raise_on)
 
+    def diversity(self, windows: int = 8, steps: int = 50, epochs: int = 2, by: str | None = None) -> Across:
+        """Measure how well the plan mixes its batches, through its first epochs and across its ranks, without IO.
+
+        One plan view measures only the steps it covers: a plan can mix well at its start and cluster later, or on
+        another rank. This plans `windows` windows of `steps` steps spread through the first `epochs` epochs, one
+        straddling each epoch boundary, taking the ranks in turn, and compares each window's batches with the
+        plan's intended distribution of `by`, after `where`, `rows` and the weights.
+
+        Args:
+            windows: The windows planned.
+            steps: The steps in each window.
+            epochs: The epochs the windows are spread through.
+            by: The attribute whose groups should mix: a category, or one of integer values, such as a camera or
+                a source. `None` groups by the attribute the plan's batch rule groups by, else by the label.
+
+        Returns:
+            Each window's diversity (distinct groups per batch against i.i.d. sampling, 1 as random as i.i.d.)
+            and the groups it held none of, the lowest and the median diversity, and the steps between repeated
+            uses of one row within a window (`forebay.tools.plan_metrics.Across`).
+
+        Raises:
+            ValueError: `by` is not an attribute that groups rows."""
+        from forebay.tools.plan_metrics import diversity_across
+
+        return diversity_across(self, windows, steps, epochs, by)
+
     def tradeoffs(self, candidates: list[Candidate] | None = None, steps: int = 300, print_report: bool = True,
                   **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:
         """Compare the cost and quality of candidate plans, all planned without reading data.
@@ -3679,7 +3739,7 @@ class Pipeline:
         self._state["_order"] = src
         return src
 
-    def _check_last(self, weights: Sequence[float] | None) -> None:
+    def _check_last(self, weights: NDArray | None) -> None:
         """Raise when the plan's `last` cannot apply.
 
         Bucketed batches (a bucket's items wait for the bucket to fill, across epochs), or `Last.DROP` with an
@@ -3692,7 +3752,7 @@ class Pipeline:
             raise ValueError(f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait for "
                              "the bucket to fill, across epochs); for audio budgets use Budget(flush_epochs=True)")
         if p.last is Last.DROP and p.window is None:
-            uses = float(sum(weights)) if weights is not None else None
+            uses = float(np.sum(weights)) if weights is not None else None
             if uses is not None and uses < p.batch:
                 raise ValueError(f"Plan(last=forebay.Last.DROP): an epoch of {uses:.0f} uses holds no whole batch of "
                                  f"{p.batch}")
@@ -3712,12 +3772,9 @@ class Pipeline:
             total = None
             if os.path.isdir(man):
                 try:
-                    import numpy as np
+                    from forebay.tools._manifest import blob_bytes
 
-                    from forebay.tools._manifest import read_rows
-
-                    t = read_rows(man, None)
-                    total = int(sum(np.asarray(t[c], np.int64).sum() for c in t if c.endswith(".len")))
+                    total = blob_bytes(man, None)  # (the lengths alone, not the manifest's whole table)
                 except Exception:  # noqa: BLE001 (a manifest without blob lengths: no clamp)
                     total = None
             _DATA_BYTES[k] = total
@@ -3902,6 +3959,7 @@ class Pipeline:
                 if c in attrs.names:
                     names[c] = attrs.names[c]
             view.names = {**view.names, **names}
+        view.intended = self._label_distribution  # (asked for by summary(): the labels the plan uses)
         return view
 
     def _plan_view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,

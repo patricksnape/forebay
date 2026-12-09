@@ -9,6 +9,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.diversity()` measures how well a plan mixes its batches over windows spread through its first epochs
+  and across its ranks, one window straddling each epoch boundary, against the plan's intended distribution: the
+  lowest and median diversity, the groups a window held none of, and the steps between repeated uses of a row.
+  `by=` measures any category attribute, such as a camera or source. `tradeoffs()` reports the median, the lowest
+  window (`div.min`, which the Pareto set now uses) and the labels missing, and `PlanView.summary()` reports
+  `labels_missing`. `prime_for`'s block read plan must keep its label diversity in every window, not on average.
 - `Pipeline.batch_schema()` describes the batches a pipeline delivers, every stage included: each key's kind, type,
   dtype, shape and device, printed as a table. It reads one batch from an iterator of its own and leaves the
   pipeline's position and checkpoint state unchanged, so a recipe can be checked before training.
@@ -33,6 +39,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Fewer copies and allocations on the CPU paths: FBZC blobs decode with each thread's zstd context, unfiltered
+  ones straight into the output; the CPU resize scratch grows once instead of being zeroed per item; built-in CPU
+  stages with outputs of several sizes (mixup, geometric targets) keep a recycled buffer for each instead of
+  reallocating one every batch; the planners read weights and groups as arrays; and the window plan's data size
+  reads the manifest's length columns only.
 - A shard worker (`priming.run(shard)`) reads only its own slice of the plan: `priming.shard` writes each shard's
   and staging task's rows, blobs and source objects, and a worker loads those instead of the whole plan. On a
   prime of 10 million rows, a worker of a 65,000-row shard decodes 5.8 MB of plan tables instead of about 730 MB

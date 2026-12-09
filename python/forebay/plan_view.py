@@ -36,7 +36,7 @@ from __future__ import annotations
 import math
 import os
 from enum import Enum
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 import numpy as np
@@ -219,6 +219,8 @@ class PlanView:
         self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
         self.epoch_samples = epoch_samples
         self.ceiling = ceiling
+        #: The plan's intended uses per label (`Pipeline.plan_view` sets it), for `labels_missing`.
+        self.intended: Callable[[], NDArray | None] | None = None
 
     def __repr__(self) -> str:
         s = self.summary()
@@ -312,7 +314,8 @@ class PlanView:
             A dict whose keys depend on the pipeline: labels for images, durations / buckets / padding
             for audio, clip draws and decode work for video. Always `steps`, `samples`, `epochs`,
             `epoch_fraction` and `distinct_units`; request numbers (`gets_per_step`,
-            `gets_per_sample`, `mb_per_get`, `over_read`) when the plan has them.
+            `gets_per_sample`, `mb_per_get`, `over_read`) when the plan has them; with labels, `labels_missing`:
+            the labels the plan uses that the viewed steps never reach.
         """
         sm, st = self.samples, self.steps
         n, steps = len(sm["step"]), len(st["step"])
@@ -332,6 +335,9 @@ class PlanView:
             p = counts / counts.sum()
             out.update(labels=int(len(counts)), label_entropy_bits=float(-(p * np.log2(p)).sum()),
                        labels_per_batch_mean=float(np.mean(per_batch)))
+            want = self.intended() if self.intended is not None else None
+            if want is not None:  # (labels the plan uses that the viewed steps never reach)
+                out["labels_missing"] = int(np.setdiff1d(np.flatnonzero(np.asarray(want) > 0), labels).size)
         if "bucket" in st and n:
             b, c = np.unique(st["bucket"], return_counts=True)
             out["batches_per_bucket"] = {int(k): int(v) for k, v in zip(b, c)}

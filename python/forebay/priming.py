@@ -1675,7 +1675,7 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
 
     The candidates are compared with `Pipeline.tradeoffs`, without reading data. The choice is the candidate with
     the fewest GET requests per sample whose label diversity stays at least `min_diversity` of independent
-    sampling. A dataset without labels gives no way to judge mixing, so it gets the smallest pool that holds at
+    sampling in every window `Pipeline.diversity` plans, through the first epochs and across the ranks. A dataset without labels gives no way to judge mixing, so it gets the smallest pool that holds at
     least 8 blocks; primes are laid out in shuffled order, so small pools still mix. Pools are sized to the
     available memory, because the arena of four pools stays resident (CLIP's 1 GB pool held about 5 GB), and a
     block plan must at least halve the requests to be chosen.
@@ -1704,14 +1704,16 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
     rows = tradeoffs(pipe, cands, steps=200, print_report=False)
     # Blocks must at least halve the requests (items read one GET each): samples of several MB
     # (RAFT: 0.89 GETs per sample in 8 MB blocks) gain nothing for the arena's memory.
-    ok = [r for r in rows if (r["diversity"] is None or r["diversity"] >= min_diversity) and r["gets_per_sample"] <= 0.5]
+    # (judged by its worst window: a plan must not cluster anywhere in the epoch, nor on any rank)
+    ok = [r for r in rows if (r["diversity_min"] is None or r["diversity_min"] >= min_diversity)
+          and r["gets_per_sample"] <= 0.5]
     if not ok:
         return None
-    if all(r["diversity"] is None for r in ok):  # no labels to judge mixing: the least memory, then fewest GETs
+    if all(r["diversity_min"] is None for r in ok):  # no labels to judge mixing: the least memory, then fewest GETs
         w8 = [r for r in ok if r["overrides"]["window"].pool_mb >= 8 * r["overrides"]["window"].block_mb] or ok
         best = min(w8, key=lambda r: (r["overrides"]["window"].pool_mb, r["gets_per_sample"]))
     else:
-        best = min(ok, key=lambda r: (r["gets_per_sample"], -(r["diversity"] or 0)))
+        best = min(ok, key=lambda r: (r["gets_per_sample"], -(r["diversity_min"] or 0)))
     return best["overrides"]["window"], best
 
 

@@ -62,6 +62,29 @@ The [`PlanView`][forebay.plan_view.PlanView] reference lists the columns of ever
 shuffle to `plan_view` compares other plans for any pipeline, and this is checked against pipelines built
 with that shuffle.
 
+### How well a plan mixes
+
+`summary()` reports `labels_missing`: the labels the plan uses that the viewed steps never reach. One view
+measures only the steps it covers, though: a plan can mix well at its start and cluster later, or on another
+rank. [`pipe.diversity()`][forebay.Pipeline.diversity] plans windows spread through the first epochs, one
+across each epoch boundary, taking the ranks in turn, and compares each window's batches with the plan's
+intended distribution after `where`, `rows` and the weights. A diversity of 1 is as varied as i.i.d. draws.
+`by=` measures another attribute, such as a camera or a source; by default it is the attribute the plan's
+batch rule groups by, else the label.
+
+```python
+--8<-- "snippets/plan_view_diversity.py"
+```
+
+```text
+forebay.Shuffle.NONE: first 2 steps miss 3 labels
+  diversity min 0.25, median 0.25, most labels missing 3
+forebay.Shuffle.GLOBAL: first 2 steps miss 0 labels
+  diversity min 1.00, median 1.00, most labels missing 0
+```
+
+`pipe.tradeoffs()` reports the same median and lowest window for each candidate plan, with the labels missing.
+
 A merged read can serve several steps of a merge group, because block shuffles merge reads across batches.
 Each step carries its share of the GETs, split by the bytes the read serves it. The per-step `gets` values
 are therefore fractional, and they sum to the real request count.

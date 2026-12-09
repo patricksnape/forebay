@@ -330,3 +330,44 @@ def test_the_planners_first_use_order_matches_the_plan_view(ds):
             rows = p.plan_view(steps=b - a, start=a).samples["row"].tolist()
             want = list(dict.fromkeys(rows)) + [r for r in range(16) if r not in set(rows)]
             assert _plan_order(p, 16).tolist() == want, shuffle
+
+
+@pytest.fixture(scope="module")
+def sorted_ds(tmp_path_factory):
+    """64 rows stored by class (4 classes of 16) with a camera attribute that cycles every row (4 cameras)."""
+    from PIL import Image
+
+    d = tmp_path_factory.mktemp("sorted")
+    paths = []
+    for i in range(64):
+        Image.fromarray(np.full((8, 8, 3), i, np.uint8)).save(d / f"{i}.png")
+        paths.append(str(d / f"{i}.png"))
+    root = str(d / "ds")
+    fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)], "camera": [i % 4 for i in range(64)]},
+                   files={"image": fb.index.File()})
+    return fb.Dataset(root)
+
+
+def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
+    from forebay.tools.plan_metrics import diversity_across
+
+    stored = fb.Pipeline(fb.Plan(sorted_ds, batch=8, seed=0, shuffle=fb.Shuffle.NONE)).image()
+    a = diversity_across(stored, windows=4, steps=2, epochs=2)
+    assert a["by"] == "label" and a["baseline"] == "plan" and len(a["windows"]) == 5  # (+1 across the boundary)
+    assert {w["epoch"] for w in a["windows"]} == {0, 1} and a["missing_max"] == 3  # (2 steps of one class)
+    assert a["diversity_min"] < 0.4
+    # Storage order cycles cameras every row: by camera, the same plan mixes as well as i.i.d.
+    cam = diversity_across(stored, windows=4, steps=2, epochs=2, by="camera")
+    assert cam["by"] == "camera" and cam["missing_max"] == 0 and cam["diversity_min"] > 0.9
+    shuffled = fb.Pipeline(fb.Plan(sorted_ds, batch=8, seed=0)).image()
+    assert diversity_across(shuffled, windows=4, steps=2, epochs=2)["diversity_min"] > a["diversity_min"]
+    # A window longer than an epoch sees each row again an epoch of steps later.
+    long = diversity_across(stored, windows=1, steps=12, epochs=1)
+    assert long["repeat_steps_min"] == 8
+    with pytest.raises(ValueError, match="no such attribute"):
+        diversity_across(stored, by="scene")
+
+
+def test_the_summary_names_labels_the_viewed_steps_miss(sorted_ds):
+    view = fb.Pipeline(fb.Plan(sorted_ds, batch=8, seed=0, shuffle=fb.Shuffle.NONE)).image().plan_view(steps=2)
+    assert view.summary()["labels_missing"] == 3

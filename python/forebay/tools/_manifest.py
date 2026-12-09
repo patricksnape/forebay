@@ -150,6 +150,25 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     return rows
 
 
+def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
+    """The total of the manifest's blob lengths: its `.len` columns alone, not the whole table.
+
+    A grouped manifest keeps its lengths in its location index, which is read instead."""
+    d = current(manifest_path, endpoint)
+    cols = [f"{c}.len" for c in read_meta(d, endpoint)["blob_columns"]]
+    if not cols:
+        return 0
+    t: Mapping[str, Any]
+    try:
+        t = _table.read(d + "/rows.arrow", endpoint, cols)
+    except (KeyError, ValueError):  # (a column it does not hold)
+        t = {}
+    if not all(c in t for c in cols):  # (grouped: the lengths are in the index)
+        t = {c: v for c, v in grouped_locations(d, read_meta(d, endpoint)["blob_columns"], endpoint).items()
+             if c in cols}
+    return int(sum(np.asarray(t[c], np.int64).sum() for c in cols if c in t))
+
+
 def read_text_table(manifest_path: str, endpoint: str | None = None,
                     columns: Sequence[str] | None = None) -> _table.Table | None:
     """The manifest's text.arrow as a table (the named columns), or None if the manifest has none."""

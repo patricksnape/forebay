@@ -1630,6 +1630,14 @@ fn lossless_desc(
 }
 
 /// CPU resize: decoded crop -> resized, flipped, planar uint8 [3, H, W] at the item's slot.
+/// Grow `v` to at least `n` bytes, never shrinking it, so a buffer reused from item to item is zeroed
+/// once as it grows, not again for every item after a smaller one.
+fn grow(v: &mut Vec<u8>, n: usize) {
+    if v.len() < n {
+        v.resize(n, 0);
+    }
+}
+
 struct CpuResize {
     scratch: Vec<u8>,
     /// Lossless decoders' own scratch (PNG rows, FBZC chunks).
@@ -1711,7 +1719,7 @@ fn decode_one_cpu(
             None => item_crop(&aug, w, h, &mut rng),
         };
         let n = (w * h * 3) as usize;
-        cr.scratch.resize(n, 0);
+        grow(&mut cr.scratch, n); // (grown, never shrunk: zeroed once, not per item)
         if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(jpeg) {
             crate::video_cpu::decode_avif_rgb(jpeg, &mut cr.scratch[..n]).ok()?;
         } else {
@@ -1754,8 +1762,10 @@ fn decode_one_cpu(
             }
         };
         let plan = CropPlan::for_output(hd, inner, (aug.out.1, aug.out.0), aug.dct);
-        cr.scratch.resize(plan.bytes(), 0);
-        let d = dec.decode_into(jpeg, &plan, &mut cr.scratch).ok()?;
+        grow(&mut cr.scratch, plan.bytes());
+        let d = dec
+            .decode_into(jpeg, &plan, &mut cr.scratch[..plan.bytes()])
+            .ok()?;
         // The whole box in decoded-region pixels (= d.crop when it lies inside the image).
         let (sx, sy) = (d.crop.w / inner.w, d.crop.h / inner.h);
         let full = forebay_image::Rect {

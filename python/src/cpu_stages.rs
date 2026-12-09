@@ -148,9 +148,22 @@ impl Regions {
         let n = shape.iter().product::<i64>().max(0) as usize;
         let bytes = n * dtype.size();
         let region = {
+            // The free regions, the best fit taken and the others put back: a stage with outputs of
+            // several sizes (mixup's images and targets) keeps a region for each.
             let rx = self.rx.lock().unwrap();
-            std::iter::from_fn(|| rx.try_recv().ok())
-                .find(|r| r.len() >= bytes && r.len() <= 2 * bytes.max(1))
+            let mut free: Vec<Arc<PinnedRegion>> =
+                std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            let fit = free
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.len() >= bytes && r.len() <= 2 * bytes.max(1))
+                .min_by_key(|(_, r)| r.len())
+                .map(|(i, _)| i);
+            let pick = fit.map(|i| free.swap_remove(i));
+            for r in free {
+                let _ = self.tx.try_send(r); // (drained just now: room for each)
+            }
+            pick
         }
         .unwrap_or_else(|| Arc::new(PinnedRegion::host(bytes)));
         let ptr = region.as_ptr();

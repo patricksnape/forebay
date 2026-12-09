@@ -20,6 +20,10 @@
 
 ::: forebay.tradeoffs.Tradeoffs
 
+::: forebay.tools.plan_metrics.Across
+
+::: forebay.tools.plan_metrics.Window
+
 ::: forebay.plan_view.PlanView
 
 ::: forebay.plan_view.Estimate

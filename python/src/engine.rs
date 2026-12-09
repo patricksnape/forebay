@@ -1177,10 +1177,10 @@ impl ImageLane {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         gpu_pool_mb: usize,
         crop_mode: &str,
         crop_resize: Option<Vec<u32>>,
@@ -1198,6 +1198,8 @@ impl ImageLane {
         interpolation: &str,
         fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
@@ -1554,16 +1556,18 @@ impl ImagePlanner {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         blob: &str,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
         gpu_pool_mb: usize,
         pool_sizes: Option<Vec<(u32, u32)>>,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         let mut cfg = image_cfg(
             source,
             batch,
@@ -1989,7 +1993,7 @@ impl VideoPlanner {
         short: &str,
         segments: Option<(f64, f64, f64)>,
         table: Option<UnitTable>,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
         buckets: Option<Vec<(u32, u32, u32)>>,
@@ -2007,7 +2011,7 @@ impl VideoPlanner {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         offsets: Option<Vec<f64>>,
         spread: Option<f64>,
         whole: bool,
@@ -2016,6 +2020,8 @@ impl VideoPlanner {
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         let mut cfg = video_cfg(
             uri,
             batch,
@@ -2210,7 +2216,7 @@ impl VideoLane {
         short: &str,
         segments: Option<(f64, f64, f64)>,
         table: Option<UnitTable>,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
         buckets: Option<Vec<(u32, u32, u32)>>,
@@ -2228,7 +2234,7 @@ impl VideoLane {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         offsets: Option<Vec<f64>>,
         spread: Option<f64>,
         whole: bool,
@@ -2239,6 +2245,8 @@ impl VideoLane {
         fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
         fields_by_unit: bool,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
@@ -2551,13 +2559,15 @@ impl TensorPlanner {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         let mut cfg = tensor_cfg(
             uri,
             batch,
@@ -3196,14 +3206,16 @@ impl TensorLane {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
         fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
@@ -3432,14 +3444,16 @@ impl AudioPlanner {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         let mut cfg = audio_cfg(
             uri,
             batch,
@@ -3592,15 +3606,17 @@ impl AudioLane {
         window_block_mb: u64,
         rule: &str,
         rule_policy: &str,
-        weights: Option<Vec<f64>>,
+        weights: Option<Values<f64>>,
         last: &str,
         order: Option<Py<EpochOrders>>,
-        groups: Option<Vec<u32>>,
+        groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
         fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
     ) -> PyResult<Self> {
+        let weights = weights.map(|v| v.0); // (read through the buffer protocol)
+        let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
