@@ -39,6 +39,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The tensor lane's CPU batches copy each chunk into place on the IO threads as its read completes, in parallel,
+  instead of on one copier thread. On a Ryzen 5 3600 with the data in the page cache, the lane went from 4.4 to
+  6.3 GB/s.
 - CPU pipelines whose stages are all forebay's own (`.transform` and the other built-in stages) run them two batches
   ahead on a helper thread, as GPU pipelines do: their native work releases the GIL. A CPU pipeline with
   RandomResizedCrop, HFlip, ColorJitter and Normalize and a 5 ms training step went from 128 to 196 steps per second.
@@ -136,12 +139,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
-- A prime shard read its blobs in its rows' order, so with a shuffled order each chunk of reads spanned whole
-  source objects again: a 65,000-row shard of tiny blobs read 4 GB to use 1 MB. It reads them in storage order
-  (280 MB in 16 ranges for the same shard).
 - An `http://` dataset served on a port could not be read on Windows: its manifest was mirrored into a local
   directory named after the URL, `:` included, which Windows refuses (os error 123). The mirror's directory name is
   valid on every platform, and the manifest and media-index caches find the home directory on Windows too.
+- A prime shard read its blobs in its rows' order, so with a shuffled order each chunk of reads spanned whole
+  source objects again: a 65,000-row shard of tiny blobs read 4 GB to use 1 MB. It reads them in storage order
+  (280 MB in 16 ranges for the same shard).
 - `priming.run(shard)` checked whether its shard was done by listing every done marker and media file of the
   prime, so a run's listings grew with the square of its shards. A worker looks up its own shard's two objects;
   the coordinator's `pending` and `commit` still list and check everything.
