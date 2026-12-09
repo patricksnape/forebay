@@ -2750,6 +2750,15 @@ fn patch_cfg(
     c.gpu_decompress = kwarg(kw, "gpu_decompress", false)?;
     c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
     c.decoded_pool_bytes = kwarg(kw, "decoded_pool_mb", 0usize)? << 20;
+    c.intensity = kwarg(kw, "intensity", None::<(f64, f64, f64, f64, bool)>)?.map(
+        |(a_min, a_max, b_min, b_max, clip)| forebay_engine::patch::Intensity {
+            a_min,
+            a_max,
+            b_min,
+            b_max,
+            clip,
+        },
+    );
     c.plan_window = window_spec(
         kwarg(kw, "window_reuse", 0u32)?,
         kwarg(kw, "window_pool_mb", 256u64)?,

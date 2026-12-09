@@ -21,7 +21,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
+use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Arena;
 use forebay_core::{Buf, Region};
 use forebay_cuda::pinned::PinnedRegion;
@@ -91,6 +91,69 @@ pub struct PatchConfig {
     /// decompression. FIFO by bytes in step order (crate::decoded_pool): hits are a pure function of
     /// the plan, and patches never depend on them.
     pub decoded_pool_bytes: usize,
+    /// Map the image to float32 in the lane (MONAI ScaleIntensityRange); None: the stored dtype.
+    pub intensity: Option<Intensity>,
+}
+
+/// `(v - a_min) / (a_max - a_min) * (b_max - b_min) + b_min` in float32, clipped to the output range when `clip`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Intensity {
+    pub a_min: f64,
+    pub a_max: f64,
+    pub b_min: f64,
+    pub b_max: f64,
+    pub clip: bool,
+}
+
+impl Intensity {
+    /// (a0, scale, b0, lo, hi) as the kernel takes them.
+    fn coefficients(&self) -> (f32, f32, f32, f32, f32) {
+        let scale = (self.b_max - self.b_min) / (self.a_max - self.a_min);
+        let (lo, hi) = (self.b_min.min(self.b_max), self.b_min.max(self.b_max));
+        (
+            self.a_min as f32,
+            scale as f32,
+            self.b_min as f32,
+            lo as f32,
+            hi as f32,
+        )
+    }
+
+    /// The batch's stored values `src` (`dtype`) mapped into `dst`, as the GPU kernel does.
+    fn apply(&self, src: &[u8], dtype: DType, dst: &mut [f32]) {
+        let (a0, scale, b0, lo, hi) = self.coefficients();
+        let map = |x: f32| {
+            let y = (x - a0) * scale + b0;
+            if self.clip { y.clamp(lo, hi) } else { y }
+        };
+        let e = dtype.size();
+        for (d, c) in dst.iter_mut().zip(src.chunks_exact(e)) {
+            let x = match dtype {
+                DType::U8 | DType::Bool => c[0] as f32,
+                DType::I16 => i16::from_le_bytes([c[0], c[1]]) as f32,
+                DType::U16 => u16::from_le_bytes([c[0], c[1]]) as f32,
+                DType::F16 => half_to_f32(u16::from_le_bytes([c[0], c[1]])),
+                DType::BF16 => f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16),
+                DType::I32 => i32::from_le_bytes(c.try_into().unwrap()) as f32,
+                DType::F32 => f32::from_le_bytes(c.try_into().unwrap()),
+                DType::I64 => i64::from_le_bytes(c.try_into().unwrap()) as f32,
+                DType::F64 => f64::from_le_bytes(c.try_into().unwrap()) as f32,
+            };
+            *d = map(x);
+        }
+    }
+}
+
+/// The float value of IEEE half bits.
+fn half_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let (exp, man) = ((h >> 10) & 0x1f, (h & 0x3ff) as f32);
+    sign * match exp {
+        0 => man * 2f32.powi(-24),
+        31 if man == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        e => (1.0 + man / 1024.0) * 2f32.powi(e as i32 - 15),
+    }
 }
 
 impl PatchConfig {
@@ -125,6 +188,7 @@ impl PatchConfig {
             gpu_decompress: false,
             nvcomp_lib: None,
             decoded_pool_bytes: 0,
+            intensity: None,
         }
     }
 }
@@ -1201,9 +1265,20 @@ struct PatchCuda {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
     pools: (BufferPool, BufferPool),
+    /// With intensity: the batch in the stored dtype (read by the kernel into the float32 image), and the kernel.
+    intensity: Option<Arc<(CudaSlice<u8>, forebay_cuda::triton::Kernel)>>,
 }
 
 impl PatchLane {
+    /// The image batches' dtype: float32 with intensity, else the stored dtype.
+    fn out_dtype(&self) -> DType {
+        if self.cfg.intensity.is_some() {
+            DType::F32
+        } else {
+            self.dtype
+        }
+    }
+
     /// Chunks served from the decoded pool so far (no decompression).
     pub fn pool_hits(&self) -> u64 {
         self.pool_hits.load(Relaxed) as u64
@@ -1293,11 +1368,33 @@ impl PatchLane {
         let cuda = match ctx {
             Some(ctx) => {
                 let stream = ctx.new_stream()?;
+                // (With intensity the image batches are float32; the stored dtype goes through a scratch buffer.)
+                let out_slot = match cfg.intensity {
+                    Some(_) => channels as usize * vox * DType::F32.size(),
+                    None => img_slot,
+                };
                 let pools = (
-                    BufferPool::new(ctx.clone(), img_slot * b, cfg.max_batches_out),
+                    BufferPool::new(ctx.clone(), out_slot * b, cfg.max_batches_out),
                     BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
                 );
-                Some(PatchCuda { ctx, stream, pools })
+                let intensity = match cfg.intensity {
+                    Some(_) => {
+                        let k = forebay_cuda::triton::load(
+                            &ctx,
+                            &format!("patch_intensity_{}", dtype.short()),
+                        )?;
+                        // SAFETY: written by each step's upload (or gather) before the kernel reads it.
+                        let scratch = unsafe { stream.alloc::<u8>(img_slot * b) }?;
+                        Some(Arc::new((scratch, k)))
+                    }
+                    None => None,
+                };
+                Some(PatchCuda {
+                    ctx,
+                    stream,
+                    pools,
+                    intensity,
+                })
             }
             None => None,
         };
@@ -1707,9 +1804,19 @@ impl PatchLane {
             vec![b as i64, 1, d, h, w],
         );
         let (image, label) = match self.cuda.clone() {
-            Some(PatchCuda { ctx, stream, pools }) => {
+            Some(PatchCuda {
+                ctx,
+                stream,
+                pools,
+                intensity,
+            }) => {
                 let (img, lab) = (pools.0.get(&stream)?, pools.1.get(&stream)?);
-                let pi = img.device_ptr(&stream).0;
+                // (With intensity the stored values land in the scratch buffer, and the kernel below maps them
+                // into the float32 batch.)
+                let pi = match &intensity {
+                    Some(sk) => sk.0.device_ptr(&stream).0,
+                    None => img.device_ptr(&stream).0,
+                };
                 let pl = lab.device_ptr(&stream).0;
                 let base = bt.staging.as_ptr();
                 let k = bt.slots.len().min(b);
@@ -1739,6 +1846,32 @@ impl PatchLane {
                     }
                     None
                 };
+                if let (Some(sk), Some(it)) = (&intensity, &self.cfg.intensity) {
+                    let n = (b * self.channels as usize * vox) as i64;
+                    let (a0, scale, b0, lo, hi) = it.coefficients();
+                    use forebay_cuda::triton::Arg::{F32, I32, I64, Ptr};
+                    let k = &sk.1;
+                    // SAFETY: forebay.kernels.patch.patch_intensity; the scratch holds the batch's n stored values
+                    // (written above on this stream) and `img` n float32 values.
+                    unsafe {
+                        k.launch_raw(
+                            stream.cu_stream(),
+                            ((n as u64).div_ceil(k.meta.block.max(1) as u64) as u32, 1, 1),
+                            &[
+                                Ptr(pi),
+                                Ptr(img.device_ptr(&stream).0),
+                                I64(n),
+                                F32(a0),
+                                F32(scale),
+                                F32(b0),
+                                F32(lo),
+                                F32(hi),
+                                I32(it.clip as i32),
+                            ],
+                        )
+                    }
+                    .map_err(Error::Other)?;
+                }
                 let ready = ctx.new_event(None)?;
                 ready.record(&stream)?;
                 let done = ctx.new_event(None)?;
@@ -1753,7 +1886,7 @@ impl PatchLane {
                         pools.0.clone(),
                         stream.clone(),
                         ishape,
-                        self.dtype,
+                        self.out_dtype(),
                         ready.clone(),
                         ordinal,
                     )),
@@ -1771,14 +1904,36 @@ impl PatchLane {
             None => {
                 // The staging itself: images, then labels (a view of the same region); it goes
                 // back to the IO task once both are dropped.
-                let image = HostTensor::new(
+                let stored = HostTensor::new(
                     bt.staging.clone(),
                     0,
                     Some(self.free_tx.clone()),
-                    ishape,
+                    ishape.clone(),
                     self.dtype,
                 )?;
-                let label = image.view(b * img_slot, lshape, DType::U8)?;
+                let label = stored.view(b * img_slot, lshape, DType::U8)?;
+                let image = match &self.cfg.intensity {
+                    None => stored,
+                    Some(it) => {
+                        // The float32 batch in memory of its own; the staging goes back once the label is dropped.
+                        let n = b * self.channels as usize * vox;
+                        let region = PinnedRegion::host(n * 4);
+                        // SAFETY: the staging holds the batch's n stored values from offset 0; the new region
+                        // holds n float32 values and is ours alone.
+                        let (src, dst) = unsafe {
+                            (
+                                std::slice::from_raw_parts(
+                                    bt.staging.as_ptr(),
+                                    n * self.dtype.size(),
+                                ),
+                                std::slice::from_raw_parts_mut(region.as_ptr() as *mut f32, n),
+                            )
+                        };
+                        it.apply(src, self.dtype, dst);
+                        drop(stored);
+                        HostTensor::new(Arc::new(region), 0, None, ishape, DType::F32)?
+                    }
+                };
                 (BatchTensor::Host(image), BatchTensor::Host(label))
             }
         };

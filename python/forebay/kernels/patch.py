@@ -73,3 +73,13 @@ def patch_gather(dec, s64, s32, c64, c32, out_img, out_lab, pd, ph, pw, channels
     il = (l0 * cs1 + l1) * cs2 + l2
     lab = tl.load(dec + lab_off + il, mask=inside, other=0)
     tl.store(out_lab + b.to(tl.int64) * pvox + vox, tl.where(inside, lab, 0), mask=live)
+
+
+@triton.jit
+def patch_intensity(src, dst, n, a0, scale, b0, lo, hi, clip, BLOCK: tl.constexpr):
+    """Write (src - a0) * scale + b0 in float32 to dst, clipped to [lo, hi] when clip != 0 (ScaleIntensityRange)."""
+    i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    m = i < n
+    y = (tl.load(src + i, mask=m, other=0).to(tl.float32) - a0) * scale + b0
+    y = tl.where(clip != 0, tl.minimum(tl.maximum(y, lo), hi), y)
+    tl.store(dst + i, y, mask=m)

@@ -1694,6 +1694,9 @@ class Pipeline:
                 raise ImportError('patches(decompress=forebay.Decompress.GPU) needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12')
             if lib is not None:
                 kw.update(gpu_decompress=True, nvcomp_lib=lib)
+        if pa.intensity is not None:
+            a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
+            kw.update(intensity=(a0, a1, b0, b1, bool(pa.intensity[4]) if len(pa.intensity) > 4 else True))
         kw.update(self._spec_kw())
         if self._tuning is not None:
             kw.update(self._tuning.lane_kw("patches"))
@@ -1709,12 +1712,7 @@ class Pipeline:
         while True:
             (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
              valid) = lane.next()
-            img = lib.wrap(image)
-            if pa.intensity is not None:
-                a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
-                img = (lib.to_float(img) - a0) * ((b1 - b0) / (a1 - a0)) + b0
-                if len(pa.intensity) < 5 or pa.intensity[4]:
-                    img = lib.clip(img, min(b0, b1), max(b0, b1))
+            img = lib.wrap(image)  # (float32 with intensity: mapped by the lane)
             batch = {"image": img, "label": lib.wrap(label), "row": np.frombuffer(row_b, np.int64),
                      "position": np.frombuffer(pos_b, np.int64), "epoch": np.frombuffer(epoch_b, np.int64),
                      "class": lib.host(np.frombuffer(class_b, np.int64)),

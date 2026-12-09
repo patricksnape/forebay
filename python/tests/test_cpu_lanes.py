@@ -459,6 +459,42 @@ def test_patches_cpu_equals_gpu(vols, decompress):
     assert np.allclose(f, g.cpu().numpy(), atol=1e-6) and torch.is_floating_point(g)
 
 
+@pytest.mark.parametrize("clip", [True, False])
+@pytest.mark.parametrize("where", ["cpu", "gpu", "gpu-decompress"])
+def test_patches_intensity_is_the_mapped_stored_batch(vols, where, clip):
+    """intensity= maps the stored values in the lane (a kernel on the GPU, Rust on the CPU): the same batch as the
+    stored one through (v - a_min) / (a_max - a_min) * (b_max - b_min) + b_min, clipped or not."""
+    uri, _ = vols
+    if where != "cpu":
+        if os.environ.get("FOREBAY_GPU_TESTS") != "1":
+            pytest.skip("FOREBAY_GPU_TESTS=1")
+        pytest.importorskip("torch")
+    spec = (-500.0, 500.0, 1.0, -1.0, clip)  # (a decreasing output range: clipped to [-1, 1])
+    kw = {"decompress": fb.Decompress.GPU if where == "gpu-decompress" else fb.Decompress.CPU}
+    if where == "gpu-decompress" and _forebay_nvcomp() is None:
+        pytest.skip("nvCOMP")
+
+    def take(p):
+        p = p.to_torch("cuda:0") if where != "cpu" else p
+        return [np.asarray(b["image"].cpu() if hasattr(b["image"], "cpu") else b["image"]) for b in _take(p, 2)]
+
+    stored = take(_patches(uri, **kw))
+    mapped = take(_patches(uri, intensity=spec, **kw))
+    for s_, m in zip(stored, mapped):
+        want = (s_.astype(np.float32) - np.float32(-500.0)) * np.float32(-2.0 / 1000.0) + np.float32(1.0)
+        if clip:
+            want = np.clip(want, -1.0, 1.0)
+        assert m.dtype == np.float32 and m.shape == s_.shape
+        assert np.allclose(m, want, rtol=0, atol=1e-6)
+        assert (m.min() >= -1.0 and m.max() <= 1.0) if clip else (m.min() < -1.0 or m.max() > 1.0)
+
+
+def _forebay_nvcomp():
+    from forebay import _nvcomp_path
+
+    return _nvcomp_path()
+
+
 # Pipeline.offsets follows the batch's array library: NumPy on the CPU path (no torch import).
 
 def test_offsets_on_cpu_numpy_without_torch(tds):

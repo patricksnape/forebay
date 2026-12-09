@@ -180,24 +180,6 @@ class Library:
         """
         raise NotImplementedError
 
-    def to_float(self, x: Array) -> Array:
-        """`x` as `float32`.
-
-        Args:
-            x: A device array.
-        """
-        raise NotImplementedError
-
-    def clip(self, x: Array, lo: float, hi: float) -> Array:
-        """`x` clamped to `[lo, hi]` (in place where the library allows it).
-
-        Args:
-            x: A device array.
-            lo: The lower bound.
-            hi: The upper bound.
-        """
-        raise NotImplementedError
-
     def is_array(self, x: object) -> bool:
         """Whether `x` is an array of this library.
 
@@ -296,14 +278,6 @@ class TorchLibrary(Library):
         """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as]."""
         return x.view(getattr(self.torch, dtype)).view(-1, *shape)
 
-    def to_float(self, x: Array) -> Array:
-        """As [`Library.to_float`][forebay.arrays.Library.to_float]."""
-        return x.float()
-
-    def clip(self, x: Array, lo: float, hi: float) -> Array:
-        """As [`Library.clip`][forebay.arrays.Library.clip]."""
-        return x.clamp_(lo, hi)
-
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
         return isinstance(x, self.torch.Tensor)
@@ -377,14 +351,6 @@ class JaxLibrary(Library):
         y = x.reshape(-1, k) if k > 1 else x.reshape(-1)
         return self.jax.lax.bitcast_convert_type(y, dt).reshape(-1, *shape)
 
-    def to_float(self, x: Array) -> Array:
-        """As [`Library.to_float`][forebay.arrays.Library.to_float]."""
-        return x.astype(self.jnp.float32)
-
-    def clip(self, x: Array, lo: float, hi: float) -> Array:
-        """As [`Library.clip`][forebay.arrays.Library.clip]."""
-        return self.jnp.clip(x, lo, hi)
-
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
         return isinstance(x, self.jax.Array)
@@ -410,8 +376,8 @@ class DLPackLibrary(Library):
     which hand over through DLPack or the buffer protocol. Per-sample metadata are NumPy arrays in host memory.
 
     Map stages run on the iterating thread. Forebay's own stages, such as augment, geometric and mixup, take and
-    return Forebay tensors. Operations that need an array library, such as `patches(intensity=)` or copying a
-    batch, raise `NotImplementedError`.
+    return Forebay tensors. Operations that need an array library, such as copying a batch, raise
+    `NotImplementedError`.
 
     Args:
         device: The CUDA device index. `None` means the CPU.
@@ -455,14 +421,6 @@ class DLPackLibrary(Library):
     def _unsupported(self, what: str) -> NotImplementedError:
         return NotImplementedError(f"forebay: {what} needs an array library: use to_torch / to_jax "
                                    "(to_dlpack delivers forebay's tensors as they are)")
-
-    def to_float(self, x: Array) -> Array:
-        """As [`Library.to_float`][forebay.arrays.Library.to_float]."""
-        raise self._unsupported("patches(intensity=)")
-
-    def clip(self, x: Array, lo: float, hi: float) -> Array:
-        """As [`Library.clip`][forebay.arrays.Library.clip]."""
-        raise self._unsupported("patches(intensity=)")
 
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
@@ -524,22 +482,6 @@ class NumpyLibrary(DLPackLibrary):
         if isinstance(x, np.ndarray):
             return x.view(np.dtype(dtype)).reshape(-1, *shape)
         return super().bytes_as(x, dtype, shape)
-
-    def to_float(self, x: Array) -> Array:
-        """As [`Library.to_float`][forebay.arrays.Library.to_float] (NumPy arrays: the CPU path)."""
-        import numpy as np
-
-        if isinstance(x, np.ndarray):
-            return x.astype(np.float32)
-        return super().to_float(x)
-
-    def clip(self, x: Array, lo: float, hi: float) -> Array:
-        """As [`Library.clip`][forebay.arrays.Library.clip] (NumPy arrays: in place)."""
-        import numpy as np
-
-        if isinstance(x, np.ndarray):
-            return np.clip(x, lo, hi, out=x)
-        return super().clip(x, lo, hi)
 
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array] (NumPy arrays and forebay tensors)."""
