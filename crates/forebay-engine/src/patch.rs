@@ -862,6 +862,29 @@ fn step_slots(m: &PatchModel, cfg: &PatchConfig, step: u64) -> (Vec<Slot>, Optio
 }
 
 /// A slot's patch and reads: its draw, chunks, and the chunks' image then label ranges.
+/// Each step's pooled chunks from `start`, with their bytes, in placement order: the use stream the
+/// chunk pool reads ahead (empty with the pool off).
+fn chunk_uses(
+    m: Arc<PatchModel>,
+    cfg: PatchConfig,
+    start: u64,
+) -> crate::decoded_pool::UseStream<(u64, usize)> {
+    if !pools_chunks(&cfg) {
+        return Box::new(std::iter::empty());
+    }
+    Box::new((start..).map(move |step| {
+        let mut uses = Vec::new();
+        for s in &step_slots(&m, &cfg, step).0 {
+            let vi = &m.index[s.unit as usize];
+            let d = draw_patch(&cfg, vi, &s.keys);
+            for c in vi.chunks_of(d.start, cfg.size) {
+                uses.push(((s.unit, c), vi.chunk_bytes(c)));
+            }
+        }
+        uses
+    }))
+}
+
 fn slot_reads(m: &PatchModel, cfg: &PatchConfig, s: &Slot) -> (PatchDraw, Vec<usize>, Vec<Read>) {
     let vi = &m.index[s.unit as usize];
     let d = draw_patch(cfg, vi, &s.keys);
@@ -917,7 +940,7 @@ pub struct PatchStepTable {
 
 pub struct PatchPlanner {
     cfg: PatchConfig,
-    model: PatchModel,
+    model: Arc<PatchModel>,
 }
 
 impl PatchPlanner {
@@ -954,7 +977,10 @@ impl PatchPlanner {
     pub fn new(cfg: PatchConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(2)?;
         let model = open_patches(&cfg, &rt)?;
-        Ok(PatchPlanner { cfg, model })
+        Ok(PatchPlanner {
+            cfg,
+            model: Arc::new(model),
+        })
     }
 
     /// Volumes.
@@ -983,12 +1009,14 @@ impl PatchPlanner {
         let io = IoConfig::default();
         let (mut st, mut tt) = (PatchSampleTable::default(), PatchStepTable::default());
         let mut seen = std::collections::HashSet::new();
-        let mut pl =
-            crate::decoded_pool::HostPlacement::<(u64, usize), ()>::new(if pools_chunks(cfg) {
+        let mut pl = crate::decoded_pool::HostPlacement::<(u64, usize), ()>::new(
+            if pools_chunks(cfg) {
                 cfg.decoded_pool_bytes as u64
             } else {
                 0
-            });
+            },
+            Some(chunk_uses(self.model.clone(), cfg.clone(), start)),
+        );
         for step in start..start + steps {
             let (slots, win) = step_slots(m, cfg, step);
             let mut all = Vec::new();
@@ -1570,6 +1598,7 @@ impl PatchLane {
         let mut placement = pools_chunks(&cfg).then(|| {
             crate::decoded_pool::HostPlacement::<(u64, usize), DChunk>::new(
                 cfg.decoded_pool_bytes as u64,
+                Some(chunk_uses(m.clone(), cfg.clone(), cfg.start_step)),
             )
         });
         let free_rx = Arc::new(Mutex::new(free_rx));

@@ -64,7 +64,9 @@ repeated use skips the decode too. Turn one on when decode is the bottleneck and
   video often show the same frames: the crops of a multi-view clip, or a keyframe-aligned clip drawn again in
   an oversampled video ([Video](../guides/video.md#decoded-pools)). Random clip starts rarely repeat frames.
 - **Audio and patches**: `forebay.tuning.Pools(decoded_pool_mb=)` keeps a row's decoded samples, or a
-  volume's decompressed chunks, in host memory ([Audio](../guides/audio.md)).
+  volume's decompressed chunks, in host memory ([Audio](../guides/audio.md)). The plan says when each value
+  is used again, so a full pool drops the value needed furthest ahead, and does not keep a value needed later
+  than everything it holds. That is the most hits a pool of its size can give.
 
 The pools are tuning, not part of the data: they change the speed, never the batches. They are off by
 default, because when nothing repeats their memory is better spent elsewhere. `plan_view` models their hits

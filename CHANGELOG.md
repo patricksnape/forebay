@@ -45,6 +45,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The host decoded pool of the audio and patch lanes (`forebay.tuning.Pools(decoded_pool_mb=)`) evicts by next
+  use: the plan gives every use ahead, so a full pool drops the value needed furthest ahead and skips values
+  needed later than all it holds. On an oversampled audio plan with a pool of two thirds of the rows, hits rose
+  from 101 to 143 of 168 possible (first in, first out before).
 - The top level of `forebay` holds what a training script writes: 89 names, and `dir(forebay)` lists them with
   the submodules. Tools and specs for one task moved to their submodule, and the old top-level names are gone:
   `forebay.priming` (`Image`, `plan_prime`, `prime_for`), `forebay.gop` (`Video`, `choose_gop`), `forebay.writer`

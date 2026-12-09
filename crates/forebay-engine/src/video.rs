@@ -2372,6 +2372,7 @@ impl VideoPlanner {
         // The lane's pool placement, over the same items in the same order.
         let mut pl = crate::decoded_pool::HostPlacement::<(u64, Vec<i64>), ()>::new(
             cfg.gpu_pool_bytes as u64,
+            None,
         );
         for (k, ((q, it, bucket), p)) in items.iter().zip(planned).enumerate() {
             let step = s0 + q.saturating_sub(s0 * b) / b;
@@ -3212,7 +3213,7 @@ impl VideoLane {
             let mut placement = crate::decoded_pool::HostPlacement::<
                 (u64, Vec<i64>),
                 crate::video_pool::PooledClip,
-            >::new(pool_cap);
+            >::new(pool_cap, None);
             let reserved = planned.then(move |(q, it, bucket, planned)| {
                 let budget = budget2.clone();
                 let pool = match planned

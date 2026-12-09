@@ -556,3 +556,12 @@ def test_explain_reports_the_cpu_path(vds, ads, tds):
         assert len(f) == 1 and gpu_path in f[0].why and 'to_torch("cuda")' in f[0].do, r.text()
         assert any(s.startswith("device: the CPU") for s in r.summary)
         assert "This pipeline runs on the CPU" in r.text() and r.as_dict()["findings"]
+
+
+def test_patch_chunk_pool_changes_nothing_but_hits(vols):
+    uri, _ = vols
+    pooled = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=1))
+    pv = _patches(uri).tuned(pooled).plan_view(steps=6)
+    assert int(np.asarray(pv.steps["pool_hits"]).sum()) > 0
+    for a, b in zip(_take(_patches(uri), 6), _take(_patches(uri).tuned(pooled), 6)):
+        np.testing.assert_array_equal(a["image"], b["image"])

@@ -179,8 +179,8 @@ class Pools:
     Args:
         decoded_pool_mb: The host decoded pool of the audio and patch lanes, in MiB (default 0, off). It keeps a
             row's decoded audio, or a volume's decompressed chunks when patches are decompressed on the CPU, so
-            that later uses skip decoding. The output never depends on the pool. `plan_view()` models its hits in
-            the `pool_hit` column.
+            that later uses skip decoding. When it is full it drops the value the plan uses furthest ahead. The
+            output never depends on the pool. `plan_view()` models its hits in the `pool_hit` column.
     """
 
     decoded_pool_mb: int | None = None

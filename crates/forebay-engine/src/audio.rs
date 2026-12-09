@@ -112,6 +112,36 @@ fn pooled_bytes(cfg: &AudioConfig, duration: f64) -> u64 {
     n.max(1) * cfg.channels as u64 * 4
 }
 
+/// The rows a rank's steps use from `start`, each with its pooled bytes, in placement order: the
+/// use stream its host pool reads ahead (empty with the pool off).
+#[allow(clippy::too_many_arguments)]
+fn pool_uses(
+    cfg: &AudioConfig,
+    durations: &[f64],
+    window: Option<Arc<forebay_plan::WindowPlan>>,
+    plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
+    bucketed: bool,
+    budget: Option<Arc<forebay_plan::BatchBudget>>,
+    rank: crate::Rank,
+    start: u64,
+) -> crate::decoded_pool::UseStream<u64> {
+    if cfg.decoded_pool_bytes == 0 {
+        return Box::new(std::iter::empty());
+    }
+    let sizes: Arc<Vec<u64>> = Arc::new(durations.iter().map(|&d| pooled_bytes(cfg, d)).collect());
+    let size = move |r: u64| sizes.get(r as usize).copied().unwrap_or(1);
+    match window {
+        Some(wp) => Box::new((start..).map(move |s| {
+            let b = wp.rank_batch(s, rank.size, rank.rank);
+            b.uses.iter().map(|x| (x.unit, size(x.unit))).collect()
+        })),
+        None => Box::new(
+            step_items(plan, bucketed, budget, rank, start)
+                .map(move |(_, items)| items.iter().map(|&(r, _, _)| (r, size(r))).collect()),
+        ),
+    }
+}
+
 impl AudioConfig {
     pub fn new(uri: impl Into<String>, batch: usize) -> Self {
         AudioConfig {
@@ -677,7 +707,7 @@ impl AudioPlanner {
     /// tables() for a window plan: the composed batches; a window's GETs at its first viewed step.
     fn window_tables(
         &self,
-        wp: &forebay_plan::WindowPlan,
+        wp: &Arc<forebay_plan::WindowPlan>,
         start: Option<u64>,
         steps: u64,
     ) -> (AudioSampleTable, AudioStepTable) {
@@ -687,8 +717,20 @@ impl AudioPlanner {
         let g = cfg.batch as u64 * cfg.rank.size;
         let (mut st, mut tt) = (AudioSampleTable::default(), AudioStepTable::default());
         let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
-        let mut pl =
-            crate::decoded_pool::HostPlacement::<u64, ()>::new(cfg.decoded_pool_bytes as u64);
+        let uses = pool_uses(
+            cfg,
+            &m.durations,
+            Some(wp.clone()),
+            m.plan.clone(),
+            m.bucketed,
+            m.budget.clone(),
+            cfg.rank,
+            s0,
+        );
+        let mut pl = crate::decoded_pool::HostPlacement::<u64, ()>::new(
+            cfg.decoded_pool_bytes as u64,
+            Some(uses),
+        );
         let read = |u: u64| {
             let (o, off, len) = m.locs.at(u, 0);
             Read::new(m.objects[o as usize].clone(), off..off + len as u64)
@@ -779,8 +821,20 @@ impl AudioPlanner {
         let io = IoConfig::default();
         let s0 = start.unwrap_or(cfg.start_step);
         let (mut st, mut tt) = (AudioSampleTable::default(), AudioStepTable::default());
-        let mut pl =
-            crate::decoded_pool::HostPlacement::<u64, ()>::new(cfg.decoded_pool_bytes as u64);
+        let uses = pool_uses(
+            cfg,
+            &m.durations,
+            None,
+            plan.clone(),
+            m.bucketed,
+            m.budget.clone(),
+            cfg.rank,
+            s0,
+        );
+        let mut pl = crate::decoded_pool::HostPlacement::<u64, ()>::new(
+            cfg.decoded_pool_bytes as u64,
+            Some(uses),
+        );
         for (s, items) in step_items(plan.clone(), m.bucketed, m.budget.clone(), cfg.rank, s0)
             .take(steps as usize)
         {
@@ -902,8 +956,20 @@ impl AudioLane {
         let pool_sizes: Vec<u64> = (0..n as usize)
             .map(|r| pooled_bytes(&cfg, durations.get(r).copied().unwrap_or(f64::NAN)))
             .collect();
-        let mut placement =
-            crate::decoded_pool::HostPlacement::<u64, Planes>::new(cfg.decoded_pool_bytes as u64);
+        let uses = pool_uses(
+            &cfg,
+            &durations,
+            window.clone(),
+            plan.clone(),
+            bucketed,
+            batch_budget.clone(),
+            cfg.rank,
+            cfg.start_step,
+        );
+        let mut placement = crate::decoded_pool::HostPlacement::<u64, Planes>::new(
+            cfg.decoded_pool_bytes as u64,
+            Some(uses),
+        );
         let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,

@@ -210,12 +210,14 @@ mod tests {
 // ---------------------------------------------------------------------------------------------
 // Host decoded pools (audio: a row's resampled planes; patches: decompressed chunks).
 //
-// The IO task places every use in step order (FIFO by bytes): the first use of a key that fits
-// fills it, later uses while it is resident hit it and wait for the fill; jobs reach the workers
-// in that order, so a fill is always taken before the hits that wait on it (no deadlock), and the
-// hits are a pure function of (plan, sizes, pool size): the planners run the same placement
-// (`HostPlacement<_, ()>`) for plan_view / estimate. Outputs never depend on the pool (the pooled
-// value is exactly what a miss computes).
+// The IO task places every use in step order: the first use of a key that is kept fills it, later
+// uses while it is resident hit it and wait for the fill; jobs reach the workers in that order, so
+// a fill is always taken before the hits that wait on it (no deadlock). Eviction is by next use
+// (Belady): the plan gives every use ahead, so a full pool drops the entries needed furthest in the
+// future, and a value needed later than all of those is not kept. The hits are a pure function of
+// (plan, sizes, pool size): the planners run the same placement (`HostPlacement<_, ()>`) over the
+// same use stream for plan_view / estimate. Outputs never depend on the pool (the pooled value is
+// exactly what a miss computes).
 
 /// A pooled value, set once by its fill (None: the fill failed or was dropped).
 pub struct HostCell<T> {
@@ -284,39 +286,158 @@ impl<T> HostUse<T> {
     }
 }
 
-/// FIFO-by-bytes placement of a host pool of `cap` bytes (0: off).
+/// One step's uses, in placement order: each key and the bytes its value takes.
+pub type StepUses<K> = Vec<(K, u64)>;
+
+/// The use stream a placement reads ahead: the lane's (or planner's) steps, in order.
+pub type UseStream<K> = Box<dyn Iterator<Item = StepUses<K>> + Send>;
+
+/// Read-ahead bound: uses whose bytes add up to this many pools (next uses further away count
+/// as none; measured hit rates level off by 16 pools), and at most `MAX_AHEAD` uses.
+const POOLS_AHEAD: u64 = 16;
+const MAX_AHEAD: usize = 1 << 22;
+
+/// Each use's next use, from the stream of the uses ahead.
+struct NextUse<K> {
+    src: UseStream<K>,
+    /// Buffered uses from index `base`: key, bytes and the index of its next use (`u64::MAX`:
+    /// none buffered).
+    buf: VecDeque<(K, u64, u64)>,
+    base: u64,
+    /// Bytes of the buffered uses.
+    bytes: u64,
+    /// Each buffered key's last buffered use.
+    last: HashMap<K, u64>,
+    done: bool,
+}
+
+impl<K: std::hash::Hash + Eq + Clone> NextUse<K> {
+    fn fill(&mut self, ahead: u64) {
+        while !self.done && self.bytes < ahead && self.buf.len() < MAX_AHEAD {
+            let Some(step) = self.src.next() else {
+                self.done = true;
+                break;
+            };
+            for (k, n) in step {
+                let i = self.base + self.buf.len() as u64;
+                if let Some(j) = self.last.insert(k.clone(), i) {
+                    self.buf[(j - self.base) as usize].2 = i;
+                }
+                self.buf.push_back((k, n, u64::MAX));
+                self.bytes += n;
+            }
+        }
+    }
+
+    /// The use of `key` placed now: the index of its next use (`u64::MAX`: none ahead). A key
+    /// that is not the stream's next use (a stream that does not match the placements) gets none.
+    fn take(&mut self, key: &K, ahead: u64) -> u64 {
+        self.fill(ahead);
+        let Some((k, n, next)) = self.buf.pop_front() else {
+            return u64::MAX;
+        };
+        let i = self.base;
+        self.base += 1;
+        self.bytes -= n;
+        if self.last.get(&k) == Some(&i) {
+            self.last.remove(&k);
+        }
+        debug_assert!(k == *key, "the use stream does not match the placements");
+        if k == *key { next } else { u64::MAX }
+    }
+}
+
+/// Next-use (Belady) placement of a host pool of `cap` bytes (0: off). Without a use stream (the
+/// video clip pool, whose keys need each clip's packet index) it evicts the oldest entry first.
 pub struct HostPlacement<K, T> {
     cap: u64,
     used: u64,
-    map: HashMap<K, (Arc<HostCell<T>>, u64)>,
-    order: VecDeque<K>,
+    /// Resident keys: cell, bytes and next use.
+    map: HashMap<K, (Arc<HostCell<T>>, u64, u64)>,
+    /// Resident keys by next use (ties by insertion), furthest last.
+    by_next: std::collections::BTreeSet<(u64, u64, K)>,
+    /// The key's insertion number in `by_next`.
+    seq: HashMap<K, u64>,
+    count: u64,
+    ahead: Option<NextUse<K>>,
 }
 
-impl<K: std::hash::Hash + Eq + Clone, T> HostPlacement<K, T> {
-    pub fn new(cap: u64) -> Self {
+impl<K: std::hash::Hash + Eq + Ord + Clone, T> HostPlacement<K, T> {
+    /// A pool of `cap` bytes placing the uses of `uses`, the same steps in the same order as the
+    /// calls to `place` (`None`: oldest first).
+    pub fn new(cap: u64, uses: Option<UseStream<K>>) -> Self {
         HostPlacement {
             cap,
             used: 0,
             map: HashMap::new(),
-            order: VecDeque::new(),
+            by_next: Default::default(),
+            seq: HashMap::new(),
+            count: 0,
+            ahead: uses.filter(|_| cap > 0).map(|src| NextUse {
+                src,
+                buf: VecDeque::new(),
+                base: 0,
+                bytes: 0,
+                last: HashMap::new(),
+                done: false,
+            }),
         }
     }
 
-    /// Place one use of `key` whose value takes `bytes`.
+    fn set_next(&mut self, key: &K, next: u64) {
+        let e = self.map.get_mut(key).expect("resident");
+        let s = self.seq[key];
+        self.by_next.remove(&(e.2, s, key.clone()));
+        e.2 = next;
+        self.by_next.insert((next, s, key.clone()));
+    }
+
+    /// Place the next use, of `key`, whose value takes `bytes`.
     pub fn place(&mut self, key: K, bytes: u64) -> HostUse<T> {
-        if let Some((c, _)) = self.map.get(&key) {
-            return HostUse::Hit(c.clone());
-        }
-        if self.cap == 0 || bytes > self.cap {
+        if self.cap == 0 {
             return HostUse::Miss;
         }
-        while self.used + bytes > self.cap {
-            let k = self.order.pop_front().expect("used > 0 means entries");
-            self.used -= self.map.remove(&k).expect("ordered keys are mapped").1;
+        // Oldest first: a new entry's "next use" falls with its insertion, so the oldest is the
+        // furthest, and a hit keeps its place.
+        let fifo = self.ahead.is_none();
+        let next = match self.ahead.as_mut() {
+            Some(a) => a.take(&key, self.cap.saturating_mul(POOLS_AHEAD)),
+            None => u64::MAX - 1 - self.count,
+        };
+        if let Some((c, _, _)) = self.map.get(&key) {
+            let c = c.clone();
+            if !fifo {
+                self.set_next(&key, next);
+            }
+            return HostUse::Hit(c);
+        }
+        if bytes > self.cap || (next == u64::MAX && self.used + bytes > self.cap) {
+            return HostUse::Miss;
+        }
+        // Evict the entries needed after this one, furthest first, if that frees enough.
+        let mut free = self.cap - self.used;
+        let mut out = Vec::new();
+        for (nx, s, k) in self.by_next.iter().rev() {
+            if free >= bytes || *nx <= next {
+                break;
+            }
+            free += self.map[k].1;
+            out.push((*nx, *s, k.clone()));
+        }
+        if free < bytes {
+            return HostUse::Miss;
+        }
+        for e in out {
+            self.by_next.remove(&e);
+            self.seq.remove(&e.2);
+            self.used -= self.map.remove(&e.2).expect("resident").1;
         }
         let c = HostCell::new();
-        self.map.insert(key.clone(), (c.clone(), bytes));
-        self.order.push_back(key);
+        let s = self.count;
+        self.count += 1;
+        self.map.insert(key.clone(), (c.clone(), bytes, next));
+        self.seq.insert(key.clone(), s);
+        self.by_next.insert((next, s, key));
         self.used += bytes;
         HostUse::Fill(Filler(c))
     }
@@ -326,9 +447,60 @@ impl<K: std::hash::Hash + Eq + Clone, T> HostPlacement<K, T> {
 mod host_tests {
     use super::*;
 
+    /// A placement over the given steps of (key, bytes).
+    fn pool(cap: u64, steps: &[&[(u32, u64)]]) -> HostPlacement<u32, u32> {
+        let v: Vec<StepUses<u32>> = steps.iter().map(|s| s.to_vec()).collect();
+        HostPlacement::new(cap, Some(Box::new(v.into_iter())))
+    }
+
     #[test]
-    fn fifo_by_bytes() {
-        let mut p: HostPlacement<u32, u32> = HostPlacement::new(10);
+    fn evicts_by_next_use() {
+        // Uses: 1 2 3 1 3 2 (sizes 4, 4, 4; pool 8). At 3, 1 is needed next (step 3) and 2 last
+        // (step 5): 2 is evicted. FIFO would evict 1 and miss it.
+        let mut p = pool(
+            8,
+            &[
+                &[(1, 4)],
+                &[(2, 4)],
+                &[(3, 4)],
+                &[(1, 4)],
+                &[(3, 4)],
+                &[(2, 4)],
+            ],
+        );
+        assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
+        assert!(matches!(p.place(2, 4), HostUse::Fill(_)));
+        assert!(matches!(p.place(3, 4), HostUse::Fill(_))); // evicts 2
+        assert!(p.place(1, 4).is_hit());
+        assert!(p.place(3, 4).is_hit());
+        assert!(matches!(p.place(2, 4), HostUse::Miss)); // no next use: not kept when full
+    }
+
+    #[test]
+    fn keeps_what_is_needed_sooner_than_the_newcomer() {
+        // Uses: 1 2 3 2 1 3 (pool 8): at 3, both residents are needed before 3's next use, so 3
+        // is not kept, and 1 and 2 both hit.
+        let mut p = pool(
+            8,
+            &[&[(1, 4), (2, 4)], &[(3, 4), (2, 4)], &[(1, 4), (3, 4)]],
+        );
+        assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
+        assert!(matches!(p.place(2, 4), HostUse::Fill(_)));
+        assert!(matches!(p.place(3, 4), HostUse::Miss));
+        assert!(p.place(2, 4).is_hit());
+        assert!(p.place(1, 4).is_hit());
+        assert!(matches!(p.place(3, 4), HostUse::Miss));
+        // Too large, or off.
+        let mut q = pool(8, &[&[(9, 9)]]);
+        assert!(matches!(q.place(9, 9), HostUse::Miss));
+        let mut off = pool(0, &[&[(1, 1)], &[(1, 1)]]);
+        assert!(matches!(off.place(1, 1), HostUse::Miss));
+        assert!(matches!(off.place(1, 1), HostUse::Miss));
+    }
+
+    #[test]
+    fn without_a_use_stream_evicts_the_oldest() {
+        let mut p: HostPlacement<u32, u32> = HostPlacement::new(10, None);
         assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
         assert!(p.place(1, 4).is_hit());
         assert!(matches!(p.place(2, 6), HostUse::Fill(_)));
@@ -341,7 +513,7 @@ mod host_tests {
 
     #[test]
     fn hits_wait_for_fills_and_dropped_fills_fail() {
-        let mut p: HostPlacement<u32, u32> = HostPlacement::new(10);
+        let mut p = pool(10, &[&[(1, 1), (1, 1), (2, 1), (2, 1)]]);
         let HostUse::Fill(f) = p.place(1, 1) else {
             panic!()
         };
