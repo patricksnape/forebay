@@ -37,8 +37,8 @@ Every tool on this page accepts an S3 location ([Object stores](#object-stores))
 [`forebay.index.files`][forebay.index.files] takes a glob, a `.txt`, `.lst` or `.list` file with one path
 per line, or a Python list. With `label="parent"` it adds two columns, as torchvision's `ImageFolder` does:
 `label` holds codes of the sorted parent directory names, and `class` holds the names. Local JPEG, PNG
-and AVIF files also get `width` and `height`, read from each file's header, so each batch reports the crop
-box and flip that each sample drew.
+and AVIF files also get `width` and `height`, read from each file's header. Aspect buckets and short-edge
+canvases plan from them, and a pipeline that keeps the images' stored size checks them for one common size.
 
 ```python
 --8<-- "snippets/ingest_index_files.py"
@@ -323,11 +323,11 @@ shuffle reads.
 ```text
 256 images packed
 23 reads, 3.23 MB for 4 steps of 32 images
-(32, 3, 64, 64) [0 3 3 1 3 2 0 2] [nan nan nan nan]
+(32, 3, 64, 64) [0 3 3 1 3 2 0 2] [22. 34. 81. 62.]
 ```
 
-A pack has no manifest and no attribute table. Without `width` and `height`, `batch["crop"]` is NaN, and
-the only label source is the ImageFolder directories, in `batch["label"]`. Use a pack to study what each
+A pack has no manifest and no attribute table, so the only label source is the ImageFolder directories, in
+`batch["label"]`. Use a pack to study what each
 shuffle reads with `plan_view`. For training, index the files or write a packed dataset.
 
 ## Object stores

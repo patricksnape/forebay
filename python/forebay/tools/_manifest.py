@@ -12,7 +12,7 @@ import io
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -26,6 +26,12 @@ from forebay._typing import JSON
 
 if TYPE_CHECKING:
     from forebay.kinds import Kind
+
+
+def _kind_json(k: object) -> object:
+    """A column kind as the manifest's JSON stores it (a forebay.Kind, or already a dict)."""
+    as_dict = getattr(k, "as_dict", None)
+    return as_dict() if callable(as_dict) else k
 
 
 def split(uri: str) -> tuple[str, str, str]:
@@ -349,7 +355,7 @@ def _pin_key(d: str) -> str:
 
 
 @contextmanager
-def pinned(dest: str, version_dir: str) -> Iterator[None]:
+def pinned(dest: str, version_dir: str) -> Generator[None]:
     """Within the block, Python readers of the `_forebay` directory `dest` see `version_dir`.
 
     That is a version not yet published (`stage_manifest`): its side tables are written and it is checked before
@@ -859,7 +865,7 @@ def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Map
     meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
                   "dataset_version": int(dataset_version), "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
                   "text_columns": list(text), "builder": builder,
-                  "kinds": {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in (kinds or {}).items()}}
+                  "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()}}
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)
     put(META_FILE, mb)

@@ -231,7 +231,8 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
                 return f"floor({fa} / {b})"
             if isinstance(node.op, ast.Mod):  # (NumPy's sign: the divisor's)
                 return f"({a} - {b} * floor({fa} / {b}))"
-            arith = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}[type(node.op)]
+            ariths: dict[type[ast.operator], str] = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
+            arith = ariths[type(node.op)]
             return f"({a} {arith} {b})"
         if isinstance(node, ast.Compare):
             parts: list[str] = []
@@ -262,7 +263,9 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
             return f"(NOT {r})" if negate else r
         a = literal(values(left, right)[0]) if is_literal(left) else ev(left)
         b = literal(values(right, left)[0]) if is_literal(right) else ev(right)
-        sym = {ast.Eq: "=", ast.NotEq: "<>", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}[type(op)]
+        syms: dict[type[ast.cmpop], str] = {ast.Eq: "=", ast.NotEq: "<>", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">",
+                                            ast.GtE: ">="}
+        sym = syms[type(op)]
         return f"COALESCE({a} {sym} {b}, {'TRUE' if negate else 'FALSE'})"
 
     return ev(tree), used

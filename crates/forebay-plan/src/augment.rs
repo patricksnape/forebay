@@ -474,6 +474,49 @@ const OP_VFLIP: u32 = DrawOp::VFlip as u32;
 const OP_CROP: u32 = DrawOp::Crop as u32;
 const OP_AFFINE: u32 = DrawOp::Affine as u32;
 
+/// The maps of a decoder's crop + resize (+ mirror), as the geometric targets take them.
+///
+/// `crops`: each sample's source rectangle `(x, y, w, h)` in continuous coordinates that the whole
+/// `out` = (oh, ow) output covers (`batch["crop"]`); `flips`: whether each sample was mirrored
+/// across the output's width (`batch["flip"]`).
+pub fn crop_params(
+    crops: &[[f64; 4]],
+    flips: &[bool],
+    out: (u32, u32),
+) -> Result<GeoParams, String> {
+    if crops.len() != flips.len() {
+        return Err(format!("{} crops and {} flips", crops.len(), flips.len()));
+    }
+    let (oh, ow) = (out.0 as f64, out.1 as f64);
+    let n = crops.len();
+    let mut g = GeoParams {
+        ch: out.0,
+        cw: out.1,
+        fy: vec![1.0; n],
+        affine_inv: vec![I3; n],
+        ..Default::default()
+    };
+    for (&[x, y, w, h], &f) in crops.iter().zip(flips) {
+        if !(x.is_finite() && y.is_finite() && w > 0.0 && h > 0.0) {
+            return Err(format!("crop ({x}, {y}, {w}, {h}) is not a box"));
+        }
+        let (kx, ky) = (w / ow, h / oh);
+        let fx = if f { -1.0 } else { 1.0 };
+        g.sx.push(ow / w);
+        g.sy.push(oh / h);
+        g.fx.push(fx);
+        // Output (u, v) -> source (x + kx u, y + ky v); mirrored, u -> ow - u.
+        g.crop.push([
+            [fx * kx, 0.0, if f { x + w } else { x }],
+            [0.0, ky, y],
+            [0.0, 0.0, 1.0],
+        ]);
+    }
+    g.inv = g.crop.clone();
+    g.fwd = g.inv.iter().map(inv3).collect();
+    Ok(g)
+}
+
 /// The geometric draws of `ops` for samples at `positions` of an (h, w) input.
 pub fn geometric_params(
     ops: &[GeoOp],

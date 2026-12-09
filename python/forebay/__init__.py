@@ -63,18 +63,8 @@ _LaneKw: TypeAlias = dict[str, Any]
 #: What the pipelined helper threads hand over: (item, the pipeline state to restore or "error", ready event).
 _Handoff: TypeAlias = "tuple[object, dict[str, Any] | str | None, torch.cuda.Event | None]"
 #: A lane planner (_planner): what the plan view and epoch bounds read.
-_Planner: TypeAlias = ("_forebay.RowSource | _forebay.PatchPlanner | _forebay.TensorPlanner | _forebay.VideoPlanner | "
-                       "_forebay.AudioPlanner | _forebay.ImagePlanner")
-#: A geometric op (.geometric / .augment), and the ops .augment takes in total (in this order: geometric,
-#: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize,
-#: RandomErasing, Occlude).
-_GeometricOp: TypeAlias = "RandomScaleCrop | HFlip | VFlip | RandomAffine"
-_AugmentOp: TypeAlias = ("RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale | "
-                         "RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
-#: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
-_TransformOp: TypeAlias = ("Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | RandomScaleCrop | HFlip | VFlip | "
-                           "RandomAffine | RandAugment | ColorJitter | RandomGrayscale | RandomGamma | GaussianBlur | "
-                           "BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
+_Planner: TypeAlias = (_forebay.RowSource | _forebay.PatchPlanner | _forebay.TensorPlanner | _forebay.VideoPlanner
+                       | _forebay.AudioPlanner | _forebay.ImagePlanner)
 #: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with several devices
 #: (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
 _Step: TypeAlias = tuple[int, Any]
@@ -130,6 +120,14 @@ if hasattr(_forebay, "quiesce"):
 from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
+#: A geometric op (.geometric / .augment), and the ops .augment takes in total (in this order: geometric,
+#: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize,
+#: RandomErasing, Occlude).
+_GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
+_AugmentOp: TypeAlias = (RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale
+                         | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude)
+#: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
+_TransformOp: TypeAlias = Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | _AugmentOp
 from forebay.text import CaptionDropout, Choice, Longest, TagDropout, TagShuffle, Tokenizer
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
@@ -1291,24 +1289,85 @@ class Pipeline:
                         and c not in out})
         return out
 
-    def _refuse_left_behind(self, what: str, left: Mapping[str, Role]) -> None:
-        """Raise for spatial targets decoder-side sizing would not handle (see `_left_behind`)."""
+    def _refuse_left_behind(self, what: str, left: Mapping[str, Role], why: str) -> None:
+        """Raise for spatial targets that cannot follow decoder-side sizing (see `_left_behind`)."""
         if left:
             listed = ", ".join(f"{c} ({r.name})" for c, r in sorted(left.items()))
             raise ValueError(
-                f"transform: {what} run in the image decoder, which sizes images before the batch exists and "
-                f"resamples them as photos, so {listed} would not stay aligned and intact. Move points, boxes and "
-                f"camera matrices with batch['crop'] (forebay.geometric.crop_points / crop_boxes / crop_intrinsics) "
-                f"in a .map, or keep the images' stored size and size everything with a geometric op such as "
-                f"RandomScaleCrop, which moves every target by its role (masks by nearest neighbour)")
+                f"transform: {what} run in the decoder, before the batch exists, and {listed} cannot follow them: "
+                f"{why}. Size everything after decoding instead: keep the images' stored size and use a geometric op "
+                f"such as RandomScaleCrop, which moves every target by its role")
+
+    def _followers(self, what: str, specs: Sequence[_Image], cols: Sequence[str], left: Mapping[str, Role],
+                   video: bool) -> tuple[dict[str, Role], list[str]]:
+        """Split a sizing chain's spatial targets into those `FollowCrops` moves and mask image columns.
+
+        The decoder sizes mask image columns itself, by nearest neighbour, with the images' crops.
+
+        Raises:
+            ValueError: A target cannot follow: the chain sizes video, image clips or only masks, or an image
+                column holds a spatial target other than a mask."""
+        if not left:
+            return {}, []
+        if video:
+            self._refuse_left_behind(what, left, "video clips are sized in the video decoder, which moves no targets")
+        if any(m.clips is not None and m.column in cols for m in specs):
+            self._refuse_left_behind(what, left, "image clips are cropped to their units' boxes, which move no "
+                                                 "targets")
+        by_col = {m.column: m for m in specs}
+        images = {c: r for c, r in left.items() if c in by_col}
+        bad = {c: r for c, r in images.items() if r is not Role.MASK}
+        if bad:
+            self._refuse_left_behind(what, bad, "the image decoder reads 8-bit RGB, so only masks follow as image "
+                                                "columns; read the others with Pipeline.tensor")
+        masks = [c for c in images if by_col[c].sized]
+        if masks:
+            self._refuse_left_behind(what, {c: images[c] for c in masks}, "they are sized by an earlier chain")
+        if not any(c in by_col and c not in images for c in cols):
+            raise ValueError(f"transform: {what}: {list(cols)} are masks; the chain sizes an image column, and its "
+                             f"masks follow it")
+        return {c: r for c, r in left.items() if c not in by_col}, list(images)
+
+    def _following(self, targets: Mapping[str, Role]) -> Pipeline:
+        """This pipeline with `targets` following the decoder's crops, when an earlier chain sized the images.
+
+        Raises:
+            ValueError: A target is an image column that the decoder did not size as a mask."""
+        from forebay.geometric import FollowCrops
+
+        specs = ([self._image] if self._image is not None else []) + list(self._more_images)
+        sized = [m for m in specs if m.sized]
+        spatial = {c: r for c, r in targets.items() if r not in (Role.IMAGE, Role.NONE)}
+        if not sized or not spatial:
+            return self
+        by_col = {m.column: m for m in specs}
+        bad = {c: r for c, r in spatial.items()
+               if c in by_col and (r is not Role.MASK or by_col[c].interpolation is not Interpolation.NEAREST)}
+        self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", bad,
+                                 "the decoder sized them as photos; name them in the targets of the chain that sizes "
+                                 "the images")
+        follow = {c: r for c, r in spatial.items() if c not in by_col}
+        if not follow:
+            return self
+        maps = list(self._maps)
+        at = next((i for i, f in enumerate(maps) if isinstance(f, FollowCrops)), None)
+        if at is None:
+            image = next(m.column for m in sized if m.interpolation is not Interpolation.NEAREST)
+            key = "crop" if specs[0].column == image else f"{image}.crop"
+            maps.insert(0, FollowCrops(follow, image, key))  # (first: before any stage changes the batch)
+        else:
+            maps[at] = cast("FollowCrops", maps[at]).with_targets(follow)
+        return replace(self, _maps=tuple(maps))
 
     def _check_built_targets(self) -> None:
-        """Re-check, on the finished pipeline, that decoder-side sizing leaves no spatial target behind.
+        """Check, on the finished pipeline, that every spatial target follows decoder-side sizing.
 
         Columns read after the transform, and the targets of later stages, count too.
 
         Raises:
             ValueError: A spatial target would not follow the decoder's sizing."""
+        from forebay.geometric import FollowCrops
+
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         sized = [m for m in specs if m.sized]
         if not sized:
@@ -1319,10 +1378,19 @@ class Pipeline:
         stage_targets: dict[str, Role | str] = {}
         for m in self._maps:
             t = getattr(m, "targets", None)
-            if isinstance(t, Mapping):
+            if isinstance(t, Mapping) and not isinstance(m, FollowCrops):
                 stage_targets.update({k: v for k, v in t.items() if k in read})
         left = self._left_behind([m.column for m in sized], stage_targets or None)
-        self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", left)
+        followed: set[str] = set()
+        for f in self._maps:
+            if isinstance(f, FollowCrops):
+                followed |= set(f.targets) | set(f.masks)
+        by_col = {m.column: m for m in specs}
+        missed = {c: r for c, r in left.items() if c not in followed and not (
+            c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST)}
+        self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", missed,
+                                 "they were added after the chain that sizes the images; read them (or name them in "
+                                 "its targets=) before that .transform()")
 
     def _stored_size(self) -> tuple[int, int]:
         """The one `(height, width)` every image is stored at, from the dataset's recorded sizes.
@@ -2018,6 +2086,12 @@ class Pipeline:
         repeats them exactly. The geometric ops move the batch's other spatial targets, such as masks or boxes,
         with the same draws. The stage runs as a map stage, overlapped with training.
 
+        The sizing transforms move the targets too. Right after decoding, each sample's crop box and flip
+        (`batch["crop"]`, `batch["flip"]`) are applied to the targets the lanes read, through
+        `forebay.geometric.FollowCrops`, and a mask image column is sized in the decoder by nearest neighbour.
+        Name the targets in this chain or a later one, or declare them as column kinds; a target column read
+        after this chain is refused when the pipeline is built.
+
         Args:
             *ops: The transforms, in the order above.
             columns: The uint8 columns to transform. `None` augments `"image"`, or `"video"` after `.video()`, where
@@ -2032,8 +2106,9 @@ class Pipeline:
         Raises:
             TypeError: An op is not a transform.
             ValueError: The ops are out of order, an op kind appears twice, `RandAugment` is combined with
-                geometric ops, a sizing transform is not at the start, an image column is sized twice, or an op's
-                options are invalid."""
+                geometric ops, a sizing transform is not at the start, an image column is sized twice, an op's
+                options are invalid, or a target cannot follow the sizing transforms (video, image clips, or an
+                image column that is not a mask)."""
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
@@ -2045,23 +2120,35 @@ class Pipeline:
                              f"every stage, so they cannot follow the {type(self._maps[-1]).__name__} stage added "
                              f"before them: put the transform chain that sizes the images before .map() and the "
                              f"other stages")
+        from forebay.geometric import FollowCrops, Geometric, HFlip, RandomAffine, RandomScaleCrop, VFlip
+
         if fused is not None:
-            self._refuse_left_behind(", ".join(type(o).__name__ for o in fused.ops), self._left_behind(cols, targets))
-        if fused is not None:
+            what = ", ".join(type(o).__name__ for o in fused.ops)
             specs = ([self._image] if self._image is not None else []) + list(self._more_images)
             videos = ([self._video] if self._video is not None else []) + list(self._more_videos)
             # (a video column's batch key: "video" for the default media column, which several cameras call "media")
             vcols = [m for m in videos if m.column in cols or m.column == "media" and "video" in cols]
             if not any(m.column in cols for m in specs) and not vcols:
-                raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} size image and video "
-                                 f"columns, and none of {list(cols)} is one")
+                raise ValueError(f"transform: {what} size image and video columns, and none of {list(cols)} is one")
+            left = self._left_behind(cols, targets)
+            follow, masks = self._followers(what, specs, cols, left, bool(vcols))
             if specs:
-                sized = [self._sized(m, fused) if m.column in cols else m for m in specs]
+                nearest = replace(fused, interpolation=Interpolation.NEAREST)
+                sized = [self._sized(m, nearest if m.column in masks else fused)
+                         if m.column in cols or m.column in masks else m for m in specs]
                 p = replace(p, _image=sized[0], _more_images=tuple(sized[1:]))
             if videos:
                 vs = [self._sized_video(m, fused) if m in vcols else m for m in videos]
                 p = replace(p, _video=vs[0], _more_videos=tuple(vs[1:]))
-        from forebay.geometric import Geometric, HFlip, RandomAffine, RandomScaleCrop, VFlip
+            if follow or masks:
+                image = next(m.column for m in specs if m.column in cols and m.column not in masks)
+                key = "crop" if specs[0].column == image else f"{image}.crop"
+                p = replace(p, _maps=p._maps + (FollowCrops(follow, image, key, tuple(masks)),))
+        elif targets is not None:
+            from forebay.geometric import _targets_of
+
+            # (targets named by a later chain follow the decoder's crops too, when an earlier chain sized the images)
+            p = p._following(_targets_of(targets))
 
         if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
             # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
@@ -3297,19 +3384,20 @@ class Pipeline:
         """The (crop, flip) of an image batch's items as their decodes drew them.
 
         crop [B, 4] source x, y, w, h; flip [B], for map stages moving annotations with the image
-        (forebay.geometric.crop_points). The lane reports them when the manifest records the images' `width` and
-        `height` (`drawn`, `flipped`); an annotation set that defines those columns replays the draws from its
-        sizes; without sizes, NaN crops and no flips."""
+        (forebay.geometric.crop_points, Pipeline.transform's targets). The lane reports them, replayed from each
+        image's size as its decode read it (`drawn`, `flipped`); for images it did not read, an annotation set that
+        defines `width` and `height` replays the draws from those; otherwise NaN crops and no flips."""
         import numpy as np
 
+        if flipped and not np.isnan(drawn).any():
+            return lib.host(drawn.copy()), lib.host(np.frombuffer(flipped, np.uint8).astype(bool))
         if "_wh" not in self._state:
             from forebay.annotations import set_sizes
 
             self._state["_wh"] = None if self.plan.source.kind is SourceKind.PACK else set_sizes(self.plan.source)
         wh = self._state["_wh"]
         if wh is not None:
-            cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows].tolist(),
-                                     wh[1][rows].tolist(), positions.tolist())
+            cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], positions)
             return (lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
                     lib.host(np.frombuffer(fl, np.uint8).astype(bool)))
         if flipped:
@@ -3507,10 +3595,12 @@ class Pipeline:
 
         def one(e: int) -> bytes:
             try:
-                if callable(o.source):
-                    v = o.source(e, np.random.default_rng([p.seed, e]), attrs)
+                src = o.source
+                v: Sequence[Any] | NDArray
+                if isinstance(src, (Sequence, np.ndarray)):
+                    v = src
                 else:
-                    v = o.source
+                    v = src(e, np.random.default_rng([p.seed, e]), attrs)
                 if kmap is not None:
                     missing = [k for k in v if k not in kmap]
                     if missing:
@@ -4070,7 +4160,7 @@ def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | N
 
 
 @contextlib.contextmanager
-def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Iterator[None]:
+def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generator[None]:
     """Record what the pipelines do inside the `with` block, as a Chrome trace.
 
     The trace is written to `path` as Chrome trace JSON, which ui.perfetto.dev opens. It shows each item's decode
@@ -4104,7 +4194,7 @@ _NVTX: list[bool] = []
 
 
 @contextlib.contextmanager
-def _nvtx_active(name: str) -> Iterator[None]:
+def _nvtx_active(name: str) -> Generator[None]:
     _forebay.nvtx_push(name)
     try:
         yield

@@ -250,6 +250,7 @@ class TorchLibrary(Library):
     def __init__(self, device: int | None) -> None:
         super().__init__(device)
         import torch
+        import torch.utils.dlpack
 
         self.torch = torch
         self.overlap = self.index is not None

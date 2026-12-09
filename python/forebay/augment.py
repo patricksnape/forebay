@@ -118,9 +118,10 @@ class RandomGamma:
     def ranges(self) -> list[tuple[float, float]]:
         """`gamma` as a list of `(lo, hi)` ranges."""
         g = self.gamma
-        if np.isscalar(g[0]):  # (one (lo, hi) range)
-            return [(float(g[0]), float(g[1]))]
-        return [(float(a), float(b)) for a, b in g]
+        lo, hi = g[0], g[1]
+        if not isinstance(lo, (tuple, list)) and not isinstance(hi, (tuple, list)):  # (one (lo, hi) range)
+            return [(float(lo), float(hi))]
+        return [(float(a), float(b)) for a, b in cast("tuple[tuple[float, float], ...]", g)]
 
 
 @dataclass(frozen=True)
@@ -284,8 +285,8 @@ class Occlude:
 from forebay.randaugment import RandAugment  # noqa: E402
 
 #: Every op `Pipeline.transform` takes.
-AugOp: TypeAlias = ("RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale"
-                    " | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
+AugOp: TypeAlias = (RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale
+                    | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude)
 _Op = TypeVar("_Op")
 
 _ORDER: tuple[tuple[type, ...], ...] = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur, BoxBlur),
@@ -389,7 +390,7 @@ def params(ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, 
     pos = np.asarray(positions, np.int64).reshape(-1)
     gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
     d = _from_native(_forebay.augment_draws(_native_geo(gops) if gops else [], _native_aug(ops),
-                                           int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(), int(H), int(W), int(column)))
+                                           int(seed) & 0xFFFFFFFFFFFFFFFF, pos, int(H), int(W), int(column)))
     keys = ("sx", "sy", "fx", "fy", "sh", "sw", "y0", "x0", "ch", "cw", "crop", "affine_inv", "inv", "fwd", "fill",
             "affine")
     g: Params | None
@@ -829,7 +830,7 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
     if ex is None and is_host(x):
         cx = _cpu_exec(ops, seed, dtype)
         if cx is not None:
-            return wrap_like(cx.run(host_input(x), int(frames), pos.tolist(), int(column), bool(occlude),
+            return wrap_like(cx.run(host_input(x), int(frames), pos, int(column), bool(occlude),
                                      pool=stage_pool()), x)
     if ex is None:
         if x.ndim == 5:  # clips: one draw per clip
@@ -839,7 +840,7 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
         else:
             out = reference(x, ops, seed, positions, frames, column, occlude)
         return out if dtype is None else out.to(dtype)
-    return wrap_like(ex.run(x, int(frames), pos.tolist(), int(column), bool(occlude)), x)
+    return wrap_like(ex.run(x, int(frames), pos, int(column), bool(occlude)), x)
 
 
 class Augment:

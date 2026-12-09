@@ -64,6 +64,23 @@ disallow_incomplete_defs = false
 disallow_untyped_decorators = false
 check_untyped_defs = true
 
+# ty (Astral's type checker), run in CI next to mypy: `cd python && ty check`. Optional dependencies without type
+# information, and Triton, whose @triton.jit functions are untyped, are Any, as mypy's overrides above treat them.
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = ["forebay"]
+
+[tool.ty.analysis]
+replace-imports-with-any = ["triton", "triton.**", "jax", "jax.**", "cupy", "cupy.**", "torchvision", "torchvision.**",
+                            "nvidia", "nvidia.**", "pandas", "pandas.**", "pyarrow", "pyarrow.**", "huggingface_hub",
+                            "huggingface_hub.**", "nibabel", "nibabel.**", "zstandard", "zstandard.**", "lance",
+                            "lance.**"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
 # Docstrings: Google style (rendered by mkdocstrings in the docs site, mkdocs.yml at the repo root). Checked in CI with
 # `ruff check --select D forebay`. Internals (the Triton kernel modules, the CLI tools other than the indexing entry
 # points) need no docstrings; __init__ parameters are documented in the class docstring (Args:), magic methods need none.

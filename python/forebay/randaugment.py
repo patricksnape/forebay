@@ -145,7 +145,7 @@ def draws(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tup
     from forebay import _forebay
 
     pos = np.asarray(positions, np.int64).reshape(-1)
-    (bi, ba) = _forebay.randaugment_draws(_native_ra(ra), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist())
+    (bi, ba) = _forebay.randaugment_draws(_native_ra(ra), int(seed) & 0xFFFFFFFFFFFFFFFF, pos)
     return (np.frombuffer(bi[0], bi[1]).reshape(bi[2]).copy(), np.frombuffer(ba[0], ba[1]).reshape(ba[2]).copy())
 
 

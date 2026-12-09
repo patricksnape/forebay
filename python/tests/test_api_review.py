@@ -49,13 +49,11 @@ def _plan(ds, **kw):
     return fb.Plan(ds, batch=2, seed=0, **{"shuffle": fb.Shuffle.NONE, **kw})
 
 
-def test_decoder_sizing_refuses_targets_that_would_not_follow(ds):
+def test_decoder_sizing_moves_targets_with_the_images(ds):
     p = fb.Pipeline(_plan(ds)).image().tensor("mask", fb.DType.UINT8, (16, 16))
-    with pytest.raises(ValueError, match=r"mask \(MASK\) would not stay aligned"):
-        p.transform(fb.Resize((8, 8)), targets={"mask": fb.Role.MASK})
-    # Without decoder sizing, a geometric op moves the mask with the image.
-    _, b = next(iter(p.transform(fb.HFlip(1.0), targets={"mask": fb.Role.MASK}).to_numpy()))
-    assert b["image"].shape[-2:] == (16, 16) and b["mask"].shape[-2:] == (16, 16)
+    _, b = next(iter(p.transform(fb.Resize((8, 8)), targets={"mask": fb.Role.MASK}).to_numpy()))
+    assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
+    assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))  # (labels intact)
 
 
 def test_inputs_no_lane_set_delivers_together_are_refused(ds):
@@ -115,11 +113,12 @@ def test_batch_schema_describes_the_next_batch_and_changes_nothing(ds):
     assert p.state_dict()["step"] == 0 and next(iter(p))[0] == 0  # (the pipeline's position is unchanged)
 
 
-def test_a_mask_is_never_resized_by_the_decoder(ds):
-    # A mask read as an image column: the decoder would blend its labels (0 and 8 became 4 everywhere).
-    p = fb.Pipeline(_plan(ds)).image().image(column="mask_png")
-    with pytest.raises(ValueError, match=r"mask_png \(MASK\)"):
-        p.transform(fb.Resize((8, 8)), columns=["image", "mask_png"], targets={"mask_png": fb.Role.MASK})
+def test_a_mask_image_column_is_resized_by_nearest_neighbour(ds):
+    # A mask read as an image column: a photo's filter would blend its labels (0 and 8 into 4).
+    p = (fb.Pipeline(_plan(ds)).image().image(column="mask_png")
+         .transform(fb.Resize((8, 8)), columns=["image", "mask_png"], targets={"mask_png": fb.Role.MASK}))
+    _, b = next(iter(p.to_numpy()))
+    assert set(np.unique(b["mask_png"])) <= {0, 8}
 
 
 def test_targets_are_checked_on_the_finished_pipeline(tmp_path):

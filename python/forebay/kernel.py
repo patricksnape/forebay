@@ -762,7 +762,7 @@ class KernelStage:
         ex = self._ready.get((names, dev))
         if ex is None:
             ex = self._ready[(names, dev)] = self._prepare(names, dev)
-        pos = np.asarray(batch.get("position", np.zeros(0)), np.int64).reshape(-1).tolist()
+        pos = np.asarray(batch.get("position", np.zeros(0)), np.int64).reshape(-1)
         outs = ex.run(xs, pos)
         out = dict(batch)
         for o, t in zip(self._kept, outs):

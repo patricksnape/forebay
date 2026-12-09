@@ -175,7 +175,8 @@ def cut_shards(b_first: I64, b_len: I64, n: int, group_rows: int, shard_bytes: i
             u0s.append(u_a)
             u1s.append(u_b)
             start = g1
-    return tuple(np.asarray(x, np.int64) for x in (first, rows, u0s, u1s))  # type: ignore[return-value]
+    return (np.asarray(first, np.int64), np.asarray(rows, np.int64), np.asarray(u0s, np.int64),
+            np.asarray(u1s, np.int64))
 
 
 # ---------------------------------------------------------------------------------------------

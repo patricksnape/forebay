@@ -110,8 +110,8 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
         for e in enums:
             if any(x.value == v or x.name.lower() == v.lower() for x in e):
                 e.of(v, where)   # (raises: the hint names the member)
-    names = ", ".join(", ".join(repr(x) for x in t) if t in enums else f"forebay.{t.__name__}"
-                      for t in types if t is not type(None))
+    shown = {t: ", ".join(repr(x) for x in t) for t in enums}  # (an enum by its members, other types by name)
+    names = ", ".join(shown.get(t, f"forebay.{t.__name__}") for t in types if t is not type(None))
     pre = "strings are not accepted, " if isinstance(v, str) else ""
     raise TypeError(f"{where}: {pre}expected {names}{' or None' if type(None) in types else ''} (got {v!r})")
 
@@ -346,6 +346,9 @@ class Interpolation(Option):
     AREA = "area"
     """Area averaging (OpenCV's INTER_AREA): every source pixel under the output pixel, weighted by its overlap.
     The resize forebay.prime uses, and albumentations' and many OpenCV pipelines' downscale."""
+    NEAREST = "nearest"
+    """The source pixel under the output pixel's centre (PIL's NEAREST, torch's `nearest-exact`): values never blend,
+    so masks and label maps keep their labels. A sizing transform uses it for image columns that are masks."""
 
 
 # --- video lane

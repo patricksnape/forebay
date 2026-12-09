@@ -107,7 +107,7 @@ def params(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
     from forebay.geometric import _from_native
 
     pos = np.asarray(positions, np.int64).reshape(-1)
-    return _from_native(_forebay.mosaic_draws(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist()))
+    return _from_native(_forebay.mosaic_draws(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos))
 
 
 def params_reference(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
@@ -414,11 +414,11 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
-    def host(a: Array, dt: npt.DTypeLike) -> list[Any]:  # (a flat list of Python numbers)
-        return list(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1).tolist())
+    def host(a: Array, dt: npt.DTypeLike) -> NDArray:  # (a flat contiguous array: read through its buffer)
+        return np.ascontiguousarray(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1))
 
-    pos = np.asarray(positions, np.int64).reshape(-1).tolist()
-    hw = [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)]
+    pos = host(positions, np.int64)
+    hw = host(sizes, np.int64)
     dev = cuda_device(images)
     cx = _cpu_exec(m, seed) if dev is None and is_host(images) else None
     if cx is not None:

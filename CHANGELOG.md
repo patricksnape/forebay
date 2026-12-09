@@ -25,9 +25,19 @@ All notable changes to forebay are recorded here. The format follows
   `optimize-loader` speeds a forebay pipeline up by measurement. `AGENTS.md` guides any coding agent, both for
   using forebay and for working on it. The [Coding agents](https://forebay.readthedocs.io/en/latest/guides/agents/)
   guide describes what each skill does, what it hands back and what to check.
+- Masks, points, boxes, depth, flow and camera matrices follow the sizing transforms that run in the image
+  decoder (`RandomResizedCrop`, `Resize`, `CenterCrop`, `ResizeShortestEdge` and the `HFlip` after them):
+  each sample's crop and flip are applied to the targets right after decoding, on the GPU or the CPU. A mask
+  read as an image column is sized in the decoder by nearest neighbour.
+- `forebay.Interpolation.NEAREST`: the source pixel under each output pixel's centre, for masks and label maps.
 
 ### Changed
 
+- `batch["crop"]` and `batch["flip"]` are replayed from each image's size as its decode read it from the header,
+  so they are the boxes the decoder applied even where the manifest records other sizes or none (packs,
+  datasets without `width` and `height`). They are NaN only for an item that failed to decode.
+- The native executors read per-batch positions, labels, crop boxes and mosaic sizes through the buffer
+  protocol (`forebay._forebay` takes NumPy arrays), so no stage builds a Python list per batch.
 - `Pipeline.image()` only reads: it no longer sizes, crops or flips, so nothing random happens unless a pipeline
   asks for it. Sizing is a transform, in [`Pipeline.transform`][forebay.Pipeline.transform] (renamed from
   `Pipeline.augment`), whose chain opens with the new sizing transforms `forebay.Resize`, `forebay.CenterCrop`,
@@ -130,9 +140,11 @@ All notable changes to forebay are recorded here. The format follows
 - A pipeline whose inputs no lane set delivers together, such as `.audio().tensor(...)`, ran and left some of them
   out of the batch. It is refused when it is built, and the message says when calling `.video()` first fixes it.
 - A sizing transform after a `.map()` or another stage ran first anyway, in the decoder, so the callback saw the
-  resized images. That order is refused. So is decoder sizing with masks, points, boxes or other spatial targets
-  that would not follow it, checked on the finished pipeline whatever the order of the calls, and so is a mask read
-  as an image column, which the decoder would resample as a photo and blend its labels.
+  resized images. That order is refused.
+- Decoder-side sizing left masks, points, boxes and other spatial targets in the source's coordinates, and
+  resampled a mask read as an image column as a photo, blending its labels. The targets follow it now (see
+  Added); a target column read after the sizing chain, whose crops would be unknown, is refused when the pipeline
+  is built.
 - `.audio().fields(...)` left the fields out of the batch. The audio lane delivers them, as the image, video and
   tensor lanes do; the patch lane refuses them.
 - `pipe.stats()` and `pipe.explain()` after a `for step, batch in pipe.epoch(e)` loop raised as if the pipeline had

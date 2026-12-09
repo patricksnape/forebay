@@ -5,7 +5,9 @@ different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0: do
 n x n bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4); MODE 1:
 PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale, normalised weights); MODE 2: area
 averaging (OpenCV's INTER_AREA): every source pixel under the footprint, weighted by its overlap, over the
-footprint's area (past the image: black where the crop pads, the edge pixel where it clamps).
+footprint's area (past the image: black where the crop pads, the edge pixel where it clamps); MODE 3: nearest, the
+source pixel under the output pixel's centre, floor(c0 + (u + 1/2) s) in float32 with one fused multiply-add (the
+CPU path's nearest_into computes the same), so values such as mask labels never blend.
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
@@ -122,7 +124,20 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         r = r * area
         g = g * area
         bl = bl * area
-    nyb = tl.where(MODE == 0, ny, 0)  # (the bilinear footprint average: bicubic and area summed above)
+    if MODE == 3:
+        # Nearest: the source pixel under the output pixel's centre (black past the image where the crop pads).
+        xx = libdevice.floor(libdevice.fma(ox.to(tl.float32) + 0.5, sx, cx))
+        yy = libdevice.floor(libdevice.fma(dy.to(tl.float32) + 0.5, sy, cy))
+        take = live
+        if pad:
+            take = live & (xx >= 0.0) & (xx < wf) & (yy >= 0.0) & (yy < hf)
+        xi = tl.minimum(tl.maximum(xx, 0.0), wf - 1.0).to(tl.int32)
+        yi = tl.minimum(tl.maximum(yy, 0.0), hf - 1.0).to(tl.int32)
+        pp = img + (yi * w + xi).to(tl.int64) * 3
+        r = tl.load(pp, mask=take, other=0).to(tl.float32)
+        g = tl.load(pp + 1, mask=take, other=0).to(tl.float32)
+        bl = tl.load(pp + 2, mask=take, other=0).to(tl.float32)
+    nyb = tl.where(MODE == 0, ny, 0)  # (the bilinear footprint average: bicubic, area and nearest computed above)
     for j in range(0, nyb):
         for i in range(0, nx):
             x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5

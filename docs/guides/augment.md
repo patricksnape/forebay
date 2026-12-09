@@ -105,9 +105,41 @@ Things to know:
 - Photometric ops touch only the augmented columns. The default is `image`, or `video` after
   [`.video()`][forebay.Pipeline.video], with one draw per clip. You can augment several image columns, such
   as `("img1", "img2")`, and give `ColorJitter` an independent jitter per column, as RAFT does.
-- The sizing transforms and an `HFlip` right after them run in the decoder, so other targets are not moved
-  by them; the crop box each image was cut from is in `batch["crop"]` for a `.map` stage that needs it
-  ([Images](images.md#sizing-and-cropping)). A geometric op later in the chain moves every target.
+- The sizing transforms and an `HFlip` right after them run in the decoder. The targets follow them too, as
+  described next.
+
+### Targets through the sizing transforms
+
+The sizing transforms and an `HFlip` right after them crop, resize and mirror the images inside the decoder,
+before the batch exists. Forebay then applies each sample's crop box and flip to the other targets, as soon as
+the batch is decoded and before any other stage: masks, depth and flow are resampled to the images' size, and
+points, boxes and camera matrices are mapped. A mask read as an image column, with
+[`.image(column=...)`][forebay.Pipeline.image] and the role `MASK`, is sized by the decoder itself with
+nearest neighbour ([`Interpolation.NEAREST`][forebay.Interpolation]), so its labels are never blended.
+
+```python
+--8<-- "snippets/augment_follow.py"
+```
+
+```text
+image (8, 3, 96, 96) mask (8, 96, 96) labels [0, 1]
+0 flip corner ( 78.0,  39.6) mask extent [24, 39, 78, 71]
+1      corner ( 32.2,  14.3) mask extent [32, 14, 96, 82]
+2 flip corner ( 84.0,   5.8) mask extent [3, 5, 85, 75]
+3 flip corner (102.5,  -1.9) mask extent [58, 0, 96, 88]
+```
+
+- Name the targets in the chain that sizes the images, or in a later `.transform`, or declare them as column
+  kinds. A column read after the sizing chain, such as a `.tensor()` call that follows it, is refused when
+  the pipeline is built, because its targets would not be known when the batch is decoded.
+- A mask image column is sized with the image's crop only when both are stored at the same size; otherwise the
+  pipeline raises at the first batch. Depth, flow and other non-mask targets are read with
+  [`.tensor()`][forebay.Pipeline.tensor], since the image decoder delivers 8-bit RGB.
+- A key that a `.map` stage adds is not moved: it is added after the crop. Such a stage can move source
+  annotations itself with `batch["crop"]`, `batch["flip"]` and
+  [`forebay.geometric.crop_points`][forebay.geometric.crop_points].
+- Video clips and image clips are sized in their decoders without targets. Size them with a plain `Resize` and
+  move every target with a geometric op later in the chain.
 
 ## The op catalogue
 

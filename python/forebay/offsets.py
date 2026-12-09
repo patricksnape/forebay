@@ -124,8 +124,10 @@ def _as_like(a: np.ndarray, like: object) -> Any:
     if lib == "jax":
         import jax
 
-        return jax.device_put(a, next(iter(like.devices())))  # type: ignore[attr-defined]
+        arr: Any = like  # (a jax.Array: typed by the optional dependency, not here)
+        return jax.device_put(a, next(iter(arr.devices())))
     import cupy
 
-    with like.device:  # type: ignore[attr-defined]
+    cp: Any = like  # (a cupy array)
+    with cp.device:
         return cupy.asarray(a)

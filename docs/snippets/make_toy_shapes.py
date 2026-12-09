@@ -1,7 +1,8 @@
 # Toy annotated images under data/shapes/: 64 images of 128 x 128, each a coloured rectangle on a
 # grid with three of its corners marked. data/shapes/annot.npz holds each image's box, three corner
 # points, class and mask. The images are indexed as the dataset data/shapes/ds, with the columns
-# image, label, width and height.
+# image, label, width and height, and each image's mask (a PNG of labels 0 and 1) and corner points
+# (3 x 2 float32) as the columns mask and points.
 import os
 
 import numpy as np
@@ -11,7 +12,8 @@ import forebay
 
 rng = np.random.default_rng(1)
 N, S = 64, 128
-os.makedirs("data/shapes/images/shape", exist_ok=True)
+for sub in ("shape", "mask", "points"):
+    os.makedirs(f"data/shapes/images/{sub}", exist_ok=True)
 boxes, points, masks, labels = [], [], [], []
 for i in range(N):
     bg = tuple(int(v) for v in rng.integers(150, 235, 3))
@@ -32,6 +34,8 @@ for i in range(N):
     masks.append(m)
     boxes.append([x0, y0, x0 + w + 1, y0 + h + 1])
     points.append(np.array(corners, np.float32) + 0.5)  # pixel centres, in continuous coordinates
+    Image.fromarray(m).save(f"data/shapes/images/mask/{i:03d}.png")
+    points[-1].tofile(f"data/shapes/images/points/{i:03d}.f32")
     labels.append(i % 4)
 
 np.savez(
@@ -46,5 +50,8 @@ rows = {
     "label": labels,
     "width": [S] * N,
     "height": [S] * N,
+    "mask": [os.path.abspath(f"data/shapes/images/mask/{i:03d}.png") for i in range(N)],
+    "points": [os.path.abspath(f"data/shapes/images/points/{i:03d}.f32") for i in range(N)],
 }
-forebay.index.table("data/shapes/ds", rows, files={"image": forebay.index.File()})
+files = {c: forebay.index.File() for c in ("image", "mask", "points")}
+forebay.index.table("data/shapes/ds", rows, files=files)

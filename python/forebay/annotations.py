@@ -334,8 +334,11 @@ class Annotator:
                 if r >= 0:
                     x = t[c][i]
                     if isinstance(kind, Tags) and isinstance(x, str):
-                        x = [s.strip() for s in x.split(kind.sep) if s.strip()]
-                    v[r] = float(x) if isinstance(kind, Numeric) and x is not None else x
+                        v[r] = [s.strip() for s in x.split(kind.sep) if s.strip()]
+                    elif isinstance(kind, Numeric) and x is not None:
+                        v[r] = float(x)
+                    else:
+                        v[r] = x
             self._set(c, kind, v)
         return self
 
@@ -643,11 +646,13 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
             t = pq.read_table(t)
         else:
             return {k: _table.tolist(v) for k, v in _table.read(t).items()}
-    if hasattr(t, "to_pydict"):
-        pydict: dict[str, list[Any]] = t.to_pydict()
+    to_pydict = getattr(t, "to_pydict", None)  # (a pyarrow Table)
+    if callable(to_pydict):
+        pydict: dict[str, list[Any]] = to_pydict()
         return pydict
-    if hasattr(t, "to_dict"):
-        return {k: list(v) for k, v in t.to_dict(orient="list").items()}
+    to_dict = getattr(t, "to_dict", None)  # (a pandas DataFrame)
+    if callable(to_dict):
+        return {k: list(v) for k, v in to_dict(orient="list").items()}
     raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
 
 

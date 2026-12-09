@@ -22,7 +22,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401 (re-exported)
 from forebay.options import Jpeg, VideoDecode
@@ -397,7 +397,7 @@ class Tuning:
         kw: dict[str, Any] = {}
         for name, cls in SECTIONS.items():
             if name in d:
-                bad = set(d[name]) - {f.name for f in fields(cls)}
+                bad = set(d[name]) - {f.name for f in fields(cast(Any, cls))}
                 if bad:
                     raise ValueError(f"{path}: unknown keys {sorted(bad)} in section {name!r}")
                 kw[name] = cls(**d[name])

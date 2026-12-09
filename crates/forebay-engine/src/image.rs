@@ -353,6 +353,8 @@ pub enum Interp {
     /// Area averaging (OpenCV's INTER_AREA): every source pixel under the output pixel's footprint,
     /// weighted by its overlap.
     Area,
+    /// The source pixel under the output pixel's centre: values never blend (masks, label maps).
+    Nearest,
 }
 
 impl Interp {
@@ -362,6 +364,7 @@ impl Interp {
             Interp::Bilinear => 0,
             Interp::Bicubic => 1,
             Interp::Area => 2,
+            Interp::Nearest => 3,
         }
     }
 }
@@ -436,6 +439,44 @@ fn area_into(
             let ox = if flip { w - 1 - x } else { x };
             for (c, a) in acc.iter().enumerate() {
                 out[c * plane + y * w + ox] = a.round_ties_even().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// The source pixel index under output pixel `u`'s centre, `floor(c0 + (u + 1/2) s)`, in float32
+/// with one fused multiply-add, exactly as the image kernel's MODE 3 computes it.
+fn nearest_index(c0: f32, s: f32, u: usize) -> f32 {
+    (u as f32 + 0.5).mul_add(s, c0).floor()
+}
+
+/// Nearest-neighbour crop + resize (`Interp::Nearest`): each output pixel takes the source pixel
+/// under its centre, so values such as mask labels never blend. Past the image: the edge pixel, or
+/// black where the box pads.
+fn nearest_into(
+    src: &[u8],
+    (sw, sh): (usize, usize),
+    crop: &forebay_image::Rect,
+    (w, h): (usize, usize),
+    pad: bool,
+    flip: bool,
+    out: &mut [u8],
+) {
+    let (cx, cy) = (crop.x as f32, crop.y as f32);
+    let (sx, sy) = (crop.w as f32 / w as f32, crop.h as f32 / h as f32);
+    let (wf, hf) = (sw as f32, sh as f32);
+    let plane = w * h;
+    for y in 0..h {
+        let yy = nearest_index(cy, sy, y);
+        let yin = (0.0..hf).contains(&yy);
+        let yi = yy.clamp(0.0, hf - 1.0) as usize;
+        for x in 0..w {
+            let xx = nearest_index(cx, sx, if flip { w - 1 - x } else { x });
+            let take = !pad || (yin && (0.0..wf).contains(&xx));
+            let xi = xx.clamp(0.0, wf - 1.0) as usize;
+            let p = &src[(yi * sw + xi) * 3..(yi * sw + xi) * 3 + 3];
+            for c in 0..3 {
+                out[c * plane + y * w + x] = if take { p[c] } else { 0 };
             }
         }
     }
@@ -773,8 +814,27 @@ pub struct ImageBatch {
     pub image_sizes: Vec<[i64; 2]>,
 }
 
+/// A batch's per-slot source sizes (see `Batch::sizes`): decoded-pool hits know theirs, the rest
+/// are read as they decode.
+fn slot_sizes(roles: &[Option<crate::decoded_pool::Role>], n: usize) -> Vec<AtomicU64> {
+    (0..n)
+        .map(|i| {
+            AtomicU64::new(match roles.get(i) {
+                Some(Some(crate::decoded_pool::Role::Hit(_, w, h, _))) => {
+                    (*w as u64) << 32 | *h as u64
+                }
+                _ => 0,
+            })
+        })
+        .collect()
+}
+
 struct Batch {
     crops: Vec<[f32; 4]>,
+    /// Each slot's source (width, height) as its decode read it from the image's header, packed
+    /// `w << 32 | h` (0: not read): the batch's crops are replayed from these, so they are the ones
+    /// drawn whatever sizes the manifest records (see `ImageLane::batch_of`).
+    sizes: Vec<AtomicU64>,
     /// Clips: each slot's unit (empty otherwise: the rows).
     units: Vec<u64>,
     /// Staging offset of each clip's decoded extra (None: failed / none).
@@ -1719,6 +1779,18 @@ fn decode_one_cpu(
             3 * plane,
         )
     };
+    if aug.interp == Interp::Nearest {
+        nearest_into(
+            &cr.scratch[..n],
+            (dw as usize, dh as usize),
+            &crop,
+            (w, h),
+            pad,
+            flip,
+            out,
+        );
+        return Some(());
+    }
     if aug.interp == Interp::Area {
         area_into(
             &cr.scratch[..n],
@@ -1732,7 +1804,7 @@ fn decode_one_cpu(
         return Some(());
     }
     let alg = ResizeAlg::Convolution(match aug.interp {
-        Interp::Bilinear | Interp::Area => FilterType::Bilinear,
+        Interp::Bilinear | Interp::Area | Interp::Nearest => FilterType::Bilinear,
         Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
     });
     let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
@@ -1892,6 +1964,13 @@ fn decode_worker(
         let t0 = std::time::Instant::now();
         let _item = crate::trace::span(c"image.item").arg("step", b.step);
         begin_item(&job, aug, &extra, &stats);
+        if job.crop.is_none()
+            && let Some(j) = job.jpeg.as_ref()
+            && let Ok((w, h)) = forebay_image::image_size(j, aug.format)
+        {
+            // (the size this item's crop is drawn from, for the batch's reported crops)
+            b.sizes[job.slot].store((w as u64) << 32 | h as u64, Relaxed);
+        }
         if aug.cpu_resize {
             let ok = job.jpeg.as_ref().and_then(|j| {
                 decode_one_cpu(
@@ -3369,7 +3448,8 @@ impl ImageLane {
             scale: cfg.scale,
             ratio: cfg.ratio,
             flip: cfg.flip,
-            dct: cfg.dct_scaling,
+            // (a DCT-scaled decode averages pixels: nearest reads them at full size)
+            dct: cfg.dct_scaling && cfg.interpolation != Interp::Nearest,
             seed: cfg.seed,
             cpu_resize: cpu,
             format: cfg.format,
@@ -3616,6 +3696,7 @@ impl ImageLane {
                     let jobs = (0..k).filter(|&i| !is_hit(i)).count();
                     let bt = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; k],
+                        sizes: slot_sizes(&roles, k),
                         units: Vec::new(),
                         extra_offs: Mutex::new(Vec::new()),
                         gpu_frames: Mutex::new(vec![None; k]),
@@ -3861,6 +3942,7 @@ impl ImageLane {
                     let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: crops.clone(),
+                        sizes: slot_sizes(&roles, k),
                         units: cunits.clone(),
                         extra_offs: Mutex::new(vec![None; k / t as usize]),
                         gpu_frames: Mutex::new(vec![None; k]),
@@ -4030,6 +4112,7 @@ impl ImageLane {
                     let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; batch],
+                        sizes: slot_sizes(&[], batch),
                         units: Vec::new(),
                         extra_offs: Mutex::new(Vec::new()),
                         gpu_frames: Mutex::new(vec![None; batch]),
@@ -4807,24 +4890,36 @@ impl ImageLane {
     fn batch_of(&self, b: &Batch, images: BatchTensor) -> ImageBatch {
         // Items: the crop and flip each image drew, replayed from its size and position (the decode threads drew the
         // same: the draws depend only on them) for the batch's output size, so the batch carries them.
+        // Each item's size is the one its decode read from the header (the manifest's when it was not read).
         let idx = &self.planner.model.idx;
         let shape = images.shape();
-        let (crops, flips) = if b.units.is_empty()
-            && shape.len() >= 2
-            && b.rows.first().is_some_and(|&r| idx.size(r).is_some())
-        {
-            let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
-            let sizes: Vec<(u32, u32)> = b
-                .rows
-                .iter()
-                .map(|&r| idx.size(r).unwrap_or((0, 0)))
-                .collect();
-            self.item_crops(out, &sizes, &b.positions)
-                .into_iter()
-                .unzip()
-        } else {
-            (b.crops.clone(), Vec::new())
-        };
+        let sizes: Vec<Option<(u32, u32)>> = b
+            .rows
+            .iter()
+            .zip(&b.sizes)
+            .map(|(&r, s)| match s.load(Relaxed) {
+                0 => idx.size(r),
+                v => Some(((v >> 32) as u32, v as u32)),
+            })
+            .collect();
+        let (crops, flips) =
+            if b.units.is_empty() && shape.len() >= 2 && sizes.iter().any(Option::is_some) {
+                let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
+                let known: Vec<(u32, u32)> = sizes.iter().map(|s| s.unwrap_or((0, 0))).collect();
+                self.item_crops(out, &known, &b.positions)
+                    .into_iter()
+                    .zip(&sizes)
+                    .map(|(c, s)| {
+                        if s.is_some() {
+                            c
+                        } else {
+                            ([f32::NAN; 4], false)
+                        }
+                    })
+                    .unzip()
+            } else {
+                (b.crops.clone(), Vec::new())
+            };
         ImageBatch {
             step: b.step,
             images,

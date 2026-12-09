@@ -184,7 +184,7 @@ def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: 
     from forebay.geometric import _from_native
 
     pos = np.asarray(positions, np.int64).reshape(-1)
-    d = _from_native(_forebay.mixup_draws(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(), int(h), int(w)))
+    d = _from_native(_forebay.mixup_draws(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, int(h), int(w)))
     d["partner"] = np.arange(len(pos))[::-1].copy()
     return d
 
@@ -327,7 +327,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
         lab = np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels).astype(np.int64).reshape(-1)
         if len(lab) != len(pos):
             raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(np.shape(labels))}")
-        xo, t = cx.run(host_input(x), lab.tolist(), pos.tolist(), pool=stage_pool())
+        xo, t = cx.run(host_input(x), lab, pos, pool=stage_pool())
         return wrap_like(xo, x), wrap_like(t, x)
     if dev is None:
         return apply_reference(x, labels, mx, seed, positions)

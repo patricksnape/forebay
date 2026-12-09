@@ -6,6 +6,8 @@ use forebay_plan::augment::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+use crate::engine::Values;
 use pyo3::types::{PyBytes, PyDict};
 
 type Arr<'py> = (Bound<'py, PyBytes>, &'static str, Vec<usize>);
@@ -40,11 +42,12 @@ fn augment_draws<'py>(
     geo: Vec<GeoOp>,
     aug: Option<AugSpec>,
     seed: u64,
-    positions: Vec<i64>,
+    positions: Values<i64>,
     h: u32,
     w: u32,
     column: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let Values(positions) = positions;
     let (ops, spec) = (geo, aug);
     let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
     let (g, a) = py
@@ -136,8 +139,9 @@ fn randaugment_draws<'py>(
     py: Python<'py>,
     spec: RaSpec,
     seed: u64,
-    positions: Vec<i64>,
+    positions: Values<i64>,
 ) -> (Arr<'py>, Arr<'py>) {
+    let Values(positions) = positions;
     let (ops, n) = (&spec.ops, spec.n);
     let pos: Vec<u64> = positions.iter().map(|&q| q as u64).collect();
     let d = plan::randaugment_draws(&spec, seed, &pos);
@@ -159,10 +163,11 @@ fn mixup_draws<'py>(
     py: Python<'py>,
     spec: plan::MixupSpec,
     seed: u64,
-    positions: Vec<i64>,
+    positions: Values<i64>,
     h: u32,
     w: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let Values(positions) = positions;
     let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
     let p = plan::mixup_params(&spec, seed, &pos, h, w).map_err(PyValueError::new_err)?;
     let n = pos.len();
@@ -191,11 +196,21 @@ fn mosaic_tables<'py>(
     py: Python<'py>,
     spec: plan::MosaicSpec,
     seed: u64,
-    positions: Vec<i64>,
-    sizes: Vec<(i64, i64)>,
-    boxes: Vec<Vec<f64>>,
-    cls: Vec<Vec<i64>>,
+    positions: Values<i64>,
+    sizes: Values<i64>,
+    boxes: Vec<Values<f64>>,
+    cls: Vec<Values<i64>>,
 ) -> PyResult<MosaicTables<'py>> {
+    let Values(positions) = positions;
+    let sizes: Vec<(i64, i64)> = sizes
+        .0
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[h, w]| (h, w))
+        .collect();
+    let boxes: Vec<Vec<f64>> = boxes.into_iter().map(|b| b.0).collect();
+    let cls: Vec<Vec<i64>> = cls.into_iter().map(|c| c.0).collect();
     let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
     let t = py
         .detach(|| plan::mosaic_tables(&spec, seed, &pos, &sizes, &boxes, &cls))
@@ -237,8 +252,9 @@ fn mosaic_draws<'py>(
     py: Python<'py>,
     spec: plan::MosaicSpec,
     seed: u64,
-    positions: Vec<i64>,
+    positions: Values<i64>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let Values(positions) = positions;
     let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
     let p = plan::mosaic_params(&spec, seed, &pos);
     let n = pos.len();

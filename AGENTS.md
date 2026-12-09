@@ -105,7 +105,7 @@ Run what CI runs; a red `main` blocks everyone.
 |---|---|
 | rust | `cargo fmt --all --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` |
 | engine | `cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode -p forebay-python --all-targets -- -D warnings`; `cargo test` of those crates; `mypy.stubtest forebay._forebay` |
-| python | `cd python && mypy` (strict) |
+| python | `cd python && mypy` (strict); `cd python && ty check` (both configured in `python/pyproject.toml`) |
 | docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
 | engine-cpu | the engine crates' tests on macOS and Windows |
 

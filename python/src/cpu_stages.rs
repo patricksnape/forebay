@@ -17,6 +17,8 @@ use forebay_plan::augment::{
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::engine::Values;
+
 use crate::engine::{HostTensor, import_array};
 
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
@@ -293,11 +295,12 @@ impl CpuAugmentExec {
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
         frames: u32,
-        positions: Vec<i64>,
+        positions: Values<i64>,
         column: u32,
         occlude: bool,
         pool: &Bound<'_, CpuPool>,
     ) -> PyResult<HostTensor> {
+        let Values(positions) = positions;
         let pool = pool.get();
         let a = HostArray::import(x, "augment")?;
         if a.dtype() != DType::U8 {
@@ -355,6 +358,7 @@ impl CpuGeometricExec {
         targets: &[(Role, HostArray)],
         positions: &[u64],
         size: Option<(u32, u32)>,
+        params: Option<forebay_plan::augment::GeoParams>,
     ) -> Result<Vec<HostTensor>, String> {
         use forebay_cpu::geometric as cg;
         let n = positions.len() as i64;
@@ -385,9 +389,16 @@ impl CpuGeometricExec {
                 layouts.push(None);
             }
         }
-        let (h, w) =
-            hw.ok_or("geometric: no image / mask / depth / vector_field target and no size")?;
-        let g = self.geo.params(positions, h as u32, w as u32)?;
+        let g = match params {
+            Some(g) if g.inv.len() == n as usize => g,
+            Some(g) => return Err(format!("geometric: {} maps for {n} samples", g.inv.len())),
+            None => {
+                let (h, w) = hw.ok_or(
+                    "geometric: no image / mask / depth / vector_field target and no size",
+                )?;
+                self.geo.params(positions, h as u32, w as u32)?
+            }
+        };
         let (ch, cw) = (g.ch as i64, g.cw as i64);
         let alloc =
             |shape: Vec<i64>, dt: DType| self.regions.alloc(shape, dt).map_err(|e| e.to_string());
@@ -495,28 +506,38 @@ impl CpuGeometricExec {
         self.geo.out_size(h, w).map_err(value_err)
     }
 
-    /// Transform `targets` ([(Role, array)]: host arrays) of a batch of `positions`; `size`: the
-    /// input (H, W) when no image-like target gives it. Returns one HostTensor per target, in
-    /// order: dense targets in their input's layout with H, W replaced (clips [B, T, ...] share
+    /// Transform `targets` ([(Role, array)]: host arrays) of a batch at `positions` (an int64
+    /// array); `size`: the input (H, W) when no image-like target gives it. Returns one
+    /// HostTensor per target, in order: dense targets in their input's layout with H, W replaced (clips [B, T, ...] share
     /// their sample's draw), points / boxes float32, intrinsics in their dtype. The work runs on
-    /// `pool`.
-    #[pyo3(signature = (targets, positions, size=None, *, pool))]
+    /// `pool`. `crops`, `flips` and `out` apply a decoder's crops instead of the executor's draws,
+    /// as `GeometricExec.run` takes them.
+    #[pyo3(signature = (targets, positions, size=None, *, pool, crops=None, flips=None, out=None))]
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
         targets: Vec<(Role, Bound<'_, PyAny>)>,
-        positions: Vec<i64>,
+        positions: Values<i64>,
         size: Option<(u32, u32)>,
         pool: &Bound<'_, CpuPool>,
+        crops: Option<Bound<'_, PyAny>>,
+        flips: Option<Bound<'_, PyAny>>,
+        out: Option<(u32, u32)>,
     ) -> PyResult<Vec<HostTensor>> {
+        let Values(positions) = positions;
+        let params = crate::engine::crop_maps(crops.as_ref(), flips.as_ref(), out)?;
         let pool = pool.get();
         let arrays = targets
             .iter()
             .map(|(r, a)| Ok((*r, HostArray::import(a, "geometric")?)))
             .collect::<PyResult<Vec<_>>>()?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        py.detach(|| pool.0.install(|| self.run_targets(&arrays, &pos, size)))
-            .map_err(value_err)
+        py.detach(|| {
+            pool.0
+                .install(|| self.run_targets(&arrays, &pos, size, params))
+        })
+        .map_err(value_err)
     }
 }
 
@@ -561,10 +582,12 @@ impl CpuMixupExec {
         &self,
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
-        labels: Vec<i64>,
-        positions: Vec<i64>,
+        labels: Values<i64>,
+        positions: Values<i64>,
         pool: &Bound<'_, CpuPool>,
     ) -> PyResult<(HostTensor, HostTensor)> {
+        let Values(labels) = labels;
+        let Values(positions) = positions;
         let pool = pool.get();
         let a = HostArray::import(x, "mixup")?;
         let sh = a.shape();
@@ -651,12 +674,22 @@ impl CpuMosaicExec {
         &self,
         py: Python<'py>,
         images: &Bound<'py, PyAny>,
-        positions: Vec<i64>,
-        sizes: Vec<(i64, i64)>,
-        boxes: Vec<Vec<f64>>,
-        cls: Vec<Vec<i64>>,
+        positions: Values<i64>,
+        sizes: Values<i64>,
+        boxes: Vec<Values<f64>>,
+        cls: Vec<Values<i64>>,
         pool: &Bound<'py, CpuPool>,
     ) -> PyResult<MosaicOut<'py>> {
+        let Values(positions) = positions;
+        let sizes: Vec<(i64, i64)> = sizes
+            .0
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[h, w]| (h, w))
+            .collect();
+        let boxes: Vec<Vec<f64>> = boxes.into_iter().map(|b| b.0).collect();
+        let cls: Vec<Vec<i64>> = cls.into_iter().map(|c| c.0).collect();
         let pool = pool.get();
         let a = HostArray::import(images, "mosaic")?;
         let s = self.spec.imgsz as usize;

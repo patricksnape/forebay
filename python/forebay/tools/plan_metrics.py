@@ -50,7 +50,7 @@ def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
     # Label frequencies of the dataset (default: of the viewed samples).
     base = labels if labels_all is None else labels_all
     _, freq = np.unique(base, return_counts=True)
-    batch = int(np.median(np.diff(bounds)))
+    batch = int(np.median(np.diff(np.asarray(bounds))))
     exp = expected_distinct(freq.astype(float), batch)
     distinct = np.empty(len(uniq_steps))
     top_share = np.empty(len(uniq_steps))

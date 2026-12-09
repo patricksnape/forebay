@@ -21,7 +21,8 @@ def test_pack_iterates(tmp_path):
     seen = []
     for i, (_, b) in enumerate(it):
         assert b["image"].shape == (8, 3, 32, 32) and b["image"].any()
-        assert np.isnan(np.asarray(b["crop"])).all()     # (a pack records no source sizes)
+        crop = np.asarray(b["crop"])  # (replayed from each image's header: a pack records no sizes)
+        assert np.isfinite(crop).all() and (crop[:, 2:] > 0).all()
         seen += [int(r) for r in np.asarray(b["row"])]
         if i == 4:
             break

@@ -27,7 +27,7 @@ too; elsewhere it runs on the batch.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from forebay.options import Crop, Fit, Interpolation
 
@@ -185,7 +185,7 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
     if rest and isinstance(rest[0], HFlip) and f.crop in _FLIPS_IN_DECODER:
         flip = rest[0]
         if flip.p == 0.5 and not flip.pairs:  # (the decoder flips half of the images, keypoints unswapped)
-            f = Fused(**{**f.__dict__, "flip": True, "ops": head + (flip,)})
+            f = replace(f, flip=True, ops=head + (flip,))
             rest = rest[1:]
     return f, rest
 
@@ -231,8 +231,11 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
         size = None if a.size is None else _hw(a.size, "Resize")
         if a.fit is Fit.COVER:
             return Fused(Crop.COVER, size, interpolation=a.interpolation, ops=head)
-        fill = None if a.fill is None else ((int(a.fill),) * 3 if isinstance(a.fill, (int, float))
-                                            else (int(a.fill[0]), int(a.fill[1]), int(a.fill[2])))
+        fill: tuple[int, int, int] | None = None
+        if isinstance(a.fill, (int, float)):
+            fill = (int(a.fill), int(a.fill), int(a.fill))
+        elif a.fill is not None:
+            fill = (int(a.fill[0]), int(a.fill[1]), int(a.fill[2]))
         return Fused(Crop.NONE, size, letterbox=a.fit is Fit.CONTAIN, interpolation=a.interpolation, fill=fill,
                      ops=head)
     raise ValueError(f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the chain "

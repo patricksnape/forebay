@@ -56,3 +56,9 @@ decoder runs.
 
 ::: forebay.ClipExtra
 
+
+::: forebay.geometric.crop_points
+
+::: forebay.geometric.crop_boxes
+
+::: forebay.geometric.crop_intrinsics

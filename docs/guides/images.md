@@ -24,8 +24,9 @@ data, supply them through [`index_table`](ingest.md#a-table-of-files-and-byte-ra
 Every image in a batch ends up the same size, so a chain over images opens with a sizing transform, unless
 the images are all stored at one size. Forebay runs these transforms, and an `HFlip` right after them, inside
 the decoder. The batch also holds `batch["crop"]`, a `float32 [B, 4]` array with the box `(x, y, w, h)` of
-the source that each item was cut from. A `.map` stage uses it to move points and boxes along with the image.
-The box is NaN when the dataset has no `width` and `height` attributes.
+the source that each item was cut from, and `batch["flip"]` whether it was mirrored. The transform's targets,
+such as masks and points, follow them ([Transforms](augment.md#targets-through-the-sizing-transforms)), and a
+`.map` stage can use them too. The box is NaN for an item that failed to decode.
 
 | Transforms | What they do | Typical use | Zoo entry |
 |---|---|---|---|
@@ -234,7 +235,5 @@ its lanes.
 - Greyscale JPEG and PNG, and RGBA PNG, are delivered as 3 channels. There is no 4-channel or 16-bit
   output, and formats other than those above are not decoded.
 - The `GPU` and `HARDWARE` JPEG decoders require `resize_on=GPU`.
-- Crop boxes (`batch["crop"]`) need `width` and `height` attributes. `forebay.index.files` records them for
-  local JPEG, PNG and AVIF files; other data supplies them as attributes.
 - Video frames stored as JPEG rows are read as clips (see [Clips](clips.md)). The plan's items are then
   units, not images.

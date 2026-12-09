@@ -30,7 +30,7 @@ import numpy as np
 import numpy.typing as npt
 
 from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
-from forebay._typing import F64, Array, Batch, NDArray
+from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay.options import Coords, Dist, Role
 
 if TYPE_CHECKING:
@@ -376,7 +376,7 @@ def params(ops: Sequence[GeometricOp], seed: int, positions: Sequence[int] | NDA
 
     pos = np.asarray(positions, np.int64).reshape(-1)
     d = _from_native(_forebay.augment_draws(_native_geo(ops), None, int(seed) & 0xFFFFFFFFFFFFFFFF,
-                                           pos.tolist(), int(H), int(W)))
+                                           pos, int(H), int(W)))
     d["ch"], d["cw"] = int(d["ch"]), int(d["cw"])
     return d
 
@@ -641,14 +641,14 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     if ex is None and live and all(is_host(batch[c]) for c in live):
         cx = _cpu_exec(ops, seed)
         if cx is not None:
-            houts = cx.run([(_role(targets[c]), host_input(batch[c])) for c in live], pos.tolist(),
+            houts = cx.run([(_role(targets[c]), host_input(batch[c])) for c in live], pos,
                            None if size is None else (int(size[0]), int(size[1])), pool=stage_pool())
             out = dict(batch)
             out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, houts)})
             return out
     if ex is None:
         return apply_reference(batch, ops, targets, seed, pos, size)
-    outs = ex.run([(_role(targets[c]), batch[c]) for c in live], pos.tolist(),
+    outs = ex.run([(_role(targets[c]), batch[c]) for c in live], pos,
                   None if size is None else (int(size[0]), int(size[1])))
     out = dict(batch)
     out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, outs)})
@@ -912,3 +912,87 @@ class Geometric:
             A new batch with the transformed columns.
         """
         return apply(batch, self.ops, self._targets(batch), self.seed)
+
+
+class FollowCrops:
+    """The map stage that moves spatial targets with the image decoder's crops and flips.
+
+    A transform chain that opens with sizing transforms crops, resizes and mirrors the images inside the decoder,
+    before the batch exists. This stage applies each sample's crop box and flip, as the lane reports them in
+    `batch["crop"]` and `batch["flip"]`, to the batch's other spatial targets right after decoding: masks, depth and
+    flow are resampled to the images' size (masks by nearest neighbour), and points, boxes and camera matrices are
+    mapped. Image columns that are masks are sized by the decoder itself, by nearest neighbour; this stage checks
+    that they drew the images' crops.
+
+    Args:
+        targets: `{column: role}` of the targets to move. Columns missing from a batch are skipped: a key that a
+            later `.map` makes is already in the sized images' coordinates.
+        image: The sized image column whose crops the targets follow.
+        crop_key: The batch key of that column's crops (`"crop"`, or `"<column>.crop"` in a batch of several image
+            lanes); its flips are under the same prefix.
+        masks: Image columns that are masks, sized by the decoder with the same crops.
+    """
+
+    def __init__(self, targets: Mapping[str, Role], image: str, crop_key: str, masks: Sequence[str] = ()) -> None:
+        self.targets, self.image, self.crop_key, self.masks = dict(targets), image, crop_key, tuple(masks)
+
+    def with_targets(self, targets: Mapping[str, Role]) -> FollowCrops:
+        """This stage with `targets` moved as well."""
+        return FollowCrops({**self.targets, **targets}, self.image, self.crop_key, self.masks)
+
+    def __call__(self, batch: Batch) -> Batch:
+        """Move the batch's targets with its images' crops.
+
+        Args:
+            batch: A decoded batch with its crops (`crop_key`) and the image column.
+
+        Returns:
+            A new batch with the targets in the sized images' coordinates.
+
+        Raises:
+            ValueError: The lane reported no crops (the dataset records no image sizes), or a mask image column
+                drew other crops than the images (the two are stored at different sizes).
+        """
+        from forebay.arrays import cuda_device, host_input, is_host, wrap_like
+        from forebay.host import stage_pool
+
+        prefix = self.crop_key[: -len("crop")]
+        crop = np.asarray(batch[self.crop_key], np.float32).reshape(-1, 4)  # (the lane's own array: read in place)
+        if np.isnan(crop).any():
+            raise ValueError(f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops needs each "
+                             f"image's width and height in the dataset: index the files with forebay.index.files, "
+                             f"which records them")
+        flip_v = batch.get(prefix + "flip")
+        flip = (np.zeros(len(crop), np.uint8) if flip_v is None
+                else np.asarray(flip_v).reshape(-1).view(np.uint8))  # (bool as bytes: no copy)
+        for m in self.masks:
+            k = f"{m}.crop"
+            if k in batch and not np.array_equal(np.asarray(batch[k], np.float32).reshape(-1, 4), crop):
+                raise ValueError(f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is sized "
+                                 f"with its image only when both are stored at the same size")
+        h, w = (int(s) for s in batch[self.image].shape[-2:])
+        live = [c for c in self.targets if c in batch and self.targets[c] not in (Role.IMAGE, Role.NONE)]
+        if not live:
+            return batch
+        pos = np.asarray(batch["position"], np.int64)
+        kw: dict[str, Any] = {"crops": crop, "flips": flip, "out": (h, w)}
+        groups: dict[int | None, list[str]] = {}
+        for c in live:  # (one executor call per device: fields may stay on the host while tensors are on the GPU)
+            groups.setdefault(None if is_host(batch[c]) else cuda_device(batch[c]), []).append(c)
+        moved: dict[str, DLPack] = {}
+        for dev, cols in groups.items():
+            roles = [(_role(self.targets[c]), batch[c]) for c in cols]
+            if dev is not None:
+                ex = _exec((), 0, dev)
+                if ex is None:
+                    raise RuntimeError("transform: this forebay build has no CUDA geometric executor")
+                outs: Sequence[DLPack] = ex.run(roles, pos, **kw)
+            else:
+                cx = _cpu_exec((), 0)
+                if cx is None:
+                    raise RuntimeError("transform: this forebay build has no CPU geometric executor")
+                outs = cx.run([(r, host_input(a)) for r, a in roles], pos, pool=stage_pool(), **kw)
+            moved.update(zip(cols, outs))
+        out = dict(batch)
+        out.update({c: wrap_like(t, batch[c]) for c, t in moved.items()})
+        return out

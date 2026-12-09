@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use cudarc::driver::CudaContext;
 use forebay_cuda::triton;
-use forebay_plan::augment::{GeoOp, M3, Role, WarpFlag, geometric_params, inv3, matmul};
+use forebay_plan::augment::{GeoOp, GeoParams, M3, Role, WarpFlag, geometric_params, inv3, matmul};
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
 use crate::device::DType;
@@ -185,15 +185,19 @@ impl GeometricExec {
     /// their input's layout with H, W replaced (clips [B, T, ...] share their sample's draw),
     /// points / boxes float32, intrinsics in their dtype. Inputs are released once the work read
     /// them.
+    ///
+    /// `params`: the maps to apply instead of the executor's draws, such as a decoder's crops
+    /// ([`forebay_plan::augment::crop_params`]); the output size is theirs.
     pub fn run(
         &mut self,
         targets: Vec<(Role, Imported)>,
         positions: &[u64],
         size: Option<(u32, u32)>,
+        params: Option<GeoParams>,
     ) -> Result<Vec<DeviceTensor>> {
         let _span = crate::trace::span(c"geometric.run");
         self.ctx.bind_to_thread()?;
-        let (spec, tables) = self.batch_spec(&targets, positions, size)?;
+        let (spec, tables) = self.batch_spec(&targets, positions, size, params)?;
         let imports = targets.into_iter().map(|(_, i)| i).collect();
         self.kx.run(&spec, imports, &tables.slices(), positions)
     }
@@ -205,6 +209,7 @@ impl GeometricExec {
         targets: &[(Role, Imported)],
         positions: &[u64],
         size: Option<(u32, u32)>,
+        params: Option<GeoParams>,
     ) -> Result<(KernelSpec, Tables)> {
         let n = positions.len() as i64;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
@@ -238,13 +243,25 @@ impl GeometricExec {
                 layouts.push(None);
             }
         }
-        let (h, w) = hw.ok_or_else(|| {
-            Error::Other(
-                "geometric: no image / mask / depth / vector_field target and no size".into(),
-            )
-        })?;
-        let g = geometric_params(&self.ops, self.seed, positions, h as u32, w as u32)
-            .map_err(Error::Other)?;
+        let g = match params {
+            Some(g) => {
+                check(g.inv.len() == n as usize, || {
+                    format!("{} maps for {n} samples", g.inv.len())
+                })?;
+                g
+            }
+            None => {
+                let (h, w) = hw.ok_or_else(|| {
+                    Error::Other(
+                        "geometric: no image / mask / depth / vector_field target and no size"
+                            .into(),
+                    )
+                })?;
+                geometric_params(&self.ops, self.seed, positions, h as u32, w as u32)
+                    .map_err(Error::Other)?
+            }
+        };
+        let (h, w) = hw.unwrap_or((0, 0));
         let (ch, cw) = (g.ch as i64, g.cw as i64);
         let nu = n as usize;
         let block =

@@ -15,7 +15,7 @@ workers shared by the process (`stage_pool`)."""
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
@@ -187,7 +187,7 @@ def stage_pool() -> "CpuPool":
 
 
 @contextmanager
-def using_stage_pool(pool: "CpuPool") -> Iterator[None]:
+def using_stage_pool(pool: "CpuPool") -> Generator[None]:
     """Run the built-in CPU stages called inside the `with` block on `pool`, as `stage_pool` would return it.
 
     Args:

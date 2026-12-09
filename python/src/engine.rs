@@ -1269,9 +1269,10 @@ impl ImageLane {
             "bilinear" => forebay_engine::Interp::Bilinear,
             "bicubic" => forebay_engine::Interp::Bicubic,
             "area" => forebay_engine::Interp::Area,
+            "nearest" => forebay_engine::Interp::Nearest,
             _ => {
                 return Err(PyValueError::new_err(
-                    "interpolation: 'bilinear', 'bicubic' or 'area'",
+                    "interpolation: 'bilinear', 'bicubic', 'area' or 'nearest'",
                 ));
             }
         };
@@ -1379,14 +1380,20 @@ impl ImageLane {
         &self,
         py: Python<'py>,
         out: (u32, u32),
-        widths: Vec<u32>,
-        heights: Vec<u32>,
-        positions: Vec<u64>,
+        widths: Values<i64>,
+        heights: Values<i64>,
+        positions: Values<i64>,
     ) -> (
         Bound<'py, pyo3::types::PyBytes>,
         Bound<'py, pyo3::types::PyBytes>,
     ) {
-        let sizes: Vec<(u32, u32)> = widths.into_iter().zip(heights).collect();
+        let sizes: Vec<(u32, u32)> = widths
+            .0
+            .into_iter()
+            .zip(heights.0)
+            .map(|(w, h)| (w as u32, h as u32))
+            .collect();
+        let positions: Vec<u64> = positions.0.into_iter().map(|p| p as u64).collect();
         let got = locked(py, &self.lane, |l| l.item_crops(out, &sizes, &positions));
         let crops: Vec<u8> = got
             .iter()
@@ -3894,10 +3901,11 @@ impl AugmentExec {
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
         frames: u32,
-        positions: Vec<i64>,
+        positions: Values<i64>,
         column: u32,
         occlude: bool,
     ) -> PyResult<GpuTensor> {
+        let Values(positions) = positions;
         let x = import_array(x, locked(py, &self.inner, |e| e.stream()))?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
         let t =
@@ -3908,6 +3916,69 @@ impl AugmentExec {
 
 // ---------------------------------------------------------------------------------------------
 // The geometric targets run from Rust (forebay_engine::geometric_exec).
+
+/// An array argument read through the buffer protocol: a NumPy array's values with no Python
+/// object per value, as the per-batch executors take positions, labels and crops. A list or tuple
+/// also works (read item by item).
+pub(crate) struct Values<T>(pub Vec<T>);
+
+impl<'a, 'py, T> FromPyObject<'a, 'py> for Values<T>
+where
+    T: pyo3::buffer::Element + Copy,
+    Vec<T>: pyo3::conversion::FromPyObjectOwned<'py>,
+{
+    type Error = PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(buf) = pyo3::buffer::PyBuffer::<T>::get(&obj) {
+            return Ok(Values(buf.to_vec(obj.py())?));
+        }
+        obj.extract::<Vec<T>>().map(Values).map_err(Into::into)
+    }
+}
+
+/// A decoder's crops as geometric maps (`GeometricExec.run` / `CpuGeometricExec.run` with `crops=`):
+/// `crops` a float32 array of `(x, y, w, h)` per sample, `flips` a uint8 array of one value per
+/// sample, `out` the output (H, W). None when no crops are given.
+pub(crate) fn crop_maps(
+    crops: Option<&Bound<'_, PyAny>>,
+    flips: Option<&Bound<'_, PyAny>>,
+    out: Option<(u32, u32)>,
+) -> PyResult<Option<forebay_plan::augment::GeoParams>> {
+    let Some(crops) = crops else {
+        return match (flips, out) {
+            (None, None) => Ok(None),
+            _ => Err(PyValueError::new_err(
+                "geometric: flips= and out= go with crops=",
+            )),
+        };
+    };
+    let out = out.ok_or_else(|| PyValueError::new_err("geometric: crops= needs out="))?;
+    let Values(v) = crops.extract::<Values<f32>>()?;
+    if v.len() % 4 != 0 {
+        return Err(PyValueError::new_err(
+            "geometric: crops= holds (x, y, w, h) per sample",
+        ));
+    }
+    let boxes: Vec<[f64; 4]> = v
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| c.map(|x| x as f64))
+        .collect();
+    let fl: Vec<bool> = match flips {
+        Some(f) => f
+            .extract::<Values<u8>>()?
+            .0
+            .into_iter()
+            .map(|b| b != 0)
+            .collect(),
+        None => vec![false; boxes.len()],
+    };
+    forebay_plan::augment::crop_params(&boxes, &fl, out)
+        .map(Some)
+        .map_err(PyValueError::new_err)
+}
 
 /// forebay.geometric.apply's work in one call per batch: the draws, one parameter upload and one
 /// Triton kernel per target on the executor's stream, the GIL released.
@@ -3940,16 +4011,26 @@ impl GeometricExec {
     }
 
     /// Transform `targets` ([(Role, array)]: any DLPack arrays on this executor's GPU) of a batch
-    /// of `positions`; `size`: the input (H, W) when no image-like target gives it. Returns one
-    /// forebay tensor per target, in order.
-    #[pyo3(signature = (targets, positions, size=None))]
+    /// at `positions` (an int64 array); `size`: the input (H, W) when no image-like target gives
+    /// it. Returns one forebay tensor per target, in order.
+    ///
+    /// `crops` (float32 `(x, y, w, h)` per sample), `flips` (uint8, one per sample) and
+    /// `out` (H, W): apply a decoder's crops instead of the executor's draws
+    /// ([`crop_maps`]).
+    #[pyo3(signature = (targets, positions, size=None, *, crops=None, flips=None, out=None))]
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
         targets: Vec<(forebay_plan::augment::Role, Bound<'_, PyAny>)>,
-        positions: Vec<i64>,
+        positions: Values<i64>,
         size: Option<(u32, u32)>,
+        crops: Option<Bound<'_, PyAny>>,
+        flips: Option<Bound<'_, PyAny>>,
+        out: Option<(u32, u32)>,
     ) -> PyResult<Vec<GpuTensor>> {
+        let Values(positions) = positions;
+        let params = crop_maps(crops.as_ref(), flips.as_ref(), out)?;
         let stream = locked(py, &self.inner, |e| e.stream());
         let tg = targets
             .iter()
@@ -3957,7 +4038,7 @@ impl GeometricExec {
             .collect::<PyResult<Vec<_>>>()?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
         let outs = py
-            .detach(|| self.inner.lock().unwrap().run(tg, &pos, size))
+            .detach(|| self.inner.lock().unwrap().run(tg, &pos, size, params))
             .map_err(err)?;
         Ok(outs.into_iter().map(GpuTensor::from).collect())
     }
@@ -4008,8 +4089,9 @@ impl KernelExec {
         &self,
         py: Python<'_>,
         inputs: Vec<Bound<'_, PyAny>>,
-        positions: Vec<i64>,
+        positions: Values<i64>,
     ) -> PyResult<Vec<GpuTensor>> {
+        let Values(positions) = positions;
         let stream = locked(py, &self.inner, |e| e.stream());
         let imports = inputs
             .iter()
