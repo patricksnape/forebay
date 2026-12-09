@@ -91,3 +91,18 @@ def test_longest_and_list_columns():
     col = StringColumn.from_list([["a cat", "a black cat", None], None, ["x"]])
     assert col.take([0, 2]) == ["a cat\na black cat", "x"]
     assert apply(col.take([0])[0], [forebay.Longest()], 0, 0) == "a black cat"
+
+
+def test_column_rows_with_ops_match_apply():
+    """A batch's rows taken with the ops in Rust equal `apply` per row; a missing row is "" before the ops."""
+    import forebay
+    from forebay.text import StringColumn, _ops, apply
+
+    ops = [forebay.Choice(), forebay.TagShuffle(keep=1), forebay.TagDropout(0.2), forebay.CaptionDropout(0.1, "-")]
+    vals = [None if i % 7 == 3 else f"cap {i}, tag a, tag b, tag c\nalt {i}, x, y" for i in range(40)]
+    col = StringColumn.from_list(vals)
+    rows = np.array([5, 3, 39, 0, 5, 12], np.int64)
+    pos = np.array([100, 7, 8, 9, 101, 0], np.int64)
+    got = col.take_ops(rows, pos, _ops(ops, 11))
+    want = [apply(t, ops, 11, int(p)) for t, p in zip(col.take(rows), pos)]
+    assert got == want

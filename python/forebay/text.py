@@ -31,6 +31,8 @@ from forebay._typing import Array, Batch, NDArray
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
 
+    from forebay import _forebay
+
     from forebay import Dataset, Pack
 
 
@@ -98,16 +100,38 @@ TextOp: TypeAlias = Choice | Longest | TagShuffle | TagDropout | CaptionDropout
 """A text op: `Choice`, `Longest`, `TagShuffle`, `TagDropout` or `CaptionDropout`."""
 
 
-def _split(s: str, sep: str) -> list[str]:
-    return [t.strip() for t in s.split(sep)] if s else []
+def _native(ops: Iterable[TextOp]) -> list[_forebay.TextOp]:
+    """The ops as forebay_plan::text's spec ([forebay._forebay.TextOp], defined in Rust).
+
+    Raises:
+        TypeError: An op is not a text op."""
+    from forebay._forebay import TextOp as T
+
+    spec: list[T] = []
+    for o in ops:
+        if isinstance(o, Choice):
+            spec.append(T.Choice(sep=o.sep))
+        elif isinstance(o, Longest):
+            spec.append(T.Longest(sep=o.sep))
+        elif isinstance(o, TagShuffle):
+            spec.append(T.TagShuffle(sep=o.sep, keep=int(o.keep)))
+        elif isinstance(o, TagDropout):
+            spec.append(T.TagDropout(p=float(o.p), sep=o.sep, keep=int(o.keep)))
+        elif isinstance(o, CaptionDropout):
+            spec.append(T.CaptionDropout(p=float(o.p), replacement=o.replacement))
+        else:
+            raise TypeError(f"text: unknown op {o!r}")
+    return spec
 
 
-def _rng(seed: int, position: int, op: int) -> np.random.Generator:
-    return np.random.default_rng([seed & 0xFFFFFFFF, seed >> 32, int(position), op])
+def _ops(ops: Iterable[TextOp], seed: int) -> _forebay.TextOps:
+    from forebay import _forebay
+
+    return _forebay.TextOps(_native(ops), int(seed) & 0xFFFFFFFFFFFFFFFF)
 
 
 def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
-    """Apply `ops` to one use's text, drawing keyed by seed, position and op index.
+    """Apply `ops` to one use's text, drawing keyed by seed, position and op index (in Rust: forebay_plan::text).
 
     Args:
         text: The text.
@@ -121,29 +145,7 @@ def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
     Raises:
         TypeError: An op is not a text op.
     """
-    for i, o in enumerate(ops):
-        g = _rng(seed, position, 64 + i)
-        if isinstance(o, Choice):
-            alts = [a for a in text.split(o.sep) if a.strip()] or [text]
-            text = alts[int(g.integers(len(alts)))].strip()
-        elif isinstance(o, Longest):
-            alts = [a for a in text.split(o.sep) if a.strip()] or [text]
-            text = max(alts, key=len).strip()
-        elif isinstance(o, TagShuffle):
-            t = _split(text, o.sep)
-            head, tail = t[: o.keep], t[o.keep:]
-            tail = [tail[j] for j in g.permutation(len(tail))]
-            text = (o.sep + " ").join(head + tail)
-        elif isinstance(o, TagDropout):
-            t = _split(text, o.sep)
-            keep = [x for j, x in enumerate(t) if j < o.keep or g.random() >= o.p]
-            text = (o.sep + " ").join(keep)
-        elif isinstance(o, CaptionDropout):
-            if g.random() < o.p:
-                text = o.replacement
-        else:
-            raise TypeError(f"text: unknown op {o!r}")
-    return text
+    return _ops(ops, seed).apply(text, int(position))
 
 
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "forebay", "text")
@@ -262,6 +264,17 @@ class StringColumn:
 
     def __len__(self) -> int:
         return len(self._offs) - 1
+
+    def take_ops(self, rows: NDArray, positions: NDArray, ops: _forebay.TextOps) -> list[str]:
+        """The strings of `rows` with `ops` applied as the uses at `positions` (in Rust, read in place).
+
+        Args:
+            rows: int64 row indices.
+            positions: int64 stream positions, one per row.
+            ops: The ops and seed.
+        """
+        return ops.take(self._offs, self._data, self._valid, np.ascontiguousarray(rows, np.int64),
+                        np.ascontiguousarray(positions, np.int64))
 
     def take(self, rows: Sequence[int] | NDArray) -> list[str]:
         """The strings of `rows`, in that order (`""` for missing values).
@@ -426,11 +439,13 @@ class Text:
         self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
         self._strings: StringColumn | None = None
+        self._native: _forebay.TextOps | None = None  # (built on first use: a Rust object does not pickle)
         self._pool: Pool | None = None
 
     def __getstate__(self) -> dict[str, Any]:
         d = dict(self.__dict__)
         d["_pool"] = None  # (a process pool does not pickle; a copy starts its own)
+        d["_native"] = None
         return d
 
     def close(self) -> None:
@@ -490,8 +505,9 @@ class Text:
             self._strings = column_array(self.source, self.column)
         rows = np.asarray(batch["row"], np.int64).reshape(-1)
         pos = np.asarray(batch["position"], np.int64).reshape(-1)
-        raw = self._strings.take(rows)  # only this batch's strings
-        texts = [apply(t, self.ops, self.seed, int(p)) for t, p in zip(raw, pos)]
+        if self._native is None:
+            self._native = _ops(self.ops, self.seed)
+        texts = self._strings.take_ops(rows, pos, self._native)
         out = dict(batch)
         out[self.column] = texts
         if self.tokenizer is not None:

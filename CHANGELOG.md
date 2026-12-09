@@ -39,6 +39,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The text ops (`Choice`, `Longest`, `TagShuffle`, `TagDropout`, `CaptionDropout`) run in Rust on the column's
+  memory-mapped strings, with forebay's keyed draws instead of a NumPy generator per item. A batch of 256 captions
+  with four ops takes 0.26 ms instead of 22 ms (Ryzen 5 3600). The same seed now gives different captions than
+  before, with the same distributions.
 - The tensor lane reads each item straight into its slot of a CPU batch, with no staging copy. On a Ryzen 5 3600
   with the data in the page cache, the lane went from 4.4 to 8.9 GB/s, about the speed of reading those bytes into
   fresh memory, and uses a fifth of the CPU time it did.

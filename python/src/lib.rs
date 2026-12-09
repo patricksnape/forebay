@@ -2,6 +2,7 @@
 use pyo3::prelude::*;
 
 mod augment;
+mod borrowed;
 mod cpu_stages;
 mod cuda;
 mod encode;

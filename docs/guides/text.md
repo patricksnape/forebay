@@ -12,13 +12,13 @@ image lane: the captions are the same on any rank layout, thread count or resume
 ```
 
 ```text
-0 -> <empty>
-1 -> animal, whiskers, fur, mat0, cat
-2 -> animal, cat, whiskers, mat2
-3 -> animal, mat0, cat
+0 -> animal, whiskers, fur
+1 -> a cat sat on a mat
+2 -> a cat sat on a mat
+3 -> <empty>
 ['caption', 'caption_tokens'] (4, 10) int64
-['<empty>', 'animal, whiskers, fur, mat1, cat', 'animal, cat, whiskers, mat2', 'animal, mat0, cat']
-[1 1 1 0 0 0 0 0 0 0]
+['animal, whiskers, fur', 'a cat sat on a mat', 'a cat sat on a mat', '<empty>']
+[ 7 10  9 10  8  0  0  0  0  0]
 same captions on a second run: True
 ```
 

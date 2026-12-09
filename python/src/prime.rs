@@ -5,25 +5,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
 
-/// A C-contiguous int64 NumPy array, read in place (kept alive, and not written, while held).
-struct I64s(pyo3::buffer::PyBuffer<i64>);
+use crate::borrowed::Borrowed;
 
-impl I64s {
-    fn get(a: &Bound<'_, PyAny>, what: &str) -> PyResult<Self> {
-        let b = pyo3::buffer::PyBuffer::<i64>::get(a)
-            .map_err(|e| PyValueError::new_err(format!("{what}: an int64 NumPy array ({e})")))?;
-        if !b.is_c_contiguous() {
-            return Err(PyValueError::new_err(format!("{what}: a contiguous array")));
-        }
-        Ok(I64s(b))
-    }
-
-    fn slice(&self) -> &[i64] {
-        // SAFETY: a C-contiguous buffer of item_count int64 values, alive while `self` holds it; the caller's
-        // arrays are not written during the call.
-        unsafe { std::slice::from_raw_parts(self.0.buf_ptr() as *const i64, self.0.item_count()) }
-    }
-}
+type I64s = Borrowed<i64>;
 
 fn buffer<'py>(py: Python<'py>, v: &[i64]) -> Bound<'py, PyByteArray> {
     // SAFETY: an int64 slice viewed as its bytes.
