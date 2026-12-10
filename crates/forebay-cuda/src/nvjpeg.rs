@@ -81,6 +81,7 @@ type BufferCreate = unsafe extern "C" fn(Handle, *mut c_void, *mut Handle) -> St
 type Attach = unsafe extern "C" fn(Handle, Handle) -> Status;
 type StreamParse = unsafe extern "C" fn(Handle, *const u8, usize, i32, i32, Handle) -> Status;
 type SetOutput = unsafe extern "C" fn(Handle, i32) -> Status;
+type SetRoi = unsafe extern "C" fn(Handle, i32, i32, i32, i32) -> Status;
 type DecodeJpeg =
     unsafe extern "C" fn(Handle, Handle, Handle, Handle, *mut Image, Handle, *mut c_void) -> Status;
 type JpegStateCreate = unsafe extern "C" fn(Handle, *mut Handle) -> Status;
@@ -123,6 +124,7 @@ pub struct Nvjpeg {
     params_create: Create1,
     params_destroy: Destroy,
     set_output: SetOutput,
+    set_roi: SetRoi,
     pinned_create: BufferCreate,
     pinned_destroy: Destroy,
     device_create: BufferCreate,
@@ -260,6 +262,7 @@ impl Nvjpeg {
                 params_create: sym!(Create1, "nvjpegDecodeParamsCreate"),
                 params_destroy: sym!(Destroy, "nvjpegDecodeParamsDestroy"),
                 set_output: sym!(SetOutput, "nvjpegDecodeParamsSetOutputFormat"),
+                set_roi: sym!(SetRoi, "nvjpegDecodeParamsSetROI"),
                 pinned_create: sym!(BufferCreate, "nvjpegBufferPinnedCreate"),
                 pinned_destroy: sym!(Destroy, "nvjpegBufferPinnedDestroy"),
                 device_create: sym!(BufferCreate, "nvjpegBufferDeviceCreate"),
@@ -400,10 +403,13 @@ impl JpegDecoder {
     /// Decode `jpeg`'s planes (Y, Cb, Cr at their sampled sizes, as JpegInfo::planes; grey: Y only)
     /// into device memory at `planes` [(address, pitch)], the device work queued on `stream`
     /// (Huffman decode on this thread). The planes must stay alive until that work completes.
+    /// `region` [x, y, w, h] decodes only that part of the image (its origin on an MCU boundary, so
+    /// the chroma planes cover it at their sampled sizes); None decodes the whole image.
     pub fn decode_planes(
         &mut self,
         jpeg: &[u8],
         planes: [(u64, usize); 3],
+        region: Option<[u32; 4]>,
         stream: &Arc<CudaStream>,
     ) -> Result<(), String> {
         let i = self.next;
@@ -426,6 +432,11 @@ impl JpegDecoder {
         // SAFETY: the stream object, state, decoder and params are live; `jpeg` is valid for the
         // parse (save_stream = 0 copies what it needs); the destination is the caller's.
         unsafe {
+            let [x, y, w, h] = region.map_or([0, 0, -1, -1], |r| r.map(|v| v as i32));
+            ok(
+                (lib.set_roi)(self.params, x, y, w, h),
+                "nvjpegDecodeParamsSetROI",
+            )?;
             ok(
                 (lib.stream_parse)(lib.handle, jpeg.as_ptr(), jpeg.len(), 0, 0, s.stream),
                 "nvjpegJpegStreamParse",

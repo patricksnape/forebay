@@ -22,7 +22,7 @@ def forebay(uri: str, batch: int = 256, threads: int | None = None, resize_on: s
         yield b["image"], b["label"]
 
 
-def forebay_jax(uri: str, batch: int = 256, threads: int | None = None):
+def forebay_jax(uri: str, batch: int = 256, threads: int | None = None, jpeg: str = "cpu"):
     """JAX: jax.Arrays on the GPU."""
-    for _, b in _pipe(uri, batch, threads).to_jax(0):
+    for _, b in _pipe(uri, batch, threads, jpeg=jpeg).to_jax(0):
         yield b["image"], b["label"]

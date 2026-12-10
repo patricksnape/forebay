@@ -1614,6 +1614,7 @@ fn planes_to_rgb(
     slot: usize,
     position: u64,
     fixed: Option<[f32; 4]>,
+    crop: Option<RegionCrop>,
     aug: Aug,
 ) -> Option<CropDesc> {
     let bytes = (p.w * p.h * 3) as usize;
@@ -1654,7 +1655,19 @@ fn planes_to_rgb(
     // sees the last record.
     o.done.record(stream).ok()?;
     mark_gpu_slot(b, slot);
-    Some(lossless_desc(p.w, p.h, ptr, position, fixed, aug))
+    Some(match crop {
+        Some(([x, y, w, h], flip)) => CropDesc {
+            offset: ptr,
+            width: p.w as i32,
+            height: p.h as i32,
+            x,
+            y,
+            w,
+            h,
+            flip,
+        },
+        None => lossless_desc(p.w, p.h, ptr, position, fixed, aug),
+    })
 }
 
 /// A JPEG decoded whole on the GPU (nvJPEG's planes, then planes_to_rgb), so it differs from the CPU
@@ -1677,21 +1690,59 @@ fn decode_gpu_jpeg(
         g.dec = Some((st, d, k));
     }
     let (stream, dec, kernel) = g.dec.as_mut().unwrap();
-    let p = Planes::of(&dec.info(jpeg).ok()?)?;
+    let whole = Planes::of(&dec.info(jpeg).ok()?)?;
+    let (p, region, crop) = match crop_region(&whole, position, fixed, aug) {
+        Some((p, region, crop)) => (p, Some(region), Some(crop)),
+        None => (whole, None, None),
+    };
     let at = p.place(stream, &mut g.planes)?;
-    dec.decode_planes(jpeg, at, stream).ok()?;
+    dec.decode_planes(jpeg, at, region, stream).ok()?;
+    let outs = &mut g.outs;
     planes_to_rgb(
-        kernel,
-        stream,
-        at,
-        &p,
-        b,
-        &mut g.outs,
-        slot,
-        position,
-        fixed,
-        aug,
+        kernel, stream, at, &p, b, outs, slot, position, fixed, crop, aug,
     )
+}
+
+/// A crop box [x, y, w, h] inside a decoded region, and its flip flags.
+type RegionCrop = ([f32; 4], i32);
+
+/// A random resized crop's region of the image for nvJPEG to decode, so that the decode skips the rest: its planes, the region [x, y, w, h] with its origin on an MCU boundary, and the crop inside it with
+/// its flip. None decodes the whole image (fixed boxes and the other crop modes, which can reach past the image).
+fn crop_region(
+    p: &Planes,
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<(Planes, [u32; 4], RegionCrop)> {
+    if fixed.is_some() || aug.crop != CropMode::RandomResized {
+        return None;
+    }
+    // (The same draws as lossless_desc makes for the whole image.)
+    let mut rng = Rng::new(aug.seed, position);
+    let (c, flip) = item_crop(&aug, p.w, p.h, &mut rng);
+    // The crop kernel's taps reach past the box (antialiased bicubic: 2 x the downscale), so the region covers
+    // them too and the output is the whole image's.
+    let reach = |box_: f64, out: u32| (2.0 * (box_ / out.max(1) as f64).max(1.0)).ceil() + 1.0;
+    let (rx, ry) = (reach(c.w, aug.out.1), reach(c.h, aug.out.0));
+    let (mw, mh) = (8 * p.hs, 8 * p.vs);
+    let x0 = ((c.x - rx).floor().max(0.0) as u32).min(p.w - 1) / mw * mw;
+    let y0 = ((c.y - ry).floor().max(0.0) as u32).min(p.h - 1) / mh * mh;
+    let x1 = ((c.x + c.w + rx).ceil() as u32).clamp(x0 + 1, p.w);
+    let y1 = ((c.y + c.h + ry).ceil() as u32).clamp(y0 + 1, p.h);
+    let (w, h) = (x1 - x0, y1 - y0);
+    let (cw, ch) = if p.gray {
+        (1, 1)
+    } else {
+        (w.div_ceil(p.hs), h.div_ceil(p.vs))
+    };
+    let region = Planes { w, h, cw, ch, ..*p };
+    let crop = [
+        (c.x - x0 as f64) as f32,
+        (c.y - y0 as f64) as f32,
+        c.w as f32,
+        c.h as f32,
+    ];
+    Some((region, [x0, y0, w, h], (crop, flip)))
 }
 
 /// PNG or FBZC (lossless sources such as optical-flow frames): decoded whole into the staging region; the
