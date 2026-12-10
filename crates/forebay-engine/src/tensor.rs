@@ -999,6 +999,24 @@ impl TensorLane {
                 }
             })
         } else {
+            // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
+            let disk = crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri);
+            if let Some(dc) = &disk {
+                sched.set_cache(dc.view(sched.arena().clone()));
+                let (p, lc, ob, sp) = (plan.clone(), locs.clone(), objects.clone(), specs.clone());
+                let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
+                    let row = lc.row(p.item(rank.position(b, q)).unit);
+                    sp.iter()
+                        .zip(row.iter())
+                        .filter(|(s, x)| x.2 > 0 && s.fits(x.2 as usize))
+                        .map(|(_, &(o, off, len))| {
+                            Read::new(ob[o as usize].clone(), off..off + len as u64)
+                        })
+                        .collect()
+                });
+                let per_epoch = plan.epoch_len(0) / rank.size.max(1);
+                dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
+            }
             rt.spawn(async move {
                 let msgs = futures::stream::iter(start * b..)
                     .then(move |q| {
@@ -1036,6 +1054,10 @@ impl TensorLane {
                     .take_while(|q| futures::future::ready(q.is_some()))
                     .map(move |q| {
                         let q = q.unwrap();
+                        // (past the planned positions: a read's next use is one after them)
+                        if let Some(dc) = &disk {
+                            dc.advance(q + 1);
+                        }
                         let p = rank.position(b, q);
                         let (sched, plan, locs, objects, specs, opts) = (
                             sched2.clone(),

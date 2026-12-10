@@ -80,11 +80,11 @@ class IO:
         inline_first: Poll a read of one part once on the calling task before handing it to the runtime
             (default off). This helps sequential readers whose data is in the page cache, and hurts callers that
             issue many reads from one task.
-        disk_cache_mb: A local disk cache of a remote dataset's reads, in MiB (default 0, off). The image lane
-            keeps each item's bytes in a file, and a later epoch or run reads them from disk instead of the store.
+        disk_cache_mb: A local disk cache of a remote dataset's reads, in MiB (default 0, off). The lanes keep
+            each item's bytes in a file, and a later epoch or run reads them from disk instead of the store.
             A full cache drops the items the plan reads furthest ahead, and does not keep an item read later than
-            all of those, so a cache smaller than the dataset holds the items needed soonest. Window plans and
-            clips read without it. The batches never depend on it.
+            all of those, so a cache smaller than the dataset holds the items needed soonest. Window plans, image
+            clips and video read without it. The batches never depend on it.
         disk_cache_dir: The cache's directory (default `~/.cache/forebay/data`). Each dataset gets its own
             directory inside it, which later runs use again. The processes of one machine can share it.
     """

@@ -984,7 +984,28 @@ impl Scheduler {
             .boxed()
         };
         if self.0.transport.streams() {
+            // A cached read comes back whole, as chunks of the cached buffer.
+            if let Some(b) = self.cache_get(&Read::new(object.clone(), range.clone())) {
+                let n = b.len();
+                let c = chunk as usize;
+                let chunks: Vec<Result<Chunk, Error>> = (0..n)
+                    .step_by(c)
+                    .map(|a| {
+                        Ok(Chunk {
+                            offset: range.start + a as u64,
+                            buf: b.slice(a..(a + c).min(n)),
+                        })
+                    })
+                    .collect();
+                return futures::stream::iter(chunks).boxed();
+            }
             self.0.c.requests.fetch_add(1, Ordering::Relaxed);
+            // With a cache, the chunks are gathered as they come and offered whole at the end.
+            let gather = self.0.cache.get().cloned().map(|c| {
+                let len = (range.end - range.start) as usize;
+                (c, Arc::new(Mutex::new((vec![0u8; len], 0usize))))
+            });
+            let (gobj, gstart) = (object.clone(), range.start);
             let seg = (self.0.cfg.part_size as u64)
                 .max(chunk)
                 .next_multiple_of(chunk);
@@ -1016,6 +1037,23 @@ impl Scheduler {
                     .boxed()
             } else {
                 segs.flatten_unordered(k).boxed()
+            };
+            let chunks = match gather {
+                None => chunks,
+                Some((cache, acc)) => chunks
+                    .map(move |c| {
+                        if let Ok(ch) = &c {
+                            let mut g = acc.lock().unwrap();
+                            let at = (ch.offset - gstart) as usize;
+                            g.0[at..at + ch.buf.len()].copy_from_slice(&ch.buf);
+                            g.1 += ch.buf.len();
+                            if g.1 == g.0.len() {
+                                cache.put(&gobj, gstart, &g.0);
+                            }
+                        }
+                        c
+                    })
+                    .boxed(),
             };
             return end_after_error(chunks);
         }

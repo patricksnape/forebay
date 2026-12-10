@@ -164,6 +164,7 @@ pub struct RowSource {
     names: Vec<String>,
     plan: Arc<Plan<PerSample>>,
     window: Option<(Arc<WindowPlan>, Arc<crate::window_io::RangeCache>)>,
+    disk: Option<Arc<forebay_io::DiskCache>>,
 }
 
 /// The transport for a dataset URI and its local manifest directory (fetched for s3://).
@@ -312,6 +313,37 @@ impl RowSource {
                 Some((wp, rc))
             }
         };
+        // A remote dataset's disk cache (not with window plans), evicted by this plan's next uses
+        // (steps; `step` advances it).
+        let disk = window
+            .is_none()
+            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri))
+            .flatten();
+        if let Some(dc) = &disk {
+            sched.set_cache(dc.view(sched.arena().clone()));
+            let (p, lc, ob, rank, local) = (
+                plan.clone(),
+                locs.clone(),
+                objects.clone(),
+                cfg.rank,
+                cfg.batch as u64,
+            );
+            let at: crate::disk_cache::ReadsAt = Arc::new(move |s| {
+                (0..local)
+                    .flat_map(|i| {
+                        let row = p.item(rank.position(local, s * local + i)).unit;
+                        lc.row(row)
+                            .iter()
+                            .map(|&(o, off, len)| {
+                                Read::new(ob[o as usize].clone(), off..off + len as u64)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            });
+            let steps = plan.epoch_len(0) / (local * cfg.rank.size).max(1);
+            dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, steps));
+        }
         Ok(RowSource {
             cfg,
             rt,
@@ -321,6 +353,7 @@ impl RowSource {
             names,
             plan,
             window,
+            disk,
         })
     }
 
@@ -370,6 +403,10 @@ impl RowSource {
     /// This rank's uses of step `s`.
     pub fn step(&self, s: u64) -> Vec<RowUse> {
         let (cfg, local) = (&self.cfg, self.cfg.batch as u64);
+        // (past the planned step: a read's next use is one after it)
+        if let Some(dc) = &self.disk {
+            dc.advance(s + 1);
+        }
         let seed_of = |keys: &ItemKeys| keys.seed64(Op::User(9), 0);
         match &self.window {
             Some((wp, _)) => {

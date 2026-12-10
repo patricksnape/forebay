@@ -1601,10 +1601,34 @@ impl PatchLane {
                 Some(chunk_uses(m.clone(), cfg.clone(), cfg.start_step)),
             )
         });
+        // A remote dataset's disk cache (not with window plans), evicted by this plan's next uses
+        // (steps).
+        let disk = m
+            .window
+            .is_none()
+            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri))
+            .flatten();
+        if let Some(dc) = &disk {
+            sched.set_cache(dc.view(sched.arena().clone()));
+            let (m3, cfg3) = (m.clone(), cfg.clone());
+            let at: crate::disk_cache::ReadsAt = Arc::new(move |step| {
+                step_slots(&m3, &cfg3, step)
+                    .0
+                    .iter()
+                    .flat_map(|s| slot_reads(&m3, &cfg3, s).2)
+                    .collect()
+            });
+            let steps = m.plan.epoch_len(0) / (cfg.batch as u64 * cfg.rank.size).max(1);
+            dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, steps));
+        }
         let free_rx = Arc::new(Mutex::new(free_rx));
         let io = rt.spawn(async move {
             let steps = futures::stream::iter(cfg2.start_step..).map(|step| {
                 let (m, cfg, sched, rc) = (m.clone(), cfg2.clone(), sched2.clone(), rc.clone());
+                // (past the planned steps: a read's next use is one after them)
+                if let Some(dc) = &disk {
+                    dc.advance(step + 1);
+                }
                 async move {
                     let (slots, win) = step_slots(&m, &cfg, step);
                     if let (Some((e, w)), Some(rc)) = (win, &rc) {

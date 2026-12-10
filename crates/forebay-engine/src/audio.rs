@@ -1080,6 +1080,38 @@ impl AudioLane {
         let caps2 = caps.clone();
         let (start, lookahead) = (cfg.start_step, cfg.lookahead.max(1));
         let cfg_batch = cfg.batch;
+        // A remote dataset's disk cache (not with window plans), evicted by this plan's next uses
+        // (steps).
+        let disk = window
+            .is_none()
+            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri))
+            .flatten();
+        if let Some(dc) = &disk {
+            sched.set_cache(dc.view(sched.arena().clone()));
+            let (p, bk, bg, lc, ob) = (
+                plan.clone(),
+                bucketed,
+                batch_budget.clone(),
+                locs.clone(),
+                objects.clone(),
+            );
+            let from: crate::disk_cache::ReadsFrom = Arc::new(move |s0| {
+                let (lc, ob) = (lc.clone(), ob.clone());
+                Box::new(
+                    step_items(p.clone(), bk, bg.clone(), rank, s0).map(move |(_, items)| {
+                        items
+                            .iter()
+                            .map(|&(row, _, _)| {
+                                let (o, off, len) = lc.at(row, 0);
+                                Read::new(ob[o as usize].clone(), off..off + len as u64)
+                            })
+                            .collect()
+                    }),
+                )
+            });
+            let steps = plan.epoch_len(0) / (cfg.batch as u64 * rank.size).max(1);
+            dc.add_next_use(crate::disk_cache::PlanNextUse::from_stream(from, steps));
+        }
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
             // read bytes in step order; stage 2: the reads, `lookahead` batches at once.
@@ -1132,6 +1164,10 @@ impl AudioLane {
                         .then(move |(s, items)| {
                             let (locs, objects, budget) =
                                 (locs.clone(), objects.clone(), budget.clone());
+                            // (past the planned steps: a read's next use is one after them)
+                            if let Some(dc) = &disk {
+                                dc.advance(s + 1);
+                            }
                             async move {
                                 let reqs: Vec<Read> = items
                                     .iter()

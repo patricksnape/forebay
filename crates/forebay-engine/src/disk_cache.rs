@@ -35,13 +35,17 @@ pub fn for_dataset(tuning: &Tuning, uri: &str) -> Option<Arc<DiskCache>> {
     }
 }
 
-/// The reads at a rank-local stream position.
+/// The reads at a rank-local stream position (or step).
 pub type ReadsAt = Arc<dyn Fn(u64) -> Vec<Read> + Send + Sync>;
+
+/// The reads of the positions (or steps) from the one given, in order: for plans whose steps are
+/// made by a cursor (budget and bucket batches).
+pub type ReadsFrom = Arc<dyn Fn(u64) -> Box<dyn Iterator<Item = Vec<Read>>> + Send + Sync>;
 
 /// A lane's next uses from its plan: the reads of each position, indexed `block` positions at a
 /// time (the current block and the next: a range read no sooner counts as not read again).
 pub struct PlanNextUse {
-    at: ReadsAt,
+    from: ReadsFrom,
     block: u64,
     /// Block -> (object hash, start, len) -> the positions that read it, ascending.
     blocks: Mutex<HashMap<u64, Arc<Uses>>>,
@@ -52,8 +56,19 @@ type Uses = HashMap<(u64, u64, u64), Vec<u64>>;
 impl PlanNextUse {
     /// `at` gives a position's reads; `block` positions are indexed at once (about an epoch).
     pub fn new(at: ReadsAt, block: u64) -> Arc<Self> {
+        Self::from_stream(
+            Arc::new(move |q0| {
+                let at = at.clone();
+                Box::new((q0..).map(move |q| at(q)))
+            }),
+            block,
+        )
+    }
+
+    /// As [`PlanNextUse::new`], from the reads of the positions from a given one, in order.
+    pub fn from_stream(from: ReadsFrom, block: u64) -> Arc<Self> {
         Arc::new(PlanNextUse {
-            at,
+            from,
             block: block.max(1024),
             blocks: Mutex::new(HashMap::new()),
         })
@@ -65,8 +80,8 @@ impl PlanNextUse {
         }
         let r: Range<u64> = b * self.block..(b + 1) * self.block;
         let mut uses: Uses = HashMap::new();
-        for q in r {
-            for rd in (self.at)(q) {
+        for (q, reads) in r.zip((self.from)(b * self.block)) {
+            for rd in reads {
                 let k = (
                     object_hash(&rd.object),
                     rd.range.start,

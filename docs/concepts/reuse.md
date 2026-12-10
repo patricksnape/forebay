@@ -91,7 +91,8 @@ When the dataset does not fit, the plan decides what stays. The plan knows when 
 full cache drops the items read furthest ahead, and does not keep an item read later than all of those. A
 cache that holds half the dataset serves about half of each later epoch from disk, whatever the shuffle.
 
-The image lane reads through the disk cache, except with window plans and clips, which keep their own pools.
+The image, tensor, audio, patch and Python lanes read through the disk cache, except with window plans and
+image clips, which keep their own pools. Video reads without it.
 The cache changes the speed, never the batches. `pipe.tuned(forebay.Tuning(io=forebay.tuning.IO(
 disk_cache_mb=200_000)))` gives it 200 GB, and `pipe.stats()["io"]` reports its hits and the bytes still
 fetched from the store.

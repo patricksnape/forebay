@@ -11,8 +11,8 @@ All notable changes to forebay are recorded here. The format follows
 
 - `forebay.tuning.IO(disk_cache_mb=, disk_cache_dir=)`: a local disk cache of a remote dataset's reads. Later
   epochs and later runs read the cached items from disk instead of the store. When the dataset does not fit, the
-  cache drops the items the plan reads furthest ahead, so it holds the ones needed soonest. The image lane uses
-  it (not with window plans or clips). The scheduler now looks each request up in its cache before merging
+  cache drops the items the plan reads furthest ahead, so it holds the ones needed soonest. The image, tensor,
+  audio, patch and Python lanes use it (not with window plans, image clips or video). The scheduler now looks each request up in its cache before merging
   nearby requests, so a cached item is found whatever it is merged with.
 - `forebay.Dataset` has `len(ds)` (its rows), `ds.classes` (the class names in label order, as torchvision's
   `ImageFolder.classes`) and `ds[i]` (row `i`'s manifest record: its source, label and attributes).

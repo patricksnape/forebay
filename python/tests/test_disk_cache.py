@@ -21,25 +21,59 @@ def _jpeg(i):
     return b.getvalue()
 
 
+def _wav(i):
+    import wave
+
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        t = np.arange(4000) / 16000
+        w.writeframes((np.sin(2 * np.pi * (200 + 10 * i) * t) * 8000).astype(np.int16).tobytes())
+    return b.getvalue()
+
+
 @pytest.fixture(scope="module")
 def remote():
     uri = f"s3://{BUCKET}/disk-cache-{uuid.uuid4().hex[:8]}"
     imgs = [_jpeg(i) for i in range(120)]
-    forebay.writer.write(uri, {"image": forebay.writer.Blob(), "label": np.int64},
-                         [{"image": imgs, "label": np.arange(120)}], endpoint=EP)
+    tens = [np.full(64, i, np.float32).tobytes() for i in range(120)]
+    forebay.writer.write(uri, {"image": forebay.writer.Blob(), "t": forebay.writer.Blob(), "audio": forebay.writer.Blob(),
+                               "duration": np.float64, "label": np.int64},
+                         [{"image": imgs, "t": tens, "audio": [_wav(i) for i in range(120)], "duration": [0.25] * 120,
+                           "label": np.arange(120)}], endpoint=EP)
     return uri, sum(len(b) for b in imgs)
 
 
-def _epochs(uri, tuning, n=3):
-    pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0)).image()
-            .transform(forebay.RandomResizedCrop(32)).tuned(tuning))
+LANES = {
+    "image": lambda p: p.image().transform(forebay.RandomResizedCrop(32)),
+    "tensor": lambda p: p.tensor("t", forebay.DType.FLOAT32, (64,)),
+    "audio": lambda p: p.audio(rate=16000, seconds=0.25),
+    "python": lambda p: p.python(lambda s: {"n": np.frombuffer(s["t"], np.float32)[:1].copy()}, columns=["t"]),
+}
+OUT = {"image": "image", "tensor": "t", "audio": "audio", "python": "n"}
+
+
+def _epochs(uri, tuning, n=3, lane="image"):
+    pipe = LANES[lane](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0))).tuned(tuning)
     out, fetched = [], []
     for e in range(n):
         p = pipe.to_numpy()
-        out += [np.asarray(b["image"]).copy() for _, b in p.epoch(e)]
+        out += [np.asarray(b[OUT[lane]]).copy() for _, b in p.epoch(e)]
         io_ = p.stats()["io"][0]
         fetched.append(float(io_.split(" parts, ")[1].split(" MB")[0]))
     return out, fetched
+
+
+@pytest.mark.parametrize("lane", ["tensor", "audio", "python"])
+def test_every_lane_reads_later_epochs_from_disk(remote, tmp_path, lane):
+    uri, _ = remote
+    plain, _ = _epochs(uri, forebay.Tuning(), lane=lane)
+    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path))),
+                              lane=lane)
+    assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
+    assert fetched[1] == fetched[2] == 0.0
 
 
 def test_later_epochs_read_from_disk(remote, tmp_path):
@@ -55,7 +89,13 @@ def test_later_epochs_read_from_disk(remote, tmp_path):
 
 def test_a_small_cache_holds_part_of_the_dataset(remote, tmp_path):
     uri, size = remote
-    _, plain = _epochs(uri, forebay.Tuning())
     half = forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=size / 2 / 2**20, disk_cache_dir=str(tmp_path)))
-    _, fetched = _epochs(uri, half)
-    assert 0 < fetched[2] < 0.75 * plain[2]
+    pipe = LANES["image"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0))).tuned(half)
+    for e in range(3):
+        p = pipe.to_numpy()
+        for _ in p.epoch(e):
+            pass
+    io_ = p.stats()["io"][0]
+    reads, hits = int(io_.split(" reads")[0]), int(io_.split("cache hits ")[1].split(",")[0])
+    # About half of the last epoch's reads (and those read ahead) come from the disk.
+    assert 0.3 * reads < hits < 0.8 * reads
