@@ -1165,6 +1165,8 @@ class ImageLane:
         interpolation: str = ...,
         fields: Sequence[tuple[str, NDArray, str]] | None = ...,
         pixels: tuple[int, str] | None = ...,
+        jpeg2000: str = ...,
+        nvjpeg2k_lib: str | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

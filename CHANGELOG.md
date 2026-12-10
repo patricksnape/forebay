@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `.image(jpeg2000=forebay.Jpeg2000.GPU)` decodes JPEG 2000 with nvJPEG2000 (`nvidia-nvjpeg2k-cu13`), only a random
+  resized crop's region, into the lane's pixels; other images fall back to the CPU decoder. RTX 2060 SUPER, 12
+  threads: 1 MP RGB 60 -> 640 images/s, 512 px 16-bit grey 140 -> 320.
 - `.image(pixels=forebay.Pixels(channels=, dtype=))` delivers images at their own depth and channels: `UINT8`,
   `UINT16` or `FLOAT32`, `[B, C, H, W]`, with `channels=None` read from the first image. Such images are decoded
   whole and cropped and resized at that layout on the GPU or CPU; they take the sizing transforms, `HFlip` and a

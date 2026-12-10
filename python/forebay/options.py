@@ -370,6 +370,15 @@ class Jpeg(Option):
     for the rest."""
 
 
+class Jpeg2000(Option):
+    """Where `Pipeline.image` decodes JPEG 2000 images (`jpeg2000=`)."""
+    CPU = "cpu"
+    """The decode threads decode the whole image (openjp2)."""
+    GPU = "gpu"
+    """nvJPEG2000 per image, straight into the lane's sample layout and only a random resized crop's region; images
+    it cannot write in that layout are decoded on the CPU."""
+
+
 class Interpolation(Option):
     """The resampling filter of the sizing transforms (`forebay.Resize(interpolation=)` and the others)."""
     BILINEAR = "bilinear"

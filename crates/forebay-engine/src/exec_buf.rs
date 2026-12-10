@@ -200,7 +200,8 @@ static RETIRES: Mutex<Vec<std::sync::Weak<Retire>>> = Mutex::new(Vec::new());
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Release every import still waiting in an executor's retire queue and stop releasing any later
-/// (they are leaked). Call at interpreter exit (forebay registers it with atexit) without holding
+/// (they are leaked); then stop the image lanes' GPU library decodes and wait for those in flight
+/// ([`crate::image::quiesce_gpu_decodes`]). Call at interpreter exit (forebay registers it with atexit) without holding
 /// the GIL: an import's deleter may take the GIL (PyTorch's does), and a thread taking it while
 /// Python finalises is ended by pthread_exit, whose unwinding through Rust aborts the process.
 pub fn quiesce() {
@@ -217,6 +218,7 @@ pub fn quiesce() {
         }
     }
     EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::image::quiesce_gpu_decodes();
 }
 
 /// Drop `imports`, or leak them once the interpreter is exiting ([`quiesce`]).

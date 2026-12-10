@@ -167,3 +167,51 @@ def test_a_colour_image_does_not_become_grey(tmp_path):
     with pytest.warns(RuntimeWarning, match="failed to read or decode"):
         _, b = next(iter(pipe.to_numpy()))
     assert int(b["failures"]) >= 1
+
+
+def _jp2(path, a):
+    PIL.fromarray(a).save(path, irreversible=False)
+
+
+@pytest.mark.skipif(not GPU, reason="GPU test")
+@pytest.mark.parametrize("kind", ["rgb", "grey16"])
+def test_gpu_jpeg2000_matches_the_cpu_decoder(tmp_path, kind):
+    pytest.importorskip("nvidia.nvjpeg2k")
+    pytest.importorskip("torch")
+    if kind == "rgb":
+        images, px = [RNG.integers(0, 256, (60, 80, 3), dtype=np.uint8) for _ in range(6)], None
+    else:
+        images = [RNG.integers(0, 65536, (60, 80), dtype=np.uint16) for _ in range(6)]
+        px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+    root = _dataset(tmp_path, images, "jp2", _jp2)
+
+    def run(j2k, *ops):
+        plan = forebay.Plan(forebay.Dataset(root), batch=6, shuffle=forebay.Shuffle.NONE, seed=3)
+        pipe = forebay.Pipeline(plan).image(pixels=px, jpeg2000=j2k).transform(*ops).to_torch("cuda:0")
+        it = iter(pipe)
+        _, b = next(it)
+        gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
+        return b["image"].cpu().numpy().astype(np.int64), gpu
+
+    whole = (forebay.Resize((60, 80)),)
+    a, _ = run(forebay.Jpeg2000.CPU, *whole)
+    b, gpu = run(forebay.Jpeg2000.GPU, *whole)
+    assert gpu >= 6 and np.array_equal(a, b)
+    crops = (forebay.RandomResizedCrop(32), forebay.HFlip())
+    a, _ = run(forebay.Jpeg2000.CPU, *crops)
+    b, _ = run(forebay.Jpeg2000.GPU, *crops)
+    assert np.abs(a - b).max() <= 1
+
+
+@pytest.mark.skipif(not GPU, reason="GPU test")
+def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
+    pytest.importorskip("nvidia.nvjpeg2k")
+    pytest.importorskip("torch")
+    grey = [RNG.integers(0, 256, (40, 40), dtype=np.uint8) for _ in range(4)]
+    root = _dataset(tmp_path, grey, "jp2", _jp2)
+    plan = forebay.Plan(forebay.Dataset(root), batch=4, shuffle=forebay.Shuffle.NONE)
+    pipe = (forebay.Pipeline(plan).image(jpeg2000=forebay.Jpeg2000.GPU).transform(forebay.Resize((40, 40)))
+            .to_torch("cuda:0"))  # (an RGB lane: grey JPEG 2000 is repeated into RGB on the CPU)
+    _, b = next(iter(pipe))
+    x = b["image"].cpu().numpy()
+    assert np.array_equal(x, np.repeat(np.stack(grey)[:, None], 3, 1)) and int(b["failures"]) == 0

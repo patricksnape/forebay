@@ -502,6 +502,18 @@ pub enum Resize {
 /// planes, then libjpeg-turbo's upsampling / colour conversion on the GPU; the crop is cut by the kernel
 /// as for PNG): pixels within IDCT rounding (<= 3 levels) of the CPU decoder's. Both need resize="gpu",
 /// not the decoded pool; an image the GPU path cannot decode is decoded on the CPU.
+/// How JPEG 2000 images are decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum J2kDecode {
+    /// openjp2 on the decode threads, the whole image.
+    #[default]
+    Cpu,
+    /// nvJPEG2000 per image on the decode threads (parse on the thread, decode on the GPU), only a random resized
+    /// crop's region, straight into the lane's sample layout; images it cannot write in that layout (other channel
+    /// counts or depths, subsampled or signed components) are decoded on the CPU. Needs resize="gpu".
+    Gpu,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum JpegDecode {
     /// libjpeg-turbo on the decode threads (region + DCT-scaled decode).
@@ -548,6 +560,10 @@ pub struct ImageConfig {
     pub jpeg: JpegDecode,
     /// libnvjpeg to load (None: CUDA 13's, then 12's from the loader's path).
     pub nvjpeg_lib: Option<PathBuf>,
+    /// How JPEG 2000 images are decoded ([`J2kDecode`]).
+    pub jpeg2000: J2kDecode,
+    /// libnvjpeg2k to load (None: the loader's path).
+    pub nvjpeg2k_lib: Option<PathBuf>,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
@@ -632,6 +648,8 @@ impl ImageConfig {
             nvcomp_lib: None,
             jpeg: JpegDecode::Cpu,
             nvjpeg_lib: None,
+            jpeg2000: J2kDecode::Cpu,
+            nvjpeg2k_lib: None,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
@@ -1544,18 +1562,31 @@ fn decode_one(
 /// for (the batches in flight interleave in the job queue).
 struct GpuJpeg {
     ctx: Arc<CudaContext>,
-    lib: Arc<forebay_cuda::nvjpeg::Nvjpeg>,
+    /// nvJPEG (JpegDecode::Gpu) and nvJPEG2000 (J2kDecode::Gpu), whichever the lane decodes with.
+    lib: Option<Arc<forebay_cuda::nvjpeg::Nvjpeg>>,
+    j2k_lib: Option<Arc<forebay_cuda::nvjpeg2k::Nvjpeg2k>>,
+    /// The thread's stream (created on the first GPU decode).
+    stream: Option<Arc<CudaStream>>,
     dec: Option<(
-        Arc<CudaStream>,
         forebay_cuda::nvjpeg::JpegDecoder,
         forebay_cuda::triton::Kernel,
     )>,
+    j2k: Option<forebay_cuda::nvjpeg2k::J2kDecoder>,
     planes: Option<(DevBlock, usize)>,
     outs: Vec<BatchOut>,
     evs: Vec<(std::sync::Weak<Batch>, Arc<CudaEvent>)>,
     /// Images above this many pixels decode with the Huffman stage on the GPU (`gpu`, created on the first).
     gpu_huffman_px: u64,
     gpu: Option<forebay_cuda::nvjpeg::JpegDecoder>,
+}
+
+/// What a decode thread decodes on the GPU with: its context, nvJPEG and nvJPEG2000 (each when the lane uses it),
+/// and the size above which nvJPEG runs the Huffman decode on the GPU.
+struct GpuLibs {
+    ctx: Arc<CudaContext>,
+    nvjpeg: Option<Arc<forebay_cuda::nvjpeg::Nvjpeg>>,
+    nvjpeg2k: Option<Arc<forebay_cuda::nvjpeg2k::Nvjpeg2k>>,
+    gpu_huffman_px: u64,
 }
 
 /// The device chunk a decode thread places its RGB images of one batch in (attached to the batch, freed after the
@@ -1770,36 +1801,7 @@ fn planes_to_rgb(
     crop: Option<RegionCrop>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    let bytes = (p.w * p.h * 3) as usize;
-    let i = match outs
-        .iter()
-        .position(|o| std::ptr::eq(o.batch.as_ptr(), Arc::as_ptr(b)))
-    {
-        Some(i) => i,
-        None => {
-            outs.retain(|o| o.batch.strong_count() > 0);
-            if outs.len() >= BATCH_OUTS {
-                outs.remove(0);
-            }
-            outs.push(BatchOut {
-                batch: Arc::downgrade(b),
-                chunk: 0,
-                used: 0,
-                cap: 0,
-            });
-            outs.len() - 1
-        }
-    };
-    let o = &mut outs[i];
-    if o.used + bytes > o.cap {
-        // (Fully written by the planes -> RGB kernels before the crop kernel reads it.)
-        let cap = bytes.max(OUT_CHUNK);
-        let chunk = DevBlock::new(stream, cap)?;
-        (o.chunk, o.used, o.cap) = (chunk.ptr, 0, cap);
-        b.jpeg_blocks.lock().unwrap().push(chunk);
-    }
-    let ptr = o.chunk + o.used as u64;
-    o.used = (o.used + bytes).next_multiple_of(256);
+    let ptr = chunk_place(outs, b, stream, (p.w * p.h * 3) as usize)?;
     ycc_launch(kernel, stream, at, p, ptr)?;
     // The batch's item is complete only after this returns, so the lane stream's wait (at the batch's upload)
     // sees the last record.
@@ -1832,18 +1834,18 @@ fn decode_gpu_jpeg(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
+    let lib = g.lib.clone()?;
+    let _in_flight = GpuDecodeGuard::enter()?;
+    let stream = gpu_stream(g)?;
     if g.dec.is_none() {
-        g.ctx.bind_to_thread().ok()?;
-        let st = g.ctx.new_stream().ok()?;
-        let d = forebay_cuda::nvjpeg::JpegDecoder::new(
-            g.lib.clone(),
-            forebay_cuda::nvjpeg::Huffman::Cpu,
-        )
-        .ok()?;
+        let d =
+            forebay_cuda::nvjpeg::JpegDecoder::new(lib.clone(), forebay_cuda::nvjpeg::Huffman::Cpu)
+                .ok()?;
         let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
-        g.dec = Some((st, d, k));
+        g.dec = Some((d, k));
     }
-    let (stream, dec, kernel) = g.dec.as_mut().unwrap();
+    let (dec, kernel) = g.dec.as_mut().unwrap();
+    let stream = &stream;
     let whole = Planes::of(&dec.info(jpeg).ok()?)?;
     let (p, region, crop) = match crop_region(&whole, position, fixed, aug) {
         Some((p, region, crop)) => (p, Some(region), Some(crop)),
@@ -1853,7 +1855,7 @@ fn decode_gpu_jpeg(
     let dec = if u64::from(whole.w) * u64::from(whole.h) > g.gpu_huffman_px {
         if g.gpu.is_none() {
             let huffman = forebay_cuda::nvjpeg::Huffman::Gpu;
-            g.gpu = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone(), huffman).ok();
+            g.gpu = forebay_cuda::nvjpeg::JpegDecoder::new(lib.clone(), huffman).ok();
         }
         g.gpu.as_mut().unwrap_or(dec)
     } else {
@@ -1864,6 +1866,179 @@ fn decode_gpu_jpeg(
     planes_to_rgb(
         kernel, stream, at, &p, b, outs, evs, slot, position, fixed, crop, aug,
     )
+}
+
+/// `bytes` (256-byte aligned) of this thread's device chunk for batch `b`, where a GPU decode writes one image: the
+/// chunk is attached to the batch and freed after its crop kernel. Fully written by the decode before that kernel
+/// reads it.
+fn chunk_place(
+    outs: &mut Vec<BatchOut>,
+    b: &Arc<Batch>,
+    stream: &Arc<CudaStream>,
+    bytes: usize,
+) -> Option<u64> {
+    let i = match outs
+        .iter()
+        .position(|o| std::ptr::eq(o.batch.as_ptr(), Arc::as_ptr(b)))
+    {
+        Some(i) => i,
+        None => {
+            outs.retain(|o| o.batch.strong_count() > 0);
+            if outs.len() >= BATCH_OUTS {
+                outs.remove(0);
+            }
+            outs.push(BatchOut {
+                batch: Arc::downgrade(b),
+                chunk: 0,
+                used: 0,
+                cap: 0,
+            });
+            outs.len() - 1
+        }
+    };
+    let o = &mut outs[i];
+    if o.used + bytes > o.cap {
+        let cap = bytes.max(OUT_CHUNK);
+        let chunk = DevBlock::new(stream, cap)?;
+        (o.chunk, o.used, o.cap) = (chunk.ptr, 0, cap);
+        b.jpeg_blocks.lock().unwrap().push(chunk);
+    }
+    let ptr = o.chunk + o.used as u64;
+    o.used = (o.used + bytes).next_multiple_of(256);
+    Some(ptr)
+}
+
+/// GPU library decodes (nvJPEG, nvJPEG2000) in flight, and whether the process is exiting: a decode that is still
+/// inside NVIDIA's library when the exit handlers tear it down crashes, so [`quiesce_gpu_decodes`] stops new ones
+/// and waits for these.
+static GPU_DECODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static GPU_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A GPU library decode in flight (None once the process is exiting: the caller decodes on the CPU).
+struct GpuDecodeGuard;
+
+impl GpuDecodeGuard {
+    fn enter() -> Option<GpuDecodeGuard> {
+        GPU_DECODES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if GPU_STOPPED.load(std::sync::atomic::Ordering::SeqCst) {
+            GPU_DECODES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return None;
+        }
+        Some(GpuDecodeGuard)
+    }
+}
+
+impl Drop for GpuDecodeGuard {
+    fn drop(&mut self) {
+        GPU_DECODES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// At interpreter exit: no new GPU library decodes, and wait (up to 10 s) for those in flight, so none is inside
+/// nvJPEG or nvJPEG2000 when the process's exit handlers unload them.
+pub fn quiesce_gpu_decodes() {
+    GPU_STOPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let t0 = std::time::Instant::now();
+    while GPU_DECODES.load(std::sync::atomic::Ordering::SeqCst) > 0 && t0.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The decode thread's GPU stream (created, with the context bound, on the first GPU decode).
+fn gpu_stream(g: &mut GpuJpeg) -> Option<Arc<CudaStream>> {
+    if g.stream.is_none() {
+        g.ctx.bind_to_thread().ok()?;
+        g.stream = Some(g.ctx.new_stream().ok()?);
+    }
+    g.stream.clone()
+}
+
+/// A JPEG 2000 image decoded on the GPU (nvJPEG2000, J2kDecode::Gpu) straight into this thread's device chunk for
+/// the batch, as interleaved samples of the lane's layout: only a random resized crop's region (and the resize
+/// filter's reach around it) when there is one, else the whole image. None: the image is not one nvJPEG2000 writes
+/// in that layout (other channel counts or depths, subsampled or signed components, a failed decode), and the
+/// caller decodes it on the CPU.
+fn decode_gpu_j2k(
+    g: &mut GpuJpeg,
+    b: &Arc<Batch>,
+    slot: usize,
+    data: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<CropDesc> {
+    let lib = g.j2k_lib.clone()?;
+    let _in_flight = GpuDecodeGuard::enter()?;
+    let stream = gpu_stream(g)?;
+    if g.j2k.is_none() {
+        g.j2k = Some(forebay_cuda::nvjpeg2k::J2kDecoder::new(lib).ok()?);
+    }
+    let px = aug.px;
+    let (outs, dec) = (&mut g.outs, g.j2k.as_mut().unwrap());
+    let mut placed: Option<(u64, [u32; 4], Option<RegionCrop>)> = None;
+    let info = dec
+        .decode(data, &stream, |i| {
+            let depth = if i.sixteen { Depth::U16 } else { Depth::U8 };
+            if i.components != px.channels || depth != px.depth {
+                return None;
+            }
+            let (rect, crop) = match j2k_region(i.width, i.height, position, fixed, aug) {
+                Some((r, c)) => (r, Some(c)),
+                None => ([0, 0, i.width, i.height], None),
+            };
+            let pitch = rect[2] as usize * px.bytes();
+            let ptr = chunk_place(outs, b, &stream, pitch * rect[3] as usize)?;
+            placed = Some((ptr, rect, crop));
+            let region = crop.map(|_| rect);
+            Some((ptr, pitch, region))
+        })
+        .ok()??;
+    let (ptr, [_, _, w, h], crop) = placed?;
+    let _ = info;
+    batch_done(&mut g.evs, b, &stream)?;
+    mark_gpu_slot(b, slot);
+    Some(match crop {
+        Some(([x, y, cw, ch], flip)) => CropDesc {
+            offset: ptr,
+            width: w as i32,
+            height: h as i32,
+            x,
+            y,
+            w: cw,
+            h: ch,
+            flip,
+        },
+        None => lossless_desc(w, h, ptr, position, fixed, aug),
+    })
+}
+
+/// A random resized crop's region of a `w` x `h` image for a region decode (as crop_region, without JPEG's MCU
+/// alignment): the region [x, y, w, h] and the crop inside it. None: the whole image.
+fn j2k_region(
+    w: u32,
+    h: u32,
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<([u32; 4], RegionCrop)> {
+    if fixed.is_some() || aug.crop != CropMode::RandomResized {
+        return None;
+    }
+    let mut rng = Rng::new(aug.seed, position);
+    let (c, flip) = item_crop(&aug, w, h, &mut rng);
+    let reach = |box_: f64, out: u32| (2.0 * (box_ / out.max(1) as f64).max(1.0)).ceil() + 1.0;
+    let (rx, ry) = (reach(c.w, aug.out.1), reach(c.h, aug.out.0));
+    let x0 = ((c.x - rx).floor().max(0.0) as u32).min(w - 1);
+    let y0 = ((c.y - ry).floor().max(0.0) as u32).min(h - 1);
+    let x1 = ((c.x + c.w + rx).ceil() as u32).clamp(x0 + 1, w);
+    let y1 = ((c.y + c.h + ry).ceil() as u32).clamp(y0 + 1, h);
+    let crop = [
+        (c.x - x0 as f64) as f32,
+        (c.y - y0 as f64) as f32,
+        c.w as f32,
+        c.h as f32,
+    ];
+    Some(([x0, y0, x1 - x0, y1 - y0], (crop, flip)))
 }
 
 /// A crop box [x, y, w, h] inside a decoded region, and its flip flags.
@@ -2291,17 +2466,20 @@ fn decode_worker(
     aug: Aug,
     extra: Option<Extra>,
     stats: Arc<ImageStats>,
-    gpu_jpeg: Option<(Arc<CudaContext>, Arc<forebay_cuda::nvjpeg::Nvjpeg>, u64)>,
+    gpu_jpeg: Option<GpuLibs>,
     chunk: usize,
 ) {
-    let mut gj = gpu_jpeg.map(|(ctx, lib, gpu_huffman_px)| GpuJpeg {
-        ctx,
-        lib,
+    let mut gj = gpu_jpeg.map(|l| GpuJpeg {
+        ctx: l.ctx,
+        lib: l.nvjpeg,
+        j2k_lib: l.nvjpeg2k,
+        stream: None,
         dec: None,
+        j2k: None,
         planes: None,
         outs: Vec::new(),
         evs: Vec::new(),
-        gpu_huffman_px,
+        gpu_huffman_px: l.gpu_huffman_px,
         gpu: None,
     });
     let Ok(mut dec) = Decoder::new() else { return };
@@ -2375,6 +2553,15 @@ fn decode_worker(
             }
         } else if aug.px != Pixels::RGB8 {
             let d = job.jpeg.as_ref().and_then(|j| {
+                if let Some(g) = gj.as_mut()
+                    && forebay_image::formats::jp2::is_jp2(j)
+                {
+                    let _g = crate::trace::span(c"image.decode.nvjpeg2k");
+                    if let Some(d) = decode_gpu_j2k(g, b, job.slot, j, job.draw, job.crop, aug) {
+                        stats.gpu_jpeg.fetch_add(1, Relaxed);
+                        return Some(d);
+                    }
+                }
                 let _s = crate::trace::span(c"image.decode.native").arg("bytes", j.len() as u64);
                 decode_px(&mut native, b, j, job.draw, job.crop, aug)
             });
@@ -2393,6 +2580,16 @@ fn decode_worker(
                 let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_image::Format::Fbzc {
                     return stage_frame(b, job.slot, j, job.draw, job.crop, aug);
+                }
+                if let Some(g) = gj.as_mut()
+                    && aug.format == forebay_image::Format::Auto
+                    && forebay_image::formats::jp2::is_jp2(j)
+                {
+                    let _g = crate::trace::span(c"image.decode.nvjpeg2k");
+                    if let Some(d) = decode_gpu_j2k(g, b, job.slot, j, job.draw, job.crop, aug) {
+                        stats.gpu_jpeg.fetch_add(1, Relaxed);
+                        return Some(d);
+                    }
                 }
                 if let Some(g) = gj.as_mut()
                     && !forebay_image::is_lossless(j, aug.format)
@@ -2565,7 +2762,8 @@ fn hw_decode_worker(
             drop(prep);
             let ok = {
                 let _d = crate::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
-                bd.decode(&jp, &at_all, &stream).is_ok()
+                // (exiting: no decode, the chunk goes to the CPU below)
+                GpuDecodeGuard::enter().is_some_and(|_g| bd.decode(&jp, &at_all, &stream).is_ok())
             };
             if ok {
                 let _cv = crate::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
@@ -4017,14 +4215,31 @@ impl ImageLane {
         } else {
             None
         };
+        if cfg.jpeg2000 == J2kDecode::Gpu && (cpu || ctx.is_none()) {
+            return Err(Error::Other(
+                "GPU JPEG 2000 decode: needs a CUDA device and resize=\"gpu\"".into(),
+            ));
+        }
+        let nvjpeg2k = if cfg.jpeg2000 == J2kDecode::Gpu {
+            let lib = forebay_cuda::nvjpeg2k::Nvjpeg2k::load(cfg.nvjpeg2k_lib.as_deref())
+                .map_err(Error::Other)?;
+            Some(lib)
+        } else {
+            None
+        };
         for _ in 0..cfg.threads.max(1) {
             let (j, d) = (job_rx.clone(), done_tx.clone());
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             let st = stats.clone();
-            let gj = nvjpeg.as_ref().zip(ctx.as_ref()).map(|(l, c)| {
-                let gh = cfg.tuning.gpu_huffman_px.unwrap_or(GPU_HUFFMAN_PX);
-                (c.clone(), l.clone(), gh)
-            });
+            let gj = ctx
+                .as_ref()
+                .filter(|_| nvjpeg.is_some() || nvjpeg2k.is_some())
+                .map(|c| GpuLibs {
+                    ctx: c.clone(),
+                    nvjpeg: nvjpeg.clone(),
+                    nvjpeg2k: nvjpeg2k.clone(),
+                    gpu_huffman_px: cfg.tuning.gpu_huffman_px.unwrap_or(GPU_HUFFMAN_PX),
+                });
             let chunk = cfg.tuning.decode_chunk.unwrap_or(1).max(1);
             std::thread::Builder::new()
                 .name("forebay-decode".into())

@@ -36,7 +36,7 @@ from numpy.typing import ArrayLike
 from forebay import _forebay
 from forebay import options as _options
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
-                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Last, MixupMode, Multi, OnError, Reads,
+                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
@@ -158,7 +158,7 @@ __all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "d
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "Windows", "Clips", "ClipUnits",
            "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi",
-           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
+           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads"]
 
@@ -416,6 +416,27 @@ def _device_index(device: _DeviceArg | None) -> int | None:
     if getattr(device, "type", "cuda") == "cpu":  # torch.device
         return None
     return getattr(device, "index", None) or 0
+
+
+def _nvjpeg2k_path() -> str | None:
+    """Libnvjpeg2k from NVIDIA's wheel, or None (the loader's path).
+
+    The wheel is nvidia-nvjpeg2k-cu13: nvidia/nvjpeg2k/lib (Windows: bin)."""
+    import glob
+    import importlib.util
+    import os
+    import sys
+
+    sub, pattern = ("bin", "nvjpeg2k_*.dll") if sys.platform == "win32" else ("lib", "libnvjpeg2k.so.*")
+    try:
+        spec = importlib.util.find_spec("nvidia.nvjpeg2k")
+    except (ImportError, ValueError):
+        spec = None
+    for root in (spec.submodule_search_locations or []) if spec is not None else []:
+        libs = sorted(glob.glob(os.path.join(root, sub, pattern)))
+        if libs:
+            return libs[0]
+    return None
 
 
 def _nvjpeg_path() -> str | None:
@@ -1204,6 +1225,7 @@ class _Image:
     #: CenterCrop alone: the centre of the stored size (crop_resize filled in when the pipeline is built).
     stored_crop: bool = False
     pixels: Pixels = Pixels()
+    jpeg2000: Jpeg2000 = Jpeg2000.CPU
 
 
 @dataclass(frozen=True)
@@ -1391,7 +1413,8 @@ class Pipeline:
               decompress: Decompress = Decompress.AUTO, jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25,
               resize_on: ResizeOn = ResizeOn.AUTO, dct_scaling: bool = True, clips: Clips | None = None,
               buckets: Sequence[Sequence[int]] | None = None,
-              bucket_of: Sequence[int] | NDArray | str | None = None, pixels: Pixels | None = None) -> Pipeline:
+              bucket_of: Sequence[int] | NDArray | str | None = None, pixels: Pixels | None = None,
+              jpeg2000: Jpeg2000 = Jpeg2000.CPU) -> Pipeline:
         """Read an image column and add its decoded images to each batch.
 
         Each batch holds an array of shape `(B, C, H, W)` in `batch[column]`, where `B` is the number of images on
@@ -1426,6 +1449,9 @@ class Pipeline:
             pixels: The channels and dtype of each pixel ([`Pixels`][forebay.Pixels]); by default 8-bit RGB. Other
                 layouts need the CPU JPEG decoder, the `AUTO` format and no clips, and take only sizing and
                 geometric transforms and `Normalize`.
+            jpeg2000: `Jpeg2000.CPU` decodes JPEG 2000 images on the decode threads. `GPU` uses nvJPEG2000 (from
+                `pip install nvidia-nvjpeg2k-cu13`), decoding only a random resized crop's region; it needs a CUDA
+                device and GPU resampling, and images it cannot write in the lane's pixels go to the CPU.
 
         Returns:
             A pipeline that reads the selected image column.
@@ -1439,6 +1465,9 @@ class Pipeline:
         format = ImageFormat.of(format, "Pipeline.image(format=)")
         decompress = Decompress.of(decompress, "Pipeline.image(decompress=)")
         jpeg = Jpeg.of(jpeg, "Pipeline.image(jpeg=)")
+        jpeg2000 = Jpeg2000.of(jpeg2000, "Pipeline.image(jpeg2000=)")
+        if jpeg2000 is Jpeg2000.GPU and resize_on is ResizeOn.CPU:
+            raise ValueError("jpeg2000=forebay.Jpeg2000.GPU needs resize_on=forebay.ResizeOn.GPU")
         if not 0.0 <= jpeg_share <= 1.0:
             raise ValueError("jpeg_share: a fraction in [0, 1]")
         if jpeg is not Jpeg.CPU and resize_on is ResizeOn.CPU:
@@ -1460,7 +1489,7 @@ class Pipeline:
         size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
         spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
                       Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
-                      float(jpeg_share), pixels=pixels)
+                      float(jpeg_share), pixels=pixels, jpeg2000=jpeg2000)
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
@@ -4022,7 +4051,9 @@ class Pipeline:
             format=im.format.value, blob=im.column, **(_decompress_args(im, self._device is not None) if gpu else {}),
             pixels=self._pixels_wire(im),
             **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
-               if gpu and im.jpeg is not Jpeg.CPU else {}))
+               if gpu and im.jpeg is not Jpeg.CPU else {}),
+            **({"jpeg2000": im.jpeg2000.value, "nvjpeg2k_lib": _nvjpeg2k_path()}
+               if gpu and im.jpeg2000 is not Jpeg2000.CPU else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
