@@ -153,7 +153,7 @@ __version__ = _dist_version()
 __all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
            "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
            "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
-           "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Dataset", "Pack",
+           "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Pixels", "Dataset", "Pack",
            "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "Windows", "Clips", "ClipUnits",
@@ -458,6 +458,25 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
     except FileNotFoundError:
         return 64
     return int(t["frame_kb"][0]) if "frame_kb" in t else 64
+
+
+def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
+    """The channels the first image of `column` stores, from its header (`Pixels(channels=None)`).
+
+    Raises:
+        ValueError: There is no manifest to read the image from, or its header is not one forebay reads."""
+    from forebay.priming import _obj_uri, _read
+    from forebay.tools.union import _objects_at, _read_manifest
+
+    if source is None:
+        raise ValueError("Pixels(channels=None): the pipeline has no dataset to read the first image from")
+    rows, objs, meta = _read_manifest(source.uri, getattr(source, "endpoint", None))
+    if f"{column}.object" not in rows or rows.num_rows == 0:
+        raise ValueError(f"Pixels(channels=None): no images in column {column!r} to read the channels from")
+    objs = _objects_at(objs, meta["dataset_uri"], source.uri)
+    obj, off, ln = (int(np.asarray(rows[f"{column}.{k}"])[0]) for k in ("object", "offset", "len"))
+    data = _read(_obj_uri(source.uri, objs[obj]), off, ln, getattr(source, "endpoint", None))
+    return int(_forebay.image_info(data)[2])
 
 
 def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
@@ -1110,6 +1129,53 @@ class Window:
 
 
 @dataclass(frozen=True)
+class Pixels:
+    """The samples `Pipeline.image` delivers for each pixel: how many channels, of which dtype.
+
+    The default, three uint8 channels, is RGB. Any other layout decodes each image whole on the decode threads and
+    crops and resizes it at that layout, so 16-bit and multi-band images (TIFF, PNG, JPEG 2000) keep their samples.
+
+    Args:
+        channels: Channels per pixel, or `None` for the number the images store, read from the first image's header
+            when the pipeline is built (an image that stores a different number fails to decode). Grey is repeated
+            into three colour channels, and an alpha channel is added (opaque) or dropped to reach the count. A
+            colour image never becomes grey, and extra bands are never dropped: those fail to decode.
+        dtype: `forebay.DType.UINT8`, `UINT16` or `FLOAT32`. 16-bit samples keep their values as `UINT16` and
+            their high byte as `UINT8`; 8-bit samples become `UINT16` scaled by 257. `FLOAT32` keeps the stored
+            values (0 to 255 for 8-bit images, 0 to 65535 for 16-bit ones, floats as stored), and float images
+            convert to the integer dtypes rounded and clamped.
+
+    Raises:
+        TypeError: `dtype` is not a `forebay.DType`.
+        ValueError: `channels` is below 1, or `dtype` is not one of the three above."""
+
+    channels: int | None = 3
+    dtype: DType = DType.UINT8
+
+    def __post_init__(self) -> None:
+        dtype = DType.of(self.dtype, "Pixels(dtype=)")
+        if dtype not in _PIXEL_DTYPES:
+            raise ValueError(f"Pixels(dtype=): UINT8, UINT16 or FLOAT32 (got {dtype!r})")
+        if self.channels is not None and int(self.channels) < 1:
+            raise ValueError(f"Pixels(channels=): at least 1 (got {self.channels})")
+        object.__setattr__(self, "dtype", dtype)
+
+    @property
+    def rgb8(self) -> bool:
+        """Whether this is the default layout, 8-bit RGB."""
+        return self.channels == 3 and self.dtype is DType.UINT8
+
+    def _wire(self, channels: int) -> tuple[int, str] | None:
+        """The lane's wire form, with `channels` resolved: None for 8-bit RGB."""
+        if channels == 3 and self.dtype is DType.UINT8:
+            return None
+        return channels, _PIXEL_DTYPES[self.dtype]
+
+
+_PIXEL_DTYPES = {DType.UINT8: "u8", DType.UINT16: "u16", DType.FLOAT32: "f32"}
+
+
+@dataclass(frozen=True)
 class _Image:
     #: None: the stored size (no transform sized the column), resolved when the pipeline is built.
     size: tuple[int, int] | None = None
@@ -1137,6 +1203,7 @@ class _Image:
     sized_by: str = ""
     #: CenterCrop alone: the centre of the stored size (crop_resize filled in when the pipeline is built).
     stored_crop: bool = False
+    pixels: Pixels = Pixels()
 
 
 @dataclass(frozen=True)
@@ -1324,11 +1391,11 @@ class Pipeline:
               decompress: Decompress = Decompress.AUTO, jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25,
               resize_on: ResizeOn = ResizeOn.AUTO, dct_scaling: bool = True, clips: Clips | None = None,
               buckets: Sequence[Sequence[int]] | None = None,
-              bucket_of: Sequence[int] | NDArray | str | None = None) -> Pipeline:
-        """Read an image column and add its decoded RGB images to each batch.
+              bucket_of: Sequence[int] | NDArray | str | None = None, pixels: Pixels | None = None) -> Pipeline:
+        """Read an image column and add its decoded images to each batch.
 
-        Each batch holds a uint8 array of shape `(B, 3, H, W)` in `batch[column]`, where `B` is the number of
-        images on this device. Reading changes nothing: the images keep their stored size, so they must all be
+        Each batch holds an array of shape `(B, C, H, W)` in `batch[column]`, where `B` is the number of images on
+        this device: uint8 RGB (`C` = 3) by default, or the channels and dtype of `pixels`. Reading changes nothing: the images keep their stored size, so they must all be
         stored at one size, checked from the dataset's `width` and `height` when the pipeline is built. To size,
         crop or flip them, open a [`transform`][forebay.Pipeline.transform] chain with a sizing transform such as
         `forebay.Resize` or `forebay.RandomResizedCrop`; forebay runs it inside the decoder. Call `image` again
@@ -1356,13 +1423,18 @@ class Pipeline:
                 none, each image is stretched to its bucket's shape.
             bucket_of: Bucket indices by row, or the name of an attribute containing them. Overrides aspect-ratio
                 assignment.
+            pixels: The channels and dtype of each pixel ([`Pixels`][forebay.Pixels]); by default 8-bit RGB. Other
+                layouts need the CPU JPEG decoder, the `AUTO` format and no clips, and take only sizing and
+                geometric transforms and `Normalize`.
 
         Returns:
             A pipeline that reads the selected image column.
 
         Raises:
-            TypeError: A decoder option has the wrong type, or `clips` is not a `Clips` instance.
-            ValueError: `jpeg_share` is outside its range, or an nvJPEG decoder is combined with CPU resampling."""
+            TypeError: A decoder option has the wrong type, `clips` is not a `Clips` instance, or `pixels` is not a
+                `Pixels` instance.
+            ValueError: `jpeg_share` is outside its range, an nvJPEG decoder is combined with CPU resampling, or
+                `pixels` other than 8-bit RGB is combined with an nvJPEG decoder, FBZC or clips."""
         resize_on = ResizeOn.of(resize_on, "Pipeline.image(resize_on=)")
         format = ImageFormat.of(format, "Pipeline.image(format=)")
         decompress = Decompress.of(decompress, "Pipeline.image(decompress=)")
@@ -1375,12 +1447,20 @@ class Pipeline:
             if not isinstance(clips, Clips):
                 raise TypeError(f"Pipeline.image(clips=): expected forebay.Clips (got {type(clips).__name__})")
             clips = clips.windowed()
+        pixels = Pixels() if pixels is None else pixels
+        if not isinstance(pixels, Pixels):
+            raise TypeError(f"Pipeline.image(pixels=): expected forebay.Pixels (got {type(pixels).__name__})")
+        if not pixels.rgb8:
+            for bad, why in ((jpeg is not Jpeg.CPU, f"jpeg={jpeg!r}"), (format is not ImageFormat.AUTO, "FBZC"),
+                             (clips is not None, "clips")):
+                if bad:
+                    raise ValueError(f"Pipeline.image(pixels={pixels!r}): {why} decodes 8-bit RGB only")
         bk = None if buckets is None else tuple((int(h), int(w)) for h, w in buckets)
         # (no transform yet: the stored size (None, resolved when the pipeline is built), or the largest bucket)
         size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
         spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
                       Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
-                      float(jpeg_share))
+                      float(jpeg_share), pixels=pixels)
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
@@ -1590,6 +1670,40 @@ class Pipeline:
         hw = (int(shapes[0][0]), int(shapes[0][1]))
         self._state[k] = hw
         return hw
+
+    def _pixel_stages(self, specs: Sequence[_Image], rest: Sequence[object], dtype: DTypeArg | None) -> Pipeline:
+        """Apply the transforms after the sizing ones to columns read with `Pixels` other than 8-bit RGB.
+
+        They are `Normalize` alone, as a `forebay.pixels.PixelNormalize` stage.
+
+        Raises:
+            ValueError: Another transform follows the sizing ones, `dtype` is given, or the columns differ in their
+                pixels."""
+        from forebay.augment import Normalize
+        from forebay.pixels import PixelNormalize
+
+        what = f"columns {[m.column for m in specs]} read with {specs[0].pixels!r}"
+        others = [type(o).__name__ for o in rest if not isinstance(o, Normalize)]
+        if others or dtype is not None:
+            raise ValueError(f"transform: {what} take the sizing transforms, HFlip and Normalize; "
+                             f"{others or ['dtype=']} work on 8-bit RGB")
+        if not rest:
+            return self
+        if len({m.pixels for m in specs}) > 1:
+            raise ValueError(f"transform: Normalize: {what} differ in their pixels; normalise them separately")
+        px = specs[0].pixels
+        channels = px.channels if px.channels is not None else _stored_channels(self.plan.source, specs[0].column)
+        stage = PixelNormalize(cast("Normalize", rest[0]), tuple(m.column for m in specs), channels, px.dtype)
+        return replace(self, _maps=self._maps + (stage,))
+
+    def _pixels_wire(self, im: _Image) -> tuple[int, str] | None:
+        """The image lane's sample layout on the wire, `channels=None` read from the first image's header."""
+        if im.pixels.rgb8:
+            return None
+        channels = im.pixels.channels
+        if channels is None:
+            channels = _stored_channels(self.plan.source, im.column)
+        return im.pixels._wire(channels)
 
     def _resolved(self, im: _Image) -> _Image:
         """Return `im` with its stored size filled in.
@@ -2374,6 +2488,10 @@ class Pipeline:
             # (targets named by a later chain follow the decoder's crops too, when an earlier chain sized the images)
             p = p._following(_targets_of(targets))
 
+        native = [m for m in ([p._image] if p._image is not None else []) + list(p._more_images)
+                  if m.column in cols and not m.pixels.rgb8]
+        if native:
+            return p._pixel_stages(native, rest, dtype)
         if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
             # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
             geo = cast("tuple[_GeometricOp, ...]", rest)
@@ -3902,6 +4020,7 @@ class Pipeline:
             staging_mb=(self._tuning.image.staging_mb or 0) if self._tuning is not None else 0,
             clip_extra_rows=list(im.clips.units.extra_row) if im.clips and im.clips.units.extra_row else None,
             format=im.format.value, blob=im.column, **(_decompress_args(im, self._device is not None) if gpu else {}),
+            pixels=self._pixels_wire(im),
             **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
                if gpu and im.jpeg is not Jpeg.CPU else {}))
         spec = self._spec_kw()

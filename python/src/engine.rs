@@ -1007,6 +1007,25 @@ fn device_of(device: Option<usize>) -> forebay_engine::Device {
 }
 
 /// The image lane's configuration from the Python arguments (ImageLane and ImagePlanner).
+/// An image lane's sample layout from its wire form, (channels, "u8" / "u16" / "f32"); None: 8-bit RGB.
+fn parse_pixels(p: Option<(u32, String)>) -> PyResult<forebay_image::native::Pixels> {
+    use forebay_image::native::{Depth, Pixels};
+    let Some((channels, depth)) = p else {
+        return Ok(Pixels::RGB8);
+    };
+    let depth = match depth.as_str() {
+        "u8" => Depth::U8,
+        "u16" => Depth::U16,
+        "f32" => Depth::F32,
+        o => {
+            return Err(PyValueError::new_err(format!(
+                "pixels depth {o}: u8, u16 or f32"
+            )));
+        }
+    };
+    Ok(Pixels { channels, depth })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn image_cfg(
     source: &str,
@@ -1174,7 +1193,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1236,6 +1255,7 @@ impl ImageLane {
         item_sizes: Option<Vec<(u32, u32)>>,
         interpolation: &str,
         fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        pixels: Option<(u32, String)>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -1286,6 +1306,7 @@ impl ImageLane {
             order,
             groups,
         )?;
+        cfg.pixels = parse_pixels(pixels)?;
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         if let (Some(w), Some(l)) = (cfg.window.as_mut(), window_lens) {
@@ -1566,7 +1587,7 @@ impl ImagePlanner {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None))]
+        groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None, pixels=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1618,6 +1639,7 @@ impl ImagePlanner {
         window_lens: Option<Vec<u64>>,
         gpu_pool_mb: usize,
         pool_sizes: Option<Vec<(u32, u32)>>,
+        pixels: Option<(u32, String)>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -1672,6 +1694,7 @@ impl ImagePlanner {
         cfg.blob = blob.into();
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
+        cfg.pixels = parse_pixels(pixels)?;
         let planner = py
             .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
             .map_err(err)?;
@@ -4095,6 +4118,7 @@ fn draw_keys<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(draw_keys, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
+    m.add_function(wrap_pyfunction!(image_info, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_image, m)?)?;
     m.add_function(wrap_pyfunction!(decode_image, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_enabled, m)?)?;
@@ -4401,6 +4425,21 @@ impl KernelExec {
 #[pyfunction]
 fn quiesce(py: Python<'_>) {
     py.detach(forebay_engine::quiesce);
+}
+
+/// What an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32").
+#[pyfunction]
+fn image_info(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32, u32, bool, &'static str)> {
+    use forebay_image::native::Depth;
+    let i = py
+        .detach(|| forebay_image::native::info(data))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let depth = match i.depth {
+        Depth::U8 => "u8",
+        Depth::U16 => "u16",
+        Depth::F32 => "f32",
+    };
+    Ok((i.width, i.height, i.channels, i.alpha, depth))
 }
 
 /// (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image, from its header.

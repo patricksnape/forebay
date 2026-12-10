@@ -1,0 +1,169 @@
+"""forebay.Pixels: images at their stored depth and channels through the image lane (CPU and GPU)."""
+
+import os
+import struct
+
+import numpy as np
+import pytest
+
+import forebay
+
+PIL = pytest.importorskip("PIL.Image")
+GPU = bool(os.environ.get("FOREBAY_GPU_TESTS"))
+DEVICES = ["cpu"] + (["cuda:0"] if GPU else [])
+
+
+def _tiff(path, a):
+    """An uncompressed TIFF of `a` ([H, W] or [H, W, C]; uint8 / uint16 / float32), every band a sample."""
+    a = a if a.ndim == 3 else a[..., None]
+    h, w, c = a.shape
+    data = np.ascontiguousarray(a).astype(a.dtype.newbyteorder("<")).tobytes()
+    bits, fmt = a.dtype.itemsize * 8, 3 if a.dtype.kind == "f" else 1
+    tags = []  # (tag, type, count, value or bytes)
+    extra = b""
+    after = 8  # (header) then the IFD, then out-of-line values, then the strip
+
+    def short_array(v):
+        return struct.pack(f"<{len(v)}H", *v)
+
+    entries = [(256, 4, 1, w), (257, 4, 1, h), (258, 3, c, [bits] * c), (259, 3, 1, 1), (262, 3, 1, 1),
+               (273, 4, 1, None), (277, 3, 1, c), (278, 4, 1, h), (279, 4, 1, len(data)), (284, 3, 1, 1)]
+    if c > 1:
+        entries.append((338, 3, c - 1, [0] * (c - 1)))
+    entries.append((339, 3, c, [fmt] * c))
+    ifd_size = 2 + 12 * len(entries) + 4
+    out_of_line = after + ifd_size
+    for tag, typ, count, v in entries:
+        if isinstance(v, list) and len(v) > 2:
+            tags.append((tag, typ, count, struct.pack("<I", out_of_line + len(extra))))
+            extra += short_array(v)
+        elif isinstance(v, list):
+            tags.append((tag, typ, count, short_array(v).ljust(4, b"\0")))
+        else:
+            tags.append((tag, typ, count, v))
+    strip = out_of_line + len(extra)
+    ifd = struct.pack("<H", len(tags))
+    for tag, typ, count, v in tags:
+        if v is None:
+            v = strip
+        val = v if isinstance(v, bytes) else (struct.pack("<HH", v, 0) if typ == 3 else struct.pack("<I", v))
+        ifd += struct.pack("<HHI", tag, typ, count) + val
+    ifd += struct.pack("<I", 0)
+    with open(path, "wb") as f:
+        f.write(b"II*\0" + struct.pack("<I", 8) + ifd + extra + data)
+
+
+def _dataset(tmp_path, images, ext, write):
+    d = tmp_path / "img" / "a"
+    d.mkdir(parents=True)
+    for i, a in enumerate(images):
+        write(d / f"{i:02d}.{ext}", a)
+    root = str(tmp_path / "ds")
+    forebay.index.files(root, str(tmp_path / "img" / "**" / f"*.{ext}"), path=forebay.index.IMAGE_FOLDER)
+    return root
+
+
+def _batch(root, device, pixels, *ops, n=4):
+    plan = forebay.Plan(forebay.Dataset(root), batch=n, shuffle=forebay.Shuffle.NONE, seed=3)
+    pipe = forebay.Pipeline(plan).image(pixels=pixels).transform(*ops)
+    out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
+    _, b = next(iter(out))
+    x = b["image"]
+    return x.cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)
+
+
+def _png(path, a):
+    PIL.fromarray(a).save(path)
+
+
+RNG = np.random.default_rng(0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_sixteen_bit_grey_png_keeps_its_samples(tmp_path, device):
+    images = [RNG.integers(0, 65536, (24, 32), dtype=np.uint16) for _ in range(4)]
+    root = _dataset(tmp_path, images, "png", _png)
+    px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+    x = _batch(root, device, px, forebay.Resize((24, 32)))
+    assert x.shape == (4, 1, 24, 32) and x.dtype == np.uint16
+    assert np.array_equal(x[:, 0], np.stack(images))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_multiband_and_float_tiffs_keep_every_band(tmp_path, device):
+    bands = [RNG.integers(0, 65536, (20, 28, 5), dtype=np.uint16) for _ in range(4)]
+    root = _dataset(tmp_path / "u16", bands, "tif", _tiff)
+    x = _batch(root, device, forebay.Pixels(channels=None, dtype=forebay.DType.UINT16), forebay.Resize((20, 28)))
+    assert x.shape == (4, 5, 20, 28)
+    assert np.array_equal(x.transpose(0, 2, 3, 1), np.stack(bands))
+    floats = [RNG.normal(size=(20, 28)).astype(np.float32) for _ in range(4)]
+    root = _dataset(tmp_path / "f32", floats, "tif", _tiff)
+    x = _batch(root, device, forebay.Pixels(channels=1, dtype=forebay.DType.FLOAT32), forebay.Resize((20, 28)))
+    assert x.dtype == np.float32 and np.array_equal(x[:, 0], np.stack(floats))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_alpha_is_kept_or_dropped_and_grey_repeats(tmp_path, device):
+    rgba = [RNG.integers(0, 256, (16, 16, 4), dtype=np.uint8) for _ in range(4)]
+    root = _dataset(tmp_path, rgba, "png", _png)
+    four = _batch(root, device, forebay.Pixels(channels=4), forebay.Resize((16, 16)))
+    assert np.array_equal(four.transpose(0, 2, 3, 1), np.stack(rgba))
+    wide = _batch(root, device, forebay.Pixels(channels=3, dtype=forebay.DType.UINT16), forebay.Resize((16, 16)))
+    assert np.array_equal(wide.transpose(0, 2, 3, 1), np.stack(rgba)[..., :3].astype(np.uint16) * 257)
+
+
+@pytest.mark.skipif(not GPU, reason="GPU test")
+@pytest.mark.parametrize("interp", [forebay.Interpolation.BILINEAR, forebay.Interpolation.BICUBIC,
+                                    forebay.Interpolation.AREA, forebay.Interpolation.NEAREST])
+def test_cpu_and_gpu_crops_agree(tmp_path, interp):
+    images = [RNG.integers(0, 65536, (40, 50, 2), dtype=np.uint16) for _ in range(4)]
+    root = _dataset(tmp_path, images, "tif", _tiff)
+    px = forebay.Pixels(channels=2, dtype=forebay.DType.UINT16)
+    ops = (forebay.RandomResizedCrop(24, interpolation=interp), forebay.HFlip())
+    a = _batch(root, "cpu", px, *ops).astype(np.int64)
+    b = _batch(root, "cuda:0", px, *ops).astype(np.int64)
+    assert np.abs(a - b).max() <= 1
+
+
+@pytest.mark.skipif(not GPU, reason="GPU test")
+def test_eight_bit_layouts_match_the_rgb_lane(tmp_path):
+    images = [RNG.integers(0, 256, (30, 40, 3), dtype=np.uint8) for _ in range(4)]
+    root = _dataset(tmp_path, images, "png", _png)
+    ops = (forebay.RandomResizedCrop(20, interpolation=forebay.Interpolation.BICUBIC), forebay.HFlip())
+    rgb = _batch(root, "cuda:0", None, *ops)
+    four = _batch(root, "cuda:0", forebay.Pixels(channels=4), *ops)
+    assert np.array_equal(four[:, :3], rgb) and (four[:, 3] == 255).all()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_normalize_scales_by_the_dtype_and_normalises_each_channel(tmp_path, device):
+    bands = [RNG.integers(0, 65536, (12, 12, 2), dtype=np.uint16) for _ in range(4)]
+    root = _dataset(tmp_path, bands, "tif", _tiff)
+    px = forebay.Pixels(channels=2, dtype=forebay.DType.UINT16)
+    x = _batch(root, device, px, forebay.Resize((12, 12)), forebay.Normalize((0.5, 0.25), (0.2, 0.1)))
+    want = (np.stack(bands).transpose(0, 3, 1, 2) / 65535.0 - np.array([0.5, 0.25])[:, None, None]) \
+        / np.array([0.2, 0.1])[:, None, None]
+    assert x.dtype == np.float32 and np.allclose(x, want, atol=1e-5)
+
+
+def test_other_transforms_and_decoders_are_refused(tmp_path):
+    root = _dataset(tmp_path, [RNG.integers(0, 256, (8, 8), dtype=np.uint8)], "png", _png)
+    plan = forebay.Plan(forebay.Dataset(root), batch=1)
+    px = forebay.Pixels(channels=1)
+    with pytest.raises(ValueError, match="ColorJitter"):
+        forebay.Pipeline(plan).image(pixels=px).transform(forebay.Resize((8, 8)), forebay.ColorJitter(0.2))
+    with pytest.raises(ValueError, match="1 means"):
+        forebay.Pipeline(plan).image(pixels=px).transform(forebay.Resize((8, 8)), forebay.Normalize())
+    with pytest.raises(ValueError, match="8-bit RGB only"):
+        forebay.Pipeline(plan).image(pixels=px, jpeg=forebay.Jpeg.GPU)
+    with pytest.raises(ValueError, match="UINT8, UINT16 or FLOAT32"):
+        forebay.Pixels(dtype=forebay.DType.INT32)
+
+
+def test_a_colour_image_does_not_become_grey(tmp_path):
+    root = _dataset(tmp_path, [RNG.integers(0, 256, (8, 8, 3), dtype=np.uint8) for _ in range(2)], "png", _png)
+    plan = forebay.Plan(forebay.Dataset(root), batch=2)
+    pipe = forebay.Pipeline(plan).image(pixels=forebay.Pixels(channels=1)).transform(forebay.Resize((8, 8)))
+    with pytest.warns(RuntimeWarning, match="failed to read or decode"):
+        _, b = next(iter(pipe.to_numpy()))
+    assert int(b["failures"]) >= 1

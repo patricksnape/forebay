@@ -9,6 +9,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `.image(pixels=forebay.Pixels(channels=, dtype=))` delivers images at their own depth and channels: `UINT8`,
+  `UINT16` or `FLOAT32`, `[B, C, H, W]`, with `channels=None` read from the first image. Such images are decoded
+  whole and cropped and resized at that layout on the GPU or CPU; they take the sizing transforms, `HFlip` and a
+  per-channel `Normalize`.
 - The image lane decodes WebP, TIFF and JPEG 2000 (`forebay.Codec.TIFF`, `forebay.Codec.JPEG2000`), detected per
   image like PNG and AVIF, as 8-bit RGB. `forebay.index.files` indexes `.webp`, `.tif`, `.tiff`, `.jp2`, `.j2k`
   and `.j2c` files with their sizes.

@@ -17,6 +17,7 @@ pub mod offsets;
 pub mod pack;
 pub mod patch;
 pub mod plan_cache;
+mod px_resize;
 pub mod rows;
 pub mod tensor;
 pub mod trace;

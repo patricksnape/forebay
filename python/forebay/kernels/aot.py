@@ -43,9 +43,10 @@ def _declared() -> dict[str, tuple[Kernel, dict[str, str]]]:
     from forebay.kernels.signatures import declarations as rust
     from forebay.mixup import declarations as mixup
     from forebay.mosaic import declarations as mosaic
+    from forebay.pixels import declarations as pixels
 
     out: dict[str, tuple[Kernel, dict[str, str]]] = {}
-    for k in rust() + heatmap() + mixup() + mosaic():
+    for k in rust() + heatmap() + mixup() + mosaic() + pixels():
         for d in k.variant_dtypes():
             out[k.variant(d)] = (k, d)
     return out

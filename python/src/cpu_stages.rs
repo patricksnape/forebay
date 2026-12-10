@@ -649,6 +649,91 @@ impl CpuMixupExec {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Normalize for forebay.Pixels other than 8-bit RGB (forebay.pixels.PixelNormalize on host batches).
+
+/// forebay.pixels' normalisation on the CPU: out = (x * scale - mean[c]) * istd[c], float32, for a host
+/// [B, C, H, W] uint8 / uint16 / float32 array (the pixel_normalize kernel's arithmetic).
+#[pyclass(module = "forebay._forebay")]
+pub struct CpuPixelNormalize {
+    mean: Vec<f32>,
+    istd: Vec<f32>,
+    scale: f32,
+    regions: Regions,
+}
+
+#[pymethods]
+impl CpuPixelNormalize {
+    #[new]
+    fn new(mean: Vec<f32>, istd: Vec<f32>, scale: f32) -> PyResult<Self> {
+        if mean.len() != istd.len() || mean.is_empty() {
+            return Err(value_err(
+                "pixel normalize: one mean and one 1 / std per channel",
+            ));
+        }
+        Ok(CpuPixelNormalize {
+            mean,
+            istd,
+            scale,
+            regions: Regions::new(),
+        })
+    }
+
+    /// Normalise `x` (a host array [B, C, H, W]) into a new float32 HostTensor; the work runs on `pool`.
+    #[pyo3(signature = (x, *, pool))]
+    fn run(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyAny>,
+        pool: &Bound<'_, CpuPool>,
+    ) -> PyResult<HostTensor> {
+        use rayon::prelude::*;
+        let pool = pool.get();
+        let a = HostArray::import(x, "pixel normalize")?;
+        let sh = a.shape();
+        let dt = a.dtype();
+        if sh.len() != 4
+            || sh[1] != self.mean.len()
+            || !matches!(dt, DType::U8 | DType::U16 | DType::F32)
+        {
+            return Err(value_err(format!(
+                "pixel normalize: uint8 / uint16 / float32 [B, {}, H, W], got {} {sh:?}",
+                self.mean.len(),
+                dt.name()
+            )));
+        }
+        let (c, hw) = (sh[1], sh[2] * sh[3]);
+        let shape: Vec<i64> = sh.iter().map(|&d| d as i64).collect();
+        let (t, mut ob) = self.regions.alloc(shape, DType::F32)?;
+        let out = ob.elems::<f32>();
+        let (mean, istd, scale) = (&self.mean, &self.istd, self.scale);
+        macro_rules! go {
+            ($t:ty) => {{
+                let xs = row_major::<$t>(&a);
+                py.detach(|| {
+                    pool.0.install(|| {
+                        out.par_chunks_mut(hw)
+                            .zip(xs.par_chunks(hw))
+                            .enumerate()
+                            .for_each(|(bc, (o, x))| {
+                                let (m, s) = (mean[bc % c], istd[bc % c]);
+                                for (o, &v) in o.iter_mut().zip(x) {
+                                    *o = (v as f32 * scale - m) * s;
+                                }
+                            })
+                    })
+                });
+            }};
+        }
+        match dt {
+            DType::U8 => go!(u8),
+            DType::U16 => go!(u16),
+            _ => go!(f32),
+        }
+        Ok(t)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Mosaic (forebay.mosaic.apply on host batches).
 
 /// (images, the packed output boxes and classes: crate::augment::packed_boxes).
@@ -817,6 +902,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CpuAugmentExec>()?;
     m.add_class::<CpuGeometricExec>()?;
     m.add_class::<CpuMixupExec>()?;
+    m.add_class::<CpuPixelNormalize>()?;
     m.add_class::<CpuMosaicExec>()?;
     m.add_class::<CpuHeatmapExec>()?;
     Ok(())

@@ -23,6 +23,7 @@ use forebay_core::arena::Region;
 use forebay_core::{Arena, Buf};
 use forebay_cuda::kernels::CropDesc;
 use forebay_cuda::pinned::PinnedRegion;
+use forebay_image::native::{Depth, Pixels};
 use forebay_image::{CropPlan, Decoder, random_resized_crop};
 use forebay_io::{
     Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
@@ -535,6 +536,10 @@ pub struct ImageConfig {
     pub clips: Option<ImageClips>,
     /// Container format of the image blobs (Auto: JPEG or PNG per image; Fbzc: FBZC RGB blobs).
     pub format: forebay_image::Format,
+    /// The output's sample layout: channels and depth (8-bit RGB by default). Any other layout decodes each
+    /// image whole into it (forebay_image::native) and crops and resizes it with image_crop_resize_px; it needs
+    /// `JpegDecode::Cpu`, the Auto format, no clips and no decoded pool.
+    pub pixels: Pixels,
     /// Decompress FBZC frames and extras on the GPU with nvCOMP (else on the CPU).
     pub gpu_decompress: bool,
     /// libnvcomp to load for GPU decompression (None: the loader's search path).
@@ -622,6 +627,7 @@ impl ImageConfig {
             start_position: None,
             clips: None,
             format: forebay_image::Format::Auto,
+            pixels: Pixels::RGB8,
             gpu_decompress: false,
             nvcomp_lib: None,
             jpeg: JpegDecode::Cpu,
@@ -1311,6 +1317,124 @@ struct Aug {
     /// Resize::Cpu with clip extras: where clip c's decoded extra goes in the staging region
     /// (`cpu_extra + c * bytes`, after the finished images; 0: no extras).
     cpu_extra: usize,
+    /// The output's sample layout (ImageConfig::pixels).
+    px: Pixels,
+}
+
+/// The crop kernel for a sample layout: image_crop_resize for 8-bit RGB, image_crop_resize_px's variant by depth
+/// otherwise.
+fn crop_kernel(px: Pixels) -> String {
+    match (px == Pixels::RGB8, px.depth) {
+        (true, _) => "image_crop_resize".into(),
+        (_, Depth::U8) => "image_crop_resize_px_u8".into(),
+        (_, Depth::U16) => "image_crop_resize_px_u16".into(),
+        (_, Depth::F32) => "image_crop_resize_px_f32".into(),
+    }
+}
+
+/// Bytes at a staging region's start holding the zero pixel failed items point at: 3 for 8-bit RGB, else one
+/// pixel rounded up to 16 (other layouts' decodes are 16-byte aligned).
+fn zero_px(px: Pixels) -> usize {
+    if px == Pixels::RGB8 {
+        3
+    } else {
+        px.bytes().next_multiple_of(16)
+    }
+}
+
+/// The output tensor's dtype for a sample layout.
+fn px_dtype(px: Pixels) -> DType {
+    match px.depth {
+        Depth::U8 => DType::U8,
+        Depth::U16 => DType::U16,
+        Depth::F32 => DType::F32,
+    }
+}
+
+/// Size of an image the native path decodes (AVIF from its header, the rest from forebay_image::native::info).
+fn px_size(img: &[u8]) -> Option<(u32, u32)> {
+    if forebay_image::avif::is_avif(img) {
+        return forebay_image::avif::size(img).ok();
+    }
+    forebay_image::native::info(img)
+        .ok()
+        .map(|i| (i.width, i.height))
+}
+
+/// Decode `img` whole into `out` (`w` x `h` x px.bytes()) at the lane's sample layout.
+fn px_decode(
+    img: &[u8],
+    px: Pixels,
+    w: u32,
+    h: u32,
+    out: &mut [u8],
+    jpeg: &mut Option<Decoder>,
+) -> Option<()> {
+    if forebay_image::avif::is_avif(img) {
+        let mut rgb = vec![0u8; w as usize * h as usize * 3];
+        crate::video_cpu::decode_avif_rgb(img, &mut rgb).ok()?;
+        forebay_image::native::convert_rgb8(&rgb, w, h, px, out).ok()?;
+    } else {
+        forebay_image::native::decode(img, px, out, jpeg).ok()?;
+    }
+    Some(())
+}
+
+/// A layout other than 8-bit RGB, resized on the GPU: the image decoded whole into the staging region (16-byte
+/// aligned), and its crop for image_crop_resize_px.
+fn decode_px(
+    jpeg: &mut Option<Decoder>,
+    b: &Batch,
+    img: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<CropDesc> {
+    let (w, h) = px_size(img)?;
+    let bytes = w as usize * h as usize * aug.px.bytes();
+    let mut res = reserve(b, bytes.next_multiple_of(16))?;
+    px_decode(img, aug.px, w, h, res.buf(b, bytes), jpeg)?;
+    let off = res.done(b);
+    Some(lossless_desc(w, h, off as u64, position, fixed, aug))
+}
+
+/// A layout other than 8-bit RGB, resized on the CPU: the image decoded whole into `scratch`, then cropped and
+/// resized (crate::px_resize, the GPU kernel's arithmetic) into its slot's planes of the finished batch.
+#[allow(clippy::too_many_arguments)]
+fn decode_px_cpu(
+    jpeg: &mut Option<Decoder>,
+    scratch: &mut Vec<u8>,
+    b: &Batch,
+    slot: usize,
+    img: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<()> {
+    let (w, h) = px_size(img)?;
+    let bytes = w as usize * h as usize * aug.px.bytes();
+    grow(scratch, bytes);
+    px_decode(img, aug.px, w, h, &mut scratch[..bytes], jpeg)?;
+    let d = lossless_desc(w, h, 0, position, fixed, aug);
+    let n = aug.px.bytes() * (aug.out.0 * aug.out.1) as usize;
+    // SAFETY: slot `slot` owns [CPU_OUT + slot * n, + n) of the staging region (sized for the batch's slots).
+    let out =
+        unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(CPU_OUT + slot * n), n) };
+    let crop = crate::px_resize::Crop {
+        rect: [d.x, d.y, d.w, d.h],
+        flags: d.flip,
+    };
+    crate::px_resize::crop_resize(
+        &scratch[..bytes],
+        w,
+        h,
+        aug.px,
+        crop,
+        aug.interp.mode(),
+        aug.out,
+        out,
+    );
+    Some(())
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -2192,6 +2316,8 @@ fn decode_worker(
         ),
         part: Vec::new(),
     };
+    // Layouts other than 8-bit RGB: their JPEG decoder (forebay_image::native).
+    let mut native: Option<Decoder> = None;
     // Jobs pulled but not yet decoded: one lock per pull of up to `chunk` jobs (tuning.decode_chunk).
     let mut pulled: std::collections::VecDeque<Job> =
         std::collections::VecDeque::with_capacity(chunk);
@@ -2232,21 +2358,27 @@ fn decode_worker(
         }
         if aug.cpu_resize {
             let ok = job.jpeg.as_ref().and_then(|j| {
+                if aug.px != Pixels::RGB8 {
+                    let s = &mut cr.scratch;
+                    return decode_px_cpu(&mut native, s, b, job.slot, j, job.draw, job.crop, aug);
+                }
                 decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.draw, job.crop, aug)
             });
             if ok.is_none() {
                 b.failed.lock().unwrap()[job.slot] = true;
                 b.fails.fetch_add(1, Relaxed);
-                let plane = (aug.out.0 * aug.out.1) as usize;
+                let n = aug.px.bytes() * (aug.out.0 * aug.out.1) as usize;
                 // SAFETY: as in decode_one_cpu: this slot's planes belong to this item alone.
                 unsafe {
-                    std::ptr::write_bytes(
-                        b.staging.as_ptr().add(CPU_OUT + job.slot * 3 * plane),
-                        0,
-                        3 * plane,
-                    )
+                    std::ptr::write_bytes(b.staging.as_ptr().add(CPU_OUT + job.slot * n), 0, n)
                 };
             }
+        } else if aug.px != Pixels::RGB8 {
+            let d = job.jpeg.as_ref().and_then(|j| {
+                let _s = crate::trace::span(c"image.decode.native").arg("bytes", j.len() as u64);
+                decode_px(&mut native, b, j, job.draw, job.crop, aug)
+            });
+            record_desc(&job, d);
         } else {
             let d = job.jpeg.as_ref().and_then(|j| {
                 let name = if aug.format == forebay_image::Format::Fbzc {
@@ -2855,7 +2987,7 @@ impl Sizes {
             .max()
             .unwrap_or(0)
             .max((cfg.size.0 * cfg.size.1) as usize);
-        let out_bytes = slots * 3 * max_px;
+        let out_bytes = slots * cfg.pixels.bytes() * max_px;
         // Resize::Cpu with clip extras: the clips' decoded extras follow the images ([B, bytes]).
         let extra_bytes = clips
             .and_then(|c| c.extra.as_ref())
@@ -3792,7 +3924,7 @@ impl ImageLane {
                 let ctx = CudaContext::new(d)?;
                 ctx.bind_to_thread()?;
                 let stream = ctx.new_stream()?;
-                let kernel = forebay_cuda::triton::load(&ctx, "image_crop_resize")?;
+                let kernel = forebay_cuda::triton::load(&ctx, &crop_kernel(cfg.pixels))?;
                 Some((ctx, stream, kernel))
             }
         };
@@ -3808,8 +3940,8 @@ impl ImageLane {
         let stats_init = (n_staging * staging_bytes) as u64;
         for _ in 0..n_staging {
             let r = PinnedRegion::new(ctx.as_ref(), staging_bytes)?;
-            // SAFETY: the region holds staging_bytes >= 3 bytes; we own it exclusively here.
-            unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
+            // SAFETY: the region holds staging_bytes >= the zero pixel; we own it exclusively here.
+            unsafe { std::ptr::write_bytes(r.as_ptr(), 0, zero_px(cfg.pixels)) };
             free_tx
                 .send(Arc::new(r))
                 .map_err(|e| Error::Other(e.to_string()))?;
@@ -3847,9 +3979,33 @@ impl ImageLane {
             crop: cfg.crop,
             interp: cfg.interpolation,
             cpu_extra,
+            px: cfg.pixels,
         };
+        let zero = zero_px(cfg.pixels);
         let stats = Arc::new(ImageStats::default());
         stats.staging_bytes.store(stats_init, Relaxed);
+        if cfg.pixels != Pixels::RGB8 {
+            let refuse = |what: &str| {
+                Err(Error::Other(format!(
+                    "pixels other than 8-bit RGB decode each image whole on the CPU threads: {what}"
+                )))
+            };
+            if cfg.pixels.channels == 0 {
+                return refuse("they need at least one channel");
+            }
+            if cfg.jpeg != JpegDecode::Cpu {
+                return refuse("they need the CPU JPEG decoder");
+            }
+            if cfg.format != forebay_image::Format::Auto {
+                return refuse("they read detected formats, not FBZC blobs");
+            }
+            if cfg.clips.is_some() {
+                return refuse("image clips are 8-bit RGB");
+            }
+            if cfg.gpu_pool_bytes > 0 {
+                return refuse("the GPU decoded pool holds 8-bit RGB");
+            }
+        }
         if cfg.jpeg != JpegDecode::Cpu && cpu {
             return Err(Error::Other("GPU JPEG decode: needs resize=\"gpu\"".into()));
         }
@@ -4125,7 +4281,7 @@ impl ImageLane {
                         skipped: 0,
                         end_position: pos0 + k as u64,
                         staging,
-                        used: AtomicUsize::new(3),
+                        used: AtomicUsize::new(zero),
                         tail: AtomicUsize::new(desc_tail(k)),
                         full: AtomicUsize::new(0),
                         spill: Mutex::new(Vec::new()),
@@ -4401,7 +4557,7 @@ impl ImageLane {
                         skipped: 0,
                         end_position: (s + 1) * batch as u64,
                         staging,
-                        used: AtomicUsize::new(3),
+                        used: AtomicUsize::new(zero),
                         tail: AtomicUsize::new(desc_tail(k)),
                         full: AtomicUsize::new(0),
                         spill: Mutex::new(Vec::new()),
@@ -4597,7 +4753,8 @@ impl ImageLane {
                         skipped: skipped_here,
                         end_position,
                         staging,
-                        used: AtomicUsize::new(3), // [0, 3): the zero pixel for failed items
+                        // [0, zero_px): the zero pixel for failed items
+                        used: AtomicUsize::new(zero),
                         tail: AtomicUsize::new(desc_tail(batch)),
                         full: AtomicUsize::new(0),
                         spill: Mutex::new(Vec::new()),
@@ -4928,13 +5085,19 @@ impl ImageLane {
 
     /// A CPU lane's batch: its staging region as a host tensor (and the clip extras after the
     /// images, a view of the same region), back to the IO stage once the consumer drops them.
+    /// The images tensor's shape: [B, C, h, w].
+    fn images_shape(&self, h: i32, w: i32) -> Vec<i64> {
+        let c = self.cfg.pixels.channels as i64;
+        vec![self.slots as i64, c, h as i64, w as i64]
+    }
+
     fn finish_host(&mut self, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
         let images = HostTensor::new(
             b.staging.clone(),
             CPU_OUT,
             Some(self.free_tx.clone()),
-            vec![self.slots as i64, 3, h as i64, w as i64],
-            DType::U8,
+            self.images_shape(h, w),
+            px_dtype(self.cfg.pixels),
         )?;
         let extra = match self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
             Some(x) => {
@@ -4959,7 +5122,7 @@ impl ImageLane {
         let mut out = cu.pool.get(&cu.stream)?;
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
-            let n = self.slots * 3 * (h * w) as usize;
+            let n = self.slots * self.cfg.pixels.bytes() * (h * w) as usize;
             // SAFETY: [CPU_OUT, CPU_OUT + n) holds the batch (every slot written or zeroed); the
             // region stays alive (Arc in `inflight`) until the event below completes.
             let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(CPU_OUT), n) };
@@ -5142,10 +5305,11 @@ impl ImageLane {
             }
         }
         let descs_ptr = cu.dstage.device_ptr(&cu.stream).0 + descs_off as u64;
+        let px = self.cfg.pixels;
         let grid = (
             self.slots as u32,
             ((w * h) as u32).div_ceil(cu.kernel.meta.block.max(1)),
-            1,
+            if px == Pixels::RGB8 { 1 } else { px.channels },
         );
         // Frames decompressed on the GPU live in the device region, the rest in staging.
         let src_base: u64 = match (&gpu_out.frames, &cu.gpu) {
@@ -5157,25 +5321,24 @@ impl ImageLane {
             use forebay_cuda::triton::Arg::{I32, Ptr};
             let (op, _w) = out.device_ptr_mut(&cu.stream);
             // (The descriptors three times: the kernel reads them as int64 / int32 / float32.)
-            // SAFETY: forebay.kernels.image.image_crop_resize(staging, d64, d32, df, out, dw, dh);
-            // every desc lies inside the uploaded staging bytes; `out` holds batch * 3 * h * w bytes.
-            unsafe {
-                cu.kernel.launch_raw(
-                    cu.stream.cu_stream(),
-                    grid,
-                    &[
-                        Ptr(src_base),
-                        Ptr(descs_ptr),
-                        Ptr(descs_ptr),
-                        Ptr(descs_ptr),
-                        Ptr(op),
-                        I32(w),
-                        I32(h),
-                        I32(self.cfg.interpolation.mode()),
-                    ],
-                )
+            let mut args = vec![
+                Ptr(src_base),
+                Ptr(descs_ptr),
+                Ptr(descs_ptr),
+                Ptr(descs_ptr),
+                Ptr(op),
+                I32(w),
+                I32(h),
+                I32(self.cfg.interpolation.mode()),
+            ];
+            if px != Pixels::RGB8 {
+                args.push(I32(px.channels as i32));
             }
-            .map_err(Error::Other)?;
+            // SAFETY: forebay.kernels.image.image_crop_resize(staging, d64, d32, df, out, dw, dh) for 8-bit RGB,
+            // image_crop_resize_px(..., C) otherwise; every desc lies inside the uploaded staging bytes (16-byte
+            // aligned for the latter); `out` holds batch * px.bytes() * h * w bytes.
+            unsafe { cu.kernel.launch_raw(cu.stream.cu_stream(), grid, &args) }
+                .map_err(Error::Other)?;
         }
         // GPU JPEG buffers: freed in the lane stream's order, after the kernel (which waited for the decode streams).
         for block in std::mem::take(&mut *b.jpeg_blocks.lock().unwrap()) {
@@ -5323,8 +5486,8 @@ impl ImageLane {
             out,
             cu.pool.clone(),
             cu.stream.clone(),
-            vec![self.slots as i64, 3, h as i64, w as i64],
-            DType::U8,
+            self.images_shape(h, w),
+            px_dtype(self.cfg.pixels),
             ready.clone(),
             cu.ctx.ordinal() as i32,
         );

@@ -136,8 +136,9 @@ The format of each encoded image is detected per image. The default, `forebay.Im
 JPEG, PNG, AVIF, WebP, TIFF and JPEG 2000 in any mix within a column. Every format but JPEG is decoded whole on
 the decode threads, and the crop and resize run after it, on the GPU or on the CPU as for JPEG; `ava256` reads
 its camera AVIFs through this lane. TIFF files give their first image, and JPEG 2000 comes as a JP2 file or a
-raw codestream. As with PNG, the image arrives as 8-bit RGB: 16-bit samples keep their high byte, alpha is
-dropped and grey is repeated in each channel. `ImageFormat.FBZC` is for columns of FBZC blobs written with
+raw codestream. By default, as with PNG, the image arrives as 8-bit RGB: 16-bit samples keep their high byte,
+alpha is dropped and grey is repeated in each channel; [Bit depth and channels](#bit-depth-and-channels) keeps
+them. `ImageFormat.FBZC` is for columns of FBZC blobs written with
 [`forebay.writer.encode_blob`][forebay.writer.encode_blob]. FBZC is lossless like PNG, and it is decompressed in chunks
 on the GPU with nvCOMP, so PCIe carries compressed bytes. The default decompression,
 `forebay.Decompress.AUTO`, uses nvCOMP when `nvidia-libnvcomp-cu13` or `-cu12` is installed, and the CPU
@@ -157,6 +158,37 @@ Both formats are exact. On this synthetic data PNG is smaller. FBZC is chosen fo
 decodes it, not for size, and [priming](../concepts/priming.md) measures which codec is faster on your GPU. In
 the zoo, `detection_yolo` (primed, FBZC at 640) and `flow_raft` (PNG converted to FBZC) use it. nvCOMP was
 not installed on the machine these examples ran on, so the FBZC decode here ran on the CPU.
+
+## Bit depth and channels
+
+By default the lane delivers 8-bit RGB. Scans, microscopy and satellite images often store 16-bit or float
+samples, one band or several. `.image(pixels=forebay.Pixels(channels=, dtype=))` keeps them: `dtype` is
+`forebay.DType.UINT8`, `UINT16` or `FLOAT32`, and `channels=None` takes the number the images store, read from
+the first image's header when the pipeline is built. The batch is then `[B, C, H, W]` of that dtype.
+
+```python
+--8<-- "snippets/images_pixels.py"
+```
+
+```text
+raw: (16, 1, 64, 64) uint16
+normalised: (16, 1, 64, 64) float32 mean -0.00, std 0.60
+```
+
+Each image is decoded whole on the decode threads at the requested layout, then cropped and resized on the GPU
+or the CPU with the same filters as RGB images, so CPU and GPU batches agree. The conversions:
+
+- 16-bit samples keep their values as `UINT16` and their high byte as `UINT8`; 8-bit samples become `UINT16`
+  multiplied by 257. `FLOAT32` keeps the stored values, and float images convert to the integer dtypes rounded
+  and clamped.
+- Grey is repeated into three colour channels, and an alpha channel is added (opaque) or dropped to reach the
+  requested count. A colour image never becomes grey and extra bands are never dropped: such an image fails to
+  decode, and `batch["failures"]` counts it.
+
+These layouts take the sizing transforms, an `HFlip` that follows them and `Normalize`, with one mean and one
+standard deviation per channel on the `[0, 1]` scale (samples divided by 255 for `UINT8` and 65535 for
+`UINT16`; floats as they are). The colour and other augmentations work on 8-bit RGB, and `pixels` other than
+8-bit RGB need the CPU JPEG decoder, the `AUTO` format and no clips.
 
 ## Aspect buckets
 
@@ -233,10 +265,11 @@ its lanes.
 
 ## Limits
 
-- The image lane yields `uint8` `[B, 3, H, W]`, RGB and channels first. Other layouts, dtypes and
-  normalisation come from `.transform(forebay.Normalize(...))` or `.map`.
-- Greyscale images and images with alpha are delivered as 3 channels. There is no 4-channel or 16-bit
-  output, and formats other than those above are not decoded.
+- The image lane yields channels first: `uint8` `[B, 3, H, W]` RGB by default, or the `[B, C, H, W]` of
+  [`Pixels`](#bit-depth-and-channels). Normalisation comes from `.transform(forebay.Normalize(...))`, other
+  layouts from `.map`.
+- Greyscale images and images with alpha are delivered as 3 channels unless `pixels` asks for their own
+  channels ([Bit depth and channels](#bit-depth-and-channels)). Formats other than those above are not decoded.
 - The `GPU` and `HARDWARE` JPEG decoders require `resize_on=GPU`.
 - Video frames stored as JPEG rows are read as clips (see [Clips](clips.md)). The plan's items are then
   units, not images.

@@ -10,6 +10,7 @@
 //! so the caller (CPU resizer or a GPU kernel) finishes the crop and resize.
 pub mod avif;
 pub mod formats;
+pub mod native;
 pub mod transcode;
 use std::ffi::CStr;
 
@@ -40,6 +41,13 @@ pub struct Header {
     pub width: u32,
     pub height: u32,
     subsamp: i32,
+}
+
+impl Header {
+    /// A single-component (greyscale) JPEG.
+    pub fn is_gray(&self) -> bool {
+        self.subsamp == tj::TJSAMP_TJSAMP_GRAY
+    }
 }
 
 /// A rectangle in source-image pixels (fractional: crops come from continuous distributions).

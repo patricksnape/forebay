@@ -153,6 +153,17 @@ pub mod jp2 {
         Ok((w, h))
     }
 
+    /// 8-bit sYCC (JFIF full range) to RGB.
+    pub fn sycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
+        let (y, cb, cr) = (y as f32, cb as f32 - 128.0, cr as f32 - 128.0);
+        let c = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        [
+            c(y + 1.402 * cr),
+            c(y - 0.344_136 * cb - 0.714_136 * cr),
+            c(y + 1.772 * cb),
+        ]
+    }
+
     /// Decode to packed 8-bit RGB in `out`: one component is grey, two are grey and alpha, three or more are RGB
     /// (sYCC converted), at any precision up to 16 bits. Components must share the image's size.
     pub fn decode_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32)> {
@@ -199,12 +210,7 @@ pub mod jp2 {
                 to8(d[i], p, off)
             });
             if ycc {
-                // (JFIF / sYCC full range)
-                let (y, cb, cr) = (r as f32, g as f32 - 128.0, bl as f32 - 128.0);
-                let c = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-                o[0] = c(y + 1.402 * cr);
-                o[1] = c(y - 0.344_136 * cb - 0.714_136 * cr);
-                o[2] = c(y + 1.772 * cb);
+                o.copy_from_slice(&sycc_to_rgb(r, g, bl));
             } else {
                 o.copy_from_slice(&[r, g, bl]);
             }

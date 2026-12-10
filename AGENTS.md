@@ -49,6 +49,9 @@ for step, batch in pipe.epoch(0):                                         # batc
   seed gives the same batches on any machine, thread count or rank layout (pixels can differ slightly between CPU
   and GPU decoders). Never put a random torchvision transform in `.map`: on a batch it draws one set of parameters
   for every sample.
+- Images arrive as uint8 RGB. For 16-bit, float or multi-band images (TIFF, PNG, JPEG 2000) read them with
+  `.image(pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16))`: such columns take the sizing
+  transforms, `HFlip` and a per-channel `Normalize`, not the colour augmentations.
 - `.transform` ops run in a fixed order (geometric, RandAugment, colour, blur, noise, Normalize, erasing); list
   them in that order.
 - `.python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not

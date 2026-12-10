@@ -52,6 +52,8 @@ decoder runs.
 
 ::: forebay.Clips
 
+::: forebay.Pixels
+
 ::: forebay.ClipUnits
 
 ::: forebay.ClipExtra

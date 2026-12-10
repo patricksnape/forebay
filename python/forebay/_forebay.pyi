@@ -57,7 +57,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "transcode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "image_info", "CpuPixelNormalize", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -1164,6 +1164,7 @@ class ImageLane:
         item_sizes: Sequence[tuple[int, int]] | None = ...,
         interpolation: str = ...,
         fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        pixels: tuple[int, str] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1227,6 +1228,7 @@ class ImagePlanner:
         window_lens: Sequence[int] | None = ...,
         gpu_pool_mb: int = ...,
         pool_sizes: Sequence[tuple[int, int]] | None = ...,
+        pixels: tuple[int, str] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1821,6 +1823,16 @@ class CpuMixupExec:
             pool: CpuPool) -> tuple[HostTensor, HostTensor]: ...
 
 @final
+class CpuPixelNormalize:
+    """`forebay.pixels.PixelNormalize` on the CPU.
+
+    It computes `(x * scale - mean[c]) * istd[c]` as float32, for a host `[B, C, H, W]` uint8 / uint16 / float32
+    array."""
+
+    def __new__(cls, mean: Sequence[float], istd: Sequence[float], scale: float) -> Self: ...
+    def run(self, x: DLPack, *, pool: CpuPool) -> HostTensor: ...
+
+@final
 class CpuMosaicExec:
     """`forebay.mosaic.apply`'s work on the CPU (host arrays): the tables and the composition, one call per batch."""
 
@@ -1925,7 +1937,10 @@ def draw_keys(draws: str, units: Any, epochs: Any, positions: Any) -> bytes:
 
 
 def image_size(data: bytes) -> tuple[int, int]:
-    """Return (width, height) of a JPEG, PNG or FBZC image from its header."""
+    """Return (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image from its header."""
+
+def image_info(data: bytes) -> tuple[int, int, int, bool, str]:
+    """Return what an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32")."""
 
 def transcode_image(data: bytes, mask: bool, size: tuple[int, int] | None = ..., codec: str = ..., quality: int = ...,
                     chunk: int = ..., level: int = ..., out: tuple[int, int] | None = ...) -> tuple[bytes, int, int]:

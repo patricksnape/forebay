@@ -181,15 +181,16 @@ class RandomNoise:
 
 @dataclass(frozen=True)
 class Normalize:
-    """Normalise each RGB channel of `[0, 1]` floats as `(x - mean) / std`, as torchvision's `normalize`.
+    """Normalise each channel of `[0, 1]` floats as `(x - mean) / std`, as torchvision's `normalize`.
 
     Args:
-        mean: The mean of each channel, in RGB order, on the `[0, 1]` scale.
-        std: The standard deviation of each channel, in RGB order.
+        mean: The mean of each channel, on the `[0, 1]` scale: three, in RGB order, for RGB images, or one per
+            channel for images read with `forebay.Pixels`.
+        std: The standard deviation of each channel, in the same order.
         bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
     """
-    mean: tuple[float, float, float] = (0.485, 0.456, 0.406)
-    std: tuple[float, float, float] = (0.229, 0.224, 0.225)
+    mean: tuple[float, ...] = (0.485, 0.456, 0.406)
+    std: tuple[float, ...] = (0.229, 0.224, 0.225)
     bgr: bool = False
 
 

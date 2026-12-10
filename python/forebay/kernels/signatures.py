@@ -81,6 +81,11 @@ def declarations() -> list[Kernel]:
            {"staging": In("staging", DType.UINT8), "d64": In("d64", DType.INT64), "d32": In("d32", DType.INT32),
             "df": In("df", DType.FLOAT32), "out": In("out", DType.UINT8), **_ints("dw", "dh", "MODE")},
            {"BLOCK": 256}, name="image_crop_resize"),
+        _k("forebay.kernels.image:image_crop_resize_px",
+           {"staging": In("staging"), "d64": In("d64", DType.INT64), "d32": In("d32", DType.INT32),
+            "df": In("df", DType.FLOAT32), "out": In("out"), **_ints("dw", "dh", "MODE", "C")},
+           {"BLOCK": 256}, name=Name("image_crop_resize_px", "out"),
+           variants=tuple({"staging": d, "out": d} for d in (DType.UINT8, DType.UINT16, DType.FLOAT32))),
         # Augment (forebay_engine::augment_exec).
         _augment_main(0, "augment_main_part", ({"out_ptr": DType.FLOAT32},)),
         _augment_main(1, Name("augment_main", "out_ptr"), out_variants),
