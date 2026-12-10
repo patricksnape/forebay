@@ -1,7 +1,6 @@
 import argparse
 import glob
 import os
-from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -44,35 +43,6 @@ with targs.main_process_first():  # (indexed once, by the main process, before t
         )
 
 
-class Batches:
-    """A forebay pipeline as the Trainer's dataloader: the epoch it sets, batch dicts, and its position as state.
-
-    After `load_state_dict` its length is the steps left in the epoch it resumes, which is what the Trainer runs
-    of that epoch."""
-
-    def __init__(self, pipe: forebay.Pipeline) -> None:
-        self.pipe, self.epoch, self.at = pipe, 0, None
-
-    def set_epoch(self, epoch: int) -> None:  # (called by the Trainer before each epoch)
-        self.epoch = epoch
-
-    def __len__(self) -> int:
-        first, end = self.pipe.epoch_bounds(self.epoch)
-        return end - max(first, self.at or 0)
-
-    def __iter__(self) -> Iterator[dict[str, Any]]:
-        for _, batch in self.pipe.epoch(self.epoch):
-            yield batch
-        self.at = None
-
-    def state_dict(self) -> dict[str, Any]:
-        return self.pipe.state_dict()
-
-    def load_state_dict(self, state: dict[str, Any]) -> None:
-        self.pipe.load_state_dict(state)
-        self.at = state["step"]
-
-
 def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
     # The plan's rank is the Trainer's: forebay gives each process its share of every global batch.
     rank = (targs.world_size, targs.process_index)
@@ -91,7 +61,7 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
 class ForebayTrainer(Trainer):
     """The Trainer with forebay's batches: the pipelines replace the datasets, samplers and DataLoaders."""
 
-    def __init__(self, *a: Any, train: Batches, val: Batches, **kw: Any) -> None:
+    def __init__(self, *a: Any, train: forebay.Epochs, val: forebay.Epochs, **kw: Any) -> None:
         super().__init__(*a, **kw)
         self.train_batches, self.val_batches, self.rows = train, val, []
 
@@ -118,7 +88,7 @@ class ForebayTrainer(Trainer):
 class PipelineState(TrainerCallback):
     """Keeps the pipeline's position in every checkpoint, and restores it when the Trainer resumes."""
 
-    def __init__(self, batches: Batches, resume: str | None) -> None:
+    def __init__(self, batches: forebay.Epochs, resume: str | None) -> None:
         self.batches, self.resume = batches, resume
 
     def on_save(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
@@ -141,9 +111,11 @@ model = nn.Sequential(
     nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(1),
     nn.Flatten(), nn.Linear(32, 4),
 )  # fmt: skip
+# forebay.Epochs is the dataloader: the epoch the Trainer sets (set_epoch), its length after a resume (LEFT: the
+# steps left in that epoch, which is what the Trainer runs of it), batch dicts, and the epoch and position as state.
 train, val = (
-    Batches(pipeline("data/hf_train", train=True)),
-    Batches(pipeline("data/hf_val", train=False)),
+    forebay.Epochs(pipeline("data/hf_train", train=True), length=forebay.EpochLength.LEFT),
+    forebay.Epochs(pipeline("data/hf_val", train=False), advance=False),
 )
 trainer = ForebayTrainer(
     model=model,

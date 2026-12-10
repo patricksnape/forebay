@@ -18,6 +18,11 @@ All notable changes to forebay are recorded here. The format follows
   by default). Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its
   clips' bytes in 1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging
   nearby requests, so a cached item is found whatever it is merged with.
+- `forebay.Epochs(pipe)`: a pipeline as a trainer's data loader, with no trainer imported. Each pass yields one
+  epoch's batch dicts; `len()` is the epoch's steps (after a resume the whole epoch, or with
+  `length=forebay.EpochLength.LEFT` the steps left); `set_epoch`, `state_dict` and `load_state_dict` as trainers
+  call them; `advance=False` for evaluation sets. The
+  Lightning and Transformers examples use it.
 - `forebay.index.Template`: fields read from file paths (`"{class}/{session}/{frame:d}.jpg"`) as columns the plan can
   filter, weight and group by, one of them optionally the label (with `classes=` to share codes between splits).
   `index.files(path=)`, `index.table(files={c: File(path=)})` and `index.shards(key=)` take one.

@@ -35,7 +35,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
-from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg,
+from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Last, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
@@ -150,7 +150,7 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
+__all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
            "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
            "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
            "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Dataset", "Pack",
@@ -158,7 +158,7 @@ __all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tu
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "Windows", "Clips", "ClipUnits",
            "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi",
-           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "CacheStore", "Draws", "Interpolation", "Align", "Short",
+           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads"]
 
@@ -4511,6 +4511,80 @@ class Pipeline:
             self._state["position"] = end_position
             yield step, batch
 
+
+
+class Epochs:
+    """A pipeline as an iterable of epochs: each pass yields one epoch's batches, as a trainer's data loader.
+
+    It is generic: no trainer is imported, and the interface is the one trainers take from a torch `DataLoader`.
+
+    - `iter(epochs)` yields the batch dicts of the current epoch, then moves to the next (with `advance=False`, as
+      for an evaluation set, every pass is the same epoch).
+    - `len(epochs)` is the current epoch's steps. After `load_state_dict` it is the whole epoch's
+      (`forebay.EpochLength.WHOLE`, as a torch `DataLoader`'s length, for trainers that count the steps they already
+      ran, such as PyTorch Lightning) or the steps left from the saved one (`LEFT`, for trainers that run `len()`
+      more steps, such as the Transformers `Trainer`).
+    - `set_epoch(e)` chooses the epoch, as trainers call it on a `DistributedSampler`.
+    - `state_dict()` / `load_state_dict()` hold the epoch and the pipeline's position, so a checkpoint resumes at
+      the saved step with the same samples and augmentations. A checkpoint saved after an epoch's last batch
+      resumes at the next epoch.
+
+    The epoch's policy is the pipeline's: `Plan(last=forebay.Last.PARTIAL)` delivers an evaluation epoch's last
+    short batch, and `to_torch(max_failures=0)` raises on a failed read. `repr()` shows both.
+
+    Args:
+        pipe: The pipeline, with its output call.
+        epoch: The first epoch.
+        advance: Whether a full pass moves to the next epoch.
+        length: What `len()` counts after `load_state_dict`: the whole epoch, or the steps left.
+    """
+
+    def __init__(self, pipe: Pipeline, epoch: int = 0, advance: bool = True,
+                 length: EpochLength = EpochLength.WHOLE) -> None:
+        check_option(length, (EpochLength,), "Epochs(length=)")
+        self.pipe, self.epoch, self.advance, self.length = pipe, epoch, advance, length
+        self._resume: int | None = None
+
+    def set_epoch(self, epoch: int) -> None:
+        """Choose the epoch the next pass yields.
+
+        Args:
+            epoch: The epoch."""
+        self.epoch = epoch
+
+    def __len__(self) -> int:
+        first, end = self.pipe.epoch_bounds(self.epoch)
+        if self.length is EpochLength.WHOLE:
+            return end - first
+        at = self._resume if self._resume is not None and first <= self._resume < end else first
+        return end - at
+
+    def __iter__(self) -> Iterator[Batch]:
+        for _, batch in self.pipe.epoch(self.epoch):
+            yield batch
+        self._resume = None
+        if self.advance:
+            self.epoch += 1
+
+    def state_dict(self) -> dict[str, Any]:
+        """Return the epoch and the pipeline's position, for a checkpoint."""
+        return {"epoch": self.epoch, "pipe": self.pipe.state_dict()}
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Continue from a checkpoint's `state_dict()`: its epoch, at its step.
+
+        Args:
+            state: What `state_dict()` returned."""
+        self.pipe.load_state_dict(state["pipe"])
+        self.epoch, self._resume = int(state["epoch"]), int(state["pipe"]["step"])
+        # (saved after an epoch's last batch: the next epoch starts at the saved step)
+        while self.advance and self._resume >= self.pipe.epoch_bounds(self.epoch)[1]:
+            self.epoch += 1
+
+    def __repr__(self) -> str:
+        p = self.pipe
+        return (f"forebay.Epochs(epoch={self.epoch}, steps={len(self)}, last={p.plan.last!r}, "
+                f"max_failures={p._max_failures}, advance={self.advance})")
 
 
 _TRACING = [False]

@@ -18,6 +18,7 @@ what has no counterpart. A coding agent can do the conversion for you and check 
 | `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
 | `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
+| a `DataLoader` handed to a trainer (`len`, `set_epoch`, iterated once per epoch) | [`forebay.Epochs(pipe)`][forebay.Epochs], with the epoch and position as checkpoint state ([Training frameworks](trainers.md)) |
 | `batch_size`, `collate_fn` | `Plan(batch=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
 | `num_workers`, `prefetch_factor`, `pin_memory`, `persistent_workers` | native threads: [`forebay.tuning.Loader(threads=, lookahead=, max_batches_out=, prefetch=)`][forebay.tuning.Loader] in a [`forebay.Tuning`][forebay.Tuning] |
 | `transforms` (torchvision v2, timm, albumentations) | [`.transform`][forebay.Pipeline.transform], one chain in the same order ([table below](#transforms)) |

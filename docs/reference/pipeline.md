@@ -193,6 +193,8 @@ A custom Python collator can return its own batch type.
 
 ::: forebay.ResumeState
 
+::: forebay.Epochs
+
 ::: forebay.data_parallel
 
 ::: forebay.Budget

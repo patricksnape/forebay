@@ -1,7 +1,6 @@
 import argparse
 import glob
 import os
-from collections.abc import Iterator
 from typing import Any
 
 import lightning as L
@@ -32,39 +31,15 @@ if not os.path.exists("data/lt_train/_forebay"):
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 
 
-class Batches:
-    """A forebay pipeline as a trainer's iterable: one epoch per pass, batch dicts, and its position as state.
-
-    Lightning saves `state_dict()` in its checkpoints and calls `load_state_dict()` on resume, so a resumed run
-    continues from the step it saved, with the same samples and augmentations."""
-
-    def __init__(self, pipe: forebay.Pipeline, epochs: bool = True) -> None:
-        self.pipe, self.epochs, self.epoch = pipe, epochs, 0
-
-    def __len__(self) -> int:
-        return self.pipe.steps_per_epoch(self.epoch)
-
-    def __iter__(self) -> Iterator[dict[str, Any]]:
-        for _, batch in self.pipe.epoch(self.epoch):
-            yield batch
-        if self.epochs:  # (an evaluation set passes over epoch 0 every time)
-            self.epoch += 1
-
-    def state_dict(self) -> dict[str, Any]:
-        return {"epoch": self.epoch, "pipe": self.pipe.state_dict()}
-
-    def load_state_dict(self, state: dict[str, Any]) -> None:
-        self.epoch = state["epoch"]
-        self.pipe.load_state_dict(state["pipe"])
-
-
 class Images(L.LightningDataModule):
     def setup(self, stage: str) -> None:
         # The plan's rank is Lightning's: forebay gives each rank its share of every global batch.
         rank = (self.trainer.world_size, self.trainer.global_rank)
         device = str(self.trainer.strategy.root_device)
         train = forebay.Plan(forebay.Dataset("data/lt_train"), batch=32, seed=0, rank=rank)
-        self.train = Batches(
+        # forebay.Epochs: one epoch per pass, batch dicts, and the epoch and position as checkpoint state
+        # (Lightning saves state_dict() and calls load_state_dict() on resume).
+        self.train = forebay.Epochs(
             forebay.Pipeline(train)
             .image()
             .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
@@ -78,18 +53,18 @@ class Images(L.LightningDataModule):
             shuffle=forebay.Shuffle.NONE,
             last=forebay.Last.PARTIAL,
         )
-        self.val = Batches(
+        self.val = forebay.Epochs(
             forebay.Pipeline(val)
             .image()
             .transform(forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(*STATS))
             .to_torch(device, max_failures=0),
-            epochs=False,
+            advance=False,  # (an evaluation set passes over epoch 0 every time)
         )
 
-    def train_dataloader(self) -> Batches:
+    def train_dataloader(self) -> forebay.Epochs:
         return self.train
 
-    def val_dataloader(self) -> Batches:
+    def val_dataloader(self) -> forebay.Epochs:
         return self.val
 
 

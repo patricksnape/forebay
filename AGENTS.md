@@ -55,6 +55,9 @@ for step, batch in pipe.epoch(0):                                         # batc
   the main path.
 - `for step, batch in pipe` never ends; `pipe.epoch(e)` is one epoch. Evaluation plans use
   `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`.
+- A trainer that takes a data loader (Lightning, the Transformers `Trainer`) gets `forebay.Epochs(pipe)`: one
+  epoch per pass, `len`, `set_epoch`, and the epoch and position as checkpoint state (the Transformers `Trainer`
+  wants `length=forebay.EpochLength.LEFT`: the steps left after a resume).
 - Resume with `pipe.state_dict()` / `load_state_dict()` saved alongside the model. `state_dict()` reports the
   progress of the loop being consumed, `pipe.epoch(e)` included, and after `load_state_dict()` the epoch that holds
   the saved step continues from it.

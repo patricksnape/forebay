@@ -25,6 +25,10 @@ with its wire name parses it, as in `forebay.Jpeg("gpu")`.
 
 ::: forebay.options.CacheStore
 
+::: forebay.options.EpochLength
+
+::: forebay.options.Draws
+
 ::: forebay.options.Interpolation
 
 ::: forebay.options.Align

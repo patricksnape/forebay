@@ -271,8 +271,10 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if path is not None:
         canon = [_canonical(p) for p in paths]
-        root = (_canonical(glob_root(files)) + "/" if isinstance(files, str) and any(c in files for c in "*?[")
-                else common_dir(canon))
+        glob = isinstance(files, str) and any(c in files for c in "*?[")
+        # (a local glob in `/` form first: its fixed part ends at a separator, whatever the platform's)
+        root = (_canonical(glob_root(files if "://" in files else files.replace(os.sep, "/"))) + "/"
+                if glob and isinstance(files, str) else common_dir(canon))
         rows.update(path.columns(canon, root.rstrip("/") + "/" if root else ""))
     return index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint)
 

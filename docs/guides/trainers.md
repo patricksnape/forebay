@@ -23,20 +23,27 @@ interrupted. forebay ships none of this code: each script shows the few lines a 
   a framework that fetches a gradient-accumulation group ahead has trained on all of it by then.
 - **Evaluation is its own finite pipeline**, with `last=forebay.Last.PARTIAL` and `pipe.epoch(0)` for
   each pass over the set.
+- **Trainers that take a data loader get [`forebay.Epochs`][forebay.Epochs].** It is the pipeline as a torch
+  `DataLoader` looks to a trainer, with no trainer imported: each pass yields one epoch's batch dicts and moves to
+  the next, `len()` is the epoch's steps, `set_epoch(e)` chooses the epoch, and `state_dict()` / `load_state_dict()` hold the epoch and position for checkpoints.
+  `advance=False` keeps an evaluation set on one epoch. After a resume, `len()` is the whole epoch by default, as
+  a `DataLoader`'s, which is what Lightning expects; `length=forebay.EpochLength.LEFT` makes it the steps left,
+  which is what the Transformers `Trainer` runs. Its `repr()` shows the epoch's policy: the plan's `last`
+  and the pipeline's `max_failures`.
 
 | Framework | How batches go in | Where the position is saved | Several processes |
 |---|---|---|---|
-| [PyTorch Lightning](#pytorch-lightning) | a `Batches` object from the DataModule | Lightning's checkpoint, from `Batches.state_dict` | `devices=N` |
+| [PyTorch Lightning](#pytorch-lightning) | a `forebay.Epochs` from the DataModule | Lightning's checkpoint, from `Epochs.state_dict` | `devices=N` |
 | [Lightning Fabric](#lightning-fabric) | your loop over the pipeline | `fabric.save`, with `pipe.state_dict()` | `devices=N` |
 | [Accelerate](#hugging-face-accelerate) | your loop over the pipeline | `accelerator.save_state`, as a registered object | `accelerate launch`, `torchrun` |
-| [Transformers `Trainer`](#transformers-trainer) | `get_train_dataloader` returns a `Batches` | a callback, next to each checkpoint | `torchrun` |
+| [Transformers `Trainer`](#transformers-trainer) | `get_train_dataloader` returns a `forebay.Epochs` | a callback, next to each checkpoint | `torchrun` |
 | [Keras 3](#keras-3) | a generator for `fit` | a callback at an epoch's end | one process |
 | [JAX and Flax](#jax-and-flax) | your loop; one global `jax.Array` per step | your checkpoint, with `pipe.state_dict()` | `jax.distributed` |
 
 ## PyTorch Lightning
 
 The pipelines are built in the DataModule's `setup`, where the trainer's rank and device are known. A
-`Batches` object wraps each one: one epoch per pass, batch dicts, and the position as state. Lightning
+`forebay.Epochs` wraps each one: one epoch per pass, batch dicts, and the epoch and position as state. Lightning
 calls `state_dict` when it saves a checkpoint and `load_state_dict` when it resumes.
 
 ```python
@@ -101,7 +108,7 @@ computes the loss from forebay's batch dict. Three `TrainingArguments` matter:
 - `eval_dataset` must be set for evaluation during training. The pipeline serves as one.
 
 A callback saves the position next to each checkpoint and restores it when training begins. The Trainer
-measures the epoch's length before that, so it plans with the whole epoch. `Batches.set_epoch` follows the
+measures the epoch's length before that, so it plans with the whole epoch. `Epochs.set_epoch` follows the
 Trainer's epochs, and after a resume its length is the steps left in that epoch.
 
 ```python

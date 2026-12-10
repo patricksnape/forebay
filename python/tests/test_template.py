@@ -46,12 +46,12 @@ def test_image_folder_and_parent_differ_on_nested_classes(tmp_path):
 
 def test_a_list_of_paths_is_relative_to_its_common_directory_and_classes_fix_the_codes(tmp_path):
     _tree(tmp_path / "img", ["b/1.jpg", "c/2.jpg"])
-    paths = [str(tmp_path / "img" / "b" / "1.jpg"), str(tmp_path / "img" / "c" / "2.jpg")]
+    paths = [(tmp_path / "img" / "b" / "1.jpg").as_posix(), (tmp_path / "img" / "c" / "2.jpg").as_posix()]
     t = forebay.index.Template("{class}/{_}", label="class", classes=["a", "b", "c"])
     forebay.index.files(str(tmp_path / "ds"), paths, path=t)
     assert [r["label"] for r in _rows(tmp_path / "ds")] == [1, 2]
     with pytest.raises(ValueError, match=r"classes \['c'\] are not in classes="):
-        forebay.index.Template("{class}/{_}", label="class", classes=["b"]).columns(paths, str(tmp_path / "img") + "/")
+        forebay.index.Template("{class}/{_}", label="class", classes=["b"]).columns(paths, (tmp_path / "img").as_posix() + "/")
 
 
 def test_a_path_that_does_not_match_is_an_error_that_names_it():

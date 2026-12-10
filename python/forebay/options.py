@@ -666,6 +666,16 @@ class Reads(Option):
     """Whole blocks (a window plan, reuse 1)."""
 
 
+class EpochLength(Option):
+    """What `len()` of a `forebay.Epochs` counts after `load_state_dict` (`Epochs(length=)`)."""
+    WHOLE = "whole"
+    """The whole epoch's steps, as a torch `DataLoader`'s length: for trainers that count the steps they already ran
+    in the epoch they resume (PyTorch Lightning)."""
+    LEFT = "left"
+    """The steps left from the saved one: for trainers that run `len()` more steps of the epoch they resume (the
+    Transformers `Trainer`)."""
+
+
 class Draws(Option):
     """What a sample's random draws are keyed on (`Plan(draws=)`), and so which uses of a row look the same.
 
