@@ -7,7 +7,7 @@ result (see run.py: a loader module's `after(record)` hook).
 LAST = {}
 
 
-def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: int = 224, kind: str = "lance",
+def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: int = 224, kind: str = "manifest",
             align: str = "random", sessions: int = 3, endpoint: str | None = None, segments: float | None = None,
             cold_index: bool = False, lookahead: int = 32,
             decode: str = "nvdec", cpu_threads: int | None = None, buckets: list | None = None):
@@ -15,7 +15,9 @@ def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: 
 
     src = fb.Dataset(uri, endpoint=endpoint, kind=fb.SourceKind(kind))
     plan = fb.Plan(src, batch=batch, units=fb.Segments(segments) if segments else None)
-    pipe = (fb.Pipeline(plan).video(frames=frames, stride=stride, align=fb.Align(align), decode=fb.VideoDecode(decode), buckets=[tuple(b) for b in buckets] if buckets else size)
+    video = fb.Pipeline(plan).video(frames=frames, stride=stride, align=fb.Align(align), decode=fb.VideoDecode(decode),
+                                    buckets=[tuple(b) for b in buckets] if buckets else None)
+    pipe = (video.transform(fb.Resize(None if buckets else (size, size)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=lookahead), video=fb.tuning.Video(sessions=sessions, cpu_decoders=cpu_threads))))
     if cold_index:
         import shutil, os
