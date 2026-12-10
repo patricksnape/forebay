@@ -80,6 +80,32 @@ matter when you checkpoint:
   was saved under the same data-parallel layout (`ranks` and `rank`). Under any other layout it resumes at
   the step, so the whole state can be saved and loaded on any number of GPUs.
 
+### Any sample, before training reaches it
+
+The same rule covers the augmentation. A sample's crop, flip and other random draws come from the seed and its
+position, not from anything the run has done, so you can see exactly how an example will look wherever it
+appears, even in the last epoch. [`Pipeline.appearances`][forebay.Pipeline.appearances] finds where a row is
+delivered from the plan alone, and [`Pipeline.batch`][forebay.Pipeline.batch] makes the batch of any step as
+training will receive it:
+
+```python
+--8<-- "snippets/model_future_sample.py"
+```
+
+```text
+Appearance(epoch=89, step=357, slot=63, position=22911)
+row: 5 image: (3, 64, 64) torch.uint8
+the same pixels when asked again: True
+```
+
+This helps to check an augmentation policy on the examples you care about, to look at what a model is shown
+late in training, or to reproduce the exact batch behind a loss spike from the step in a log.
+`Pipeline.batch` starts the lanes for one batch, so it costs a lane start-up; to look at many steps, iterate
+`Pipeline.iter(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
+CPU and GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples
+after it in its batch (`batch["row"]` says where each went). A `.map` or `.python` function that draws its own
+random numbers is outside the rule unless it draws them from the batch's `position`.
+
 ### Any number of GPUs
 
 Change the number of GPUs and the training data stays the same. An 8-GPU run and a 1-GPU run of the

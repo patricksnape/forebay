@@ -137,6 +137,18 @@ options:
     options:
       heading_level: 3
 
+::: forebay.Pipeline.appearances
+    options:
+      heading_level: 3
+
+::: forebay.Pipeline.batch
+    options:
+      heading_level: 3
+
+::: forebay.Pipeline.resources
+    options:
+      heading_level: 3
+
 ::: forebay.Pipeline.check
     options:
       heading_level: 3
@@ -176,6 +188,8 @@ A custom Python collator can return its own batch type.
 ::: forebay.Batch
 
 ::: forebay.ResumeState
+
+::: forebay.Appearance
 
 ::: forebay.data_parallel
 

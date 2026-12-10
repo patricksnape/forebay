@@ -150,7 +150,7 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
+__all__ = ["__version__", "index", "Batch", "Appearance", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
            "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
            "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
            "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Dataset", "Pack",
@@ -205,6 +205,23 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, _options.AttrKin
             raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
         out[n] = (attrs[n], attrs.kinds[n])
     return out
+
+
+@dataclass(frozen=True)
+class Appearance:
+    """Where a dataset row is delivered (`Pipeline.appearances`).
+
+    Args:
+        epoch: The epoch.
+        step: The global step whose batch holds it (`Pipeline.batch(step)` returns that batch).
+        slot: Its index in this rank's part of the batch, as planned (a failed read earlier in the batch shifts
+            the samples after it; `batch["row"]` says where it went).
+        position: Its position in this rank's item stream: with the plan's seed, what its random draws come from.
+    """
+    epoch: int
+    step: int
+    slot: int
+    position: int
 
 
 class PipelineStats(TypedDict, total=False):
@@ -2896,6 +2913,58 @@ class Pipeline:
         object.__setattr__(self, "_resume_step", int(state["step"]))  # (an epoch(e) loop continues from it)
         if position is not None:
             self._state["position"] = position
+
+    def appearances(self, row: int, epochs: int | Sequence[int] = 1, chunk: int = 2048) -> list[Appearance]:
+        """Return where dataset row `row` is delivered in `epochs`, from the plan alone.
+
+        The plan is a function of its arguments and the step, and every random draw (crop, flip, augmentation
+        parameters) comes from the seed and the sample's position, so where a row appears, and how it will look
+        there, are known before training reaches it: pass an appearance's step to `batch(step)` to see it. Nothing
+        is read; the plan is walked `chunk` steps at a time.
+
+        Args:
+            row: The dataset row (for video, the video; for patches, the volume).
+            epochs: The epochs to search: a count from epoch 0, or the epochs themselves.
+            chunk: Steps planned at a time.
+
+        Returns:
+            One `Appearance` per use of the row, in step order (none when the plan never reads it, e.g. a weight
+            of 0 or a `where` filter)."""
+        import numpy as np
+
+        es = range(epochs) if isinstance(epochs, int) else epochs
+        out: list[Appearance] = []
+        for e in es:
+            a, b = self.epoch_bounds(e)
+            for s0 in range(a, b, chunk):
+                sm = self.plan_view(steps=min(chunk, b - s0), start=s0).samples
+                for i in np.flatnonzero(np.asarray(sm["row"]) == row):
+                    out.append(Appearance(int(e), int(sm["step"][i]), int(sm["slot"][i]), int(sm["position"][i])))
+        return out
+
+    def batch(self, step: int) -> Batch:
+        """Return the batch of global step `step`, as training will receive it there.
+
+        Any step, the last epoch's included, is made on its own: the same rows and the same random draws, since
+        those depend only on the plan and the sample's position. With `appearances(row)` it shows how a given
+        example will be augmented wherever it appears. It starts the lanes on a copy of this pipeline (the
+        pipeline's own resume point is unchanged), so it costs a lane start-up; to look at many steps, iterate
+        `iter(start_step=)` instead. Pixels can differ slightly between CPU and GPU decoding, so ask the pipeline
+        that trains (with its output call).
+
+        Args:
+            step: The global step.
+
+        Returns:
+            The batch: the same dict the training loop gets, on the same device."""
+        it = replace(self).iter(start_step=step)
+        try:
+            got, batch = next(it)
+        finally:
+            it.close()
+        if got != step:
+            raise RuntimeError(f"batch({step}): the pipeline delivered step {got}")
+        return cast(Batch, batch)
 
     def iter(self, start_step: int | None = None) -> _Gen:
         """Iterate the pipeline from `start_step`.

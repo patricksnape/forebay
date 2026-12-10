@@ -18,6 +18,9 @@ All notable changes to forebay are recorded here. The format follows
   by default). Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its
   clips' bytes in 1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging
   nearby requests, so a cached item is found whatever it is merged with.
+- `Pipeline.appearances(row, epochs=)` finds where a row is delivered (epoch, step, slot, position) from the plan
+  alone, and `Pipeline.batch(step)` makes the batch of any step as training will receive it: you can see how an
+  example will be augmented wherever it appears, the last epoch included, before the run gets there.
 - `Pipeline.resources()`: what a pipeline will hold while it trains, before it starts. It lists every allocation
   of every lane (read arenas, staging regions, output batches, decoded and window pools, the cache), where it lives
   (host, pinned host, GPU, disk), whether it is taken up front, and the setting that sizes it. The lanes report

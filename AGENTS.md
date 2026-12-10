@@ -60,6 +60,9 @@ for step, batch in pipe.epoch(0):                                         # batc
   them per machine with `forebay.tune(pipe.to_torch(device))` and save the result.
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
   change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
+- Any sample can be seen before training reaches it: `pipe.appearances(row, epochs=)` says where a row is
+  delivered, and `pipe.batch(step)` makes that step's batch exactly as training will get it (same rows, same
+  random draws), the last epoch included.
 - `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
   the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
   (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.
