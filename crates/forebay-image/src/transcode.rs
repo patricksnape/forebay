@@ -4,7 +4,7 @@
 //! Images become 8-bit RGB and resize by area averaging when shrinking (OpenCV's INTER_AREA; bilinear when growing). Masks keep
 //! what they store (gray, gray + alpha, RGB or RGBA; 8 or 16 bits per sample) and resize by nearest
 //! neighbour, so labels are never blended; they are written as PNG.
-use crate::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, png_decode_rgb, png_size};
+use crate::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, png_size};
 use fast_image_resize as fir;
 use turbojpeg_sys as tj;
 use zune_core::bit_depth::BitDepth;
