@@ -1343,13 +1343,18 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     if kw.get("dry_run"):  # (nothing was written: no primed dataset to open, check or describe)
         rep.notes = notes
         return rep
-    rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
-    if verify:
-        failed = _check_loader(pipe, rep, specs, store, verify)
-        if failed:
-            published = M.manifest_path(rep.pipeline.plan.source.uri.rstrip("/") + "/_forebay", kw.get("endpoint"))
+    # (the version this call published, taken now: withdrawn if the loader check fails or cannot run)
+    published = M.manifest_path(location(out).rstrip("/") + "/_forebay", kw.get("endpoint"))
+    try:
+        rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
+        failed = _check_loader(pipe, rep, specs, store, verify) if verify else None
+    except BaseException:
+        if verify:
             M.withdraw(published, kw.get("endpoint"))
-            raise VerifyFailed(rep, failed, published)
+        raise
+    if failed:
+        M.withdraw(published, kw.get("endpoint"))
+        raise VerifyFailed(rep, failed, published)
     if rep.pipeline._prime_plan is not None:
         notes.append(describe_prime_plan(rep.pipeline._prime_plan))
     rep.notes = notes

@@ -35,7 +35,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
-from forebay.options import (Align, BlobFilter, Blobs, Blocks, Codec, Coords, Crop, Decompress, Dist, DType, DTypeArg,
+from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Codec, Coords, Crop, Decompress, Dist, DType, DTypeArg,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Last, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
@@ -500,11 +500,33 @@ class Dataset:
         """A dataset is always true, even with no rows (`len` reads the manifest)."""
         return True
 
+    def _manifest(self, what: str) -> None:
+        if self.kind is SourceKind.FOLDER:
+            raise TypeError(f"Dataset({self.uri!r}, kind=SourceKind.FOLDER).{what}: a folder of videos has no "
+                            "manifest until it is indexed; index it with forebay.index.files to count or read its rows")
+
     def __len__(self) -> int:
-        """Return the number of rows in the dataset's current manifest."""
+        """Return the number of rows in the dataset's current manifest.
+
+        Raises:
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
         from forebay.annotations import dataset_rows
 
+        self._manifest("__len__")
         return dataset_rows(self)
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        """Yield every row's manifest record, in row order (the manifest is read once).
+
+        Raises:
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
+        from forebay.annotations import _manifest_scalars
+
+        self._manifest("__iter__")
+        t = _manifest_scalars(self)
+        cols = list(t.items())
+        for r in range(t.num_rows):
+            yield {c: (v[r].item() if hasattr(v[r], "item") else v[r]) for c, v in cols}
 
     def __getitem__(self, row: int) -> dict[str, Any]:
         """Return one row's manifest record: its `source` path or URL, label and other attributes.
@@ -521,9 +543,11 @@ class Dataset:
             The row's scalar columns, by name.
 
         Raises:
-            IndexError: `row` is out of range."""
+            IndexError: `row` is out of range.
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
         from forebay.annotations import _manifest_scalars
 
+        self._manifest("__getitem__")
         t = _manifest_scalars(self)
         n = t.num_rows
         if not -n <= row < n:
@@ -539,9 +563,11 @@ class Dataset:
         name), as torchvision's `ImageFolder.classes`.
 
         Raises:
-            ValueError: The manifest has no `label` and `class` columns."""
+            ValueError: The manifest has no `label` and `class` columns.
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
         from forebay.annotations import _manifest_scalars
 
+        self._manifest("classes")
         t = _manifest_scalars(self)
         if "label" not in t or "class" not in t:
             raise ValueError(f"{self.uri}: the manifest has no label and class columns (index.files(label=\"parent\") "
@@ -821,6 +847,13 @@ class Order:
         Returns:
             The order."""
         return cls(source, keys=True)
+
+
+def _count(v: object) -> int:
+    """A batch's `failures` / `skipped` count: an int, or 0 for anything else (a user column of that name)."""
+    if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
+        return int(v)
+    return 0
 
 
 def _check_source(source: object) -> None:
@@ -2270,6 +2303,7 @@ class Pipeline:
                 geometric ops, a sizing transform is not at the start, an image column is sized twice, an op's
                 options are invalid, or a target cannot follow the sizing transforms (video, image clips, or an
                 image column that is not a mask)."""
+        ops = tuple(frozen(o) for o in ops)  # (list arguments, as torchvision takes them, become tuples)
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
@@ -2354,6 +2388,7 @@ class Pipeline:
 
         Returns:
             The pipeline with the stage."""
+        m = frozen(m)
         from forebay.mosaic import MosaicStage
 
         return replace(self, _maps=self._maps + (MosaicStage(m, self.plan.seed),))
@@ -2386,6 +2421,7 @@ class Pipeline:
 
         Returns:
             A pipeline with the heatmap stage."""
+        hm = frozen(hm)
         from forebay.heatmap import HeatmapStage
 
         return replace(self, _maps=self._maps + (HeatmapStage(hm),))
@@ -2401,6 +2437,7 @@ class Pipeline:
 
         Returns:
             The pipeline with the stage."""
+        mx = frozen(mx)
         from forebay.mixup import MixupStage
 
         return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
@@ -3053,7 +3090,7 @@ class Pipeline:
         bs = item[1] if isinstance(item[1], list) else [item[1]]
         # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
         # (the batch filled from the following ones).
-        new = sum(int(b.get("failures", 0) or 0) + int(b.get("skipped", 0) or 0) for b in bs if isinstance(b, dict))
+        new = sum(_count(b.get("failures")) + _count(b.get("skipped")) for b in bs if isinstance(b, dict))
         if not new:
             return
         before = st.get("failures", 0)

@@ -103,3 +103,28 @@ def test_first_failed_sample_warns_once(tmp_path):
     assert failed == 3 and len(ours) == 1 and ours[0].filename == __file__
     with pytest.raises(RuntimeError, match="exceeds max_failures=0"):
         next(iter(pipe.to_numpy(max_failures=0)))
+
+
+def test_list_arguments_as_torchvision_takes_them(tmp_path):
+    for i in range(4):
+        _write(str(tmp_path / "img" / f"{i}.jpg"), 40, 30, "JPEG")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.jpg"))
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=4)).image().transform(
+        forebay.RandomResizedCrop([16, 16], scale=[0.5, 1.0]), forebay.Normalize([0.5, 0.5, 0.5], [0.2, 0.2, 0.2]))
+    _, b = next(iter(pipe.to_numpy()))
+    assert b["image"].shape == (4, 3, 16, 16)
+    # Iterating a dataset reads its manifest once and yields every row's record.
+    assert [r["source"] for r in ds] == forebay.row_keys(ds)
+    with pytest.raises(TypeError, match="index it with forebay.index.files"):
+        len(forebay.Dataset(str(tmp_path / "img"), kind=forebay.SourceKind.FOLDER))
+
+
+def test_a_user_column_named_failures_is_not_a_count(tmp_path):
+    for i in range(4):
+        _write(str(tmp_path / "img" / f"{i}.jpg"), 8, 6, "JPEG")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.jpg"))
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4)).python(
+        lambda s: {"failures": np.zeros(3)})
+    _, b = next(iter(pipe))
+    assert b["failures"].shape == (4, 3)

@@ -23,6 +23,30 @@ from typing import Any, Self, TypeAlias, TypeVar
 _T = TypeVar("_T")
 
 
+def frozen[T](spec: T) -> T:
+    """Return `spec` with its list arguments as tuples, nested specs included, so that it can be hashed.
+
+    Specs are frozen dataclasses; torchvision-style code passes lists (`Normalize([0.485, ...], [...])`)."""
+    import copy
+    import dataclasses
+
+    if not dataclasses.is_dataclass(spec) or isinstance(spec, type):
+        return spec
+
+    def fix(v: Any) -> Any:
+        if isinstance(v, (list, tuple)):
+            return tuple(fix(x) for x in v)
+        return frozen(v)
+
+    out = copy.copy(spec)
+    for f in dataclasses.fields(spec):
+        v = getattr(spec, f.name)
+        w = fix(v)
+        if w is not v:
+            object.__setattr__(out, f.name, w)
+    return out
+
+
 def public_name(t: type) -> str:
     """Return the spelling users write for a forebay type: `forebay.X` at the top level, else its module's path."""
     import forebay

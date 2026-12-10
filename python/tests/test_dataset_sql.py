@@ -56,3 +56,9 @@ def test_prime_for_dry_run_writes_nothing(tmp_path):
     assert rep.pipeline is None
     assert rep.estimated_stored_bytes > 0
     assert not os.path.exists(f"{out}/_forebay") and not os.path.exists(f"{out}/data")
+
+
+def test_negative_parameters_are_not_comments():
+    from forebay.sql import bind
+
+    assert bind("x > 10-? AND y < ?", [-3, -0.5]) == "x > 10-(-3) AND y < (-0.5)"

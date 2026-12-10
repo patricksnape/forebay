@@ -36,14 +36,14 @@ def literal(v: SqlValue) -> str:
     if isinstance(v, bool):
         return "TRUE" if v else "FALSE"
     if isinstance(v, (int, np.integer)):
-        return str(int(v))
+        return f"({int(v)})" if v < 0 else str(int(v))  # (parenthesised: `10-?` with -3 is not a `--` comment)
     if isinstance(v, (float, np.floating)):
         f = float(v)
         if math.isnan(f):
             return "'NaN'::DOUBLE"
         if math.isinf(f):
             return "'Infinity'::DOUBLE" if f > 0 else "'-Infinity'::DOUBLE"
-        return repr(f)
+        return f"({f!r})" if f < 0 else repr(f)
     if isinstance(v, str):
         return "'" + v.replace("'", "''") + "'"
     raise TypeError(f"sql: a placeholder takes a str, int, float, bool or None (got {type(v).__name__})")

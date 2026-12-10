@@ -24,15 +24,21 @@ def location(uri: str) -> str:
         uri: A local path or a URL.
 
     Returns:
-        The absolute local path, or `uri` itself for a URL.
+        The absolute local path (a `file://` URL included), or the URL with its scheme in lower case.
 
     Raises:
         ValueError: `uri` is a URL whose scheme forebay does not read (forebay reads local paths, `file://`,
             `s3://` and `http(s)://`)."""
     if "://" in uri:
-        scheme = uri.split("://", 1)[0].lower()
+        scheme, rest = uri.split("://", 1)
+        scheme = scheme.lower()
         if scheme not in _SCHEMES:
             raise ValueError(f"{uri!r}: forebay reads local paths, s3:// and http(s):// URLs, not {scheme}://. "
                              + _SCHEME_HINTS.get(scheme, ""))
-        return uri
+        if scheme == "file":  # (a local path: file:///C:/data on Windows is C:\data)
+            from urllib.parse import urlparse
+            from urllib.request import url2pathname
+
+            return os.path.abspath(url2pathname(urlparse(uri).path))
+        return f"{scheme}://{rest}"
     return os.path.abspath(os.path.expanduser(uri))

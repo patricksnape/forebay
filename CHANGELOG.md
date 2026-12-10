@@ -196,6 +196,15 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Transforms and stage specs take list arguments as torchvision code writes them
+  (`forebay.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])`); they raised `unhashable type: 'list'` at
+  the first batch.
+- `file://` URLs are local paths, `file:///C:/data` included on Windows, and a missing one raises when the dataset
+  is built. URL schemes are case-insensitive (`S3://`).
+- `Dataset.sql` parameters that are negative numbers are parenthesised: `10-?` with `-3` no longer starts a comment.
+- `prime_for(verify=...)` withdraws the version it published when the loader check raises, not only when it fails,
+  and withdraws that version even if another writer published one since.
+- A `.python()` column named `failures` or `skipped` is not read as the batch's failure count.
 - `to_torch("cpu:0")` (torch's name for the CPU, which Accelerate's CPU processes report) is the CPU; it raised.
 - Window plans composed an epoch again each time its read-ahead into the next epoch and the consumer took turns,
   because the plan kept one composed epoch. On a 10^7-row dataset whose epoch is one window, the first batch took

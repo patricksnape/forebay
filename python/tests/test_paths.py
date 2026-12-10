@@ -50,3 +50,12 @@ def test_unread_url_schemes_are_refused_when_built(uri, hint):
         with pytest.raises(ValueError, match="forebay reads local paths, s3:// and http") as e:
             make(uri)
         assert hint in str(e.value)
+
+
+def test_file_urls_are_local_paths_and_schemes_are_lower_case(tmp_path):
+    from forebay._paths import location
+
+    assert location(tmp_path.as_uri()) == str(tmp_path)
+    assert location("S3://bucket/ds") == "s3://bucket/ds"
+    with pytest.raises(FileNotFoundError):
+        fb.Dataset((tmp_path / "missing").as_uri())
