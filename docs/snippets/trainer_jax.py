@@ -25,7 +25,7 @@ if args.processes > 1:  # (one process per host; each one runs this script with 
 
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if jax.process_index() == 0 and not os.path.exists("data/jx_train/_forebay"):
-    forebay.index.files("data/jx_train", files, label="parent")
+    forebay.index.files("data/jx_train", files, path=forebay.index.PARENT)
 multihost_utils.sync_global_devices("indexed")  # (the others wait for process 0's index)
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 

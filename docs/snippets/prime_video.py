@@ -1,6 +1,8 @@
 import forebay
 
-forebay.index.files("data/vid-src", "data/videos/*/*.mp4", column="video", label="parent")
+forebay.index.files(
+    "data/vid-src", "data/videos/*/*.mp4", column="video", path=forebay.index.PARENT
+)
 src = forebay.Dataset("data/vid-src")
 pipe = (
     forebay.Pipeline(forebay.Plan(src, batch=4, seed=0))

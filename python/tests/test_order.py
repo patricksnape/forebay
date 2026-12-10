@@ -32,7 +32,7 @@ def root(tmp_path_factory):
             Image.fromarray(np.full((40, 40, 3), i * 6, np.uint8)).save(d / f"{i:03d}.jpg", quality=95)
     out = str(tmp / "ds")
     os.makedirs(out)
-    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), path=fb.index.PARENT)
     return out
 
 

@@ -68,6 +68,12 @@
 
 ::: forebay.index.File
 
+::: forebay.index.Template
+
+::: forebay.tools._template.IMAGE_FOLDER
+
+::: forebay.tools._template.PARENT
+
 ::: forebay.index.shards
 
 ::: forebay.index.tfrecord

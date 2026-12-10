@@ -30,7 +30,9 @@ for step, batch in itertools.islice(pipe, 2):
 
 # The same videos indexed once. Indexing writes a manifest and a media index per file, and the files
 # stay where they are.
-forebay.index.files("data/vds_demo", "data/videos/**/*.mp4", label="parent", column="media")
+forebay.index.files(
+    "data/vds_demo", "data/videos/**/*.mp4", path=forebay.index.PARENT, column="media"
+)
 indexed = forebay.Dataset("data/vds_demo")
 print(sorted(os.listdir("data/vds_demo")))
 print(

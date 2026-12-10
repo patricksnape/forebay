@@ -23,7 +23,7 @@ with (
     accelerator.main_process_first()
 ):  # (indexed once, by the main process, before the others read it)
     if not os.path.exists("data/ac_train/_forebay"):
-        forebay.index.files("data/ac_train", files, label="parent")
+        forebay.index.files("data/ac_train", files, path=forebay.index.PARENT)
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 STEPS = 10
 

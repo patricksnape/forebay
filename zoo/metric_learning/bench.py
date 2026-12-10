@@ -57,7 +57,7 @@ def forebay_run(pipe):
 
 if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
-    forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
+    forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), path=forebay.index.PARENT)
 asis = pipeline(index_dir)
 w, _ = _bench.best_workers(canonical)
 primed = _bench.primed(asis, bake_dir)

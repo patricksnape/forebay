@@ -2,4 +2,4 @@
 # "Your first pipeline" builds the same dataset.
 import forebay
 
-forebay.index.files("data/ds", "data/images/**/*.jpg", label="parent")
+forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)

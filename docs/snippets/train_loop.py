@@ -15,8 +15,12 @@ torch.manual_seed(0)
 # --- data: every 8th toy image is held out for evaluation, and both sets are indexed in place ----
 # The paths are absolute, because relative paths would resolve against the dataset.
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
-forebay.index.files("data/train_ds", [f for i, f in enumerate(files) if i % 8], label="parent")
-forebay.index.files("data/val_ds", [f for i, f in enumerate(files) if i % 8 == 0], label="parent")
+forebay.index.files(
+    "data/train_ds", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
+)
+forebay.index.files(
+    "data/val_ds", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
+)
 
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 BATCH, SIZE, RESIZE = 32, 64, 73  # (RESIZE: the evaluation short side before the centre crop)

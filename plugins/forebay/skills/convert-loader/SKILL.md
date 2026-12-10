@@ -51,7 +51,7 @@ Start with an index that copies nothing. It takes seconds:
 
 | The data | Call |
 |---|---|
-| Files in folders, labelled by the parent folder (`ImageFolder` layout) | `forebay.index.files("ds", "root/**/*.jpg", label="parent")` |
+| Files in folders, labelled by the class folder (`ImageFolder` layout) | `forebay.index.files("ds", "root/**/*.jpg", path=forebay.index.IMAGE_FOLDER)`; other layouts (session, camera, frame in the path): `forebay.index.Template("{class}/{session}/{_}", label="class")` |
 | A table (CSV, Parquet, JSONL, a list of dicts) of files, byte ranges or attributes; several files per sample | `forebay.index.table(...)` with `forebay.index.File(...)` columns |
 | WebDataset `.tar` (or stored `.zip`) shards | `forebay.index.shards(...)` |
 | TFRecord, JSONL or text lines | `forebay.index.tfrecord(...)`, `forebay.index.lines(...)` |

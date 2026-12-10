@@ -15,7 +15,9 @@ for step, batch in pipe:
 
 # Indexed in place: one pass over each file's packets at indexing time writes a media index per file next to the
 # manifest, so training runs none.
-forebay.index.files("data/vid_idx", "data/videos/*/*.mp4", column="video", label="parent")
+forebay.index.files(
+    "data/vid_idx", "data/videos/*/*.mp4", column="video", path=forebay.index.PARENT
+)
 ds = forebay.Dataset("data/vid_idx")
 print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
 pipe = (

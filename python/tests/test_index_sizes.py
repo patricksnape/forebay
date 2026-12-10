@@ -22,7 +22,7 @@ def test_index_files_records_image_sizes(tmp_path):
     sizes = {"a/0.jpg": (40, 30), "a/1.png": (25, 50), "b/2.jpg": (64, 48), "b/3.jpeg": (33, 17)}
     for rel, (w, h) in sizes.items():
         _write(str(tmp_path / "img" / rel), w, h, "PNG" if rel.endswith(".png") else "JPEG")
-    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.*"), label="parent")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.*"), path=forebay.index.PARENT)
     ds = forebay.Dataset(str(tmp_path / "ds"))
     attrs = forebay.Pipeline(forebay.Plan(ds)).attributes()
     keys = [pathlib.Path(os.path.relpath(k, tmp_path / "img")).as_posix() for k in forebay.row_keys(ds)]  # (any OS)
@@ -59,7 +59,7 @@ def test_unreadable_header_warns_and_names_the_file(tmp_path):
     _write(str(tmp_path / "img" / "a" / "0.jpg"), 20, 10, "JPEG")
     (tmp_path / "img" / "a" / "1.jpg").write_bytes(b"not a jpeg")
     with pytest.warns(UserWarning, match=r"1 of 2 images have no readable header \(.*1\.jpg\)") as rec:
-        forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), label="parent")
+        forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), path=forebay.index.PARENT)
     assert rec[0].filename == __file__  # points at the caller, not forebay's internals
     attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
     assert "width" not in attrs
@@ -68,7 +68,7 @@ def test_unreadable_header_warns_and_names_the_file(tmp_path):
 def test_dataset_len_rows_and_classes(tmp_path):
     for rel in ("dog/0.jpg", "cat/0.jpg", "cat/1.jpg"):
         _write(str(tmp_path / "img" / rel), 8, 6, "JPEG")
-    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), label="parent")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), path=forebay.index.PARENT)
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert len(ds) == 3 and ds.classes == ["cat", "dog"]
     keys = forebay.row_keys(ds)

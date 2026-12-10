@@ -145,5 +145,5 @@ def test_plan_source_must_be_a_forebay_dataset(tmp_path):
     class ImageFolder:
         root = str(tmp_path)
 
-    _rejects(lambda: fb.Plan(ImageFolder()), f'forebay.index.files(out, "{tmp_path}/**/*.jpg", label="parent")')
+    _rejects(lambda: fb.Plan(ImageFolder()), f'forebay.index.files(out, "{tmp_path}/**/*.jpg", path=forebay.index.IMAGE_FOLDER)')
     _rejects(lambda: fb.Plan(object()), "expected a forebay.Dataset or forebay.Pack, got object")

@@ -581,7 +581,7 @@ class Dataset:
     def classes(self) -> list[str]:
         """Return the class names in label order: `classes[label]` is the name of label `label`.
 
-        `forebay.index.files(label="parent")` records each row's `label` (a code) and `class` (its directory
+        A path template with a label (`forebay.index.files(path=forebay.index.IMAGE_FOLDER)`) records each row's `label` (a code) and `class` (its directory
         name), as torchvision's `ImageFolder.classes`.
 
         Raises:
@@ -592,8 +592,8 @@ class Dataset:
         self._manifest("classes")
         t = _manifest_scalars(self)
         if "label" not in t or "class" not in t:
-            raise ValueError(f"{self.uri}: the manifest has no label and class columns (index.files(label=\"parent\") "
-                             "records them)")
+            raise ValueError(f"{self.uri}: the manifest has no label and class columns (a path template with a label "
+                             "records them: forebay.index.files(..., path=forebay.index.IMAGE_FOLDER))")
         names: dict[int, str] = {}
         for code, name in zip(np.asarray(t["label"], np.int64).tolist(), t["class"]):
             names.setdefault(code, str(name))
@@ -887,7 +887,7 @@ def _check_source(source: object) -> None:
     root = getattr(source, "root", None)
     if isinstance(root, (str, os.PathLike)):
         raise TypeError(f"Plan(source=): {type(source).__name__} is not a forebay dataset. Index its files once with "
-                        f"forebay.index.files(out, \"{root}/**/*.jpg\", label=\"parent\") and pass "
+                        f"forebay.index.files(out, \"{root}/**/*.jpg\", path=forebay.index.IMAGE_FOLDER) and pass "
                         "forebay.Dataset(out)")
     raise TypeError(f"Plan(source=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
                     "Index the data once with forebay.index (files, shards or records) and pass forebay.Dataset(out)")

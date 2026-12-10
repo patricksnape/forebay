@@ -37,10 +37,10 @@ files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 with targs.main_process_first():  # (indexed once, by the main process, before the others read it)
     if not os.path.exists("data/hf_train/_forebay"):
         forebay.index.files(
-            "data/hf_train", [f for i, f in enumerate(files) if i % 8], label="parent"
+            "data/hf_train", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
         )
         forebay.index.files(
-            "data/hf_val", [f for i, f in enumerate(files) if i % 8 == 0], label="parent"
+            "data/hf_val", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
         )
 
 

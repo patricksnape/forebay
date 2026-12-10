@@ -32,7 +32,7 @@ check is for and how to adapt it.
   built from a relative root holds relative ones: normalise both with `os.path.abspath`.
 - Category codes number the **sorted** values. Compare names, and check that
   the original numbers classes the same way (`ImageFolder` sorts folder names, so it does; a hand-written class
-  list may not). With `forebay.index.files(label="parent")` the names are `pipe.attributes().names["class"]`
+  list may not). With a labelled path template (`forebay.index.files(path=forebay.index.IMAGE_FOLDER)`) the names are `pipe.attributes().names["class"]`
   (`label` holds the codes); a string `label` column of `index.table` has its names under
   `pipe.attributes().names["label"]`.
 - Boxes, masks, points: compare them on the evaluation path (no random geometry) in the same coordinate frame.

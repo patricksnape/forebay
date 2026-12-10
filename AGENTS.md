@@ -27,7 +27,7 @@ it with `/plugin install forebay --marketplace patricksnape/forebay`. Other agen
 import forebay
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
-forebay.index.files("data/ds", "data/images/**/*.jpg", label="parent")    # a manifest; nothing is copied
+forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)    # a manifest; nothing is copied
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=256, seed=0)       # every step's items, from the seed
 pipe = (forebay.Pipeline(plan).image()                                     # decode; nothing else
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # torchvision's transforms, in order

@@ -4,7 +4,7 @@ import os
 import forebay
 
 root = "data/ann_vid"
-forebay.index.files(root, "data/videos/*/*.mp4", column="video", label="parent")
+forebay.index.files(root, "data/videos/*/*.mp4", column="video", path=forebay.index.PARENT)
 ds = forebay.Dataset(root)
 videos = sorted(glob.glob(os.path.abspath("data/videos/*/*.mp4")))
 

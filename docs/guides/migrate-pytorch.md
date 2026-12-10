@@ -14,6 +14,7 @@ what has no counterpart. A coding agent can do the conversion for you and check 
 | torch | forebay |
 |---|---|
 | `Dataset` with `__getitem__` over files | [`index_files` / `index_table`](ingest.md) (a manifest, nothing copied); per-sample Python: [`Pipeline.python`][forebay.Pipeline.python] |
+| `ImageFolder(root)`, classes from folder names | `forebay.index.files(ds, "root/**/*.jpg", path=forebay.index.IMAGE_FOLDER)` (the same classes and codes); other layouts, such as class / session / frame: [`forebay.index.Template`](ingest.md#fields-from-paths) |
 | `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
 | `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
@@ -40,7 +41,7 @@ epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.25 std 1.22 labels [64, 64, 
 ```
 
 Here is the forebay version. `data/ds` is the same folder, indexed in place by
-`index_files("data/ds", "data/images/**/*.jpg", label="parent")`. This labels samples by their directory
+`index_files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)`. This labels samples by their directory
 names, as `ImageFolder` does:
 
 ```python

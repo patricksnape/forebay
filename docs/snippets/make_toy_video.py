@@ -88,7 +88,7 @@ for i in range(24):
 # The indexes. index.table resolves relative file paths against the dataset directory, so the paths
 # given here are absolute.
 A = os.path.abspath
-forebay.index.files("data/vds", "data/videos/**/*.mp4", label="parent", column="media")
+forebay.index.files("data/vds", "data/videos/**/*.mp4", path=forebay.index.PARENT, column="media")
 forebay.index.files("data/mixed_ds", "data/mixed/*.mp4", column="media")
 forebay.index.table(
     "data/cams",

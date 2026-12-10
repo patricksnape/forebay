@@ -8,7 +8,9 @@ read of a sample is one ranged read. `fb.Dataset(uri)` then opens the dataset.
 ```python
 import forebay as fb
 
-fb.index.files("data/ds", "data/images/**/*.jpg", label="parent")   # an ImageFolder-style tree
+fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.IMAGE_FOLDER)  # an ImageFolder tree
+fb.index.files("data/ds", "data/raw/**/*.jpg",
+               path=fb.index.Template("{class}/{session}/{frame:d}.jpg", label="class"))  # fields from paths
 fb.index.table("data/ds", rows, files={"image": fb.index.File()})    # a table of paths and labels
 fb.index.shards("s3://bucket/wds")                                   # WebDataset tar shards
 fb.index.tfrecord("data/ds", "data/*.tfrecord", features={"image": fb.index.Bytes("image"),
@@ -20,6 +22,7 @@ Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `
 """
 from __future__ import annotations
 
+from forebay.tools._template import IMAGE_FOLDER, PARENT, Template
 from forebay.tools.index_files import File
 from forebay.tools.index_files import index_files as files
 from forebay.tools.index_files import index_table as table
@@ -28,4 +31,4 @@ from forebay.tools.index_records import index_lines as lines
 from forebay.tools.index_records import index_tfrecord as tfrecord
 from forebay.tools.index_shards import index as shards
 
-__all__ = ["files", "table", "File", "shards", "tfrecord", "lines", "Bytes", "Str", "Int", "Float", "FloatList"]
+__all__ = ["files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "Bytes", "Str", "Int", "Float", "FloatList"]

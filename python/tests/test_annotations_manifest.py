@@ -21,7 +21,7 @@ def _files_dataset(tmp_path):
     root = str(tmp_path / "ds")
     os.makedirs(root)
     with pytest.warns(UserWarning, match="no readable header"):  # (stand-in bytes, not images)
-        fb.index.files(root, str(img / "**" / "*.jpg"), label="parent")
+        fb.index.files(root, str(img / "**" / "*.jpg"), path=fb.index.PARENT)
     return fb.Dataset(root)
 
 

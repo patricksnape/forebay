@@ -3,7 +3,7 @@ import os
 import forebay
 
 # A glob, labelled by parent directory. The labels are codes of the sorted directory names.
-forebay.index.files("data/ing_glob", "data/images/**/*.jpg", label="parent")
+forebay.index.files("data/ing_glob", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
 ds = forebay.Dataset("data/ing_glob")
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")

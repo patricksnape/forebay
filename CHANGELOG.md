@@ -18,6 +18,11 @@ All notable changes to forebay are recorded here. The format follows
   by default). Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its
   clips' bytes in 1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging
   nearby requests, so a cached item is found whatever it is merged with.
+- `forebay.index.Template`: fields read from file paths (`"{class}/{session}/{frame:d}.jpg"`) as columns the plan can
+  filter, weight and group by, one of them optionally the label (with `classes=` to share codes between splits).
+  `index.files(path=)`, `index.table(files={c: File(path=)})` and `index.shards(key=)` take one.
+  `forebay.index.IMAGE_FOLDER` labels as torchvision's `ImageFolder` (the first directory below the root);
+  `forebay.index.PARENT` by the directory each file sits in.
 - `Plan(draws=forebay.Draws.PER_USE | PER_EPOCH | PER_ROW)` says which uses of a row draw the same crop, flip and
   augmentation parameters: every use afresh (the default), a row's repeats within an epoch exact, or a fixed
   augmentation per row. Batches carry each sample's draw key as `batch["draw"]`. With exact repeats the video GPU
@@ -219,6 +224,11 @@ All notable changes to forebay are recorded here. The format follows
   upload the columns asked for with `Pipeline.fields`, without Python on the path of each batch. `to_dlpack` delivers
   `label` and the fields as GPU tensors like the images (they were NumPy arrays); `to_jax` imports them on the GPU,
   as int32 unless `jax_enable_x64` is set. A ragged tensor column's `<name>_len` comes from the lane.
+
+### Removed
+
+- `index.files(label="parent")`: pass `path=forebay.index.PARENT` (the same labels), or
+  `path=forebay.index.IMAGE_FOLDER` for torchvision's `ImageFolder` labels.
 
 ### Fixed
 

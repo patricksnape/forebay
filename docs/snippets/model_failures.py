@@ -7,7 +7,7 @@ import forebay
 shutil.copytree("data/images", "data/images_bad", dirs_exist_ok=True)
 for f in sorted(pathlib.Path("data/images_bad").glob("*/*.jpg"))[::40]:
     f.write_bytes(f.read_bytes()[:100])
-forebay.index.files("data/ds_bad", "data/images_bad/**/*.jpg", label="parent")
+forebay.index.files("data/ds_bad", "data/images_bad/**/*.jpg", path=forebay.index.PARENT)
 
 
 def run(**limits: int) -> None:

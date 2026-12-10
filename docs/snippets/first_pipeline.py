@@ -1,6 +1,6 @@
 import forebay
 
-forebay.index.files("data/ds", "data/images/**/*.jpg", label="parent")
+forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
 dataset = forebay.Dataset("data/ds")
 plan = forebay.Plan(dataset, batch=64, seed=0)
 pipe = (

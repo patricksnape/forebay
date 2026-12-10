@@ -216,8 +216,10 @@ async fn limit_grows_under_demand() {
     run_many(&s, random_reads(4000, 4096, 4, 11), 256).await;
     let st = s.stats();
     assert!(st.limit >= 64.0, "{st}");
-    // 4000 x 5 ms at 4 in flight would take 5 s.
-    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    // 4000 x 5 ms at 4 in flight would take 5 s. Windows sleeps in ~15 ms steps, so each simulated request
+    // takes about three times as long there: 4 in flight would take ~15 s.
+    let bound = Duration::from_secs(if cfg!(windows) { 12 } else { 4 });
+    assert!(t.elapsed() < bound, "{:?}", t.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

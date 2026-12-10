@@ -35,7 +35,7 @@ def root(tmp_path_factory):
             Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=90)
     out = str(tmp / "ds")
     os.makedirs(out)
-    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), path=fb.index.PARENT)
     return out
 
 
@@ -232,7 +232,7 @@ def test_cpu_normalize_map(tmp_path):
         import numpy as np
         import forebay as fb
         os.chdir({str(tmp_path)!r})
-        fb.index.files("data/ds", "data/images/**/*.jpg", label="parent")
+        fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.PARENT)
         plan = fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255

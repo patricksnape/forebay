@@ -25,8 +25,8 @@ def test_core_workflow_without_pyarrow(tmp_path):
             os.makedirs(f"{{root}}/img/{{c}}", exist_ok=True)
             for i in range(6):
                 Image.fromarray(np.full((8, 8, 3), i * 9, np.uint8)).save(f"{{root}}/img/{{c}}/{{i}}.jpg")
-        fb.index.files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", label="parent")
-        fb.index.files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", label="parent")
+        fb.index.files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", path=fb.index.PARENT)
+        fb.index.files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", path=fb.index.PARENT)
         ds = fb.Dataset(f"{{root}}/a")
         keys = fb.row_keys(ds)
         ann = fb.annotations.annotate(ds, "q")

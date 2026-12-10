@@ -47,7 +47,7 @@ ref = ImageFolder(ROOT)  # (classes: sorted folder names)
 
 # --- the forebay version. index.files labels by parent folder, as ImageFolder does, and records each local
 # image's width and height from its header, so batches report the crop box and flip each sample drew.
-forebay.index.files(os.path.join(SCRATCH, "ds"), [os.path.abspath(p) for p, _ in ref.samples], label="parent")
+forebay.index.files(os.path.join(SCRATCH, "ds"), [os.path.abspath(p) for p, _ in ref.samples], path=forebay.index.PARENT)
 ds = forebay.Dataset(os.path.join(SCRATCH, "ds"))
 assert "width" in forebay.Pipeline(forebay.Plan(ds)).attributes(), "no image sizes: index with index.table and sizes"
 
@@ -69,7 +69,7 @@ n = len(keys)
 # 1. Rows and labels: one evaluation pass holds every file exactly once, each with its class.
 ev = forebay_eval()
 attr_names = ev.attributes().names
-# (index.files(label="parent") stores the codes in `label` and the folder names in `class`; a string `label` column
+# (a labelled path template stores the codes in `label` and the folder names in `class`; a string `label` column
 # of index.table holds its own names)
 names = attr_names["class"] if "class" in attr_names else attr_names["label"]
 check("class names", list(names) == ref.classes, forebay=list(names), torch=ref.classes)

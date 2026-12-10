@@ -1,0 +1,92 @@
+"""forebay.index.Template: fields read from paths, the ready-made layouts, labels and their codes, and errors that
+name the paths that do not match."""
+import os
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import forebay
+from forebay.tools._template import common_dir, glob_root
+
+
+def _tree(root, rels):
+    for r in rels:
+        p = os.path.join(root, r)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        Image.fromarray(np.zeros((4, 4, 3), np.uint8)).save(p)
+
+
+def _rows(ds):
+    d = forebay.Dataset(str(ds))
+    return [d[i] for i in range(len(d))]
+
+
+def test_fields_and_types():
+    t = forebay.index.Template("{cam}/{run:d}_{t:f}/{name}.{_}")
+    cols = t.columns(["/d/left/3_0.5/a.jpg", "/d/right/12_1e3/b.png"], "/d/")
+    assert cols == {"cam": ["left", "right"], "run": [3, 12], "t": [0.5, 1000.0], "name": ["a", "b"]}
+    deep = forebay.index.Template("{group:**}/{file}").columns(["/r/a/b/c/x.jpg"], "/r/")
+    assert deep == {"group": ["a/b/c"], "file": ["x.jpg"]}
+
+
+def test_image_folder_and_parent_differ_on_nested_classes(tmp_path):
+    # The review's layout: classes hold a session directory.
+    _tree(tmp_path / "img", ["ant/session1/frame.jpg", "zebra/session1/frame.jpg"])
+    glob = str(tmp_path / "img" / "**" / "*.jpg")
+    forebay.index.files(str(tmp_path / "a"), glob, path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(str(tmp_path / "b"), glob, path=forebay.index.PARENT)
+    assert [(r["class"], r["label"]) for r in _rows(tmp_path / "a")] == [("ant", 0), ("zebra", 1)]
+    assert [r["class"] for r in _rows(tmp_path / "b")] == ["session1", "session1"]
+    # (a glob over one class folder: PARENT still names it, matching whole paths)
+    forebay.index.files(str(tmp_path / "c"), str(tmp_path / "img" / "ant" / "session1" / "*.jpg"),
+                        path=forebay.index.PARENT)
+    assert _rows(tmp_path / "c")[0]["class"] == "session1"
+
+
+def test_a_list_of_paths_is_relative_to_its_common_directory_and_classes_fix_the_codes(tmp_path):
+    _tree(tmp_path / "img", ["b/1.jpg", "c/2.jpg"])
+    paths = [str(tmp_path / "img" / "b" / "1.jpg"), str(tmp_path / "img" / "c" / "2.jpg")]
+    t = forebay.index.Template("{class}/{_}", label="class", classes=["a", "b", "c"])
+    forebay.index.files(str(tmp_path / "ds"), paths, path=t)
+    assert [r["label"] for r in _rows(tmp_path / "ds")] == [1, 2]
+    with pytest.raises(ValueError, match=r"classes \['c'\] are not in classes="):
+        forebay.index.Template("{class}/{_}", label="class", classes=["b"]).columns(paths, str(tmp_path / "img") + "/")
+
+
+def test_a_path_that_does_not_match_is_an_error_that_names_it():
+    with pytest.raises(ValueError, match=r"1 of 2 paths .* do not match, for example \['x/y/z.jpg'\]"):
+        forebay.index.Template("{class}/{_}").columns(["/r/a/b.jpg", "/r/x/y/z.jpg"], "/r/")
+    with pytest.raises(ValueError, match="not one of its fields"):
+        forebay.index.Template("{class}/{_}", label="kind")
+    with pytest.raises(ValueError, match="named twice"):
+        forebay.index.Template("{a}/{a}")
+    with pytest.raises(ValueError, match="label columns"):
+        forebay.index.Template("{label}/{class}", label="class")
+
+
+def test_default_roots():
+    assert glob_root("data/images/**/*.jpg") == "data/images/"
+    assert glob_root("s3://b/ds/train/*/*.jpg") == "s3://b/ds/train/"
+    assert common_dir(["/a/b/c/1.jpg", "/a/b/d/2.jpg"]) == "/a/b/"
+
+
+def test_table_file_columns_and_shard_keys_take_templates(tmp_path):
+    import io
+    import tarfile
+
+    _tree(tmp_path / "img", ["cam0/a.jpg", "cam1/b.jpg"])
+    forebay.index.table(str(tmp_path / "t"), {"image": [str(tmp_path / "img" / "cam0" / "a.jpg"),
+                                                        str(tmp_path / "img" / "cam1" / "b.jpg")], "y": [1, 2]},
+                        files={"image": forebay.index.File(path=forebay.index.Template("{cam}/{_}"))})
+    assert [(r["cam"], r["y"]) for r in _rows(tmp_path / "t")] == [("cam0", 1), ("cam1", 2)]
+    with tarfile.open(tmp_path / "s.tar", "w") as tf:
+        for k in ("train/7", "val/9"):
+            b = io.BytesIO()
+            Image.fromarray(np.zeros((4, 4, 3), np.uint8)).save(b, "JPEG")
+            ti = tarfile.TarInfo(f"{k}.jpg")
+            ti.size = len(b.getvalue())
+            tf.addfile(ti, io.BytesIO(b.getvalue()))
+    out = forebay.index.shards(str(tmp_path), key=forebay.index.Template("{split}/{id:d}"))
+    rows = _rows(os.path.dirname(os.path.dirname(out)))
+    assert [(r["split"], r["id"]) for r in rows] == [("train", 7), ("val", 9)]

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+from forebay.tools._template import Template
 from forebay._paths import location
 
 if TYPE_CHECKING:
@@ -103,8 +104,12 @@ def _shards(root: str, pattern: str, shards: Sequence[str] | None, endpoint: str
 
 
 def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT, text_ext: Collection[str] = TEXT_EXT,
-          out: str | None = None, shards: Sequence[str] | None = None, endpoint: str | None = None) -> str:
+          out: str | None = None, shards: Sequence[str] | None = None, endpoint: str | None = None,
+          key: Template | None = None) -> str:
     """Scan ROOT's shards with ranged reads and write the manifest (ROOT/_forebay, or `out`).
+
+    `key`: fields to read from each sample key (`forebay.index.Template`, matched against the whole key, e.g.
+    `"{split}/{id}"`), added as columns.
 
     Shards: local, s3://; http(s):// with an explicit `shards` list.
     Reads headers only, read ahead.
@@ -133,27 +138,27 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
                 k, ext = _split(name)
                 if not ext:
                     continue
-                key = (oi, k)
-                if key not in samples:
-                    samples[key] = {}
-                    order.append(key)
+                sk = (oi, k)
+                if sk not in samples:
+                    samples[sk] = {}
+                    order.append(sk)
                 if ext in text_ext and payload is not None:
-                    texts.setdefault(key, {})[ext] = payload.decode("utf-8", "replace").strip()
+                    texts.setdefault(sk, {})[ext] = payload.decode("utf-8", "replace").strip()
                 elif ext in text_ext:
-                    need_text.append((key, ext, off, size, packed))
+                    need_text.append((sk, ext, off, size, packed))
                 elif packed is None:
-                    samples[key][ext] = (oi, off, size)
+                    samples[sk][ext] = (oi, off, size)
                 else:  # deflated: a virtual object of its own, read from 0 (inflated)
                     objects.append(M.deflated_name(objects[oi], off, packed))
-                    samples[key][ext] = (len(objects) - 1, 0, size)
-            for key, ext, off, size, packed in need_text:
+                    samples[sk][ext] = (len(objects) - 1, 0, size)
+            for sk, ext, off, size, packed in need_text:
                 f.seek(off)
                 raw = f.read(size if packed is None else packed)
                 if packed is not None:
                     import zlib
 
                     raw = zlib.decompress(raw, -15)
-                texts.setdefault(key, {})[ext] = raw.decode("utf-8", "replace").strip()
+                texts.setdefault(sk, {})[ext] = raw.decode("utf-8", "replace").strip()
     blob_ext = sorted({e for k in order for e in samples[k]})
     col = {e: ("image" if e in image_ext else e) for e in blob_ext}
     # Several image extensions (jpg and png): the one `image` column takes whichever a sample has.
@@ -170,6 +175,11 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
             scalars["label"] = [int(v) if v not in (None, "") else -1 for v in vals]
         else:
             scalars[e] = vals
+    if key is not None:
+        for k, v in key.columns([k for _, k in order], "").items():
+            if k in scalars:
+                raise ValueError(f"key: its field {k!r} is already a column of the shards' samples")
+            scalars[k] = v
     from forebay.kinds import infer
 
     kinds: dict[str, Kind] = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}

@@ -35,8 +35,9 @@ Every tool on this page accepts an S3 location ([Object stores](#object-stores))
 ## Files and folders
 
 [`forebay.index.files`][forebay.index.files] takes a glob, a `.txt`, `.lst` or `.list` file with one path
-per line, or a Python list. With `label="parent"` it adds two columns, as torchvision's `ImageFolder` does:
-`label` holds codes of the sorted parent directory names, and `class` holds the names. Local JPEG, PNG
+per line, or a Python list. With `path=forebay.index.IMAGE_FOLDER` it adds two columns, as torchvision's
+`ImageFolder` does: `class` holds each file's class, the first directory below the glob's fixed part, and
+`label` its code in the sorted names. [Fields from paths](#fields-from-paths) reads other layouts. Local JPEG, PNG
 and AVIF files also get `width` and `height`, read from each file's header. Aspect buckets and short-edge
 canvases plan from them, and a pipeline that keeps the images' stored size checks them for one common size.
 
@@ -65,7 +66,39 @@ Indexing reads no pixels. For video files, it reads each file's packet table onc
 libraries the wheel bundles (no external program), and stores forebay's media index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,
 `fps`, `frames`, `width`, `height` and `video_codec`.
 
-From the command line, run `python -m forebay.tools.index_files DATASET 'images/**/*.jpg' --label parent`.
+From the command line, run `python -m forebay.tools.index_files DATASET 'images/**/*.jpg' --path image-folder`, or
+`--path '{class}/{session}/{_}' --label class` for a template of your own.
+
+### Fields from paths
+
+A file's path often says more than its class: the session, the camera, the frame number. A
+[`forebay.index.Template`][forebay.index.Template] reads them. Each `{name}` in its pattern captures one path
+segment, or part of one, as a column of the row, so the plan can filter, weight and group by it. `{name:d}` and
+`{name:f}` capture numbers, `{name:**}` several segments, `{_}` a segment not kept, and `**/` any number of
+directories. `label=` names the field that becomes `label` and `class`:
+
+```python
+--8<-- "snippets/ingest_template.py"
+```
+
+```text
+{'class': 'ant', 'session': 's1', 'frame': 0, 'label': 0}
+{'class': 'ant', 'session': 's1', 'frame': 2, 'label': 0}
+classes: ['ant', 'zebra'] | val codes follow train's: [1]
+```
+
+The pattern is matched against each path below the glob's fixed part, or below the common directory of a list
+of paths (`root=` sets another). Every path must match: one that does not raises an error naming it, rather than
+a row quietly losing its fields. `classes=` fixes the codes, such as a validation split's to the training split's.
+Two layouts are ready-made:
+
+| template | the class is |
+|---|---|
+| `forebay.index.IMAGE_FOLDER` (`"{class}/**"`) | the first directory below the root, at any depth below it, as torchvision's `ImageFolder` |
+| `forebay.index.PARENT` (`"**/{class}/{_}"`, matched against the whole path) | the directory each file sits in |
+
+They differ when classes hold subdirectories: for `ant/session1/frame.jpg`, `IMAGE_FOLDER` gives `ant` and
+`PARENT` gives `session1`.
 
 ## A table of files and byte ranges
 
@@ -342,7 +375,7 @@ indexing and opening the dataset.
 ```python
 import forebay
 
-forebay.index.files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent", endpoint="http://minio:9000")
+forebay.index.files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", path=forebay.index.IMAGE_FOLDER, endpoint="http://minio:9000")
 ds = forebay.Dataset("s3://bucket/ds", endpoint="http://minio:9000", region="us-east-1")
 ```
 
