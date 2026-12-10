@@ -70,25 +70,28 @@ class Sampler(threading.Thread):
         self.join()
 
 
-def _first_tensor(batch):
-    import torch
-
-    if isinstance(batch, torch.Tensor):
-        return batch
+def _arrays(batch):
+    """The arrays of a batch (a tensor, a JAX array, or a dict / list / tuple of them), in order."""
+    if hasattr(batch, "shape") and hasattr(batch, "dtype"):
+        return [batch]
     if isinstance(batch, dict):
         batch = list(batch.values())
-    if not isinstance(batch, (list, tuple)):
-        return None
-    for b in batch:
-        t = _first_tensor(b)
-        if t is not None:
-            return t
-    return None
+    if isinstance(batch, (list, tuple)):
+        return [a for b in batch for a in _arrays(b)]
+    return []
+
+
+def _first_tensor(batch):
+    a = _arrays(batch)
+    return a[0] if a else None
 
 
 def _to_gpu(batch, dev):
-    import torch
-
+    """Torch host tensors to `dev` (a loader that delivers host batches pays the copy); others as they are."""
+    try:
+        import torch
+    except ImportError:
+        return batch
     if isinstance(batch, torch.Tensor):
         return batch.to(dev, non_blocking=True)
     if isinstance(batch, dict):
@@ -96,6 +99,19 @@ def _to_gpu(batch, dev):
     if isinstance(batch, (list, tuple)):
         return type(batch)(_to_gpu(b, dev) for b in batch)
     return batch
+
+
+def _sync(batch):
+    """Wait until the batch is ready on the GPU: JAX arrays block, torch synchronizes its device."""
+    arrays = _arrays(batch)
+    if any(type(a).__module__.startswith("jax") for a in arrays):
+        import jax
+
+        jax.block_until_ready(arrays)
+    else:
+        import torch
+
+        torch.cuda.synchronize()
 
 
 def _gpu_sleep_cycles(ms: float) -> int:
@@ -120,16 +136,15 @@ def consume(make_loader, *, warmup: int, batches: int, step_ms: float = 0.0, dev
     what the loader costs at that rate rather than at its maximum.
     """
     import numpy as np
-    import torch
 
-    dev = torch.device(device)
+    dev = device
     proc = psutil.Process(os.getpid())
     t_build = time.perf_counter()
     it = iter(make_loader())
     first = None
     for i in range(warmup):
         b = _to_gpu(next(it), dev)
-        torch.cuda.synchronize()
+        _sync(b)
         if first is None:
             first = time.perf_counter() - t_build
     sampler = Sampler()
@@ -140,7 +155,7 @@ def consume(make_loader, *, warmup: int, batches: int, step_ms: float = 0.0, dev
         tw = time.perf_counter()
         b = next(it)
         b = _to_gpu(b, dev)
-        torch.cuda.synchronize()
+        _sync(b)
         waits.append(time.perf_counter() - tw)
         samples += _first_tensor(b).shape[0]
         if step_ms > 0:
