@@ -24,7 +24,7 @@ pub mod window;
 pub use bucket::{BucketBatch, BucketCursor};
 pub use budget::{BatchBudget, BudgetBatch};
 pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
-pub use keys::{ItemKeys, Op};
+pub use keys::{Draws, ItemKeys, Op, draw_key};
 pub use mesh::Mesh;
 pub use order::{EpochSeq, Order};
 pub use plan::{Config, Item, Last, Plan};

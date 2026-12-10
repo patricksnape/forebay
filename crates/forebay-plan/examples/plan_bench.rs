@@ -33,6 +33,7 @@ fn main() {
             align: Align::Keyframe,
         },
         aug_epoch_offset: 0,
+        draws: Default::default(),
     };
     let n = 100_000_000;
     run(

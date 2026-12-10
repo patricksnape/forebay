@@ -37,9 +37,9 @@ def row_sum(x, out, cols, BLOCK: tl.constexpr):
 
 
 @triton.jit
-def draws(seed, positions, out, OP: tl.constexpr):
+def draws(seed, keys, out, OP: tl.constexpr):
     s = tl.program_id(0)
-    tl.store(out + s, k_uniform(seed, tl.load(positions + s), OP, 3))
+    tl.store(out + s, k_uniform(seed, tl.load(keys + s), OP, 3))
 
 
 def rows(column="x", block=128, variants=()):
@@ -72,9 +72,9 @@ def test_strided_inputs_are_made_contiguous():
 def test_keyed_draws_equal_the_built_in_ones():
     pos = np.array([0, 5, 1 << 40, 123456789], np.int64)
     seed = 0xDEADBEEF12345678
-    k = K.Kernel(draws, args={"seed": K.SEED, "positions": K.POSITIONS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
+    k = K.Kernel(draws, args={"seed": K.SEED, "keys": K.DRAWS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
                  grid=(K.samples(),), constexprs={"OP": 300})
-    got = K.run(k, {"d": torch.zeros(1, device="cuda")}, seed=seed, positions=pos)["u"]  # (d: picks the GPU)
+    got = K.run(k, {"d": torch.zeros(1, device="cuda")}, seed=seed, draws=pos)["u"]  # (d: picks the GPU)
     assert np.array_equal(got.cpu().numpy(), fb.geometric.uniform(seed, pos, 300, 3))
 
 

@@ -9,6 +9,7 @@ fn main() {
         shuffle: Shuffle::GLOBAL,
         sampler: Sampler::Whole,
         aug_epoch_offset: 0,
+        draws: Default::default(),
     };
     let plan = Plan::new(PerSample(4), Repeats::weighted(&weights), cfg);
     println!("weights {weights:?}");

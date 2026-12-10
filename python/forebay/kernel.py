@@ -41,7 +41,7 @@ Arguments are bound by name and must cover the kernel's non-constexpr parameters
   [`forebay.kernel.i64(...)`][forebay.kernel.i64] for `int64`.
 - a `float`: `float32`.
 - `forebay.kernel.SEED`: the plan seed (`int64`).
-- `forebay.kernel.POSITIONS`: the samples' positions (`int64` pointer, one per sample).
+- `forebay.kernel.DRAWS`: the samples' draw keys (`int64` pointer, one per sample; `batch["draw"]`).
 
 Shapes, numbers and grids must follow from the inputs' shapes: per-batch Python logic belongs in
 `.map`. Expressions are evaluated in Rust per batch.
@@ -49,8 +49,8 @@ Shapes, numbers and grids must follow from the inputs' shapes: per-batch Python 
 ## Several kernels, randomness and prebuilt kernels
 
 Several kernels in one stage run in order and may read earlier outputs (`forebay.In` of an `forebay.Out`
-column; `keep=False` outputs are scratch). `SEED` and `POSITIONS` give the plan seed and the
-samples' positions: with `forebay.kernels.rand.uniform(seed, position, op, k)` a kernel's
+column; `keep=False` outputs are scratch). `SEED` and `DRAWS` give the plan seed and the
+samples' draw keys: with `forebay.kernels.rand.uniform(seed, draw, op, k)` a kernel's
 randomness is keyed exactly like the built-in ops' (deterministic, resumable).
 
 For clusters without a compiler: declare `variants`, build a kernel directory offline with
@@ -71,6 +71,7 @@ import numpy as np
 import numpy.typing as npt
 
 from forebay._typing import Array, Batch, NDArray
+from forebay.geometric import batch_draws
 from forebay.options import DType, DTypeArg, dtype_of
 
 if TYPE_CHECKING:
@@ -182,7 +183,7 @@ def numel(column: str) -> Expr:
 
 
 def samples() -> Expr:
-    """The batch's sample count (its positions)."""
+    """The batch's sample count (its draw keys)."""
     return Expr((("Samples", None, 0, 0),))
 
 
@@ -370,8 +371,9 @@ class _Special:
         return f"forebay.kernel.{self.name}"
 
 
-SEED, POSITIONS = _Special("SEED"), _Special("POSITIONS")
-"""`SEED`: the plan seed (`int64`). `POSITIONS`: the samples' positions (`int64` pointer, one per sample)."""
+SEED, DRAWS = _Special("SEED"), _Special("DRAWS")
+"""`SEED`: the plan seed (`int64`). `DRAWS`: the samples' draw keys (`int64` pointer, one per sample): their stream
+positions, unless `Plan(draws=)` keys them by row."""
 
 
 #: What a kernel argument can be bound to.
@@ -391,7 +393,7 @@ class Kernel:
         args: `{parameter: binding}` for every non-constexpr parameter: [`In`][forebay.kernel.In],
             [`Out`][forebay.kernel.Out], a NumPy array, an int / `forebay.kernel` expression (`int32`),
             [`i64`][forebay.kernel.i64] (`int64`), a float (`float32`), `forebay.kernel.SEED` or
-            `forebay.kernel.POSITIONS`.
+            `forebay.kernel.DRAWS`.
         grid: One to three ints / expressions: the number of programs per axis. `()` for a kernel a
             Rust executor launches: the declaration then states its signature only.
         constexprs: Values of the `tl.constexpr` parameters, `{parameter: value}`. `None`: none.
@@ -477,7 +479,7 @@ class Kernel:
                 return f"out:{_wire(b.dtype)}"
             if isinstance(b, np.ndarray):
                 return f"table:{_dtype_name(b)}"
-            if isinstance(b, (In, i64)) or b is SEED or b is POSITIONS:
+            if isinstance(b, (In, i64)) or b is SEED or b is DRAWS:
                 return type(b).__name__ if not isinstance(b, _Special) else b.name
             return "f32" if isinstance(b, (float, np.floating)) and not isinstance(b, bool) else "i32"
         d = [self.source_sha256(), [(p, tag(b)) for p, b in self.args.items()],
@@ -514,7 +516,7 @@ class Kernel:
                 sig[p] = "*" + _TT[_dtype_name(b)]
             elif b is SEED:
                 sig[p] = "i64"
-            elif b is POSITIONS:
+            elif b is DRAWS:
                 sig[p] = "*i64"
             elif isinstance(b, i64):
                 sig[p] = "i64"
@@ -690,7 +692,7 @@ class KernelStage:
                     args.append(F.Binding(kind=F.BindKind.Input, index=next(tables), expr=[], value=0.0))
                 elif b is SEED:
                     args.append(F.Binding(kind=F.BindKind.Seed, index=0, expr=[], value=0.0))
-                elif b is POSITIONS:
+                elif b is DRAWS:
                     args.append(F.Binding(kind=F.BindKind.Positions, index=0, expr=[], value=0.0))
                 elif isinstance(b, i64):
                     args.append(F.Binding(kind=F.BindKind.Int64, index=0, expr=self._lower(b.expr), value=0.0))
@@ -762,7 +764,8 @@ class KernelStage:
         ex = self._ready.get((names, dev))
         if ex is None:
             ex = self._ready[(names, dev)] = self._prepare(names, dev)
-        pos = np.asarray(batch.get("position", np.zeros(0)), np.int64).reshape(-1)
+        pos = np.asarray(batch_draws(batch) if "draw" in batch or "position" in batch else np.zeros(0),
+                         np.int64).reshape(-1)
         outs = ex.run(xs, pos)
         out = dict(batch)
         for o, t in zip(self._kept, outs):
@@ -802,14 +805,14 @@ def _arch(device: int) -> int:
 
 
 def run(kernels: Kernel | Iterable[Kernel], arrays: Mapping[str, Array], seed: int = 0,
-        positions: npt.ArrayLike | None = None) -> dict[str, Array]:
+        draws: npt.ArrayLike | None = None) -> dict[str, Array]:
     """Run kernels on arrays outside a pipeline.
 
     Args:
         kernels: One kernel or several, run in order.
         arrays: The input columns, `{column: array}` (DLPack arrays on the GPU).
         seed: The plan seed, bound to `forebay.kernel.SEED`.
-        positions: The samples' positions, bound to `forebay.kernel.POSITIONS`. `None`: none.
+        draws: The samples' draw keys, bound to `forebay.kernel.DRAWS` (in a pipeline, `batch["draw"]`). `None`: none.
 
     Returns:
         `{output column: array}` of the `keep=True` outputs, as arrays of the inputs' library.
@@ -820,7 +823,7 @@ def run(kernels: Kernel | Iterable[Kernel], arrays: Mapping[str, Array], seed: i
     k = (kernels,) if isinstance(kernels, Kernel) else tuple(kernels)
     st = KernelStage(k, seed)
     b = dict(arrays)
-    if positions is not None:
-        b["position"] = np.asarray(positions, np.int64)
+    if draws is not None:
+        b["draw"] = np.asarray(draws, np.int64)
     out = st(b)
     return {o.column: out[o.column] for o in st.outputs if o.keep}

@@ -10,13 +10,12 @@ pipe = (
     .to_torch("cuda:0")
 )
 
-# Where row 5 is delivered in the last epoch of a 90-epoch run, found from the plan alone.
-(late,) = pipe.appearances(5, epochs=[89])
-print(late)
+# Where row 5 is delivered in the last epoch of a 90-epoch run: its absolute position, from the plan alone.
+(p,) = pipe.positions_of(5, epochs=[89])
+print("position:", p, "step:", p // plan.batch)
 
-# Its batch there, as training will receive it: the same crop and flip, before the run reaches it.
-b = pipe.batch(late.step)
-img = b["image"][late.slot]
-print("row:", int(b["row"][late.slot]), "image:", tuple(img.shape), img.dtype)
-again = pipe.batch(late.step)["image"][late.slot]
-print("the same pixels when asked again:", torch.equal(img, again))
+# The sample there, as training will receive it: the same crop and flip, before the run reaches it.
+item = pipe.item_at(p)
+print("row:", int(item["row"]), "image:", tuple(item["image"].shape), item["image"].dtype)
+print("the same pixels when asked again:", torch.equal(item["image"], pipe.item_at(p)["image"]))
+# Its whole batch: pipe.batch_at(p // plan.batch).

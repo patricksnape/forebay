@@ -39,8 +39,9 @@ Two practical points:
 
 - Triton needs the `@triton.jit` function to be defined in a Python file. A function that is `exec`ed or
   typed into a bare REPL does not work.
-- forebay's draws are exposed to your kernel. `uniform(seed, position, op, k)` is the generator that every
-  built-in op uses, and `forebay.geometric.uniform(seed, positions, op, k)` reproduces the draw in NumPy, as
+- forebay's draws are exposed to your kernel. `uniform(seed, draw, op, k)` is the generator that every
+  built-in op uses, keyed by the sample's draw key (`batch["draw"]`: its stream position, unless
+  `Plan(draws=)` keys it by row), and `forebay.geometric.uniform(seed, draw_keys, op, k)` reproduces the draw in NumPy, as
   the last line above shows. The built-in ops use op ids below 256, so use ids from 256 up for your own.
 
 ## The declaration
@@ -57,7 +58,7 @@ unknown name raises `ValueError`.
 | a `float` | a `float32` |
 | a NumPy array | a pointer to a constant table, uploaded once |
 | `forebay.kernel.SEED` | the plan seed (`int64`) |
-| `forebay.kernel.POSITIONS` | a pointer to the samples' stream positions (`int64`, one per sample) |
+| `forebay.kernel.DRAWS` | a pointer to the samples' draw keys (`int64`, one per sample): what built-in ops draw their random parameters from |
 
 Shapes, numbers and the grid are **expressions over the inputs' shapes**, evaluated in Rust for each
 batch. The building blocks are [`dim`][forebay.kernel.dim]`("image", 0)`,
@@ -94,7 +95,7 @@ The stage works under every output. `to_torch` hands out tensors, and `to_dlpack
 numbers read only its inputs, so one stage output cannot size another.
 
 [`forebay.kernel.run`][forebay.kernel.run] runs the same declarations on arrays outside a pipeline, which is
-how to unit-test a kernel. `samples()` counts the positions, so give `run` the positions argument when a
+how to unit-test a kernel. `samples()` counts the draw keys, so give `run` the `draws` argument when a
 kernel uses `samples()`.
 
 For clusters without a compiler, `forebay.kernels.bundle` builds a kernel directory offline, and

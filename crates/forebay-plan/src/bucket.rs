@@ -302,6 +302,7 @@ mod tests {
                 },
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
+                draws: Default::default(),
             },
         )
     }

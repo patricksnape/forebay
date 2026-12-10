@@ -17,6 +17,7 @@ fn main() {
             shuffle: Shuffle { block, window },
             sampler: Sampler::Whole,
             aug_epoch_offset: 0,
+            draws: Default::default(),
         };
         let plan = Plan::new(PerSample(n), Repeats::once(n), cfg);
         let mut tot = 0;

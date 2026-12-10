@@ -12,7 +12,7 @@
 //! first items again, which consumers trim; see [`Plan::valid`]). Resume = ask for the next step;
 //! there is no iterator state to restore.
 use crate::items::{Repeats, Unit, Units};
-use crate::keys::ItemKeys;
+use crate::keys::{Draws, ItemKeys};
 use crate::order::{EpochSeq, Order};
 use crate::sampler::{Sampler, Selection};
 use crate::shuffle::{EpochOrder, Shuffle};
@@ -42,6 +42,8 @@ pub struct Config {
     /// Augmentation epoch = order epoch + this (0: replay is bit-exact; a new offset gives fresh
     /// augmentations in the same order).
     pub aug_epoch_offset: u32,
+    /// What items' random draws are keyed on (which uses of a row look the same).
+    pub draws: Draws,
 }
 
 /// One planned item.
@@ -55,6 +57,8 @@ pub struct Item {
     pub copy: u32,
     pub span: Unit,
     pub keys: ItemKeys,
+    /// The key of its position-keyed draws (see [`Draws::keys`]): the position, per use.
+    pub draw: u64,
     pub selection: Selection,
 }
 
@@ -310,24 +314,36 @@ impl<U: Units> Plan<U> {
             let slot = self.slot(epoch, q);
             self.repeats.locate(self.cfg.seed, epoch, slot)
         };
-        let span = self.units.unit(unit);
-        let keys = ItemKeys {
-            seed: self.cfg.seed,
-            unit,
-            copy,
-            epoch,
-            aug_epoch: epoch + self.cfg.aug_epoch_offset,
-        };
-        let selection = self.cfg.sampler.select(&span, &keys);
-        Item {
-            position: p,
-            epoch,
-            unit,
-            copy,
-            span,
-            keys,
-            selection,
+        self.item_of(unit, copy, epoch, p)
+    }
+
+    /// The stream positions of `unit`'s uses in epoch `e`, in order: the inverse of [`Plan::item`], O(1) per use.
+    /// None with an explicit order (its sequences are not a function of the position).
+    pub fn positions_of(&self, unit: u64, e: u32) -> Option<Vec<u64>> {
+        if self.explicit.is_some() {
+            return None;
         }
+        let n = self.epoch_len(e);
+        let slots = self.repeats.slots(self.cfg.seed, e, unit);
+        if n == 0 || slots.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut order = EpochOrder::new(n, self.cfg.shuffle, self.cfg.seed, e);
+        let g = self.cfg.global_batch;
+        let first = match self.last {
+            Last::Wrap => self.epoch_start(e),
+            _ => self.epoch_first_step(e) * g,
+        };
+        let mut out: Vec<u64> = slots
+            .map(|s| order.position(s))
+            // (Drop: a position past the epoch's whole steps is not delivered)
+            .filter_map(|q| {
+                let p = first + q;
+                (self.locate_stream(p) == (e, q)).then_some(p)
+            })
+            .collect();
+        out.sort_unstable();
+        Some(out)
     }
 
     /// The item for a given (unit, copy) of `epoch` at stream `position`: the same keys and
@@ -335,13 +351,14 @@ impl<U: Units> Plan<U> {
     /// themselves (window plans).
     pub fn item_of(&self, unit: u64, copy: u32, epoch: u32, position: u64) -> Item {
         let span = self.units.unit(unit);
-        let keys = ItemKeys {
-            seed: self.cfg.seed,
+        let (keys, draw) = self.cfg.draws.keys(
+            self.cfg.seed,
             unit,
             copy,
             epoch,
-            aug_epoch: epoch + self.cfg.aug_epoch_offset,
-        };
+            self.cfg.aug_epoch_offset,
+            position,
+        );
         let selection = self.cfg.sampler.select(&span, &keys);
         Item {
             position,
@@ -349,6 +366,7 @@ impl<U: Units> Plan<U> {
             unit,
             copy,
             span,
+            draw,
             keys,
             selection,
         }
@@ -401,6 +419,7 @@ mod tests {
                 align: Align::Random,
             },
             aug_epoch_offset: 0,
+            draws: Default::default(),
         }
     }
 
@@ -449,6 +468,41 @@ mod tests {
     fn each_epoch_covers_every_unit_once() {
         for s in shapes() {
             check_coverage(&Plan::new(PerSample(103), Repeats::once(103), cfg(8, s)), 3);
+        }
+    }
+
+    #[test]
+    fn positions_of_inverts_item() {
+        let w: Vec<f64> = (0..50).map(|i| [0.0, 0.3, 1.0, 1.5, 2.7][i % 5]).collect();
+        for last in [Last::Wrap, Last::Drop, Last::Partial] {
+            for s in shapes() {
+                for repeats in [Repeats::once(50), Repeats::weighted(&w)] {
+                    let p = Plan::new(PerSample(50), repeats, cfg(8, s)).with_last(last);
+                    // Every real use (not a Partial epoch's padding) of epochs 0..3, by (unit, epoch).
+                    let end = p.epoch_first_step(3) * 8;
+                    let mut seen: HashMap<(u64, u32), Vec<u64>> = HashMap::new();
+                    for q in 0..end {
+                        let (e, off) = p.locate_stream(q);
+                        let first = match last {
+                            Last::Wrap => p.epoch_start(e),
+                            _ => p.epoch_first_step(e) * 8,
+                        };
+                        if q == first + off {
+                            seen.entry((p.item(q).unit, e)).or_default().push(q);
+                        }
+                    }
+                    for e in 0..3 {
+                        for u in 0..50 {
+                            let want = seen.remove(&(u, e)).unwrap_or_default();
+                            assert_eq!(
+                                p.positions_of(u, e).unwrap(),
+                                want,
+                                "{last:?} {s:?} unit {u} epoch {e}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -574,6 +628,7 @@ mod tests {
             Repeats::once(64),
             Config {
                 aug_epoch_offset: 1,
+                draws: Default::default(),
                 ..cfg(16, Shuffle::GLOBAL)
             },
         );

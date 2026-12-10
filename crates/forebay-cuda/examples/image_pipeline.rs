@@ -325,6 +325,7 @@ fn run(a: Args) -> R<()> {
             shuffle,
             sampler: Sampler::Whole,
             aug_epoch_offset: 0,
+            draws: Default::default(),
         },
     ));
     let cfg = Config {

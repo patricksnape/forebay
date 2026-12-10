@@ -57,7 +57,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -1146,7 +1146,7 @@ class ImageLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         gpu_pool_mb: int = ...,
         crop_mode: str = ...,
@@ -1174,7 +1174,7 @@ class ImageLane:
     def counters(self) -> dict[str, int]: ...
     #: (float32 [n x 4] crop bytes, uint8 [n] flip bytes).
     def item_crops(self, out: tuple[int, int], widths: _Ints, heights: _Ints,
-                   positions: _Ints) -> tuple[bytes, bytes]: ...
+                   draws: _Ints) -> tuple[bytes, bytes]: ...
     def next(self) -> _NextBatch: ...
 
 @final
@@ -1220,7 +1220,7 @@ class ImagePlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         blob: str = ...,
         tuning: _TuningKw | None = ...,
@@ -1241,6 +1241,10 @@ class ImagePlanner:
 
     def footprint(self) -> list[dict[str, Any]]:
         """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+    def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
         ...
 
 
@@ -1280,7 +1284,7 @@ class VideoPlanner:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1318,6 +1322,10 @@ class VideoPlanner:
         """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
+    def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        ...
+
 
 @final
 class VideoLane:
@@ -1353,7 +1361,7 @@ class VideoLane:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1417,7 +1425,7 @@ class TensorPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
@@ -1432,6 +1440,10 @@ class TensorPlanner:
 
     def footprint(self) -> list[dict[str, Any]]:
         """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+    def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
         ...
 
 
@@ -1462,7 +1474,7 @@ class TensorLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
@@ -1508,7 +1520,7 @@ class AudioPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1524,6 +1536,10 @@ class AudioPlanner:
 
     def footprint(self) -> list[dict[str, Any]]:
         """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+    def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
         ...
 
 
@@ -1556,7 +1572,7 @@ class AudioLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1603,7 +1619,7 @@ class PatchPlanner:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1626,6 +1642,10 @@ class PatchPlanner:
 
     def footprint(self) -> list[dict[str, Any]]:
         """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+    def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
         ...
 
 
@@ -1659,7 +1679,7 @@ class PatchLane:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1706,7 +1726,7 @@ class RowSource:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         window_reuse: int | None = ...,
         window_pool_mb: int | None = ...,
         window_block_mb: int | None = ...,
@@ -1731,6 +1751,10 @@ class RowSource:
 
     def footprint(self) -> list[dict[str, Any]]:
         """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+    def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
         ...
 
 
@@ -1892,6 +1916,13 @@ def sql_query(query: str, tables: Sequence[tuple[str, bytes]], parquet: Sequence
 
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
     """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""
+
+def draw_keys(draws: str, units: Any, epochs: Any, positions: Any) -> bytes:
+    """Each sample's draw key under `draws` (per-use, per-epoch, per-row) from its unit, epoch and position.
+
+    int64 arrays in, int64 bytes out."""
+    ...
+
 
 def image_size(data: bytes) -> tuple[int, int]:
     """Return (width, height) of a JPEG, PNG or FBZC image from its header."""

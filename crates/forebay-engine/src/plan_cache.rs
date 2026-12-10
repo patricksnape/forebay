@@ -191,10 +191,13 @@ impl Store for GpuDirectStore {
         let Ok(h) = driver.register(file) else {
             return false;
         };
-        // SAFETY: the caller's contract: `dst` holds k.2 bytes of device memory in the current
-        // context, used by nothing else meanwhile.
+        // Whole 4 KiB units into a 4 KiB-aligned destination, as cuFile requires (its
+        // compatibility path stages them through host buffers of that unit); the file ends at k.2.
+        let len = k.2.next_multiple_of(forebay_io::plan_cache::DEVICE_ALIGN);
+        // SAFETY: the caller's contract: `dst` is 4 KiB-aligned device memory of `len` bytes in
+        // the current context, used by nothing else meanwhile.
         let n = unsafe {
-            cudarc::cufile::result::read(h.cu(), dst as *mut std::ffi::c_void, k.2 as usize, 0, 0)
+            cudarc::cufile::result::read(h.cu(), dst as *mut std::ffi::c_void, len as usize, 0, 0)
         };
         matches!(n, Ok(n) if n as u64 == k.2)
     }

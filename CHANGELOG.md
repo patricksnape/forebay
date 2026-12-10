@@ -18,8 +18,13 @@ All notable changes to forebay are recorded here. The format follows
   by default). Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its
   clips' bytes in 1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging
   nearby requests, so a cached item is found whatever it is merged with.
-- `Pipeline.appearances(row, epochs=)` finds where a row is delivered (epoch, step, slot, position) from the plan
-  alone, and `Pipeline.batch(step)` makes the batch of any step as training will receive it: you can see how an
+- `Plan(draws=forebay.Draws.PER_USE | PER_EPOCH | PER_ROW)` says which uses of a row draw the same crop, flip and
+  augmentation parameters: every use afresh (the default), a row's repeats within an epoch exact, or a fixed
+  augmentation per row. Batches carry each sample's draw key as `batch["draw"]`. With exact repeats the video GPU
+  decoded pool keeps the clips the plan shows soonest, evicting by next use.
+- `Pipeline.positions_of(row, epochs=)` gives the positions (absolute indices in the plan's stream) at which a
+  dataset row is delivered, by inverting the plan's shuffle and weights; `Pipeline.item_at(position)` and
+  `Pipeline.batch_at(step)` make the sample or the batch there as training will receive it. You can see how an
   example will be augmented wherever it appears, the last epoch included, before the run gets there.
 - `Pipeline.resources()`: what a pipeline will hold while it trains, before it starts. It lists every allocation
   of every lane (read arenas, staging regions, output batches, decoded and window pools, the cache), where it lives
@@ -63,6 +68,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Built-in stages draw from `batch["draw"]` (each sample's stream position unless `Plan(draws=)` keys it by row),
+  and their draw functions take `draw_keys=` where they took `positions=`; `forebay.geometric.batch_draws(batch)`
+  reads it. A user kernel's binding is `forebay.kernel.DRAWS` (was `POSITIONS`), and `forebay.kernel.run` takes
+  `draws=`.
 - `read_arena_mb` moved from `forebay.tuning.Image` to `forebay.tuning.IO`, and sizes every lane's read arena (the
   tensor, audio, patch, video and Python lanes used a fixed size).
 - The host decoded pool of the audio and patch lanes (`forebay.tuning.Pools(decoded_pool_mb=)`) evicts by next

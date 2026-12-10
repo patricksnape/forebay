@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
+from forebay.geometric import batch_draws
 from forebay._typing import Array, Batch, NDArray
 
 if TYPE_CHECKING:
@@ -265,16 +266,16 @@ class StringColumn:
     def __len__(self) -> int:
         return len(self._offs) - 1
 
-    def take_ops(self, rows: NDArray, positions: NDArray, ops: _forebay.TextOps) -> list[str]:
-        """The strings of `rows` with `ops` applied as the uses at `positions` (in Rust, read in place).
+    def take_ops(self, rows: NDArray, draw_keys: NDArray, ops: _forebay.TextOps) -> list[str]:
+        """The strings of `rows` with `ops` applied as the uses at `draw_keys` (in Rust, read in place).
 
         Args:
             rows: int64 row indices.
-            positions: int64 stream positions, one per row.
+            draw_keys: int64 draw keys (`batch["draw"]`), one per row.
             ops: The ops and seed.
         """
         return ops.take(self._offs, self._data, self._valid, np.ascontiguousarray(rows, np.int64),
-                        np.ascontiguousarray(positions, np.int64))
+                        np.ascontiguousarray(draw_keys, np.int64))
 
     def take(self, rows: Sequence[int] | NDArray) -> list[str]:
         """The strings of `rows`, in that order (`""` for missing values).
@@ -504,7 +505,7 @@ class Text:
         if self._strings is None:
             self._strings = column_array(self.source, self.column)
         rows = np.asarray(batch["row"], np.int64).reshape(-1)
-        pos = np.asarray(batch["position"], np.int64).reshape(-1)
+        pos = np.asarray(batch_draws(batch), np.int64).reshape(-1)
         if self._native is None:
             self._native = _ops(self.ops, self.seed)
         texts = self._strings.take_ops(rows, pos, self._native)

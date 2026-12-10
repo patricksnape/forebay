@@ -35,7 +35,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
-from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, DType, DTypeArg,
+from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Last, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
@@ -150,7 +150,7 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "Appearance", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
+__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
            "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
            "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
            "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Dataset", "Pack",
@@ -158,7 +158,7 @@ __all__ = ["__version__", "index", "Batch", "Appearance", "ResumeState", "trace"
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "Windows", "Clips", "ClipUnits",
            "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi",
-           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "CacheStore", "Interpolation", "Align", "Short",
+           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "CacheStore", "Draws", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads"]
 
@@ -207,21 +207,25 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, _options.AttrKin
     return out
 
 
-@dataclass(frozen=True)
-class Appearance:
-    """Where a dataset row is delivered (`Pipeline.appearances`).
+def _draws_of(draws: Draws, units: Any, epochs: Any, positions: Any) -> I64:
+    """Return each sample's draw key (`batch["draw"]`): the key its random draws take.
 
-    Args:
-        epoch: The epoch.
-        step: The global step whose batch holds it (`Pipeline.batch(step)` returns that batch).
-        slot: Its index in this rank's part of the batch, as planned (a failed read earlier in the batch shifts
-            the samples after it; `batch["row"]` says where it went).
-        position: Its position in this rank's item stream: with the plan's seed, what its random draws come from.
-    """
-    epoch: int
-    step: int
-    slot: int
-    position: int
+    The lane's crop and flip and the stages' parameters draw from it. Per use it is the position; per epoch or per
+    row a key of its unit (the clip or video unit, else the row), shared by the uses that draw the same. One unit,
+    epoch and position per sample."""
+    import numpy as np
+
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    if draws is Draws.PER_USE:
+        return pos
+    units = np.asarray(units, np.int64).reshape(-1)
+    epochs = np.asarray(epochs, np.int64).reshape(-1)
+    return np.frombuffer(_forebay.draw_keys(draws.value, units, epochs, pos), np.int64)
+
+
+def _draw_keys(draws: Draws, b: Batch) -> I64:
+    """`_draws_of` for a batch: its units (else rows), epochs and positions."""
+    return _draws_of(draws, b["unit"] if "unit" in b else b["row"], b["epoch"], b["position"])
 
 
 class PipelineStats(TypedDict, total=False):
@@ -962,6 +966,11 @@ class Plan:
         last: How to handle a short final step. `Last.WRAP` fills the batch, `DROP` omits
             the short step, and `PARTIAL` delivers the remaining samples.
             See [`Last`][forebay.options.Last] for window plans and rank boundaries.
+        draws: Which uses of a row look the same. `Draws.PER_USE` (the default) augments every use afresh: each
+            repeat of a weighted row, and each epoch. `PER_EPOCH` gives a row's uses within an epoch the same crop,
+            flip and augmentation parameters, so its repeats are exact; `PER_ROW` gives them in every epoch, a fixed
+            augmentation per row. Ops that combine samples (mixup, CutMix, mosaic) still pair them with other
+            samples of the batch. Batches carry each sample's draw key as `batch["draw"]`.
         order: Explicit sequence of units per epoch. Incompatible with a custom shuffle,
             weights, filters, row selection, epoch size, window, batch rule or `Segments`.
 
@@ -985,6 +994,7 @@ class Plan:
     epoch_size: float | None = None
     last: Last = Last.WRAP
     order: Order | None = None
+    draws: Draws = Draws.PER_USE
 
     def __post_init__(self) -> None:
         from forebay.spec import Rule
@@ -993,6 +1003,7 @@ class Plan:
         shuffle_of(self.shuffle)
         check_option(self.rule, (Rule, type(None)), "Plan(rule=)")
         check_option(self.last, (Last,), "Plan(last=)")
+        check_option(self.draws, (Draws,), "Plan(draws=)")
         if self.batch < 1:
             raise ValueError(f"Plan(batch={self.batch}): the batch must be positive")
         size, r = self.rank
@@ -2914,46 +2925,48 @@ class Pipeline:
         if position is not None:
             self._state["position"] = position
 
-    def appearances(self, row: int, epochs: int | Sequence[int] = 1, chunk: int = 2048) -> list[Appearance]:
-        """Return where dataset row `row` is delivered in `epochs`, from the plan alone.
+    def positions_of(self, row: int, epochs: int | Sequence[int] = 1) -> list[int]:
+        """Return the positions at which dataset row `row` is delivered in `epochs`, in order.
 
-        The plan is a function of its arguments and the step, and every random draw (crop, flip, augmentation
-        parameters) comes from the seed and the sample's position, so where a row appears, and how it will look
-        there, are known before training reaches it: pass an appearance's step to `batch(step)` to see it. Nothing
-        is read; the plan is walked `chunk` steps at a time.
+        A position is a sample's absolute index in the plan's stream of samples (`batch["position"]`, all ranks
+        together); its step, the batch's index, is `position // plan.batch`. The plan is a function of its arguments,
+        and every random draw (crop, flip, augmentation parameters) comes from the seed and the sample, so where a
+        row is delivered, and how it will look there, are known before training reaches it: `item_at(position)`
+        returns the sample, `batch_at(step)` its batch. The positions come from inverting the plan's shuffle and
+        weights directly; window plans, duration buckets and budgets make their batches their own way, and for those
+        the plan is walked step by step. Nothing is read.
 
         Args:
             row: The dataset row (for video, the video; for patches, the volume).
             epochs: The epochs to search: a count from epoch 0, or the epochs themselves.
-            chunk: Steps planned at a time.
 
         Returns:
-            One `Appearance` per use of the row, in step order (none when the plan never reads it, e.g. a weight
-            of 0 or a `where` filter)."""
+            The positions, in order (none when the plan never reads the row: a weight of 0 or a `where` filter)."""
         import numpy as np
 
-        es = range(epochs) if isinstance(epochs, int) else epochs
-        out: list[Appearance] = []
+        es = list(range(epochs)) if isinstance(epochs, int) else [int(e) for e in epochs]
+        direct = self._planner().row_positions(row, es)
+        if direct is not None:
+            return [int(p) for _, p in direct]
+        out: list[int] = []
         for e in es:
             a, b = self.epoch_bounds(e)
-            for s0 in range(a, b, chunk):
-                sm = self.plan_view(steps=min(chunk, b - s0), start=s0).samples
-                for i in np.flatnonzero(np.asarray(sm["row"]) == row):
-                    out.append(Appearance(int(e), int(sm["step"][i]), int(sm["slot"][i]), int(sm["position"][i])))
+            for s0 in range(a, b, 2048):
+                sm = self.plan_view(steps=min(2048, b - s0), start=s0).samples
+                out += [int(p) for p in np.asarray(sm["position"])[np.asarray(sm["row"]) == row]]
         return out
 
-    def batch(self, step: int) -> Batch:
-        """Return the batch of global step `step`, as training will receive it there.
+    def batch_at(self, step: int) -> Batch:
+        """Return the batch of step `step` (the batch's index), as training will receive it there.
 
-        Any step, the last epoch's included, is made on its own: the same rows and the same random draws, since
-        those depend only on the plan and the sample's position. With `appearances(row)` it shows how a given
-        example will be augmented wherever it appears. It starts the lanes on a copy of this pipeline (the
-        pipeline's own resume point is unchanged), so it costs a lane start-up; to look at many steps, iterate
-        `iter(start_step=)` instead. Pixels can differ slightly between CPU and GPU decoding, so ask the pipeline
-        that trains (with its output call).
+        Any step, the last epoch's included, is made on its own: the same samples and the same random draws, since
+        those depend only on the plan. It starts the lanes on a copy of this pipeline (the pipeline's own resume
+        point is unchanged), so it costs a lane start-up; to look at many steps, iterate `iter(start_step=)`
+        instead. Pixels can differ slightly between CPU and GPU decoding, so ask the pipeline that trains (with its
+        output call). With several ranks, it is this rank's part of the batch.
 
         Args:
-            step: The global step.
+            step: The step.
 
         Returns:
             The batch: the same dict the training loop gets, on the same device."""
@@ -2963,8 +2976,43 @@ class Pipeline:
         finally:
             it.close()
         if got != step:
-            raise RuntimeError(f"batch({step}): the pipeline delivered step {got}")
+            raise RuntimeError(f"batch_at({step}): the pipeline delivered step {got}")
         return cast(Batch, batch)
+
+    def item_at(self, position: int) -> dict[str, Any]:
+        """Return the sample at `position` (its absolute index in the plan's stream), as training will receive it.
+
+        The sample's entries of `batch_at(position // plan.batch)`: its tensors (`image`, `label`, ...) on the output
+        device and its metadata (`row`, `position`, `epoch`), with the step added. `positions_of(row)` gives the
+        positions of a dataset row, so `item_at(positions_of(row, epochs=[89])[0])` shows how that row will be
+        augmented in epoch 89. A failed read moves the samples after it in their batch; the sample is found by its
+        position.
+
+        Args:
+            position: The position.
+
+        Returns:
+            The sample's entries, by key.
+
+        Raises:
+            ValueError: Another rank delivers the position."""
+        import numpy as np
+
+        p = self.plan
+        step, i = divmod(position, p.batch)
+        size, rank = p.rank
+        local = p.local_batch
+        if i // local != rank:
+            raise ValueError(f"item_at({position}): rank {i // local} of {size} delivers it, not rank {rank}")
+        batch = self.batch_at(step)
+        pos = batch.get("position")
+        hit = np.flatnonzero(np.asarray(pos) == position) if pos is not None else np.zeros(0, np.int64)
+        slot = int(hit[0]) if len(hit) else i % local
+        n = len(batch["row"]) if "row" in batch else local
+        item = {k: v[slot] for k, v in batch.items()
+                if not isinstance(v, (str, bytes, int, float)) and hasattr(v, "__len__") and len(v) == n}
+        item["step"] = step
+        return item
 
     def iter(self, start_step: int | None = None) -> _Gen:
         """Iterate the pipeline from `start_step`.
@@ -3148,6 +3196,8 @@ class Pipeline:
             valid = b.pop("_valid", None)  # (a lane that reports its batch's real items)
             if "epoch" not in b and "position" in b:
                 b["epoch"] = np.asarray(get().epochs_of(np.asarray(b["position"], np.int64).tolist()), np.int64)
+            if "draw" not in b and "position" in b:
+                b["draw"] = _draw_keys(p.draws, b)
             if order is not None and b.get("epoch") is not None and len(b["epoch"]):
                 e = int(b["epoch"][-1])
                 if e != seen_epoch[0]:
@@ -3722,7 +3772,7 @@ class Pipeline:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
         return kw
 
-    def _item_crops(self, lane: _forebay.ImageLane, img: Array, rows: I64, positions: I64,
+    def _item_crops(self, lane: _forebay.ImageLane, img: Array, rows: I64, draws: I64,
                     lib: Library, drawn: NDArray, flipped: bytes) -> tuple[Array, Array | None]:
         """The (crop, flip) of an image batch's items as their decodes drew them.
 
@@ -3740,7 +3790,7 @@ class Pipeline:
             self._state["_wh"] = None if self.plan.source.kind is SourceKind.PACK else set_sizes(self.plan.source)
         wh = self._state["_wh"]
         if wh is not None:
-            cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], positions)
+            cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], draws)
             return (lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
                     lib.host(np.frombuffer(fl, np.uint8).astype(bool)))
         if flipped:
@@ -3885,6 +3935,8 @@ class Pipeline:
         if p.last is not Last.WRAP:
             self._check_last(weights)
             kw["last"] = p.last.value
+        if p.draws is not Draws.PER_USE:
+            kw["draws"] = p.draws.value
         if p.order is not None:
             kw["order"] = self._order_source()
         if p.window is not None or rule is not None:
@@ -4382,6 +4434,9 @@ class Pipeline:
             units = np.frombuffer(unit_b, np.int64)
             flips: Array | None = None
             drawn = np.frombuffer(crop_b, np.float32).reshape(-1, 4)
+            # (the draw keys, one per position: a clip's frames share their clip's)
+            epochs = np.frombuffer(epoch_b, np.int64)
+            draws = _draws_of(self.plan.draws, units if im.clips else rows, epochs, positions)
             if im.clips:
                 t = im.clips.frames
                 img = lib.bytes_as(img, "uint8", (t, *img.shape[1:]))  # (any library's arrays, forebay's tensors)
@@ -4389,7 +4444,7 @@ class Pipeline:
                 crops = lib.host(drawn.copy()).reshape(-1, t, 4)  # (a copy: writable for the array library)
                 units = units.reshape(-1, t)[:, 0]  # (one unit per clip)
             else:
-                crops, flips = self._item_crops(lane, img, rows, positions, lib, drawn, flip_b)
+                crops, flips = self._item_crops(lane, img, rows, draws, lib, drawn, flip_b)
             xt: Array | None = None
             if extra is not None:
                 assert x is not None  # (extra: the clips' extra column was asked for)
@@ -4405,7 +4460,8 @@ class Pipeline:
                 **({"flip": flips} if flips is not None else {}),
                 "failures": failures,
                 "skipped": skipped,
-                "epoch": np.frombuffer(epoch_b, np.int64),  # (one per position, as `position`)
+                "epoch": epochs,  # (one per position, as `position`)
+                "draw": draws,
                 "_valid": valid,
             }
             if fields:

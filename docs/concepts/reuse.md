@@ -24,6 +24,11 @@ row several uses per epoch, so rare classes and important sources are seen more 
 on any machine. The levels below decide what those uses cost. Without a window, every use is a read of its
 own.
 
+Each use is augmented afresh by default: a repeat gets its own crop, flip and augmentation parameters.
+`Plan(draws=forebay.Draws.PER_EPOCH)` makes a row's repeats within an epoch exact, and `PER_ROW` keeps a row's
+augmentation the same in every epoch ([The model](model.md#which-uses-look-the-same)). Exact repeats are the
+same clip, so the video pool below serves them.
+
 ## A resident window: one read, several uses
 
 A [window plan](shuffle.md#window-plans) turns several uses of a row into one read: a repeated use of a
@@ -63,7 +68,11 @@ repeated use skips the decode too. Turn one on when decode is the bottleneck and
   full resolution, hit or miss, so the output never depends on whether a use hit the pool.
 - **Video**: `forebay.tuning.Video(gpu_pool_mb=)` keeps a clip's shown frames in VRAM. Several units of one
   video often show the same frames: the crops of a multi-view clip, or a keyframe-aligned clip drawn again in
-  an oversampled video ([Video](../guides/video.md#decoded-pools)). Random clip starts rarely repeat frames.
+  an oversampled video ([Video](../guides/video.md#decoded-pools)). Random clip starts rarely repeat frames,
+  and their frames are known only once each clip is planned, so the pool drops the oldest clip first. With
+  exact repeats (`Plan(draws=forebay.Draws.PER_EPOCH)` or `PER_ROW`), a repeat shows the same clip, and the
+  plan says when each clip is shown next: the pool keeps the clips needed soonest, as the audio and patch
+  pools do.
 - **Audio and patches**: `forebay.tuning.Pools(decoded_pool_mb=)` keeps a row's decoded samples, or a
   volume's decompressed chunks, in host memory ([Audio](../guides/audio.md)). The plan says when each value
   is used again, so a full pool drops the value needed furthest ahead, and does not keep a value needed later

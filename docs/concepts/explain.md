@@ -1,7 +1,7 @@
 # Explain and check
 
-forebay measures itself, so you do not have to guess why training is slow. Four calls answer four
-questions:
+forebay measures itself, so you do not have to guess why training is slow. These calls answer these
+questions ([Before you train](../guides/before-training.md) walks through the ones that run before a run):
 
 | Question | Call | When | Reads data |
 |---|---|---|---|
@@ -9,6 +9,8 @@ questions:
 | How fast could training go if the loader were free? | [`Pipeline.ceiling`][forebay.Pipeline.ceiling] | any time | one batch (`batches=`), read once |
 | Can the data meet my spec? | [`Pipeline.check`][forebay.Pipeline.check] | before a run | no |
 | What would other plans cost? | [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] | before a run | no |
+| How much memory will it hold? | [`Pipeline.resources`][forebay.Pipeline.resources] | before a run | no |
+| What will a given sample, or step, look like? | [`Pipeline.item_at`][forebay.Pipeline.item_at], [`Pipeline.batch_at`][forebay.Pipeline.batch_at] | any time | that batch |
 
 The answers tell you whether to [prime](priming.md), to [tune](tuning.md) or to change the
 [shuffle](shuffle.md).

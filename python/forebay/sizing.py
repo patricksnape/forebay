@@ -245,7 +245,7 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
                      f"as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; ResizeShortestEdge")
 
 
-def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], heights: Iterable[float],
+def short_edge_sizes(seed: int, draw_keys: ArrayLike, widths: Iterable[float], heights: Iterable[float],
                      choices: Sequence[int], max_size: int) -> I64:
     """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
 
@@ -254,7 +254,7 @@ def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], h
 
     Args:
         seed: The plan seed.
-        positions: Each item's stream position.
+        draw_keys: Each item's draw key (`batch["draw"]`).
         widths: Each item's source width.
         heights: Each item's source height.
         choices: The short side lengths drawn from (`ResizeShortestEdge(sizes=)`).
@@ -266,7 +266,7 @@ def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], h
 
     M = 0xFFFFFFFFFFFFFFFF
     out = []
-    for p, w, h in zip(np.asarray(positions, np.uint64).tolist(), widths, heights):
+    for p, w, h in zip(np.asarray(draw_keys, np.uint64).tolist(), widths, heights):
         st = (int(seed) ^ (int(p) * 0xD1B54A32D192ED03)) & M
         st = (st + 0x9E3779B97F4A7C15) & M
         z = st

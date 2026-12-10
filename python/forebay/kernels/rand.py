@@ -1,12 +1,13 @@
 """forebay's keyed randomness inside Triton kernels.
 
-uniform(seed, position, op, k) is exactly
+uniform(seed, draw, op, k) is exactly
 forebay.geometric.uniform / forebay_plan::augment::uniform (splitmix64 of the key), so a custom
-kernel (forebay.Kernel with forebay.kernel.SEED and POSITIONS) draws like the built-in ops:
-deterministic per (plan seed, sample position), resumable, independent of batching.
+kernel (forebay.Kernel with forebay.kernel.SEED and DRAWS) draws like the built-in ops:
+deterministic per (plan seed, sample draw key), resumable, independent of batching, and as exact
+across a row's uses as `Plan(draws=)` asks.
 
     from forebay.kernels.rand import uniform
-    u = uniform(seed, tl.load(positions + sample), 300, 0)   # float64 in [0, 1)
+    u = uniform(seed, tl.load(draws + sample), 300, 0)   # float64 in [0, 1)
 """
 import triton
 import triton.language as tl

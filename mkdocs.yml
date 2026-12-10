@@ -120,6 +120,7 @@ nav:
       - Raw pointers and streams: guides/dlpack.md
       - Multi-GPU: guides/multi-gpu.md
       - Training frameworks: guides/trainers.md
+      - Before you train: guides/before-training.md
       - Querying the plan: guides/plan-view.md
       - Coding agents: guides/agents.md
   - Examples:

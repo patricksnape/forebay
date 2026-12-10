@@ -71,6 +71,7 @@ fn plan(c: &Case, dp_max: u64) -> Plan<PerSample> {
                 align: Align::Random,
             },
             aug_epoch_offset: 0,
+            draws: Default::default(),
         },
     )
 }
@@ -153,6 +154,7 @@ proptest! {
                 shuffle: c.shuffle,
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
+                draws: Default::default(),
             },
         );
         let mut cur = p.bucket_cursor();

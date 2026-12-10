@@ -33,6 +33,8 @@ use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
+    /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
+    pub draws: forebay_plan::Draws,
     pub uri: String,
     pub endpoint: Option<String>,
     pub region: String,
@@ -145,6 +147,7 @@ fn pool_uses(
 impl AudioConfig {
     pub fn new(uri: impl Into<String>, batch: usize) -> Self {
         AudioConfig {
+            draws: Default::default(),
             fields: Vec::new(),
             uri: uri.into(),
             endpoint: None,
@@ -559,6 +562,7 @@ fn audio_plan(
         shuffle,
         sampler: Sampler::Whole,
         aug_epoch_offset: 0,
+        draws: cfg.draws,
     };
     let units: Box<dyn forebay_plan::Units> = if cfg.bucket_edges.is_empty() {
         Box::new(PerSample(n))
@@ -784,6 +788,16 @@ pub struct AudioPlanner {
 }
 
 impl AudioPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
+    /// crate::row_positions). None: this lane makes its batches its own way (window plans, buckets, budgets).
+    pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
+        let m = &self.model;
+        if m.window.is_some() || m.bucketed || m.budget.is_some() {
+            return None;
+        }
+        crate::row_positions(&m.plan, row, epochs)
+    }
+
     /// What the lane holds while it runs (see crate::footprint).
     pub fn footprint(&self) -> Vec<crate::footprint::Use> {
         let m = &self.model;

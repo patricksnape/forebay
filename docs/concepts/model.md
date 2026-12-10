@@ -82,29 +82,56 @@ matter when you checkpoint:
 
 ### Any sample, before training reaches it
 
-The same rule covers the augmentation. A sample's crop, flip and other random draws come from the seed and its
-position, not from anything the run has done, so you can see exactly how an example will look wherever it
-appears, even in the last epoch. [`Pipeline.appearances`][forebay.Pipeline.appearances] finds where a row is
-delivered from the plan alone, and [`Pipeline.batch`][forebay.Pipeline.batch] makes the batch of any step as
-training will receive it:
+The same rule covers the augmentation. A sample's crop, flip and other random draws come from the seed and the
+sample, not from anything the run has done, so you can see exactly how an example will look wherever it
+appears, even in the last epoch. Two indices address what training receives: a sample's **position**, its
+absolute index in the plan's stream of samples (`batch["position"]`), and a batch's **step**,
+`position // plan.batch`.
+
+- [`Pipeline.positions_of(row, epochs=)`][forebay.Pipeline.positions_of] gives the positions at which a dataset
+  row is delivered. They come from inverting the plan's shuffle and weights, so finding a row in epoch 89 does not
+  walk the 89 epochs before it.
+- [`Pipeline.item_at(position)`][forebay.Pipeline.item_at] returns the sample at a position, as training will
+  receive it.
+- [`Pipeline.batch_at(step)`][forebay.Pipeline.batch_at] returns the batch of a step.
 
 ```python
 --8<-- "snippets/model_future_sample.py"
 ```
 
 ```text
-Appearance(epoch=89, step=357, slot=63, position=22911)
+position: 22911 step: 357
 row: 5 image: (3, 64, 64) torch.uint8
 the same pixels when asked again: True
 ```
 
 This helps to check an augmentation policy on the examples you care about, to look at what a model is shown
-late in training, or to reproduce the exact batch behind a loss spike from the step in a log.
-`Pipeline.batch` starts the lanes for one batch, so it costs a lane start-up; to look at many steps, iterate
+late in training, or to reproduce the exact batch behind a loss spike from the step in a log. `item_at` and
+`batch_at` start the lanes for one batch, so each costs a lane start-up; to look at many steps, iterate
 `Pipeline.iter(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
 CPU and GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples
-after it in its batch (`batch["row"]` says where each went). A `.map` or `.python` function that draws its own
-random numbers is outside the rule unless it draws them from the batch's `position`.
+after it in its batch; `item_at` finds the sample by its position. A `.map` or `.python` function that draws its
+own random numbers is outside the rule unless it draws them from the batch's `position`.
+
+### Which uses look the same
+
+A row can be used several times: weights above 1 repeat it within an epoch, and every epoch uses it again.
+`Plan(draws=)` says which of those uses draw the same crop, flip and augmentation parameters:
+
+| `draws` | a row's repeats within an epoch | the same row in the next epoch |
+|---|---|---|
+| `forebay.Draws.PER_USE` (default) | augmented afresh | augmented afresh |
+| `forebay.Draws.PER_EPOCH` | exact | augmented afresh |
+| `forebay.Draws.PER_ROW` | exact | exact |
+
+`PER_EPOCH` oversamples a rare class without adding augmentation noise to its repeats. `PER_ROW` gives each row
+a fixed augmentation, as an augmented copy of the dataset made once would, without storing one. Every random
+draw keys on the sample's draw key, `batch["draw"]`: its position per use, otherwise a key of its row shared by
+the uses that draw the same. That covers the lanes' crops and flips, video clip starts and every built-in stage;
+a user kernel takes the keys as `forebay.kernel.DRAWS`. Ops that combine samples, such as mixup, CutMix and
+mosaic, still pair each sample with others in its batch, so their outputs differ between repeats. Exact repeats
+also let the video decoded pool keep the clips needed soonest
+([Reuse](reuse.md#decoded-pools-one-decode-several-uses)).
 
 ### Any number of GPUs
 

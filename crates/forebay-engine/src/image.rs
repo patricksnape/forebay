@@ -227,9 +227,9 @@ impl ShortEdge {
         ((nw + 0.5) as u32, (nh + 0.5) as u32)
     }
 
-    /// An item's resized (width, height): its first draw (the lane's Rng for its position).
-    pub fn item_size(&self, seed: u64, position: u64, w: u32, h: u32) -> (u32, u32) {
-        self.output(w, h, self.short(Rng::new(seed, position).f()))
+    /// An item's resized (width, height): its first draw (the lane's Rng for its draw key).
+    pub fn item_size(&self, seed: u64, draw: u64, w: u32, h: u32) -> (u32, u32) {
+        self.output(w, h, self.short(Rng::new(seed, draw).f()))
     }
 
     /// The batch canvas (height, width) for the items' resized sizes.
@@ -519,6 +519,8 @@ pub enum JpegDecode {
 
 #[derive(Debug, Clone)]
 pub struct ImageConfig {
+    /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
+    pub draws: forebay_plan::Draws,
     pub source: Source,
     pub batch: usize,
     /// Output (height, width).
@@ -610,6 +612,7 @@ pub struct ImageConfig {
 impl ImageConfig {
     pub fn new(source: Source, batch: usize) -> Self {
         ImageConfig {
+            draws: Default::default(),
             fields: Vec::new(),
             source,
             batch,
@@ -867,6 +870,8 @@ struct Batch {
     fails: AtomicUsize,
     labels: Vec<i64>,
     positions: Vec<u64>,
+    /// Each slot's draw key (Job::draw).
+    draws: Vec<u64>,
     rows: Vec<u64>,
     /// Slots whose decode failed (CPU resize: their bytes are copied from another slot).
     failed: Mutex<Vec<bool>>,
@@ -1136,15 +1141,16 @@ fn clip_rows(
     items: &[forebay_plan::Item],
     seed: u64,
     size: (u32, u32),
-) -> (Vec<u64>, Vec<[f32; 4]>, Vec<u64>, Vec<u64>) {
+) -> (Vec<u64>, Vec<[f32; 4]>, Vec<u64>, Vec<u64>, Vec<u64>) {
     let t = cl.frames as u64;
     let mut rows = Vec::with_capacity(items.len() * t as usize);
     let mut crops = Vec::with_capacity(rows.capacity());
     let mut pos = Vec::with_capacity(rows.capacity());
     let mut units = Vec::with_capacity(rows.capacity());
+    let mut draws = Vec::with_capacity(rows.capacity());
     for it in items {
         let (first, len, bx) = cl.units[it.unit as usize];
-        let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
+        let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.draw);
         let room = (len as u64).saturating_sub(t) + 1;
         let s0 = first + ((rng.f() * room as f64) as u64).min(room - 1);
         let r = clip_rect(bx, size, cl.jitter, &mut rng);
@@ -1153,9 +1159,10 @@ fn clip_rows(
             crops.push(r);
             pos.push(it.position);
             units.push(it.unit);
+            draws.push(it.draw);
         }
     }
-    (rows, crops, pos, units)
+    (rows, crops, pos, units, draws)
 }
 
 /// A clip batch's reads: its frames (in slot order), then one extra per clip if there are extras.
@@ -1255,7 +1262,7 @@ impl JobRouter {
     fn send(&self, job: Job) -> std::result::Result<(), std::sync::mpsc::SendError<Job>> {
         if let Some((tx, below)) = &self.hw
             && job.jpeg.is_some()
-            && route_hash(job.position) < *below
+            && route_hash(job.draw) < *below
         {
             return tx.send(job);
         }
@@ -1263,10 +1270,10 @@ impl JobRouter {
     }
 }
 
-/// A fixed mix of an item's stream position (splitmix64 finaliser, salted so it is independent of the
-/// augmentation draws, which also key on the position).
-fn route_hash(position: u64) -> u64 {
-    let mut z = position ^ 0x6a09_e667_f3bc_c909;
+/// A fixed mix of an item's draw key (splitmix64 finaliser, salted so it is independent of the
+/// augmentation draws, which also key on it): uses that draw the same take the same decoder.
+fn route_hash(draw: u64) -> u64 {
+    let mut z = draw ^ 0x6a09_e667_f3bc_c909;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
@@ -1276,7 +1283,9 @@ struct Job {
     batch: Arc<Batch>,
     slot: usize,
     jpeg: Option<Buf>,
-    position: u64,
+    /// The key of its random draws (crop, flip, decoder route): its stream position, or the key its
+    /// row's uses share (forebay_plan::Draws).
+    draw: u64,
     /// Source rectangle [x, y, w, h] to crop instead of a random resized crop.
     crop: Option<[f32; 4]>,
     /// (clip index, encoded extra blob) carried by a clip's first frame.
@@ -2018,16 +2027,7 @@ fn decode_worker(
         }
         if aug.cpu_resize {
             let ok = job.jpeg.as_ref().and_then(|j| {
-                decode_one_cpu(
-                    &mut dec,
-                    &mut cr,
-                    b,
-                    job.slot,
-                    j,
-                    job.position,
-                    job.crop,
-                    aug,
-                )
+                decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.draw, job.crop, aug)
             });
             if ok.is_none() {
                 b.failed.lock().unwrap()[job.slot] = true;
@@ -2055,19 +2055,18 @@ fn decode_worker(
                 };
                 let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_image::Format::Fbzc {
-                    return stage_frame(b, job.slot, j, job.position, job.crop, aug);
+                    return stage_frame(b, job.slot, j, job.draw, job.crop, aug);
                 }
                 if let Some(g) = gj.as_mut()
                     && !forebay_image::is_lossless(j, aug.format)
                 {
                     let _g = crate::trace::span(c"image.decode.nvjpeg");
-                    if let Some(d) = decode_gpu_jpeg(g, b, job.slot, j, job.position, job.crop, aug)
-                    {
+                    if let Some(d) = decode_gpu_jpeg(g, b, job.slot, j, job.draw, job.crop, aug) {
                         stats.gpu_jpeg.fetch_add(1, Relaxed);
                         return Some(d);
                     }
                 }
-                decode_one(&mut dec, b, j, job.position, job.crop, aug)
+                decode_one(&mut dec, b, j, job.draw, job.crop, aug)
             });
             record_desc(&job, d);
         }
@@ -2302,7 +2301,7 @@ fn hw_decode_worker(
                             ..aug
                         };
                         mark_gpu_slot(&job.batch, job.slot);
-                        descs[i] = Some(lossless_desc(p.w, p.h, out, job.position, job.crop, au));
+                        descs[i] = Some(lossless_desc(p.w, p.h, out, job.draw, job.crop, au));
                     }
                     bufs.push((chunk[hw[members[0]].0].batch.clone(), buf));
                 }
@@ -2373,9 +2372,9 @@ fn hw_decode_worker(
                 };
                 let _s = crate::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_image::Format::Fbzc {
-                    return stage_frame(&job.batch, job.slot, j, job.position, job.crop, a);
+                    return stage_frame(&job.batch, job.slot, j, job.draw, job.crop, a);
                 }
-                decode_one(&mut dec, &job.batch, j, job.position, job.crop, a)
+                decode_one(&mut dec, &job.batch, j, job.draw, job.crop, a)
             });
             record_desc(&job, d);
             // (the chunk's time is counted once, as hw_ns)
@@ -2991,6 +2990,15 @@ pub struct StepTable {
 type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
 
 impl ImagePlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
+    /// crate::row_positions). None: this lane makes its batches its own way (window plans, clips).
+    pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
+        if self.model.window.is_some() || self.model.clips.is_some() {
+            return None;
+        }
+        crate::row_positions(self.plan(), row, epochs)
+    }
+
     /// What the lane holds while it runs (see crate::footprint).
     pub fn footprint(&self) -> Vec<crate::footprint::Use> {
         Sizes::of(&self.cfg, self.model.idx.mean_len()).footprint(&self.cfg)
@@ -3498,6 +3506,7 @@ fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSamp
             shuffle,
             sampler: Sampler::Whole,
             aug_epoch_offset: 0,
+            draws: cfg.draws,
         },
     )
     .with_last(cfg.last)
@@ -3684,6 +3693,7 @@ impl ImageLane {
         drop(done_tx);
 
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
+        let draws_mode = cfg.draws;
         let out_size = cfg.size;
         let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
@@ -3810,7 +3820,17 @@ impl ImageLane {
                         (CropMode::ShortEdge(se), Some(sz), _, _) => {
                             se.canvas(b.uses.iter().enumerate().map(|(i, x)| {
                                 let (w, h) = sz[x.unit as usize];
-                                se.item_size(aug.seed, pos0 + i as u64, w, h)
+                                se.item_size(
+                                    aug.seed,
+                                    forebay_plan::draw_key(
+                                        draws_mode,
+                                        x.unit,
+                                        b.epoch,
+                                        pos0 + i as u64,
+                                    ),
+                                    w,
+                                    h,
+                                )
                             }))
                         }
                         (_, _, Some(sb), Some(u)) => buckets_io[sb[u.unit as usize] as usize],
@@ -3865,7 +3885,12 @@ impl ImageLane {
                                         *w,
                                         *h,
                                         pool_base + off,
-                                        pos0 + i as u64,
+                                        forebay_plan::draw_key(
+                                            draws_mode,
+                                            b.uses[i].unit,
+                                            b.epoch,
+                                            pos0 + i as u64,
+                                        ),
                                         None,
                                         aug,
                                     ),
@@ -3902,6 +3927,14 @@ impl ImageLane {
                         fails: AtomicUsize::new(0),
                         labels: b.uses.iter().map(|x| idx2.get(x.unit).label).collect(),
                         positions: (pos0..pos0 + k as u64).collect(),
+                        draws: b
+                            .uses
+                            .iter()
+                            .enumerate()
+                            .map(|(i, x)| {
+                                forebay_plan::draw_key(draws_mode, x.unit, b.epoch, pos0 + i as u64)
+                            })
+                            .collect(),
                         rows: b.uses.iter().map(|x| x.unit).collect(),
                         failed: Mutex::new(vec![false; k]),
                         budget: Mutex::new(Vec::new()),
@@ -3930,7 +3963,12 @@ impl ImageLane {
                             batch: bt.clone(),
                             slot,
                             jpeg: buf.filter(|_| !injected_fail(bt.rows[slot])),
-                            position: pos0 + slot as u64,
+                            draw: forebay_plan::draw_key(
+                                draws_mode,
+                                b.uses[slot].unit,
+                                b.epoch,
+                                pos0 + slot as u64,
+                            ),
                             crop: None,
                             extra: None,
                         };
@@ -4009,7 +4047,7 @@ impl ImageLane {
                             }
                             None => plan.rank_batch(s, rank.size, rank.rank),
                         };
-                        let (rows, crops, pos, cunits) = clip_rows(&cl, &items, seed, size);
+                        let (rows, crops, pos, cunits, draws) = clip_rows(&cl, &items, seed, size);
                         // The clips' extras go in the same read_many: a batch claims all its
                         // read memory at once, in step order. (Reading them after the frames let
                         // later batches fill the in-flight byte budget first, and this batch's
@@ -4019,7 +4057,16 @@ impl ImageLane {
                         let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
                         let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                         let permit = budget.acquire_many_owned(units).await.ok();
-                        (s, rows, (crops, cunits), pos, reqs, nframes, permit, win)
+                        (
+                            s,
+                            rows,
+                            (crops, cunits, draws),
+                            pos,
+                            reqs,
+                            nframes,
+                            permit,
+                            win,
+                        )
                     }
                 });
                 let reads = planned
@@ -4037,8 +4084,16 @@ impl ImageLane {
                     })
                     .buffered(lookahead);
                 futures::pin_mut!(reads);
-                while let Some((s, rows, (crops, cunits), pos, bufs, mut extras, permit, win)) =
-                    reads.next().await
+                while let Some((
+                    s,
+                    rows,
+                    (crops, cunits, draws),
+                    pos,
+                    bufs,
+                    mut extras,
+                    permit,
+                    win,
+                )) = reads.next().await
                 {
                     if !bufs.is_empty() && bufs.iter().all(|b| b.is_err()) {
                         let e = bufs.iter().find_map(|b| b.as_ref().err()).unwrap();
@@ -4148,6 +4203,7 @@ impl ImageLane {
                         fails: AtomicUsize::new(0),
                         labels: rows.iter().map(|&r| idx2.get(r).label).collect(),
                         positions: pos.clone(),
+                        draws: draws.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
                         budget: Mutex::new(permit.into_iter().collect()),
@@ -4176,7 +4232,7 @@ impl ImageLane {
                             batch: b.clone(),
                             slot,
                             jpeg: buf.ok().filter(|_| !injected_fail(rows[slot])),
-                            position: pos[slot],
+                            draw: draws[slot],
                             crop: Some(crops[slot]),
                             extra: if slot % t as usize == 0 {
                                 extras
@@ -4343,6 +4399,7 @@ impl ImageLane {
                         fails: AtomicUsize::new(0),
                         labels: items.iter().map(|it| idx.get(it.unit).label).collect(),
                         positions: items.iter().map(|it| it.position).collect(),
+                        draws: items.iter().map(|it| it.draw).collect(),
                         rows: items.iter().map(|it| it.unit).collect(),
                         failed: Mutex::new(vec![false; batch]),
                         budget: Mutex::new(permits),
@@ -4358,7 +4415,7 @@ impl ImageLane {
                             batch: b.clone(),
                             slot,
                             jpeg: buf.ok(),
-                            position: it.position,
+                            draw: it.draw,
                             crop: None,
                             extra: None,
                         };
@@ -4551,19 +4608,19 @@ impl ImageLane {
     /// waited for (consumers wait on the tensor's ready event).
     /// Each item's source rectangle [x, y, w, h] (image pixels) and flip, as its decode drew them:
     /// output (canvas) pixel u of an (oh, ow) batch reads source x = r.x + u r.w / ow (flipped:
-    /// r.x + r.w - u r.w / ow), likewise y. `sizes`: the items' (width, height); `positions`: their
-    /// stream positions. For map stages that move annotations (boxes, polygons, keypoints) with
+    /// r.x + r.w - u r.w / ow), likewise y. `sizes`: the items' (width, height); `draws`: their
+    /// draw keys (Job::draw). For map stages that move annotations (boxes, polygons, keypoints) with
     /// the image. Not for clips (their batch reports crops).
     pub fn item_crops(
         &self,
         out: (u32, u32),
         sizes: &[(u32, u32)],
-        positions: &[u64],
+        draws: &[u64],
     ) -> Vec<([f32; 4], bool)> {
         let aug = Aug { out, ..self.aug };
         sizes
             .iter()
-            .zip(positions)
+            .zip(draws)
             .map(|(&(w, h), &p)| {
                 let mut rng = Rng::new(aug.seed, p);
                 let (c, flags) = item_crop(&aug, w, h, &mut rng);
@@ -5140,10 +5197,10 @@ impl ImageLane {
                 (CropMode::ShortEdge(se), Some(sz)) if b.units.is_empty() => b
                     .rows
                     .iter()
-                    .zip(&b.positions)
-                    .map(|(&r, &p)| {
+                    .zip(&b.draws)
+                    .map(|(&r, &d)| {
                         let (w, h) = sz.get(r as usize).copied().unwrap_or((0, 0));
-                        let (nw, nh) = se.item_size(self.aug.seed, p, w, h);
+                        let (nw, nh) = se.item_size(self.aug.seed, d, w, h);
                         [nh as i64, nw as i64]
                     })
                     .collect(),

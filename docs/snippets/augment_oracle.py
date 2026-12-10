@@ -15,11 +15,12 @@ ops = (
 )
 torch.manual_seed(0)
 x = torch.randint(0, 256, (8, 3, 128, 128), dtype=torch.uint8, device="cuda:0")
-positions = np.arange(100, 108)  # the samples' stream positions
+# The samples' draw keys (batch["draw"]: their stream positions, per use).
+draws = np.arange(100, 108)
 
-fast = fused(x, ops, seed=0, positions=positions)  # the Triton kernels that Pipeline.transform runs
+fast = fused(x, ops, seed=0, draw_keys=draws)  # the Triton kernels that Pipeline.transform runs
 # The reference runs torchvision.transforms.v2.functional, op by op.
-oracle = reference(x, ops, seed=0, positions=positions)
+oracle = reference(x, ops, seed=0, draw_keys=draws)
 print(
     "max |fused - torchvision| =",
     (fast - oracle).abs().max().item(),

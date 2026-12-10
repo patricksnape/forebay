@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from forebay._typing import Array, Batch, NDArray
-from forebay.geometric import Params
+from forebay.geometric import Params, batch_draws
 from forebay.options import DType, MixupMode
 
 if TYPE_CHECKING:
@@ -164,7 +164,7 @@ def _native(mx: Mixup) -> _forebay.MixupSpec:
                        label_smoothing=float(mx.label_smoothing), num_classes=int(mx.num_classes))
 
 
-def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: int) -> Params:
+def params(mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
     """Make the Mixup / CutMix draws, per element, in Rust.
 
     Made by `forebay_plan::augment::mixup_params`; `params_reference` is the same draws in Python.
@@ -172,7 +172,7 @@ def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: 
     Args:
         mx: The Mixup spec.
         seed: Plan seed.
-        positions: Global stream position of each element.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
         h: Image height in pixels.
         w: Image width in pixels.
 
@@ -183,13 +183,13 @@ def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: 
     from forebay import _forebay
     from forebay.geometric import _from_native
 
-    pos = np.asarray(positions, np.int64).reshape(-1)
+    pos = np.asarray(draw_keys, np.int64).reshape(-1)
     d = _from_native(_forebay.mixup_draws(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, int(h), int(w)))
     d["partner"] = np.arange(len(pos))[::-1].copy()
     return d
 
 
-def params_reference(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: int) -> Params:
+def params_reference(mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
     """Make `params` in Python: timm's decisions on the keyed draws.
 
     One draw per batch (keyed by its first position), per pair or per element, by `mx.mode`.
@@ -197,7 +197,7 @@ def params_reference(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h
     Args:
         mx: The Mixup spec.
         seed: Plan seed.
-        positions: Global stream position of each element.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
         h: Image height in pixels.
         w: Image width in pixels.
 
@@ -207,7 +207,7 @@ def params_reference(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h
     Raises:
         ValueError: The (local) batch size is odd.
     """
-    pos = np.asarray(positions, np.int64)
+    pos = np.asarray(draw_keys, np.int64)
     B = len(pos)
     if B % 2:
         raise ValueError("Mixup: the (local) batch size must be even")
@@ -295,7 +295,7 @@ def _cpu_exec(mx: Mixup, seed: int) -> _forebay.CpuMixupExec | None:
     return _CPU_EXECS[key]
 
 
-def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray) -> tuple[Array, Array]:
+def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray) -> tuple[Array, Array]:
     """Mix a batch and make its soft targets.
 
     On CUDA, the draws are made in Rust (`forebay_plan::augment`) and the two kernels are launched from Rust through
@@ -308,13 +308,13 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
         labels: `[B]` integer class labels.
         mx: The `Mixup` spec.
         seed: The plan's seed.
-        positions: Each element's global position in the stream.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
 
     Returns:
         `(mixed images, soft targets)`, where the soft targets are float32 `[B, num_classes]`.
 
     Raises:
-        ValueError: The images or labels have an unsupported dtype or shape, or the number of positions or labels
+        ValueError: The images or labels have an unsupported dtype or shape, or the number of draw_keys or labels
             is not the batch size.
     """
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
@@ -323,20 +323,20 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
     dev = cuda_device(x)
     cx = _cpu_exec(mx, seed) if dev is None and is_host(x) else None
     if cx is not None:
-        pos = np.asarray(positions, np.int64).reshape(-1)
+        pos = np.asarray(draw_keys, np.int64).reshape(-1)
         lab = np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels).astype(np.int64).reshape(-1)
         if len(lab) != len(pos):
             raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(np.shape(labels))}")
         xo, t = cx.run(host_input(x), lab, pos, pool=stage_pool())
         return wrap_like(xo, x), wrap_like(t, x)
     if dev is None:
-        return apply_reference(x, labels, mx, seed, positions)
+        return apply_reference(x, labels, mx, seed, draw_keys)
     if dtype_name(x.dtype) not in ("float32", "bfloat16", "float16") or x.ndim not in (4, 5):
         raise ValueError(f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
                          f"{list(x.shape)}")
-    pos = np.asarray(positions, np.int64).reshape(-1)
+    pos = np.asarray(draw_keys, np.int64).reshape(-1)
     if len(pos) != x.shape[0]:
-        raise ValueError(f"mixup: {x.shape[0]} images for {len(pos)} positions")
+        raise ValueError(f"mixup: {x.shape[0]} images for {len(pos)} draw_keys")
     if cuda_device(labels) is None:
         labels = np.ascontiguousarray(np.asarray(labels).astype(np.int64).reshape(-1))
     elif dtype_name(labels.dtype) not in ("int64", "int32"):
@@ -354,7 +354,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
     return out[mx.column], out[mx.out]
 
 
-def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray
+def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray
                     ) -> tuple[torch.Tensor, torch.Tensor]:
     """Apply Mixup / CutMix in torch (one slice per CutMix sample), on `params_reference`'s draws.
 
@@ -363,14 +363,14 @@ def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, positi
         labels: `[B]` integer class labels.
         mx: The Mixup spec.
         seed: Plan seed.
-        positions: Global stream position of each element.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
 
     Returns:
         `(mixed images, soft targets [B, num_classes] float32)`.
     """
     import torch
 
-    pr = params_reference(mx, seed, positions, x.shape[-2], x.shape[-1])
+    pr = params_reference(mx, seed, draw_keys, x.shape[-2], x.shape[-1])
     B = x.shape[0]
     src = x.flip(0)  # partner B - 1 - i
     lam = torch.as_tensor(pr["lam"], device=x.device, dtype=torch.float32)
@@ -401,12 +401,12 @@ class MixupStage:
         """Mix the batch's image column and write the soft targets.
 
         Args:
-            batch: Column name to array; needs `batch["position"]`, the image and label columns.
+            batch: Column name to array; needs `batch["draw"]` (or `batch["position"]`), the image and label columns.
 
         Returns:
             A new batch with the mixed images and the soft targets.
         """
         out = dict(batch)
-        x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, self.seed, batch["position"])
+        x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, self.seed, batch_draws(batch))
         out[self.mx.column], out[self.mx.out] = x, t
         return out

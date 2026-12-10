@@ -66,12 +66,13 @@ pub trait Store: Send + Sync + 'static {
     fn reads_device(&self) -> bool {
         false
     }
-    /// Read an entry into device memory at `dst` (its length in bytes). False: not done (the
-    /// caller reads it another way).
+    /// Read an entry into device memory at `dst`. False: not done (the caller reads it another
+    /// way).
     ///
     /// # Safety
-    /// `dst` is device memory of at least the entry's length that nothing else uses meanwhile,
-    /// in the context current on the calling thread.
+    /// `dst` is 4 KiB-aligned device memory (GPUDirect Storage's unit) of at least the entry's
+    /// length rounded up to 4 KiB, which nothing else uses meanwhile, in the context current on
+    /// the calling thread.
     unsafe fn read_device(&self, k: Key, dst: u64) -> bool {
         let _ = (k, dst);
         false
@@ -188,6 +189,9 @@ const QUEUE: usize = 256;
 const REFRESH: usize = 256;
 /// A temporary file older than this is a write a stopped process left (younger: in progress).
 const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The alignment and size unit of reads into device memory ([`Store::read_device`]).
+pub const DEVICE_ALIGN: u64 = 4096;
 
 /// An entry's key: (object hash ([`object_hash`]), start, len).
 pub type Key = (u64, u64, u64);

@@ -149,6 +149,31 @@ impl<U: forebay_plan::Units> BatchEpochs<U> {
     }
 }
 
+/// The plan positions of dataset row `row` in each of `epochs`: the uses of every unit of the row
+/// (the units whose sample it is), in order, as (epoch, position). The inverse of the plan's
+/// position -> item, O(1) per use. None: the plan is not a function of the position (an explicit
+/// order); callers with their own batch making (window plans, buckets, budgets) do not ask.
+pub fn row_positions<U: forebay_plan::Units>(
+    plan: &forebay_plan::Plan<U>,
+    row: u64,
+    epochs: &[u32],
+) -> Option<Vec<(u32, u64)>> {
+    let units = plan.units();
+    let of_row: Vec<u64> = (0..units.len())
+        .filter(|&u| units.unit(u).sample == row)
+        .collect();
+    let mut out = Vec::new();
+    for &e in epochs {
+        let mut ps = Vec::new();
+        for &u in &of_row {
+            ps.extend(plan.positions_of(u, e)?);
+        }
+        ps.sort_unstable();
+        out.extend(ps.into_iter().map(|p| (e, p)));
+    }
+    Some(out)
+}
+
 impl Rank {
     /// Planner position of the `q`th item of this rank's stream (`local` items per step).
     pub fn position(&self, local: u64, q: u64) -> u64 {

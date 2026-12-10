@@ -380,6 +380,7 @@ mod tests {
             shuffle: Shuffle::GLOBAL,
             sampler,
             aug_epoch_offset: 0,
+            draws: Default::default(),
         };
         let clips = Plan::new(
             PerSample(30),

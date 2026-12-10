@@ -61,6 +61,8 @@ impl TensorSpec {
 
 #[derive(Debug, Clone)]
 pub struct TensorConfig {
+    /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
+    pub draws: forebay_plan::Draws,
     pub uri: String,
     pub manifest: Option<PathBuf>,
     pub endpoint: Option<String>,
@@ -99,6 +101,7 @@ pub struct TensorConfig {
 impl TensorConfig {
     pub fn new(uri: impl Into<String>, batch: usize, tensors: Vec<TensorSpec>) -> Self {
         TensorConfig {
+            draws: Default::default(),
             fields: Vec::new(),
             uri: uri.into(),
             manifest: None,
@@ -271,6 +274,7 @@ fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSamp
                 shuffle,
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
+                draws: cfg.draws,
             },
         )
         .with_last(cfg.last)
@@ -367,6 +371,15 @@ pub struct TensorPlanner {
 }
 
 impl TensorPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
+    /// crate::row_positions). None: this lane makes its batches its own way (window plans).
+    pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
+        if self.window.is_some() {
+            return None;
+        }
+        crate::row_positions(&self.plan, row, epochs)
+    }
+
     /// What the lane holds while it runs (see crate::footprint).
     pub fn footprint(&self) -> Vec<crate::footprint::Use> {
         footprint(&self.cfg)
@@ -870,7 +883,82 @@ fn zero(cuda: Option<&(Arc<CudaContext>, Arc<CudaStream>)>, dst: u64, n: usize) 
     }
 }
 
+/// Device scratch for reads from a cache in GPU-direct files: cuFile reads whole 4 KiB units into
+/// a 4 KiB-aligned buffer, which is then copied into the item's slot of the batch on the device.
+struct DeviceScratch {
+    stream: Arc<CudaStream>,
+    /// Free buffers (each `bytes` + one unit, so an aligned start fits).
+    free: std::sync::Mutex<Vec<CudaSlice<u8>>>,
+    bytes: usize,
+}
+
+impl DeviceScratch {
+    fn new(ctx: &Arc<CudaContext>, largest: usize) -> Result<Self> {
+        let unit = forebay_io::plan_cache::DEVICE_ALIGN as usize;
+        Ok(DeviceScratch {
+            stream: ctx.new_stream()?,
+            free: Default::default(),
+            bytes: largest.next_multiple_of(unit) + unit,
+        })
+    }
+
+    /// Read cached `object[range]` into `dst` (device memory of `range`'s length): through an
+    /// aligned scratch buffer, then a device copy. False: not read (read it another way).
+    fn read(&self, dc: &crate::plan_cache::LaneCache, r: &Read, dst: u64) -> bool {
+        let unit = forebay_io::plan_cache::DEVICE_ALIGN;
+        let n = (r.range.end - r.range.start) as usize;
+        if n.next_multiple_of(unit as usize) + unit as usize > self.bytes {
+            return false;
+        }
+        let buf = match self.free.lock().unwrap().pop() {
+            Some(b) => b,
+            // SAFETY: written by the read before the copy reads it.
+            None => match unsafe { self.stream.alloc::<u8>(self.bytes) } {
+                Ok(b) => b,
+                Err(_) => return false,
+            },
+        };
+        let (base, _sync) = buf.device_ptr(&self.stream);
+        let at = base.next_multiple_of(unit);
+        // SAFETY: [at, at + n rounded up to the unit) lies inside `buf`, which only this read uses;
+        // `dst` holds n bytes of the item's slot, which only this read writes.
+        let ok = unsafe { dc.read_device(&r.object, r.range.clone(), at) }
+            && unsafe {
+                sys::cuMemcpyDtoDAsync_v2(dst, at, n, self.stream.cu_stream())
+                    == sys::CUresult::CUDA_SUCCESS
+            }
+            && self.stream.synchronize().is_ok();
+        drop(_sync);
+        self.free.lock().unwrap().push(buf);
+        ok
+    }
+}
+
+/// Reads into the batch buffers on blocking threads (GPUDirect Storage), which a runtime shut down
+/// in the background does not stop: the lane closes the gate and waits for the reads in progress
+/// before its buffers go; a read that starts after that does nothing.
+#[derive(Default)]
+struct DeviceReads {
+    closed: std::sync::atomic::AtomicBool,
+    running: std::sync::RwLock<()>,
+}
+
+impl DeviceReads {
+    /// Run `read` unless the lane is closing (false then, as a read that did not happen).
+    fn run(&self, read: impl FnOnce() -> bool) -> bool {
+        let _g = self.running.read().unwrap_or_else(|e| e.into_inner());
+        !self.closed.load(std::sync::atomic::Ordering::SeqCst) && read()
+    }
+
+    fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(self.running.write().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
 pub struct TensorLane {
+    /// Device reads in flight into the batch buffers (see DeviceReads).
+    device_reads: Arc<DeviceReads>,
     cfg: TensorConfig,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
@@ -984,6 +1072,8 @@ impl TensorLane {
         let (outs2, chunk_tx2) = (outs.clone(), chunk_tx.clone());
         let (host_dsts2, specs2) = (host_dsts.clone(), specs.clone());
         let rank = cfg.rank;
+        let device_reads = Arc::new(DeviceReads::default());
+        let device_reads2 = device_reads.clone();
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
@@ -1089,7 +1179,10 @@ impl TensorLane {
             // release the buffer (the reads into it wait for that event on the host).
             let gds = match (&outs2, &disk) {
                 (Outs::Cuda { ctx, stream, .. }, Some(dc)) if dc.reads_device() => {
-                    Some((ctx.clone(), stream.clone()))
+                    let largest = specs.iter().map(|s| s.bytes()).max().unwrap_or(0);
+                    DeviceScratch::new(ctx, largest)
+                        .ok()
+                        .map(|s| (ctx.clone(), stream.clone(), Arc::new(s)))
                 }
                 _ => None,
             };
@@ -1097,6 +1190,7 @@ impl TensorLane {
             let dev_dsts: Arc<std::sync::Mutex<std::collections::HashMap<u64, DevDst>>> =
                 Default::default();
             let (gds2, dev_dsts2) = (gds.clone(), dev_dsts.clone());
+            let device_reads = device_reads2.clone();
             rt.spawn(async move {
                 let msgs = futures::stream::iter(start * b..)
                     .then(move |q| {
@@ -1124,7 +1218,7 @@ impl TensorLane {
                                         {
                                             dsts.lock().unwrap().insert(q / b, slots);
                                         }
-                                        if let Some((ctx, stream)) = &gds {
+                                        if let Some((ctx, stream, _)) = &gds {
                                             let _ = ctx.bind_to_thread();
                                             let ptrs = outs
                                                 .iter()
@@ -1172,6 +1266,7 @@ impl TensorLane {
                         let row = &locs.row(it.unit);
                         let dev = dev_dsts.lock().unwrap().get(&step).cloned();
                         let (gds, disk) = (gds.clone(), disk.clone());
+                        let device_reads = device_reads.clone();
                         let streams: Vec<_> = specs
                             .iter()
                             .enumerate()
@@ -1212,28 +1307,31 @@ impl TensorLane {
                                 // the slot on the GPU, once the consumer has released the buffer
                                 // (a failed read is read as usual).
                                 let direct = match (&gds, &dev, &disk) {
-                                    (Some((ctx, _)), Some(dev), Some(dc))
+                                    (Some((ctx, _, scratch)), Some(dev), Some(dc))
                                         if dc.holds(&read.object, read.range.clone()) =>
                                     {
                                         let dst = dev.0[col] + (slot * s.bytes()) as u64;
-                                        Some((ctx.clone(), dev.clone(), dc.clone(), dst))
+                                        Some((ctx.clone(), scratch.clone(), dev.clone(), dc.clone(), dst))
                                     }
                                     _ => None,
                                 };
-                                if let Some((ctx, dev, dc, dst)) = direct {
+                                if let Some((ctx, scratch, dev, dc, dst)) = direct {
                                     let (read2, sched, opts, n) =
                                         (read.clone(), sched.clone(), opts.clone(), len as usize);
                                     let r = read2.clone();
+                                    let gate = device_reads.clone();
                                     let body = futures::stream::once(async move {
                                         tokio::task::spawn_blocking(move || {
-                                            ctx.bind_to_thread().is_ok()
-                                                && dev.1.synchronize().is_ok()
-                                                // SAFETY: [dst, dst + n) is this item's part of
-                                                // its slot in the step's buffer, which the consumer
-                                                // has released (the event) and nothing else writes.
-                                                && unsafe {
-                                                    dc.read_device(&r.object, r.range.clone(), dst)
-                                                }
+                                            gate.run(|| {
+                                                ctx.bind_to_thread().is_ok()
+                                                    && dev.1.synchronize().is_ok()
+                                                    // ([dst, dst + n) is this item's part of its
+                                                    // slot in the step's buffer, which the
+                                                    // consumer has released (the event), nothing
+                                                    // else writes, and the lane keeps alive until
+                                                    // this read returns: DeviceReads)
+                                                    && scratch.read(&dc, &r, dst)
+                                            })
                                         })
                                         .await
                                         .unwrap_or(false)
@@ -1309,6 +1407,7 @@ impl TensorLane {
             })
         };
         Ok(TensorLane {
+            device_reads,
             locs: lane_locs,
             uploads: Default::default(),
             window,
@@ -1551,6 +1650,10 @@ fn copier(
 
 impl Drop for TensorLane {
     fn drop(&mut self) {
+        // Device reads (blocking threads, which the runtime's shutdown does not stop) write into
+        // the copier's batch buffers, and the copier drops them as soon as the IO task's channel
+        // closes: wait for the reads in flight, and stop new ones, before anything else goes.
+        self.device_reads.close();
         self.outs.close();
         self.io.abort();
         let rt = std::mem::replace(

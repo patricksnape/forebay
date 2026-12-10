@@ -136,6 +136,7 @@ async fn main() -> R<()> {
         shuffle: Shuffle::GLOBAL,
         sampler,
         aug_epoch_offset: 0,
+        draws: Default::default(),
     };
     let units_spec = opt("--units").unwrap_or("sample".into());
     let (units, repeats, units_desc): (Box<dyn Units>, Repeats, String) = {

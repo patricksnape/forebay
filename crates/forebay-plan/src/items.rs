@@ -286,6 +286,28 @@ impl Repeats {
         (u as u64, (slot - start) as u32)
     }
 
+    /// The slots of `unit`'s copies in epoch `epoch` (empty: none this epoch).
+    pub fn slots(&self, seed: u64, epoch: u32, unit: u64) -> std::ops::Range<u64> {
+        let Some(c) = &self.cum else {
+            return if unit < self.units {
+                unit..unit + 1
+            } else {
+                0..0
+            };
+        };
+        let u = unit as usize;
+        if u >= c.len() {
+            return 0..0;
+        }
+        let phi = Self::phi(seed, epoch);
+        let start = if u == 0 {
+            phi >> SCALE_BITS
+        } else {
+            (c[u - 1] + phi) >> SCALE_BITS
+        };
+        start..(c[u] + phi) >> SCALE_BITS
+    }
+
     /// Copies of `unit` in `epoch` (for tests and reports).
     pub fn copies(&self, seed: u64, epoch: u32, unit: u64) -> u64 {
         let Some(c) = &self.cum else { return 1 };

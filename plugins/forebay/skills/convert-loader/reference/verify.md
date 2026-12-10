@@ -68,7 +68,7 @@ check on the CPU path.
 
 ## 3. Random choices: by distribution
 
-forebay draws each sample's randomness from `(seed, position)`; torch from per-worker generators. The draws
+forebay draws each sample's randomness from the seed and its draw key (`batch["draw"]`, its position by default); torch from per-worker generators. The draws
 cannot match one for one, so compare distributions over about 10k samples:
 
 - **Crop boxes**: `batch["crop"]` is `(x, y, width, height)` in source pixels and `batch["flip"]` the flip, when

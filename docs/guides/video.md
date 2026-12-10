@@ -183,6 +183,12 @@ unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
   keys. A box is first expanded to the output's aspect ratio. Boxes that reach past the frame are padded
   with `Resize(fill=)`, which by default repeats the nearest edge pixel.
 
+Every random draw is made once per clip, so all of a clip's frames are cropped and transformed alike. That
+holds for the lane's crop and jitter, and for every op of `.transform` on the clip: a random crop, flip or
+affine moves every frame the same way, colour jitter shifts every frame the same amount, and boxes or
+keypoints on the frames move with them. A clip's motion is never mixed with augmentation jitter between its
+frames.
+
 The crop and the resize happen in the colour-conversion pass, so only the pixels you keep are converted.
 NVDEC still decodes whole frames, because the codec has no partial decode. A crop therefore saves
 conversion work, not decode work. To save decode work, cut each track into its own small cropped video and

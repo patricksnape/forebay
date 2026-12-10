@@ -112,6 +112,8 @@ pub struct AudioOut {
 
 #[derive(Debug, Clone)]
 pub struct VideoConfig {
+    /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
+    pub draws: forebay_plan::Draws,
     /// Lance dataset with `media` and `media_index` blob columns (forebay ingest), local or s3://.
     pub uri: String,
     /// The video blob column (its index: `<blob>_index`); several video lanes over one plan read
@@ -285,6 +287,7 @@ pub enum Short {
 impl VideoConfig {
     pub fn new(uri: impl Into<String>, batch: usize, frames: u32) -> Self {
         VideoConfig {
+            draws: Default::default(),
             fields: Vec::new(),
             fields_by_unit: false,
             uri: uri.into(),
@@ -2131,6 +2134,86 @@ fn plan_clip(
 
 /// The rank's item stream from step `start` (`start_pos`: its stream index): (index in the stream,
 /// planner item, bucket). Bucketed: every batch one bucket, scanned in stream order.
+/// The rank's item stream from `start` (window plans: each composed batch's uses, as planner items
+/// with their clip draws; stream index q = step * b + slot). The lane, its pool's read-ahead and
+/// the planner walk the same stream.
+fn rank_feed(
+    window: Option<Arc<forebay_plan::WindowPlan>>,
+    plan: Arc<Plan<Box<dyn Units>>>,
+    bucketed: bool,
+    rank: crate::Rank,
+    start: u64,
+    start_pos: u64,
+    b: u64,
+) -> Feed {
+    match window {
+        Some(wp) => Box::new((start..).flat_map(move |s| {
+            let bt = wp.rank_batch(s, rank.size, rank.rank);
+            let plan = plan.clone();
+            bt.uses
+                .into_iter()
+                .enumerate()
+                .map(move |(i, x)| {
+                    let q = s * b + i as u64;
+                    let it = plan.item_of(x.unit, x.copy, bt.epoch, q);
+                    let bucket = plan.units().bucket(x.unit);
+                    (q, it, bucket)
+                })
+                .collect::<Vec<_>>()
+        })),
+        None => video_feed(plan, bucketed, rank, start, start_pos, b),
+    }
+}
+
+/// A clip's key in the GPU decoded pool.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum ClipKey {
+    /// Per-use draws: its video and the frames shown (uses share a clip only by their frames, known
+    /// once each clip is planned from its video's index).
+    Frames(u64, Vec<i64>),
+    /// Exact draws (`Plan(draws=)` per epoch or per row): its draw key. Uses with the same key show
+    /// the same clip, and the plan says when each comes next.
+    Draw(u64),
+}
+
+fn clip_key(draws: forebay_plan::Draws, it: &PlanItem, shown: &[i64]) -> ClipKey {
+    match draws {
+        forebay_plan::Draws::PerUse => ClipKey::Frames(it.span.sample, shown.to_vec()),
+        _ => ClipKey::Draw(it.draw),
+    }
+}
+
+/// The pool's read-ahead: with exact draws, the feed's steps as (clip key, bytes), so the pool
+/// keeps the clips needed soonest; per use none (the frames are known only as clips are planned:
+/// the pool drops the oldest). Bytes from the manifest's frame sizes, as the lane's clips.
+fn clip_uses(
+    draws: forebay_plan::Draws,
+    feed: Feed,
+    b: u64,
+    meta: Arc<Vec<(f64, u32, u32)>>,
+    shapes: Vec<(u32, u32, u32)>,
+) -> Option<crate::decoded_pool::UseStream<ClipKey>> {
+    if draws == forebay_plan::Draws::PerUse {
+        return None;
+    }
+    let mut feed = feed.peekable();
+    Some(Box::new(std::iter::from_fn(move || {
+        let (q0, ..) = feed.peek()?;
+        let step = q0 / b;
+        let mut uses = Vec::new();
+        while let Some((_, it, bucket)) = feed.next_if(|(q, ..)| q / b == step) {
+            let (_, w, h) = meta
+                .get(it.span.sample as usize)
+                .copied()
+                .unwrap_or_default();
+            let frames = shapes.get(bucket as usize).map_or(1, |s| s.0) as usize;
+            let bytes = crate::video_pool::clip_bytes(frames, w.max(1), h.max(1)).max(1);
+            uses.push((ClipKey::Draw(it.draw), bytes));
+        }
+        Some(uses)
+    })))
+}
+
 fn video_feed(
     plan: Arc<Plan<Box<dyn Units>>>,
     bucketed: bool,
@@ -2404,6 +2487,16 @@ pub struct VideoPlanner {
 }
 
 impl VideoPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
+    /// crate::row_positions). None: this lane makes its batches its own way (window plans, buckets).
+    pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
+        let m = &self.model;
+        if m.window.is_some() || m.bucketed {
+            return None;
+        }
+        crate::row_positions(&m.plan, row, epochs)
+    }
+
     /// What the lane holds while it runs (see crate::footprint). NVDEC's own decode surfaces are not
     /// counted: the driver sizes them from each stream.
     pub fn footprint(&self) -> Result<Vec<crate::footprint::Use>> {
@@ -2486,28 +2579,20 @@ impl VideoPlanner {
             .as_ref()
             .filter(|_| shuffle.is_none())
             .map(|(wp, _)| wp.clone());
+        let feed = || {
+            rank_feed(
+                wmode.clone(),
+                plan.clone(),
+                m.bucketed,
+                cfg.rank,
+                s0,
+                s0 * b,
+                b,
+            )
+        };
         let items: Vec<(u64, PlanItem, u32)> = match &wmode {
-            Some(wp) => (s0..s0 + steps)
-                .flat_map(|s| {
-                    let bt = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
-                    let plan = &plan;
-                    bt.uses
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(i, x)| {
-                            let q = s * b + i as u64;
-                            (
-                                q,
-                                plan.item_of(x.unit, x.copy, bt.epoch, q),
-                                plan.units().bucket(x.unit),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
-            None => video_feed(plan.clone(), m.bucketed, cfg.rank, s0, s0 * b, b)
-                .take((steps * b) as usize)
-                .collect(),
+            Some(_) => feed().take_while(|(q, ..)| *q < (s0 + steps) * b).collect(),
+            None => feed().take((steps * b) as usize).collect(),
         };
         let mut seen_windows: std::collections::BTreeSet<(u32, u32)> = Default::default();
         let audio_secs = match (cfg.audio, &cfg.spacing) {
@@ -2612,9 +2697,19 @@ impl VideoPlanner {
         let share = if us > 0 { fs as f64 / us as f64 } else { 1.0 };
         let (mut st, mut tt) = (VideoSampleTable::default(), VideoStepTable::default());
         // The lane's pool placement, over the same items in the same order.
-        let mut pl = crate::decoded_pool::HostPlacement::<(u64, Vec<i64>), ()>::new(
+        let mut pl = crate::decoded_pool::HostPlacement::<ClipKey, ()>::new(
             cfg.gpu_pool_bytes as u64,
-            None,
+            (cfg.gpu_pool_bytes > 0)
+                .then(|| {
+                    clip_uses(
+                        cfg.draws,
+                        feed(),
+                        b,
+                        Arc::new(m.meta.clone()),
+                        m.shapes.clone(),
+                    )
+                })
+                .flatten(),
         );
         for (k, ((q, it, bucket), p)) in items.iter().zip(planned).enumerate() {
             let step = s0 + q.saturating_sub(s0 * b) / b;
@@ -2640,10 +2735,13 @@ impl VideoPlanner {
             let (mut bytes, mut gets) = (0u64, 0u32);
             let hit = match p.as_ref().and_then(|p| Some((p, p.ix.video.as_ref()?))) {
                 Some((p, v)) => pl.place_planned(
-                    (row, p.shown.clone()),
+                    clip_key(cfg.draws, it, &p.shown),
                     crate::video_pool::clip_bytes(p.shown.len(), v.width, v.height),
                 ),
-                None => false,
+                None => {
+                    pl.skip(&clip_key(cfg.draws, it, &[]));
+                    false
+                }
             };
             st.pool_hit.push(hit);
             let decoded = if hit {
@@ -2835,6 +2933,7 @@ fn video_plan(
                     align: cfg.align,
                 },
                 aug_epoch_offset: 0,
+                draws: cfg.draws,
             },
         )
         .with_last(cfg.last)
@@ -3188,7 +3287,7 @@ impl VideoLane {
             n,
             nu,
             media_bytes,
-            meta: _,
+            meta: meta_io,
             sched,
             indexes,
             index_stats,
@@ -3379,26 +3478,29 @@ impl VideoLane {
         // The rank's item stream: (index in the stream, planner item, bucket).
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with
         // stream index q = step * b + slot.
-        let feed: Feed = match &window {
-            Some((wp, _)) => {
-                let (wp, plan) = (wp.clone(), plan.clone());
-                Box::new((start..).flat_map(move |s| {
-                    let bt = wp.rank_batch(s, rank.size, rank.rank);
-                    let plan = plan.clone();
-                    bt.uses
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(i, x)| {
-                            let q = s * b + i as u64;
-                            let it = plan.item_of(x.unit, x.copy, bt.epoch, q);
-                            let bucket = plan.units().bucket(x.unit);
-                            (q, it, bucket)
-                        })
-                        .collect::<Vec<_>>()
-                }))
-            }
-            None => video_feed(plan.clone(), bucketed, rank, start, start_pos, b),
-        };
+        let wp_feed = window.as_ref().map(|(wp, _)| wp.clone());
+        let feed = rank_feed(
+            wp_feed.clone(),
+            plan.clone(),
+            bucketed,
+            rank,
+            start,
+            start_pos,
+            b,
+        );
+        // (the pool's read-ahead walks the same stream)
+        let pool_uses = (pool_cap > 0)
+            .then(|| {
+                clip_uses(
+                    cfg.draws,
+                    rank_feed(wp_feed, plan.clone(), bucketed, rank, start, start_pos, b),
+                    b,
+                    Arc::new(meta_io.clone()),
+                    shapes.clone(),
+                )
+            })
+            .flatten();
+        let draws_mode = cfg.draws;
         let wcache = window.clone();
         let window_sched = window.as_ref().map(|(_, rc)| rc.scheduler().clone());
         let no_skip = bucketed || window.is_some();
@@ -3467,9 +3569,9 @@ impl VideoLane {
             let budget2 = budget.clone();
             // Decoded pool placement, in position order (the planner runs the same).
             let mut placement = crate::decoded_pool::HostPlacement::<
-                (u64, Vec<i64>),
+                ClipKey,
                 crate::video_pool::PooledClip,
-            >::new(pool_cap, None);
+            >::new(pool_cap, pool_uses);
             let reserved = planned.then(move |(q, it, bucket, planned)| {
                 let budget = budget2.clone();
                 let pool = match planned
@@ -3477,10 +3579,13 @@ impl VideoLane {
                     .and_then(|p| Some((p, p.ix.video.as_ref()?)))
                 {
                     Some((p, v)) if pool_cap > 0 => placement.place(
-                        (it.span.sample, p.shown.clone()),
+                        clip_key(draws_mode, &it, &p.shown),
                         crate::video_pool::clip_bytes(p.shown.len(), v.width, v.height),
                     ),
-                    _ => crate::decoded_pool::HostUse::Miss,
+                    _ => {
+                        placement.skip(&clip_key(draws_mode, &it, &[]));
+                        crate::decoded_pool::HostUse::Miss
+                    }
                 };
                 let hit = pool.is_hit();
                 async move {

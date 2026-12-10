@@ -41,6 +41,8 @@ const BG_TRIES: u32 = 256;
 
 #[derive(Debug, Clone)]
 pub struct PatchConfig {
+    /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
+    pub draws: forebay_plan::Draws,
     /// Lance volume dataset (ingest_volumes) with its forebay manifest, local or s3://.
     pub uri: String,
     pub manifest: Option<PathBuf>,
@@ -159,6 +161,7 @@ fn half_to_f32(h: u16) -> f32 {
 impl PatchConfig {
     pub fn new(uri: impl Into<String>, batch: usize, size: [u32; 3]) -> Self {
         PatchConfig {
+            draws: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -776,6 +779,7 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
                 shuffle: cfg.shuffle,
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
+                draws: cfg.draws,
             },
         )
         .with_last(cfg.last)
@@ -1080,6 +1084,15 @@ pub struct PatchPlanner {
 }
 
 impl PatchPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
+    /// crate::row_positions). None: this lane makes its batches its own way (window plans).
+    pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
+        if self.model.window.is_some() {
+            return None;
+        }
+        crate::row_positions(&self.model.plan, row, epochs)
+    }
+
     /// What the lane holds while it runs (see crate::footprint).
     pub fn footprint(&self) -> Vec<crate::footprint::Use> {
         Sizes::of(&self.cfg, &self.model).footprint(&self.cfg)

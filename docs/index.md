@@ -81,6 +81,12 @@ of the design follows from knowing the future.
   any future step from the manifest and media indexes, without decoding a sample or touching a GPU. It
   covers class balance, repeats, curriculum, and the requests and bytes of every step. `check()` finds plans that the data cannot satisfy before a
   training run finds them for you.
+- **Any sample, before training reaches it.** `positions_of(row)` says where a row is delivered, and
+  `item_at(position)` shows that sample exactly as training will see it, crop and augmentation included, even in
+  the last epoch. `batch_at(step)` rebuilds the batch a log names, on any machine
+  ([Before you train](guides/before-training.md)).
+- **The memory, before the job starts.** `resources()` lists what every lane will hold in host, pinned and GPU
+  memory against what the machine has free, and which setting shrinks each part.
 - **Exact resume and reproducibility.** To resume, ask for step `s`. The plan's global row sequence is the
   same on 1 or 64 GPUs, and the same seed gives the same rows on any machine. Pixels can differ slightly
   between CPU and GPU decoders, and batch-level Mixup and Mosaic depend on which samples share a GPU

@@ -666,6 +666,19 @@ class Reads(Option):
     """Whole blocks (a window plan, reuse 1)."""
 
 
+class Draws(Option):
+    """What a sample's random draws are keyed on (`Plan(draws=)`), and so which uses of a row look the same.
+
+    The draws are the crop, flip, augmentation parameters and clip start of every built-in stage and lane."""
+    PER_USE = "per-use"
+    """Every use draws afresh: each repeat within an epoch, and each epoch, is augmented anew."""
+    PER_EPOCH = "per-epoch"
+    """A row's uses within an epoch draw the same, so its repeats are exact; each epoch draws anew."""
+    PER_ROW = "per-row"
+    """A row's uses draw the same in every epoch: a fixed augmentation per row, as an augmented copy of the dataset
+    made once would give, without storing one."""
+
+
 class CacheStore(Option):
     """Where the cache of a remote dataset's reads keeps them (`forebay.tuning.IO(cache_store=)`)."""
     DISK = "disk"

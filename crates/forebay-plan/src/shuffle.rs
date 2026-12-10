@@ -137,20 +137,7 @@ impl EpochOrder {
         // Mix within the window.
         let len = self.window_len(k);
         let o = if len > 1 {
-            match &self.window_perm {
-                Some((kk, f)) if *kk == k => f.apply(off),
-                _ => {
-                    let key = order_bits(
-                        self.seed,
-                        [self.epoch, k as u32, (k >> 32) as u32],
-                        0x7769_6e64,
-                    );
-                    let f = Feistel::new(len, [key[0], key[1]]);
-                    let o = f.apply(off);
-                    self.window_perm = Some((k, f));
-                    o
-                }
-            }
+            self.window_perm(k, len).apply(off)
         } else {
             off
         };
@@ -174,6 +161,66 @@ impl EpochOrder {
         self.block(first + j) * b + r
     }
 
+    /// Window `k`'s permutation of its `len` slots (cached: consecutive positions share a window).
+    fn window_perm(&mut self, k: u64, len: u64) -> &Feistel {
+        if self.window_perm.as_ref().is_none_or(|(kk, _)| *kk != k) {
+            let key = order_bits(
+                self.seed,
+                [self.epoch, k as u32, (k >> 32) as u32],
+                0x7769_6e64,
+            );
+            self.window_perm = Some((k, Feistel::new(len, [key[0], key[1]])));
+        }
+        &self.window_perm.as_ref().expect("set above").1
+    }
+
+    /// The position of slot `s` (< n) in this epoch's order: the inverse of [`EpochOrder::slot`].
+    pub fn position(&mut self, s: u64) -> u64 {
+        assert!(s < self.n, "slot {s} outside the epoch ({})", self.n);
+        if self.identity {
+            return s;
+        }
+        let (b, w) = (self.b, self.w);
+        if b == 1 && w == self.nb {
+            return self.blocks.invert(s);
+        }
+        // The block's position (a short last block is never permuted), its window and place in it.
+        let (blk, r) = (s / b, s % b);
+        let p = if self.tail_len < b && blk == self.nb - 1 {
+            blk
+        } else {
+            self.blocks.invert(blk)
+        };
+        let (k, tail_win) = (p / w, self.tail_pos / w);
+        let j = p - k * w;
+        let o = if k == tail_win {
+            let jt = self.tail_pos - k * w;
+            match j.cmp(&jt) {
+                std::cmp::Ordering::Less | std::cmp::Ordering::Equal => j * b + r,
+                std::cmp::Ordering::Greater => jt * b + self.tail_len + (j - jt - 1) * b + r,
+            }
+        } else {
+            j * b + r
+        };
+        // Unmix within the window, then the window's first position.
+        let len = self.window_len(k);
+        let off = if len > 1 {
+            self.window_perm(k, len).invert(o)
+        } else {
+            o
+        };
+        let full = w * b;
+        let tail_start = tail_win * full;
+        let start = match k.cmp(&tail_win) {
+            std::cmp::Ordering::Less => k * full,
+            std::cmp::Ordering::Equal => tail_start,
+            std::cmp::Ordering::Greater => {
+                tail_start + self.window_len(tail_win) + (k - tail_win - 1) * full
+            }
+        };
+        start + off
+    }
+
     /// The block at block position `p` (a short last block is never permuted).
     fn block(&self, p: u64) -> u64 {
         if self.tail_len < self.b && p == self.nb - 1 {
@@ -187,6 +234,46 @@ impl EpochOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_inverts_slot() {
+        let shapes = [
+            Shuffle::NONE,
+            Shuffle::GLOBAL,
+            Shuffle {
+                block: 4,
+                window: 3,
+            },
+            Shuffle {
+                block: 7,
+                window: 1,
+            },
+            Shuffle {
+                block: 3,
+                window: u64::MAX,
+            },
+            Shuffle {
+                block: 1,
+                window: 5,
+            },
+        ];
+        for n in [1u64, 2, 9, 64, 1001] {
+            for s in shapes {
+                for e in 0..3 {
+                    let mut o = EpochOrder::new(n, s, 11, e);
+                    let slots: Vec<u64> = (0..n).map(|q| o.slot(q)).collect();
+                    let mut inv = EpochOrder::new(n, s, 11, e);
+                    for (q, &sl) in slots.iter().enumerate() {
+                        assert_eq!(
+                            inv.position(sl),
+                            q as u64,
+                            "n {n} {s:?} epoch {e} slot {sl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn none_is_storage_order() {

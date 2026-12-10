@@ -82,7 +82,7 @@ for step, batch in base.to_dlpack(0):  # no array library: forebay's own tensors
 
 # The same kernels outside a pipeline, on any DLPack array (a test, a notebook):
 x = torch.randint(0, 255, (4, 3, 16, 16), dtype=torch.uint8, device="cuda:0")
-out = K.run(center, {"image": x}, positions=range(4))  # samples() counts the positions: pass them
+out = K.run(center, {"image": x}, draws=range(4))  # samples() counts the draw keys: pass them
 print(
     "K.run :",
     sorted(out),

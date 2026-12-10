@@ -83,20 +83,20 @@ class RandAugment:
     translate_pct: float = 0.45
 
 
-def decisions(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tuple[I64, npt.NDArray[np.bool_], F64, F64]:
+def decisions(ra: RandAugment, seed: int, draw_keys: Sequence[int] | NDArray) -> tuple[I64, npt.NDArray[np.bool_], F64, F64]:
     """Draw, per sample and layer, the op choice and its magnitude.
 
     Args:
         ra: The RandAugment spec.
         seed: Plan seed.
-        positions: Global stream position of each sample.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
 
     Returns:
         `(chosen, applied, mags, sign)`, each `[n, L]`: the chosen op index (chosen even when not
         applied), applied (bool), the magnitude after the `N(m, mstd)` draw and clipping, and the
         sign (-1 / +1) for signed ops.
     """
-    pos = np.asarray(positions, np.int64)
+    pos = np.asarray(draw_keys, np.int64)
     u: Callable[[int], F64] = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
     L, n = ra.n, len(pos)
     chosen = np.zeros((n, L), np.int64)
@@ -127,7 +127,7 @@ def _native_ra(ra: RandAugment) -> _forebay.RaSpec:
                     translate_pct=float(ra.translate_pct))
 
 
-def draws(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tuple[I64, F64]:
+def draws(ra: RandAugment, seed: int, draw_keys: Sequence[int] | NDArray) -> tuple[I64, F64]:
     """Draw, per sample and layer, the op to apply and its argument, in Rust.
 
     The argument is timm's `level_fn` of the drawn magnitude, signs included. Made by
@@ -136,7 +136,7 @@ def draws(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tup
     Args:
         ra: The RandAugment spec.
         seed: Plan seed.
-        positions: Global stream position of each sample.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
 
     Returns:
         `(ops, args)`: `ops` `[n, L]` int64, the index into `ra.ops` (-1: skipped); `args`
@@ -144,23 +144,23 @@ def draws(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tup
     """
     from forebay import _forebay
 
-    pos = np.asarray(positions, np.int64).reshape(-1)
+    pos = np.asarray(draw_keys, np.int64).reshape(-1)
     (bi, ba) = _forebay.randaugment_draws(_native_ra(ra), int(seed) & 0xFFFFFFFFFFFFFFFF, pos)
     return (np.frombuffer(bi[0], bi[1]).reshape(bi[2]).copy(), np.frombuffer(ba[0], ba[1]).reshape(ba[2]).copy())
 
 
-def draws_reference(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tuple[I64, F64]:
+def draws_reference(ra: RandAugment, seed: int, draw_keys: Sequence[int] | NDArray) -> tuple[I64, F64]:
     """Draw the ops and arguments in Python (the oracle of [`draws`][forebay.randaugment.draws]).
 
     Args:
         ra: The RandAugment spec.
         seed: Plan seed.
-        positions: Global stream position of each sample.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
 
     Returns:
         `(ops, args)` as `draws`.
     """
-    chosen, applied, mags, sign = decisions(ra, seed, positions)
+    chosen, applied, mags, sign = decisions(ra, seed, draw_keys)
     args = np.zeros(chosen.shape)
     for (i, j), oi in np.ndenumerate(chosen):
         name, s, lv = ra.ops[oi], float(sign[i, j]), float(mags[i, j]) / 10.0
@@ -474,17 +474,17 @@ def _op_b(x: torch.Tensor, name: str, a: torch.Tensor, fill: Sequence[float]) ->
     raise ValueError(f"RandAugment: unknown op {name!r}")
 
 
-def apply_reference(x: torch.Tensor, ra: RandAugment, seed: int, positions: Sequence[int] | NDArray,
+def apply_reference(x: torch.Tensor, ra: RandAugment, seed: int, draw_keys: Sequence[int] | NDArray,
                     frames: int = 1) -> torch.Tensor:
     """Apply RandAugment in torch, PIL's arithmetic op by op.
 
     The augment stage runs it in Rust, inside `forebay._forebay.AugmentExec`.
 
     Args:
-        x: `uint8 [N, 3, H, W]`, `N = len(positions) x frames`.
+        x: `uint8 [N, 3, H, W]`, `N = len(draw_keys) x frames`.
         ra: The RandAugment spec.
         seed: Plan seed.
-        positions: Global stream position of each sample.
+        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
         frames: Frames per sample (a clip's frames share its draws).
 
     Returns:
@@ -492,7 +492,7 @@ def apply_reference(x: torch.Tensor, ra: RandAugment, seed: int, positions: Sequ
     """
     import torch
 
-    ops, args = draws_reference(ra, seed, positions)
+    ops, args = draws_reference(ra, seed, draw_keys)
     if frames > 1:
         ops, args = np.repeat(ops, frames, 0), np.repeat(args, frames, 0)
     y = x.contiguous().clone()

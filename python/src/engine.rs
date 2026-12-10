@@ -780,6 +780,17 @@ impl EpochOrders {
 }
 
 /// The plan's epoch end: 'wrap', 'drop' or 'partial' (forebay.Last's values).
+fn parse_draws(s: &str) -> PyResult<forebay_plan::Draws> {
+    match s {
+        "per-use" => Ok(forebay_plan::Draws::PerUse),
+        "per-epoch" => Ok(forebay_plan::Draws::PerEpoch),
+        "per-row" => Ok(forebay_plan::Draws::PerRow),
+        _ => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "draws {s:?}: per-use, per-epoch or per-row"
+        ))),
+    }
+}
+
 fn parse_last(s: &str) -> PyResult<forebay_plan::Last> {
     Ok(match s {
         "wrap" => forebay_plan::Last::Wrap,
@@ -1037,6 +1048,7 @@ fn image_cfg(
     rule_policy: &str,
     weights: Option<Vec<f64>>,
     last: &str,
+    draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
 ) -> PyResult<ImageConfig> {
@@ -1094,6 +1106,7 @@ fn image_cfg(
     cfg.merge_batches = merge_batches;
     cfg.weights = weights;
     cfg.last = parse_last(last)?;
+    cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
     cfg.window = window_spec(
         window_reuse,
@@ -1160,7 +1173,7 @@ impl ImageLane {
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
         groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1204,6 +1217,7 @@ impl ImageLane {
         rule_policy: &str,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         gpu_pool_mb: usize,
@@ -1268,6 +1282,7 @@ impl ImageLane {
             rule_policy,
             weights,
             last,
+            draws,
             order,
             groups,
         )?;
@@ -1409,7 +1424,7 @@ impl ImageLane {
         out: (u32, u32),
         widths: Values<i64>,
         heights: Values<i64>,
-        positions: Values<i64>,
+        draws: Values<i64>,
     ) -> (
         Bound<'py, pyo3::types::PyBytes>,
         Bound<'py, pyo3::types::PyBytes>,
@@ -1420,8 +1435,8 @@ impl ImageLane {
             .zip(heights.0)
             .map(|(w, h)| (w as u32, h as u32))
             .collect();
-        let positions: Vec<u64> = positions.0.into_iter().map(|p| p as u64).collect();
-        let got = locked(py, &self.lane, |l| l.item_crops(out, &sizes, &positions));
+        let draws: Vec<u64> = draws.0.into_iter().map(|p| p as u64).collect();
+        let got = locked(py, &self.lane, |l| l.item_crops(out, &sizes, &draws));
         let crops: Vec<u8> = got
             .iter()
             .flat_map(|(c, _)| c.iter().flat_map(|v| v.to_le_bytes()))
@@ -1516,6 +1531,12 @@ pub struct ImagePlanner {
 
 #[pymethods]
 impl ImagePlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
+    /// makes its batches its own way (the caller walks the plan instead).
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+        self.planner.row_positions(row, &epochs)
+    }
+
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -1544,7 +1565,7 @@ impl ImagePlanner {
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
         groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -1589,6 +1610,7 @@ impl ImagePlanner {
         rule_policy: &str,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         blob: &str,
@@ -1639,6 +1661,7 @@ impl ImagePlanner {
             rule_policy,
             weights,
             last,
+            draws,
             order,
             groups,
         )?;
@@ -1781,6 +1804,7 @@ fn video_cfg(
     table: Option<UnitTable>,
     weights: Option<Vec<f64>>,
     last: &str,
+    draws: &str,
     order: Option<Py<EpochOrders>>,
     buckets: Option<Vec<(u32, u32, u32)>>,
     sample_buckets: Option<Vec<u32>>,
@@ -1863,6 +1887,7 @@ fn video_cfg(
     };
     cfg.weights = weights;
     cfg.last = parse_last(last)?;
+    cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
     cfg.buckets = buckets.unwrap_or_default();
     cfg.sample_buckets = sample_buckets;
@@ -1966,6 +1991,12 @@ pub struct VideoPlanner {
 
 #[pymethods]
 impl VideoPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
+    /// makes its batches its own way (the caller walks the plan instead).
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+        self.planner.row_positions(row, &epochs)
+    }
+
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -1992,7 +2023,7 @@ impl VideoPlanner {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, feats=Vec::new(), start_position=None,
-        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
+        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
@@ -2032,6 +2063,7 @@ impl VideoPlanner {
         table: Option<UnitTable>,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         buckets: Option<Vec<(u32, u32, u32)>>,
         sample_buckets: Option<Vec<u32>>,
@@ -2092,6 +2124,7 @@ impl VideoPlanner {
             table,
             weights,
             last,
+            draws,
             order,
             buckets,
             sample_buckets,
@@ -2216,7 +2249,7 @@ impl VideoLane {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, feats=Vec::new(), start_position=None,
-        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
+        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false))]
@@ -2255,6 +2288,7 @@ impl VideoLane {
         table: Option<UnitTable>,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         buckets: Option<Vec<(u32, u32, u32)>>,
         sample_buckets: Option<Vec<u32>>,
@@ -2320,6 +2354,7 @@ impl VideoLane {
             table,
             weights,
             last,
+            draws,
             order,
             buckets,
             sample_buckets,
@@ -2487,6 +2522,7 @@ fn tensor_cfg(
     rule_policy: &str,
     weights: Option<Vec<f64>>,
     last: &str,
+    draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::tensor::TensorConfig> {
@@ -2526,6 +2562,7 @@ fn tensor_cfg(
     cfg.manifest = manifest.map(Into::into);
     cfg.weights = weights;
     cfg.last = parse_last(last)?;
+    cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
     cfg.plan_window = window_spec(
         window_reuse,
@@ -2548,6 +2585,12 @@ pub struct TensorPlanner {
 
 #[pymethods]
 impl TensorPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
+    /// makes its batches its own way (the caller walks the plan instead).
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+        self.planner.row_positions(row, &epochs)
+    }
+
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -2574,7 +2617,7 @@ impl TensorPlanner {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, window_lens=None))]
+        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2604,6 +2647,7 @@ impl TensorPlanner {
         rule_policy: &str,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
@@ -2637,6 +2681,7 @@ impl TensorPlanner {
             rule_policy,
             weights,
             last,
+            draws,
             order,
             groups,
         )?;
@@ -2815,6 +2860,7 @@ fn patch_cfg(
     c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
     c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
     c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
+    c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
     c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
     c.gpu_decompress = kwarg(kw, "gpu_decompress", false)?;
     c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
@@ -2854,6 +2900,12 @@ pub struct PatchPlanner {
 
 #[pymethods]
 impl PatchPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
+    /// makes its batches its own way (the caller walks the plan instead).
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+        self.planner.row_positions(row, &epochs)
+    }
+
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -3111,6 +3163,12 @@ pub struct RowSource {
 
 #[pymethods]
 impl RowSource {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
+    /// makes its batches its own way (the caller walks the plan instead).
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+        self.src.row_positions(row, &epochs)
+    }
+
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -3141,6 +3199,7 @@ impl RowSource {
         c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
         c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
         c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
+        c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
         c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
         c.plan_window = window_spec(
             kwarg(kw, "window_reuse", 0u32)?,
@@ -3269,7 +3328,7 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, window_lens=None, fields=None))]
+        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None, fields=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3298,6 +3357,7 @@ impl TensorLane {
         rule_policy: &str,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
@@ -3335,6 +3395,7 @@ impl TensorLane {
             rule_policy,
             weights,
             last,
+            draws,
             order,
             groups,
         )?;
@@ -3433,6 +3494,7 @@ fn audio_cfg(
     rule_policy: &str,
     weights: Option<Vec<f64>>,
     last: &str,
+    draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::audio::AudioConfig> {
@@ -3459,6 +3521,7 @@ fn audio_cfg(
     cfg.region = region.into();
     cfg.weights = weights;
     cfg.last = parse_last(last)?;
+    cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
     cfg.plan_window = window_spec(
         window_reuse,
@@ -3484,6 +3547,12 @@ pub struct AudioPlanner {
 
 #[pymethods]
 impl AudioPlanner {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
+    /// makes its batches its own way (the caller walks the plan instead).
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+        self.planner.row_positions(row, &epochs)
+    }
+
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -3510,7 +3579,7 @@ impl AudioPlanner {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -3542,6 +3611,7 @@ impl AudioPlanner {
         rule_policy: &str,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
@@ -3578,6 +3648,7 @@ impl AudioPlanner {
             rule_policy,
             weights,
             last,
+            draws,
             order,
             groups,
         )?;
@@ -3673,7 +3744,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3704,6 +3775,7 @@ impl AudioLane {
         rule_policy: &str,
         weights: Option<Values<f64>>,
         last: &str,
+        draws: &str,
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
@@ -3744,6 +3816,7 @@ impl AudioLane {
             rule_policy,
             weights,
             last,
+            draws,
             order,
             groups,
         )?;
@@ -3995,7 +4068,31 @@ fn nvtx_pop() {
     forebay_cuda::nvtx::pop()
 }
 
+/// Each sample's draw key (forebay_plan::draw_key) from its unit, epoch and position under
+/// `draws`: int64 arrays in, an int64 array (as bytes) out.
+#[pyfunction]
+fn draw_keys<'py>(
+    py: Python<'py>,
+    draws: &str,
+    units: Values<i64>,
+    epochs: Values<i64>,
+    positions: Values<i64>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let d = parse_draws(draws)?;
+    let out: Vec<u8> = units
+        .0
+        .iter()
+        .zip(&epochs.0)
+        .zip(&positions.0)
+        .flat_map(|((&u, &e), &p)| {
+            (forebay_plan::draw_key(d, u as u64, e as u32, p as u64) as i64).to_le_bytes()
+        })
+        .collect();
+    Ok(PyBytes::new(py, &out))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(draw_keys, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_image, m)?)?;
     m.add_function(wrap_pyfunction!(decode_image, m)?)?;

@@ -405,6 +405,20 @@ impl<K: std::hash::Hash + Eq + Ord + Clone, T> HostPlacement<K, T> {
         self.by_next.insert((next, s, key.clone()));
     }
 
+    /// Pass over the next use, of `key`, without placing it (a use that is not pooled: its item
+    /// could not be planned): the read-ahead stays in step with the placements.
+    pub fn skip(&mut self, key: &K) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(a) = self.ahead.as_mut() {
+            let next = a.take(key, self.cap.saturating_mul(POOLS_AHEAD));
+            if self.map.contains_key(key) {
+                self.set_next(key, next);
+            }
+        }
+    }
+
     /// Place the next use, of `key`, whose value takes `bytes`.
     pub fn place(&mut self, key: K, bytes: u64) -> HostUse<T> {
         if self.cap == 0 {
@@ -518,6 +532,17 @@ mod host_tests {
         assert!(p.place(1, 4).is_hit());
         assert!(p.place(3, 4).is_hit());
         assert!(matches!(p.place(2, 4), HostUse::Miss)); // no next use: not kept when full
+    }
+
+    #[test]
+    fn a_skipped_use_keeps_the_read_ahead_in_step() {
+        // Uses: 1 2 1 2 (pool 4: one entry). The first 2 is not pooled (skipped): 1 stays, its next
+        // use is the third, and the second 2 is not kept (none ahead, the pool full).
+        let mut p = pool(4, &[&[(1, 4)], &[(2, 4)], &[(1, 4)], &[(2, 4)]]);
+        assert!(filled(p.place(1, 4)));
+        p.skip(&2);
+        assert!(p.place(1, 4).is_hit());
+        assert!(matches!(p.place(2, 4), HostUse::Miss));
     }
 
     #[test]

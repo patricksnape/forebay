@@ -18,6 +18,8 @@ use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
 pub struct RowConfig {
+    /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
+    pub draws: forebay_plan::Draws,
     /// Dataset with a forebay manifest (local, s3://).
     pub uri: String,
     pub manifest: Option<PathBuf>,
@@ -45,6 +47,7 @@ pub struct RowConfig {
 impl RowConfig {
     pub fn new(uri: impl Into<String>, batch: usize, columns: Vec<String>) -> Self {
         RowConfig {
+            draws: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -250,6 +253,15 @@ fn window_arena(w: &crate::window_io::WindowSpec) -> usize {
 }
 
 impl RowSource {
+    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
+    /// crate::row_positions). None: this lane makes its batches its own way (window plans).
+    pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
+        if self.window.is_some() {
+            return None;
+        }
+        crate::row_positions(&self.plan, row, epochs)
+    }
+
     /// What the source holds while it runs (see crate::footprint).
     pub fn footprint(&self) -> Vec<crate::footprint::Use> {
         footprint(&self.cfg)
@@ -306,6 +318,7 @@ impl RowSource {
                     shuffle: cfg.shuffle,
                     sampler: Sampler::Whole,
                     aug_epoch_offset: 0,
+                    draws: cfg.draws,
                 },
             )
             .with_last(cfg.last)

@@ -154,7 +154,7 @@ same data and assert, with numbers printed:
 2. **Pixels, within a tolerance.** With the random ops off on both sides (an eval transform: resize, centre crop,
    normalize), compare the tensors per image. Report the mean and max absolute difference in 0-255 units and the
    PSNR. Resize filters differ, so expect about one level, not zero.
-3. **Random augmentation, by distribution.** forebay draws from `(seed, position)`, torch from per-worker RNGs,
+3. **Random augmentation, by distribution.** forebay draws from the seed and each sample's draw key (`batch["draw"]`, its position), torch from per-worker RNGs,
    so batches cannot match draw for draw. Compare the distributions of each random decision (crop area and
    aspect, flip rate, op choice, magnitudes, per-class counts under weights) over thousands of samples, with a
    stated test (KS for continuous, total variation for categorical).

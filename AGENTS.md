@@ -44,9 +44,11 @@ for step, batch in pipe.epoch(0):                                         # batc
 - A batch is a **dict**: the lane's tensors (`image`, `label`, ...) already on the output device and ready on the
   current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as int64 NumPy arrays, `failures` and
   `skipped` as counts). No `.cuda()`, no `pin_memory`.
-- Randomness is drawn per sample from `(seed, position)`. The same seed gives the same batches on any machine,
-  thread count or rank layout (pixels can differ slightly between CPU and GPU decoders). Never put a random
-  torchvision transform in `.map`: on a batch it draws one set of parameters for every sample.
+- Randomness is drawn per sample from the seed and its draw key, `batch["draw"]`: its position, so every use is
+  augmented afresh, unless `Plan(draws=forebay.Draws.PER_EPOCH / PER_ROW)` makes a row's repeats exact. The same
+  seed gives the same batches on any machine, thread count or rank layout (pixels can differ slightly between CPU
+  and GPU decoders). Never put a random torchvision transform in `.map`: on a batch it draws one set of parameters
+  for every sample.
 - `.transform` ops run in a fixed order (geometric, RandAugment, colour, blur, noise, Normalize, erasing); list
   them in that order.
 - `.python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not
@@ -60,9 +62,10 @@ for step, batch in pipe.epoch(0):                                         # batc
   them per machine with `forebay.tune(pipe.to_torch(device))` and save the result.
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
   change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
-- Any sample can be seen before training reaches it: `pipe.appearances(row, epochs=)` says where a row is
-  delivered, and `pipe.batch(step)` makes that step's batch exactly as training will get it (same rows, same
-  random draws), the last epoch included.
+- Any sample can be seen before training reaches it. A sample's position is its absolute index in the plan's
+  stream (`batch["position"]`) and its step is `position // plan.batch`: `pipe.positions_of(row, epochs=)` says
+  where a row is delivered, and `pipe.item_at(position)` / `pipe.batch_at(step)` make the sample or batch exactly
+  as training will get it (same samples, same random draws), the last epoch included.
 - `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
   the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
   (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.

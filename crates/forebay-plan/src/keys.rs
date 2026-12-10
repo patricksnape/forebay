@@ -37,6 +37,75 @@ impl Op {
 
 /// The draws of one planned item. `aug_epoch` is separate from the order `epoch`: replaying a plan
 /// with the same aug_epoch is bit-exact, with a new one it gets fresh augmentations in the same order.
+/// What a sample's random draws (crop, flip, augmentation parameters, clip start) are keyed on,
+/// and so which uses of a row look the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Draws {
+    /// Every use draws afresh: a repeat within an epoch, and every epoch, is augmented anew.
+    #[default]
+    PerUse,
+    /// A row's uses within an epoch draw the same (its repeats are exact); each epoch draws anew.
+    PerEpoch,
+    /// A row's uses draw the same in every epoch: a fixed augmentation per row.
+    PerRow,
+}
+
+impl Draws {
+    /// The item keys and the draw key of a use: `copy` of `unit` in `epoch`, at stream `position`.
+    /// The draw key is what the position-keyed draws (lane crops, batch stages) take: the position
+    /// itself per use, otherwise a key of the unit (and the augmentation epoch) shared by its uses.
+    pub fn keys(
+        self,
+        seed: u64,
+        unit: u64,
+        copy: u32,
+        epoch: u32,
+        aug_epoch_offset: u32,
+        position: u64,
+    ) -> (ItemKeys, u64) {
+        let aug_epoch = epoch + aug_epoch_offset;
+        let keys = match self {
+            Draws::PerUse => ItemKeys {
+                seed,
+                unit,
+                copy,
+                epoch,
+                aug_epoch,
+            },
+            Draws::PerEpoch => ItemKeys {
+                seed,
+                unit,
+                copy: 0,
+                epoch,
+                aug_epoch,
+            },
+            Draws::PerRow => ItemKeys {
+                seed,
+                unit,
+                copy: 0,
+                epoch: 0,
+                aug_epoch: aug_epoch_offset,
+            },
+        };
+        (keys, draw_key(self, unit, aug_epoch, position))
+    }
+}
+
+/// The draw key of a use of `unit` in augmentation epoch `aug_epoch` at stream `position` (see
+/// [`Draws::keys`]). Distinct units (and epochs, per epoch) never share a key.
+pub fn draw_key(draws: Draws, unit: u64, aug_epoch: u32, position: u64) -> u64 {
+    let x = match draws {
+        Draws::PerUse => return position,
+        Draws::PerEpoch => unit | (aug_epoch as u64 & 0x3F_FFFF) << 40 | 1 << 62,
+        Draws::PerRow => unit | 2 << 62,
+    };
+    // (the SplitMix64 finalizer: a bijection, so distinct inputs stay distinct)
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ItemKeys {
     pub seed: u64,
