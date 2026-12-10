@@ -9,13 +9,15 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
-- `forebay.tuning.IO(disk_cache_mb=, disk_cache_dir=, disk_prefetch=)`: a local disk cache of a remote dataset's
-  reads. Later epochs and later runs read the cached items from disk instead of the store. When the dataset does
-  not fit, the cache drops the items the plan reads furthest ahead, so it holds the ones needed soonest. While the
-  lane's own reads leave the store idle, it fetches the items the plan reads next (`disk_prefetch`, on by default).
-  Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its clips' bytes in
-  1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging nearby requests,
-  so a cached item is found whatever it is merged with.
+- `forebay.tuning.IO(cache_mb=, cache_store=, cache_dir=, cache_prefetch=)`: a local cache of a remote dataset's
+  reads. Later epochs and later runs read the cached items from it instead of the store. When the dataset does not
+  fit, the cache drops the items the plan reads furthest ahead, so it holds the ones needed soonest.
+  `forebay.CacheStore` chooses where it keeps them: files on disk (`DISK`, the default), the process's memory
+  (`RAM`), or files the tensor lane reads straight into GPU memory with GPUDirect Storage (`GPU_DIRECT`). While
+  the lane's own reads leave the store idle, the cache fetches the items the plan reads next (`cache_prefetch`, on
+  by default). Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its
+  clips' bytes in 1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging
+  nearby requests, so a cached item is found whatever it is merged with.
 - `forebay.Dataset` has `len(ds)` (its rows), `ds.classes` (the class names in label order, as torchvision's
   `ImageFolder.classes`) and `ds[i]` (row `i`'s manifest record: its source, label and attributes).
 - [Training frameworks](https://forebay.readthedocs.io/en/latest/guides/trainers/): a complete, tested script for
@@ -198,11 +200,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
-- The disk cache keeps each manifest version's entries apart, so a dataset written again at the same location is
+- The cache keeps each manifest version's entries apart, so a dataset written again at the same location is
   not read from the old version's files. Each lane counts its own position for eviction, a finished pipeline's plan
   no longer steers it, a full write queue no longer leaves files beyond the cap, entries a previous run left are
   evicted first without a plan, and streamed reads larger than an entry are not gathered in memory.
-- The disk cache keeps the other items a merged read fetched when the plan reads them soon, at no extra request.
+- The cache keeps the other items a merged read fetched when the plan reads them soon, at no extra request.
 - A decoded-pool hit whose fill failed decodes its own read (audio), and a failed fill is filled again instead of
   failing every later hit (audio, patches, video clips).
 - A GPU tensor exported with DLPack `stream=None` or `-1` is reused only after the GPU finishes the work queued on

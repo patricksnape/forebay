@@ -1121,6 +1121,12 @@ impl Scheduler {
         end_after_error(chunks)
     }
 
+    /// Count a read its caller served from the cache itself (e.g. straight into device memory).
+    pub fn count_cache_hit(&self) {
+        self.0.c.cache_hits.fetch_add(1, Ordering::Relaxed);
+        self.0.c.requests.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn cache_get(&self, r: &Read) -> Option<Buf> {
         let c = self.0.cache.get()?;
         let b = c.get(&r.object, r.range.clone())?;

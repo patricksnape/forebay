@@ -10,7 +10,7 @@ use forebay_core::Buf;
 use forebay_io::{Read, Scheduler};
 use forebay_plan::{Layout, Repeats, Rule, WindowBatch, WindowConfig, WindowPlan};
 
-use crate::disk_cache::LaneDisk;
+use crate::plan_cache::LaneCache;
 use crate::{Error, Result};
 
 /// Window-plan settings for a lane.
@@ -210,11 +210,11 @@ fn attach_disk(
     sched: &Scheduler,
     plan: &Arc<WindowPlan>,
     reads: &UnitReads,
-    disk: Option<LaneDisk>,
-) -> Option<LaneDisk> {
+    disk: Option<LaneCache>,
+) -> Option<LaneCache> {
     let dc = disk?;
     let (p, rd, cfg) = (plan.clone(), reads.clone(), sched.config().clone());
-    let of_epoch: crate::disk_cache::ReadsIn = Arc::new(move |e| {
+    let of_epoch: crate::plan_cache::ReadsIn = Arc::new(move |e| {
         let e = e as u32;
         (0..p.windows(e))
             .map(|w| {
@@ -227,8 +227,8 @@ fn attach_disk(
             })
             .collect()
     });
-    let plan = crate::disk_cache::PlanNextUse::by_block(of_epoch, 1 << 32);
-    crate::disk_cache::attach(sched, &dc, plan, 3, 1 << 32);
+    let plan = crate::plan_cache::PlanNextUse::by_block(of_epoch, 1 << 32);
+    crate::plan_cache::attach(sched, &dc, plan, 3, 1 << 32);
     Some(dc)
 }
 
@@ -243,7 +243,7 @@ pub struct WindowReader {
     pending: BTreeMap<(u32, u32), tokio::task::JoinHandle<Win>>,
     /// Completion of the last fetch started: each fetch waits for it before reading (FetchChain).
     chain: FetchChain,
-    disk: Option<LaneDisk>,
+    disk: Option<LaneCache>,
 }
 
 /// Window fetches read one after another, in the order they were started. Concurrent fetches
@@ -268,13 +268,13 @@ impl FetchChain {
 }
 
 impl WindowReader {
-    /// `disk`: the remote dataset's disk cache (crate::disk_cache::for_dataset), attached to
+    /// `disk`: the remote dataset's disk cache (crate::plan_cache::for_dataset), attached to
     /// `sched` here.
     pub fn new(
         sched: Scheduler,
         plan: Arc<WindowPlan>,
         reads: UnitReads,
-        disk: Option<LaneDisk>,
+        disk: Option<LaneCache>,
     ) -> Self {
         let disk = attach_disk(&sched, &plan, &reads, disk);
         WindowReader {
@@ -405,7 +405,7 @@ pub struct RangeCache {
     plan: Arc<WindowPlan>,
     reads: UnitReads,
     state: std::sync::Mutex<CacheState>,
-    disk: Option<LaneDisk>,
+    disk: Option<LaneCache>,
 }
 
 #[derive(Default)]
@@ -416,12 +416,12 @@ struct CacheState {
 
 impl RangeCache {
     /// `sched` reads the windows (it must not itself use this cache); `disk`: the remote
-    /// dataset's disk cache (crate::disk_cache::for_dataset), attached to `sched` here.
+    /// dataset's disk cache (crate::plan_cache::for_dataset), attached to `sched` here.
     pub fn new(
         sched: Scheduler,
         plan: Arc<WindowPlan>,
         reads: UnitReads,
-        disk: Option<LaneDisk>,
+        disk: Option<LaneCache>,
     ) -> Arc<Self> {
         let disk = attach_disk(&sched, &plan, &reads, disk);
         Arc::new(RangeCache {

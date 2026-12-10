@@ -1943,7 +1943,7 @@ type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
 const DISK_CHUNK: u64 = 1 << 20;
 
 /// `ranges` of `obj` (inside its video's `media`), read as the [`DISK_CHUNK`] pieces of the media
-/// that cover them (crate::disk_cache::chunk_cover) and copied out, one buffer per range.
+/// that cover them (crate::plan_cache::chunk_cover) and copied out, one buffer per range.
 async fn read_chunked(
     sched: &Scheduler,
     obj: &Arc<str>,
@@ -1952,7 +1952,7 @@ async fn read_chunked(
 ) -> Vec<std::result::Result<BufMut, forebay_io::Error>> {
     let mut pieces: Vec<std::ops::Range<u64>> = ranges
         .iter()
-        .flat_map(|r| crate::disk_cache::chunk_cover(media.clone(), r.clone(), DISK_CHUNK))
+        .flat_map(|r| crate::plan_cache::chunk_cover(media.clone(), r.clone(), DISK_CHUNK))
         .collect();
     pieces.sort_by_key(|p| p.start);
     pieces.dedup();
@@ -2725,7 +2725,7 @@ fn open_video(
             };
             // (the disk cache keeps each manifest version's entries apart)
             if let Some(v) = dir.file_name() {
-                crate::disk_cache::note_version(&cfg.uri, &v.to_string_lossy());
+                crate::plan_cache::note_version(&cfg.uri, &v.to_string_lossy());
             }
             let (o, r) = manifest_rows(
                 &dir,
@@ -2916,7 +2916,7 @@ fn open_video(
                     ..Default::default()
                 }),
             );
-            let disk = crate::disk_cache::for_dataset(
+            let disk = crate::plan_cache::for_dataset(
                 &cfg.tuning,
                 &cfg.uri,
                 wsched.arena().clone(),
@@ -3196,7 +3196,7 @@ impl VideoLane {
         // A remote dataset's disk cache (window plans: the window reader's). Clips are read as chunks
         // of their video's media, kept by when the plan next reads the video (stream positions).
         let disk = match (&window, remote) {
-            (None, true) => crate::disk_cache::for_dataset(
+            (None, true) => crate::plan_cache::for_dataset(
                 &cfg.tuning,
                 &cfg.uri,
                 sched.arena().clone(),
@@ -3213,21 +3213,21 @@ impl VideoLane {
             let block = (p.epoch_len(0) / rank.size.max(1))
                 .next_multiple_of(b)
                 .max(b);
-            let of_block: crate::disk_cache::ReadsIn = Arc::new(move |k| {
+            let of_block: crate::plan_cache::ReadsIn = Arc::new(move |k| {
                 let q0 = k * block;
                 video_feed(p.clone(), bucketed, rank, q0 / b, q0, b)
                     .take_while(|(q, ..)| *q < q0 + block)
                     .map(|(q, it, _)| (q, vec![media(&rw, &ob, it.span.sample)]))
                     .collect()
             });
-            let plan = crate::disk_cache::Chunked::new(
-                crate::disk_cache::PlanNextUse::by_block(of_block, block),
+            let plan = crate::plan_cache::Chunked::new(
+                crate::plan_cache::PlanNextUse::by_block(of_block, block),
                 (0..n).map(|r| media(&rows, &objects, r)),
                 DISK_CHUNK,
             );
             // (fetched ahead from past the clips the lane reads at once)
             let lead = (cfg.lookahead.max(1) as u64 + 1) * b;
-            crate::disk_cache::attach(&sched, dc, plan, lead, block);
+            crate::plan_cache::attach(&sched, dc, plan, lead, block);
         }
         // The rank's item stream: (index in the stream, planner item, bucket).
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with

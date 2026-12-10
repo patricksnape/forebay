@@ -43,13 +43,40 @@ pub struct Tuning {
     /// Video lane (hybrid): device memory (MiB) for the extra output batches CPU workers decode
     /// ahead into (default 1024; whole-video 222^2 batches: ~1.2 GB of a hybrid lane's ~2 GB).
     pub hybrid_extra_mb: Option<usize>,
-    /// Disk cache of remote reads, bytes (None / 0: off), and its directory (default
-    /// `~/.cache/forebay/data`).
-    pub disk_cache: Option<u64>,
-    pub disk_cache_dir: Option<String>,
-    /// Fetch the plan's coming reads into the disk cache while the lane's own reads leave the
-    /// store idle (default on with a disk cache).
-    pub disk_prefetch: Option<bool>,
+    /// Cache of a remote dataset's reads, bytes (None / 0: off), where it keeps them, and its
+    /// directory for the stores on disk (default `~/.cache/forebay/data`).
+    pub cache: Option<u64>,
+    pub cache_store: CacheStore,
+    pub cache_dir: Option<String>,
+    /// Fetch the plan's coming reads into the cache while the lane's own reads leave the store
+    /// idle (default on with a cache).
+    pub cache_prefetch: Option<bool>,
+}
+
+/// Where the cache of a remote dataset's reads keeps them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CacheStore {
+    /// Files on local disk, found again by later runs.
+    #[default]
+    Disk,
+    /// Host memory of the process, for this run only.
+    Ram,
+    /// Files on local disk, which the tensor lane reads straight into the batch on the GPU with
+    /// GPUDirect Storage (cuFile; through host memory where the platform has no direct path).
+    /// Other lanes read them as `Disk`.
+    GpuDirect,
+}
+
+impl std::str::FromStr for CacheStore {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "disk" => Ok(CacheStore::Disk),
+            "ram" => Ok(CacheStore::Ram),
+            "gpu-direct" => Ok(CacheStore::GpuDirect),
+            _ => Err(format!("cache store {s:?}: disk, ram or gpu-direct")),
+        }
+    }
 }
 
 impl Tuning {

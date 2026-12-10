@@ -3620,7 +3620,7 @@ impl ImageLane {
                     }),
                 );
                 let disk = manifest_uri(&cfg.source).and_then(|uri| {
-                    crate::disk_cache::for_dataset(
+                    crate::plan_cache::for_dataset(
                         &cfg.tuning,
                         uri,
                         wsched.arena().clone(),
@@ -3645,7 +3645,7 @@ impl ImageLane {
             let item_sizes_io = cfg.item_sizes.clone();
             let size = cfg.size;
             let disk = manifest_uri(&cfg.source).and_then(|uri| {
-                crate::disk_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
+                crate::plan_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
             });
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads =
@@ -4076,11 +4076,11 @@ impl ImageLane {
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
             let disk = manifest_uri(&cfg.source).and_then(|uri| {
-                crate::disk_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
+                crate::plan_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
             });
             if let Some(dc) = &disk {
                 let (p, ix, ob) = (plan.clone(), idx.clone(), objects.clone());
-                let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
+                let at: crate::plan_cache::ReadsAt = Arc::new(move |q| {
                     vec![item_read(
                         &ix,
                         &ob,
@@ -4090,9 +4090,9 @@ impl ImageLane {
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
                 // (the lane advances the clock to the end of the group it plans; fetched ahead
                 // from a group further)
-                let plan = crate::disk_cache::PlanNextUse::new(at, per_epoch);
+                let plan = crate::plan_cache::PlanNextUse::new(at, per_epoch);
                 let lead = (group * batch) as u64;
-                crate::disk_cache::attach(&sched, dc, plan, lead, per_epoch);
+                crate::plan_cache::attach(&sched, dc, plan, lead, per_epoch);
             }
             rt.spawn(async move {
                 // Reads in groups of `group` batches of consecutive stream positions (one read_many

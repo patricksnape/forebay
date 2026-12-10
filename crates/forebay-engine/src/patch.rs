@@ -1382,7 +1382,7 @@ impl PatchLane {
                     Arena::heap(crate::window_io::arena_bytes(spec, 256 << 20)),
                     io_cfg,
                 );
-                let disk = crate::disk_cache::for_dataset(
+                let disk = crate::plan_cache::for_dataset(
                     &cfg.tuning,
                     &cfg.uri,
                     wsched.arena().clone(),
@@ -1613,7 +1613,7 @@ impl PatchLane {
             .window
             .is_none()
             .then(|| {
-                crate::disk_cache::for_dataset(
+                crate::plan_cache::for_dataset(
                     &cfg.tuning,
                     &cfg.uri,
                     sched.arena().clone(),
@@ -1623,7 +1623,7 @@ impl PatchLane {
             .flatten();
         if let Some(dc) = &disk {
             let (m3, cfg3) = (m.clone(), cfg.clone());
-            let at: crate::disk_cache::ReadsAt = Arc::new(move |step| {
+            let at: crate::plan_cache::ReadsAt = Arc::new(move |step| {
                 step_slots(&m3, &cfg3, step)
                     .0
                     .iter()
@@ -1632,9 +1632,9 @@ impl PatchLane {
             });
             let steps = m.plan.epoch_len(0) / (cfg.batch as u64 * cfg.rank.size).max(1);
             // (fetched ahead from past the steps the lane reads at once)
-            let plan = crate::disk_cache::PlanNextUse::new(at, steps);
+            let plan = crate::plan_cache::PlanNextUse::new(at, steps);
             let lead = cfg.lookahead.max(1) as u64 + 1;
-            crate::disk_cache::attach(&sched, dc, plan, lead, steps);
+            crate::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
         let free_rx = Arc::new(Mutex::new(free_rx));
         let io = rt.spawn(async move {

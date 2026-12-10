@@ -1092,7 +1092,7 @@ impl AudioLane {
         let cfg_batch = cfg.batch;
         // A remote dataset's disk cache, evicted by this plan's next uses (steps; window plans:
         // the window reader's).
-        let disk = crate::disk_cache::for_dataset(
+        let disk = crate::plan_cache::for_dataset(
             &cfg.tuning,
             &cfg.uri,
             sched.arena().clone(),
@@ -1110,7 +1110,7 @@ impl AudioLane {
                 locs.clone(),
                 objects.clone(),
             );
-            let from: crate::disk_cache::ReadsFrom = Arc::new(move |s0| {
+            let from: crate::plan_cache::ReadsFrom = Arc::new(move |s0| {
                 let (lc, ob) = (lc.clone(), ob.clone());
                 Box::new(
                     step_items(p.clone(), bk, bg.clone(), rank, s0).map(move |(_, items)| {
@@ -1126,9 +1126,9 @@ impl AudioLane {
             });
             let steps = plan.epoch_len(0) / (cfg.batch as u64 * rank.size).max(1);
             // (fetched ahead from past the steps the lane reads at once)
-            let plan = crate::disk_cache::PlanNextUse::from_stream(from, steps);
+            let plan = crate::plan_cache::PlanNextUse::from_stream(from, steps);
             let lead = lookahead as u64 + 1;
-            crate::disk_cache::attach(&sched, dc, plan, lead, steps);
+            crate::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its

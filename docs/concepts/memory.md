@@ -18,7 +18,7 @@ you can size a container and know which knob to turn when memory runs short or a
 | host, read arena | the bytes of reads in flight (compressed files, blocks) | batch size x item size x look-ahead | when the pipeline is closed |
 | host, staging regions | decoded pixels or samples on their way to the GPU: pinned on a GPU pipeline, plain host memory on the CPU | batch bytes x regions | when the pipeline is closed |
 | host, decoded pool | optional: decoded audio or decompressed volume chunks (`forebay.tuning.Pools(decoded_pool_mb=)`) | what you set | when the pipeline is closed |
-| local disk, disk cache | optional: a remote dataset's items (`forebay.tuning.IO(disk_cache_mb=)`) | what you set | kept for later runs |
+| local disk or host, cache | optional: a remote dataset's items (`forebay.tuning.IO(cache_mb=)`), on disk or in host memory (`cache_store`) | what you set | on disk: kept for later runs; in memory: when the process ends |
 | GPU, output pools | one buffer per batch in flight, per output column | batch bytes x `max_batches_out` | when the pipeline is closed |
 | GPU, device staging | the lane's upload target, the same size as one staging region | batch bytes | when the pipeline is closed |
 | GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`) | what you set | when the pipeline is closed |

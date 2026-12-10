@@ -8,7 +8,6 @@ pub mod augment_exec;
 pub mod debug;
 pub mod decoded_pool;
 pub mod device;
-pub mod disk_cache;
 mod exec_buf;
 pub mod geometric_exec;
 pub mod image;
@@ -16,6 +15,7 @@ pub mod kernel_exec;
 pub mod offsets;
 pub mod pack;
 pub mod patch;
+pub mod plan_cache;
 pub mod rows;
 pub mod tensor;
 pub mod trace;
@@ -38,7 +38,7 @@ pub use image::{
     Interp, JpegDecode, Resize, Source,
 };
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
-pub use tuning::Tuning;
+pub use tuning::{CacheStore, Tuning};
 pub use video::{
     AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
     VideoLane, VideoUnits,

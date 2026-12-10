@@ -1,13 +1,17 @@
-//! The disk cache of remote reads (forebay_io::DiskCache) attached to a lane: its directory from
-//! the tuning and the dataset's manifest version, and the plan's next uses for its eviction.
+//! The cache of remote reads (forebay_io::PlanCache) attached to a lane: its store and directory
+//! from the tuning and the dataset's manifest version, the plan's next uses for its eviction, and
+//! fetching ahead.
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use forebay_io::{DiskCache, DiskCacheView, NextUse, Read, object_hash};
+use forebay_io::{
+    FileStore, MemStore, NextUse, PlanCache, PlanCacheView, Read, Store, object_hash,
+    plan_cache::Key,
+};
 
-use crate::Tuning;
+use crate::{CacheStore, Tuning};
 
 /// Each remote dataset's manifest version, as `open_store` opened it (the cache directory names it).
 static VERSIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -20,33 +24,34 @@ pub(crate) fn note_version(uri: &str, version: &str) {
     v.push((uri, version.to_string()));
 }
 
-/// A lane's handle on a disk cache: its view (the clock: `advance`), and where and whether it fetches
+/// A lane's handle on a cache: its view (the clock: `advance`), and where and whether it fetches
 /// ahead.
 #[derive(Clone)]
-pub struct LaneDisk {
-    view: Arc<DiskCacheView>,
+pub struct LaneCache {
+    view: Arc<PlanCacheView>,
     rt: tokio::runtime::Handle,
     prefetch: bool,
 }
 
-impl std::ops::Deref for LaneDisk {
-    type Target = DiskCacheView;
-    fn deref(&self) -> &DiskCacheView {
+impl std::ops::Deref for LaneCache {
+    type Target = PlanCacheView;
+    fn deref(&self) -> &PlanCacheView {
         &self.view
     }
 }
 
-/// A lane's handle on the disk cache of the remote dataset `uri` (None: off, a local dataset, or
-/// no manifest version known), returning hits in `arena` and fetching ahead on `rt`. Each dataset
-/// and manifest version gets its own directory under the tuning's (default
-/// `~/.cache/forebay/data`); older versions' directories are removed.
+/// A lane's handle on the cache of the remote dataset `uri` (None: off, a local dataset, or no
+/// manifest version known), returning hits in `arena` and fetching ahead on `rt`. Each dataset and
+/// manifest version gets its own directory under the tuning's (default `~/.cache/forebay/data`;
+/// older versions' directories are removed), or for `CacheStore::Ram` its own cache in memory. The
+/// first lane to open a dataset's cache in a process chooses its store.
 pub fn for_dataset(
     tuning: &Tuning,
     uri: &str,
     arena: forebay_core::Arena,
     rt: &tokio::runtime::Handle,
-) -> Option<LaneDisk> {
-    let cap = tuning.disk_cache.filter(|&c| c > 0)?;
+) -> Option<LaneCache> {
+    let cap = tuning.cache.filter(|&c| c > 0)?;
     if !uri.contains("://") || uri.starts_with("file://") {
         return None;
     }
@@ -57,7 +62,7 @@ pub fn for_dataset(
         .iter()
         .find(|(u, _)| u == uri)
         .map(|(_, v)| v.clone())?;
-    let root = match &tuning.disk_cache_dir {
+    let root = match &tuning.cache_dir {
         Some(d) => PathBuf::from(d),
         None => std::env::home_dir()
             .map(|h| h.join(".cache").join("forebay").join("data"))
@@ -65,27 +70,133 @@ pub fn for_dataset(
     };
     let base = root.join(format!("{:016x}", object_hash(uri)));
     let dir = base.join(&version);
+    let store = tuning.cache_store;
     // (a dataset written again: its older versions' entries are never read again)
-    if let Ok(rd) = std::fs::read_dir(&base) {
+    if store != CacheStore::Ram
+        && let Ok(rd) = std::fs::read_dir(&base)
+    {
         for e in rd.flatten() {
             if e.file_name().to_string_lossy() != version {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
-    match DiskCache::shared(&dir, cap) {
-        Ok(c) => Some(LaneDisk {
-            view: c.view(arena),
-            rt: rt.clone(),
-            prefetch: tuning.disk_prefetch != Some(false),
-        }),
+    // (the key of a cache in memory: never a directory)
+    let key = match store {
+        CacheStore::Ram => dir.join("\0ram"),
+        _ => dir.clone(),
+    };
+    let make = || -> std::io::Result<Arc<dyn Store>> {
+        Ok(match store {
+            CacheStore::Disk => Arc::new(FileStore::open(&dir)?),
+            CacheStore::Ram => Arc::new(MemStore::default()),
+            CacheStore::GpuDirect => Arc::new(GpuDirectStore::open(&dir)?),
+        })
+    };
+    match PlanCache::shared(&key, cap, make) {
+        Ok(c) => {
+            if store == CacheStore::Ram {
+                // (a cache in memory lives with the process: the next pipeline over the dataset finds
+                // it, as a later run finds files)
+                static KEPT: Mutex<Vec<Arc<PlanCache>>> = Mutex::new(Vec::new());
+                let mut k = KEPT.lock().unwrap();
+                if !k.iter().any(|x| Arc::ptr_eq(x, &c)) {
+                    k.push(c.clone());
+                }
+            }
+            Some(LaneCache {
+                view: c.view(arena),
+                rt: rt.clone(),
+                prefetch: tuning.cache_prefetch != Some(false),
+            })
+        }
         Err(e) => {
             eprintln!(
-                "forebay: disk cache {} not opened ({e}); reading without it",
+                "forebay: cache {} not opened ({e}); reading without it",
                 dir.display()
             );
             None
         }
+    }
+}
+
+/// Files on local disk ([`FileStore`]) that are also read straight into device memory with cuFile
+/// (GPUDirect Storage; where the platform has no direct path, cuFile's compatibility mode reads
+/// through host memory). Without libcufile, entries are read as files.
+struct GpuDirectStore {
+    files: FileStore,
+}
+
+/// The process's cuFile driver (None: no libcufile, or it would not open). Opening it takes about
+/// half a second, so it opens on the first read into device memory.
+fn cufile() -> Option<&'static Arc<cudarc::cufile::Cufile>> {
+    static DRIVER: OnceLock<Option<Arc<cudarc::cufile::Cufile>>> = OnceLock::new();
+    DRIVER
+        .get_or_init(|| {
+            // SAFETY: loads the library or reports that it cannot.
+            if !unsafe { cudarc::cufile::sys::is_culib_present() } {
+                return None;
+            }
+            cudarc::cufile::Cufile::new()
+                .map_err(|e| {
+                    eprintln!(
+                        "forebay: GPUDirect Storage unavailable ({e:?}); the cache is read as files"
+                    )
+                })
+                .ok()
+        })
+        .as_ref()
+}
+
+impl GpuDirectStore {
+    fn open(dir: &Path) -> std::io::Result<Self> {
+        Ok(GpuDirectStore {
+            files: FileStore::open(dir)?,
+        })
+    }
+}
+
+impl Store for GpuDirectStore {
+    fn scan(&self) -> Vec<(Option<std::time::SystemTime>, Key)> {
+        self.files.scan()
+    }
+    fn write(&self, k: Key, data: &[u8]) -> bool {
+        self.files.write(k, data)
+    }
+    fn read(&self, k: Key, dst: &mut [u8]) -> bool {
+        self.files.read(k, dst)
+    }
+    fn remove(&self, k: Key) {
+        self.files.remove(k)
+    }
+    fn reads_device(&self) -> bool {
+        cufile().is_some()
+    }
+    unsafe fn read_device(&self, k: Key, dst: u64) -> bool {
+        let Some(driver) = cufile() else {
+            return false;
+        };
+        let path = self.files.path(k);
+        // O_DIRECT where the file system takes it (the direct path needs it), else a plain open.
+        let mut direct = std::fs::OpenOptions::new();
+        direct.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            direct.custom_flags(libc::O_DIRECT);
+        }
+        let Ok(file) = direct.open(&path).or_else(|_| std::fs::File::open(&path)) else {
+            return false;
+        };
+        let Ok(h) = driver.register(file) else {
+            return false;
+        };
+        // SAFETY: the caller's contract: `dst` holds k.2 bytes of device memory in the current
+        // context, used by nothing else meanwhile.
+        let n = unsafe {
+            cudarc::cufile::result::read(h.cu(), dst as *mut std::ffi::c_void, k.2 as usize, 0, 0)
+        };
+        matches!(n, Ok(n) if n as u64 == k.2)
     }
 }
 
@@ -287,7 +398,7 @@ const AHEAD_STEP: usize = 256;
 /// off) fetch ahead: see [`prefetch`].
 pub fn attach<P: NextUse + Ahead>(
     sched: &forebay_io::Scheduler,
-    disk: &LaneDisk,
+    disk: &LaneCache,
     plan: Arc<P>,
     lead: u64,
     horizon: u64,
@@ -307,7 +418,7 @@ pub fn attach<P: NextUse + Ahead>(
 pub fn prefetch(
     rt: &tokio::runtime::Handle,
     sched: &forebay_io::Scheduler,
-    disk: &Arc<DiskCacheView>,
+    disk: &Arc<PlanCacheView>,
     plan: Arc<dyn Ahead>,
     lead: u64,
     horizon: u64,
@@ -503,8 +614,8 @@ mod tests {
         // Position q reads 4 KiB at 64 KiB * q, every epoch of 100 positions.
         let read = |q: u64| Read::new(Arc::from("o"), (q % 100) << 16..((q % 100) << 16) + 4096);
         let at: ReadsAt = Arc::new(move |q| vec![read(q)]);
-        let cache = DiskCache::open(&dir, 1 << 20).unwrap();
-        let disk = LaneDisk {
+        let cache = PlanCache::open(&dir, 1 << 20).unwrap();
+        let disk = LaneCache {
             view: cache.view(sched.arena().clone()),
             rt: rt.handle().clone(),
             prefetch: true,

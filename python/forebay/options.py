@@ -666,6 +666,20 @@ class Reads(Option):
     """Whole blocks (a window plan, reuse 1)."""
 
 
+class CacheStore(Option):
+    """Where the cache of a remote dataset's reads keeps them (`forebay.tuning.IO(cache_store=)`)."""
+    DISK = "disk"
+    """Files on local disk, under `cache_dir`. Later runs find them again."""
+    RAM = "ram"
+    """The host memory of the process, kept until the process ends: later pipelines over the dataset in the same
+    process find it, later runs do not. It counts against the process's RAM."""
+    GPU_DIRECT = "gpu-direct"
+    """Files on local disk, as `DISK`, which the tensor lane on a GPU reads straight into the batch with GPUDirect
+    Storage (NVIDIA's cuFile). Where the machine has no direct path (no `nvidia-fs` driver, or a file system it does
+    not support), cuFile reads through host memory. Without the cuFile library, and in the other lanes, the
+    files are read as `DISK`."""
+
+
 class Gop(Option):
     """How `forebay.gop.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
     AUTO = "auto"

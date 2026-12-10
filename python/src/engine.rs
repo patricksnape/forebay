@@ -2718,9 +2718,14 @@ fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_eng
         read_arena: kwarg(d, "read_arena", None)?,
         cpu_decode_nice: kwarg(d, "cpu_decode_nice", None)?,
         hybrid_extra_mb: kwarg(d, "hybrid_extra_mb", None)?,
-        disk_cache: kwarg(d, "disk_cache", None)?,
-        disk_cache_dir: kwarg(d, "disk_cache_dir", None)?,
-        disk_prefetch: kwarg(d, "disk_prefetch", None)?,
+        cache: kwarg(d, "cache", None)?,
+        cache_store: kwarg::<Option<String>>(d, "cache_store", None)?
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(pyo3::exceptions::PyValueError::new_err)?
+            .unwrap_or_default(),
+        cache_dir: kwarg(d, "cache_dir", None)?,
+        cache_prefetch: kwarg(d, "cache_prefetch", None)?,
     })
 }
 

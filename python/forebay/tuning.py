@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401 (re-exported)
-from forebay.options import Jpeg, VideoDecode
+from forebay.options import CacheStore, Jpeg, Option, VideoDecode
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -80,16 +80,19 @@ class IO:
         inline_first: Poll a read of one part once on the calling task before handing it to the runtime
             (default off). This helps sequential readers whose data is in the page cache, and hurts callers that
             issue many reads from one task.
-        disk_cache_mb: A local disk cache of a remote dataset's reads, in MiB (default 0, off). The lanes keep
-            each item's bytes in a file, and a later epoch or run reads them from disk instead of the store.
-            A full cache drops the items the plan reads furthest ahead, and does not keep an item read later than
-            all of those, so a cache smaller than the dataset holds the items needed soonest. Window plans keep
-            each block's reads, and video keeps its clips' bytes in 1 MiB pieces of each video. Image clips read
-            without it. The batches never depend on it.
-        disk_cache_dir: The cache's directory (default `~/.cache/forebay/data`). Each dataset gets its own
+        cache_mb: A local cache of a remote dataset's reads, in MiB (default 0, off). A later epoch or run reads
+            the cached items from the cache instead of the store. A full cache drops the items the plan reads
+            furthest ahead, and does not keep an item read later than all of those, so a cache smaller than the
+            dataset holds the items needed soonest. Window plans keep each block's reads, and video keeps its
+            clips' bytes in 1 MiB pieces of each video. Image clips read without it. The batches never depend on
+            it.
+        cache_store: Where the cache keeps the items (default `forebay.CacheStore.DISK`): files on local disk,
+            host memory for this run (`RAM`), or files the tensor lane reads straight into GPU memory
+            (`GPU_DIRECT`).
+        cache_dir: The directory of a cache on disk (default `~/.cache/forebay/data`). Each dataset gets its own
             directory inside it, which later runs use again. The processes of one machine can share it.
-        disk_prefetch: With a disk cache, fetch the plan's coming reads into it while the lane's own reads leave
-            the store idle (default on). Only items the cache would keep are fetched, up to an epoch ahead.
+        cache_prefetch: Fetch the plan's coming reads into the cache while the lane's own reads leave the store
+            idle (default on). Only items the cache would keep are fetched, up to an epoch ahead.
     """
 
     io_limit: int | None = None
@@ -97,9 +100,10 @@ class IO:
     part_mb: float | None = None
     max_inflight_mb: float | None = None
     inline_first: bool | None = None
-    disk_cache_mb: float | None = None
-    disk_cache_dir: str | None = None
-    disk_prefetch: bool | None = None
+    cache_mb: float | None = None
+    cache_store: CacheStore | None = None
+    cache_dir: str | None = None
+    cache_prefetch: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -243,6 +247,8 @@ class Text:
 #: The sections of a Tuning: field name to its class (`text` is a dict of `Text` by output name).
 SECTIONS: dict[str, type] = {"loader": Loader, "io": IO, "image": Image, "video": Video, "tensor": Tensor,
                              "pools": Pools, "stages": Stages, "python": Python}
+#: Knobs whose values are enums, by (section, knob): saved as their `.value`, read back as members.
+_ENUMS: dict[tuple[str, str], type[Option]] = {("io", "cache_store"): CacheStore}
 
 
 @dataclass(frozen=True)
@@ -365,9 +371,10 @@ class Tuning:
                   max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
                   read_arena=b(im.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
-                  hybrid_extra_mb=vi.hybrid_extra_mb, disk_cache=b(io.disk_cache_mb),
-                  disk_cache_dir=None if io.disk_cache_dir is None else os.path.expanduser(io.disk_cache_dir),
-                  disk_prefetch=io.disk_prefetch)
+                  hybrid_extra_mb=vi.hybrid_extra_mb, cache=b(io.cache_mb),
+                  cache_store=None if io.cache_store is None else io.cache_store.value,
+                  cache_dir=None if io.cache_dir is None else os.path.expanduser(io.cache_dir),
+                  cache_prefetch=io.cache_prefetch)
         return {k: v for k, v in kw.items() if v is not None}
 
     def save(self, path: str, note: str | None = None) -> str:
@@ -385,7 +392,7 @@ class Tuning:
             d = nested
             for k in keys:
                 d = d.setdefault(k, {})
-            d[last] = v
+            d[last] = v.value if isinstance(v, Option) else v
         path = os.path.expanduser(path)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w") as f:
@@ -416,7 +423,7 @@ class Tuning:
                 bad = set(d[name]) - {f.name for f in fields(cast(Any, cls))}
                 if bad:
                     raise ValueError(f"{path}: unknown keys {sorted(bad)} in section {name!r}")
-                kw[name] = cls(**d[name])
+                kw[name] = cls(**{k: _ENUMS[name, k](v) if (name, k) in _ENUMS else v for k, v in d[name].items()})
         if "text" in d:
             kw["text"] = {k: Text(**v) for k, v in d["text"].items()}
         return Tuning(**kw)

@@ -1,4 +1,4 @@
-"""The disk cache of a remote dataset's reads (forebay.tuning.IO(disk_cache_mb=)): later epochs read the cached
+"""The disk cache of a remote dataset's reads (forebay.tuning.IO(cache_mb=)): later epochs read the cached
 items from disk, a cache smaller than the dataset keeps what the plan reads soonest, and the batches never change.
 Needs an S3-compatible store: FOREBAY_S3_ENDPOINT and FOREBAY_S3_BUCKET (as the CI s3 job), with AWS_* keys."""
 import io
@@ -75,7 +75,7 @@ def _epochs(uri, tuning, n=3, lane="image", window=None):
 def test_every_lane_reads_later_epochs_from_disk(remote, tmp_path, lane):
     uri, _ = remote
     plain, _ = _epochs(uri, forebay.Tuning(), lane=lane)
-    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path))),
+    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path))),
                               lane=lane)
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
     assert fetched[1] == fetched[2] == 0.0
@@ -86,7 +86,7 @@ def test_window_plans_read_later_epochs_from_disk(remote, tmp_path, lane):
     uri, _ = remote
     w = forebay.Window(reuse=1, pool_mb=8, block_mb=1)
     plain, _ = _epochs(uri, forebay.Tuning(), lane=lane, window=w)
-    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path))),
+    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path))),
                               lane=lane, window=w)
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
     assert fetched[1] == fetched[2] == 0.0
@@ -100,7 +100,7 @@ def test_prefetch_fills_the_cache_while_the_lane_waits(remote, tmp_path):
 
     def entries(prefetch):
         d = tmp_path / str(prefetch)
-        t = forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(d), disk_prefetch=prefetch))
+        t = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(d), cache_prefetch=prefetch))
         p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=4, seed=0)))
         p = p.tuned(t).to_numpy()
         it = iter(p.epoch(0))
@@ -113,20 +113,58 @@ def test_prefetch_fills_the_cache_while_the_lane_waits(remote, tmp_path):
     assert entries(False) < 120 == entries(True)
 
 
+def test_a_cache_in_ram_serves_later_epochs(remote, tmp_path):
+    uri, _ = remote
+    plain, _ = _epochs(uri, forebay.Tuning(), lane="tensor")
+    ram = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_store=forebay.CacheStore.RAM, cache_dir=str(tmp_path)))
+    cached, fetched = _epochs(uri, ram, lane="tensor")
+    assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
+    assert fetched[1] == fetched[2] == 0.0
+    assert not any(f.is_file() for f in tmp_path.rglob("*"))  # (nothing on disk)
+
+
+@pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="GPU test")
+def test_gpu_direct_reads_cached_tensors_into_the_batch_on_the_gpu(remote, tmp_path):
+    """The tensor lane reads cached items with cuFile straight into the batch on the GPU: the same batches, and
+    later epochs fetch nothing and take every item from the cache."""
+    import torch
+
+    uri, _ = remote
+
+    def run(tuning, n=3):
+        pipe = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0)))
+        pipe = pipe.tuned(tuning)
+        out, io_ = [], []
+        for e in range(n):
+            p = pipe.to_torch("cuda:0")
+            out += [b["t"].cpu().numpy().copy() for _, b in p.epoch(e)]
+            io_.append(p.stats()["io"][0])
+        return out, io_
+
+    plain, _ = run(forebay.Tuning())
+    gds = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_store=forebay.CacheStore.GPU_DIRECT,
+                                              cache_dir=str(tmp_path), cache_prefetch=False))
+    cached, io_ = run(gds)
+    torch.cuda.synchronize()
+    assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
+    assert all(" 0.0 MB" in s for s in io_[1:]), io_
+    assert int(io_[2].split("cache hits ")[1].split(",")[0]) >= 120, io_
+
+
 def test_later_epochs_read_from_disk(remote, tmp_path):
     uri, size = remote
     plain, _ = _epochs(uri, forebay.Tuning())
-    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path))))
+    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path))))
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
     assert fetched[1] == fetched[2] == 0.0
     # A later run finds the cache.
-    _, again = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path))), 1)
+    _, again = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path))), 1)
     assert again[0] == 0.0
 
 
 def test_a_small_cache_holds_part_of_the_dataset(remote, tmp_path):
     uri, size = remote
-    half = forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=size / 2 / 2**20, disk_cache_dir=str(tmp_path)))
+    half = forebay.Tuning(io=forebay.tuning.IO(cache_mb=size / 2 / 2**20, cache_dir=str(tmp_path)))
     pipe = LANES["image"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0))).tuned(half)
     for e in range(3):
         p = pipe.to_numpy()
@@ -173,7 +211,7 @@ def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
         return out, fetched
 
     plain, _ = run(forebay.Tuning())
-    t = forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path)))
+    t = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path)))
     cached, _ = run(t)
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
     # (the 1 MiB pieces of these small videos are whole videos: a later run reads none from the store)

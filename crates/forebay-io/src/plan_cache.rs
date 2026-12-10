@@ -1,11 +1,12 @@
-//! A local disk cache of remote reads, evicted by next use.
+//! A local cache of remote reads, evicted by next use.
 //!
 //! The scheduler looks each request up before coalescing and offers each fetched request after
 //! (`Cache`), so an entry is one row's read, `object[start..start + len]`, whatever it was merged
-//! with. Entries are files named by the object's hash and the range, written by one background
-//! thread (to a temporary name, then renamed), and found again by a later run. The directory names
-//! the dataset and its manifest version, so a dataset written again at the same location is not
-//! read from an older version's entries.
+//! with. Entries are written by one background thread into a [`Store`]: files named by the object's
+//! hash and the range ([`FileStore`], found again by a later run), or host memory ([`MemStore`]).
+//! A store may also read an entry straight into device memory ([`View::read_device`]). The
+//! directory names the dataset and its manifest version, so a dataset written again at the same
+//! location is not read from an older version's entries.
 //!
 //! Eviction follows the plan: each lane reads through its own [`View`], sets the position it has
 //! reached (`advance`) and gives a [`NextUse`] that says when a range is read next. A full cache
@@ -13,11 +14,10 @@
 //! keep a range needed later than all of those. A merged read's other bytes are offered too: the
 //! items in them that the plan reads soon are kept, at no extra request. Without a `NextUse` the
 //! cache drops the least recently used. Only speed depends on the cache: a missing or unreadable
-//! file is a miss.
+//! entry is a miss.
 //!
-//! The cache decides what to keep; a [`Store`] holds the bytes. [`FileStore`] keeps each entry as a
-//! file in a directory. One cache per directory per process ([`DiskCache::shared`]), holding at most
-//! its `cap`. Several processes may share a directory (each counts its own entries against its own
+//! The cache decides what to keep; the store only holds the bytes. One cache per directory per
+//! process ([`PlanCache::shared`]), holding at most its `cap`. Several processes may share a directory (each counts its own entries against its own
 //! `cap`, and an entry another process removed is a miss).
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
@@ -50,7 +50,7 @@ pub trait NextUse: Send + Sync + 'static {
     }
 }
 
-/// Where a [`DiskCache`] keeps its entries' bytes. The cache decides what to keep and when to drop it;
+/// Where a [`PlanCache`] keeps its entries' bytes. The cache decides what to keep and when to drop it;
 /// a store only writes, reads and removes entries by key, and lists the ones it already holds.
 pub trait Store: Send + Sync + 'static {
     /// The entries held when the cache opens (left by an earlier run), each with when it was
@@ -62,6 +62,46 @@ pub trait Store: Send + Sync + 'static {
     fn read(&self, k: Key, dst: &mut [u8]) -> bool;
     /// Remove an entry (missing: nothing to do).
     fn remove(&self, k: Key);
+    /// Whether [`Store::read_device`] can succeed.
+    fn reads_device(&self) -> bool {
+        false
+    }
+    /// Read an entry into device memory at `dst` (its length in bytes). False: not done (the
+    /// caller reads it another way).
+    ///
+    /// # Safety
+    /// `dst` is device memory of at least the entry's length that nothing else uses meanwhile,
+    /// in the context current on the calling thread.
+    unsafe fn read_device(&self, k: Key, dst: u64) -> bool {
+        let _ = (k, dst);
+        false
+    }
+}
+
+/// A [`Store`] in the host memory of the process (for this run only).
+#[derive(Default)]
+pub struct MemStore(Mutex<HashMap<Key, Vec<u8>>>);
+
+impl Store for MemStore {
+    fn scan(&self) -> Vec<(Option<std::time::SystemTime>, Key)> {
+        self.0.lock().unwrap().keys().map(|&k| (None, k)).collect()
+    }
+    fn write(&self, k: Key, data: &[u8]) -> bool {
+        self.0.lock().unwrap().insert(k, data.to_vec());
+        true
+    }
+    fn read(&self, k: Key, dst: &mut [u8]) -> bool {
+        match self.0.lock().unwrap().get(&k) {
+            Some(v) if v.len() == dst.len() => {
+                dst.copy_from_slice(v);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn remove(&self, k: Key) {
+        self.0.lock().unwrap().remove(&k);
+    }
 }
 
 /// A [`Store`] of one file per entry in a directory: `<dir>/<first hash byte>/<hash>-<start>-<len>`,
@@ -79,7 +119,8 @@ impl FileStore {
         })
     }
 
-    fn path(&self, k: Key) -> PathBuf {
+    /// The file of entry `k`.
+    pub fn path(&self, k: Key) -> PathBuf {
         self.dir
             .join(format!("{:02x}", k.0 >> 56))
             .join(format!("{:016x}-{}-{}", k.0, k.1, k.2))
@@ -255,23 +296,27 @@ impl Shared {
 }
 
 /// A disk cache of `cap` bytes in `dir` (see the module documentation).
-pub struct DiskCache {
+pub struct PlanCache {
     shared: Arc<Shared>,
     tx: Mutex<SyncSender<Job>>,
 }
 
-/// A lane's handle on a [`DiskCache`]: its clock, its plan, and hits in its arena.
+/// A lane's handle on a [`PlanCache`]: its clock, its plan, and hits in its arena.
 pub struct View {
-    cache: Arc<DiskCache>,
+    cache: Arc<PlanCache>,
     lane: Arc<Lane>,
     arena: Arena,
 }
 
-impl DiskCache {
-    /// This process's cache in `dir` (opened on first use, holding at most `cap` bytes; a later
-    /// call with another `cap` gets the open cache).
-    pub fn shared(dir: &Path, cap: u64) -> std::io::Result<Arc<Self>> {
-        static OPEN: Mutex<Vec<(PathBuf, Weak<DiskCache>)>> = Mutex::new(Vec::new());
+impl PlanCache {
+    /// This process's cache for `dir` (opened on first use in the store `store` makes, holding at
+    /// most `cap` bytes; a later call gets the open cache, whatever its `cap` and store).
+    pub fn shared(
+        dir: &Path,
+        cap: u64,
+        store: impl FnOnce() -> std::io::Result<Arc<dyn Store>>,
+    ) -> std::io::Result<Arc<Self>> {
+        static OPEN: Mutex<Vec<(PathBuf, Weak<PlanCache>)>> = Mutex::new(Vec::new());
         let mut open = OPEN.lock().unwrap();
         open.retain(|(_, w)| w.strong_count() > 0);
         if let Some(c) = open
@@ -281,7 +326,7 @@ impl DiskCache {
         {
             return Ok(c);
         }
-        let c = Self::open(dir, cap)?;
+        let c = Self::with_store(store()?, cap)?;
         open.push((dir.to_path_buf(), Arc::downgrade(&c)));
         Ok(c)
     }
@@ -368,7 +413,7 @@ impl DiskCache {
                     }
                 }
             })?;
-        Ok(Arc::new(DiskCache {
+        Ok(Arc::new(PlanCache {
             shared,
             tx: Mutex::new(tx),
         }))
@@ -398,14 +443,8 @@ impl DiskCache {
     fn get_in(&self, object: &str, range: Range<u64>, arena: &Arena) -> Option<Buf> {
         let k = (object_hash(object), range.start, range.end - range.start);
         let s = &self.shared;
-        let plans = s.plans();
-        {
-            let mut st = s.state.lock().unwrap();
-            if !st.map.get(&k).is_some_and(|e| e.ready) {
-                return None;
-            }
-            let n = s.next_of(&mut st, &plans, k);
-            st.set_next(k, n);
+        if !self.touch(k) {
+            return None;
         }
         let mut b = arena.try_alloc(k.2 as usize).ok().flatten()?;
         let ok = s.store.read(k, &mut b);
@@ -417,6 +456,19 @@ impl DiskCache {
         s.hits.fetch_add(1, Relaxed);
         s.hit_bytes.fetch_add(k.2, Relaxed);
         Some(b.freeze())
+    }
+
+    /// Whether `k` is a written entry; if so, its next use is brought up to date (a read).
+    fn touch(&self, k: Key) -> bool {
+        let s = &self.shared;
+        let plans = s.plans();
+        let mut st = s.state.lock().unwrap();
+        if !st.map.get(&k).is_some_and(|e| e.ready) {
+            return false;
+        }
+        let n = s.next_of(&mut st, &plans, k);
+        st.set_next(k, n);
+        true
     }
 
     /// Offer `object[offset..offset + data.len()]`: kept when its next use comes before an
@@ -555,8 +607,40 @@ impl View {
             .would_keep((object_hash(object), range.start, range.end - range.start))
     }
 
+    /// Whether `object[range]` is a written entry.
+    pub fn holds(&self, object: &str, range: Range<u64>) -> bool {
+        let k = (object_hash(object), range.start, range.end - range.start);
+        let st = self.cache.shared.state.lock().unwrap();
+        st.map.get(&k).is_some_and(|e| e.ready)
+    }
+
+    /// Whether the cache's store reads entries straight into device memory.
+    pub fn reads_device(&self) -> bool {
+        self.cache.shared.store.reads_device()
+    }
+
+    /// `object[range]` read from the cache straight into device memory at `dst`, if it is an entry
+    /// and the store can (a hit). False: read it another way.
+    ///
+    /// # Safety
+    /// As [`Store::read_device`].
+    pub unsafe fn read_device(&self, object: &str, range: Range<u64>, dst: u64) -> bool {
+        let k = (object_hash(object), range.start, range.end - range.start);
+        let s = &self.cache.shared;
+        if !s.store.reads_device() || !self.cache.touch(k) {
+            return false;
+        }
+        // SAFETY: the caller's contract.
+        if !unsafe { s.store.read_device(k, dst) } {
+            return false;
+        }
+        s.hits.fetch_add(1, Relaxed);
+        s.hit_bytes.fetch_add(k.2, Relaxed);
+        true
+    }
+
     /// The shared cache.
-    pub fn cache(&self) -> &Arc<DiskCache> {
+    pub fn cache(&self) -> &Arc<PlanCache> {
         &self.cache
     }
 }
@@ -627,7 +711,7 @@ mod tests {
     use super::*;
 
     fn cache(dir: &Path, cap: u64) -> Arc<View> {
-        DiskCache::open(dir, cap)
+        PlanCache::open(dir, cap)
             .unwrap()
             .view(Arena::heap(1 << 20))
     }
@@ -676,35 +760,10 @@ mod tests {
         d
     }
 
-    /// Entries in memory: a store other than files.
-    #[derive(Default)]
-    struct Mem(Mutex<HashMap<Key, Vec<u8>>>);
-    impl Store for Mem {
-        fn scan(&self) -> Vec<(Option<std::time::SystemTime>, Key)> {
-            self.0.lock().unwrap().keys().map(|&k| (None, k)).collect()
-        }
-        fn write(&self, k: Key, data: &[u8]) -> bool {
-            self.0.lock().unwrap().insert(k, data.to_vec());
-            true
-        }
-        fn read(&self, k: Key, dst: &mut [u8]) -> bool {
-            match self.0.lock().unwrap().get(&k) {
-                Some(v) if v.len() == dst.len() => {
-                    dst.copy_from_slice(v);
-                    true
-                }
-                _ => false,
-            }
-        }
-        fn remove(&self, k: Key) {
-            self.0.lock().unwrap().remove(&k);
-        }
-    }
-
     #[test]
     fn any_store_holds_the_entries_and_wants_follows_the_plan() {
-        let store = Arc::new(Mem::default());
-        let c = DiskCache::with_store(store.clone(), 32)
+        let store = Arc::new(MemStore::default());
+        let c = PlanCache::with_store(store.clone(), 32)
             .unwrap()
             .view(Arena::heap(1 << 20));
         let uses: HashMap<u64, Vec<u64>> = (0..9u64).map(|i| (4 * i, vec![10 + i])).collect();

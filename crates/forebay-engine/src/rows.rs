@@ -164,7 +164,7 @@ pub struct RowSource {
     names: Vec<String>,
     plan: Arc<Plan<PerSample>>,
     window: Option<(Arc<WindowPlan>, Arc<crate::window_io::RangeCache>)>,
-    disk: Option<crate::disk_cache::LaneDisk>,
+    disk: Option<crate::plan_cache::LaneCache>,
 }
 
 /// The transport for a dataset URI and its local manifest directory (fetched for s3://).
@@ -191,7 +191,7 @@ pub(crate) fn open_store(
             };
             // (the disk cache keeps each manifest version's entries apart)
             if let Some(v) = dir.file_name() {
-                crate::disk_cache::note_version(uri, &v.to_string_lossy());
+                crate::plan_cache::note_version(uri, &v.to_string_lossy());
             }
             (
                 Arc::new(forebay_io::InflateTransport::new(Arc::new(
@@ -312,7 +312,7 @@ impl RowSource {
                     Arena::heap(crate::window_io::arena_bytes(spec, 256 << 20)),
                     io_cfg,
                 );
-                let disk = crate::disk_cache::for_dataset(
+                let disk = crate::plan_cache::for_dataset(
                     &cfg.tuning,
                     &cfg.uri,
                     wsched.arena().clone(),
@@ -328,7 +328,7 @@ impl RowSource {
         let disk = window
             .is_none()
             .then(|| {
-                crate::disk_cache::for_dataset(
+                crate::plan_cache::for_dataset(
                     &cfg.tuning,
                     &cfg.uri,
                     sched.arena().clone(),
@@ -344,7 +344,7 @@ impl RowSource {
                 cfg.rank,
                 cfg.batch as u64,
             );
-            let at: crate::disk_cache::ReadsAt = Arc::new(move |s| {
+            let at: crate::plan_cache::ReadsAt = Arc::new(move |s| {
                 (0..local)
                     .flat_map(|i| {
                         let row = p.item(rank.position(local, s * local + i)).unit;
@@ -359,8 +359,8 @@ impl RowSource {
             });
             let steps = plan.epoch_len(0) / (local * cfg.rank.size).max(1);
             // (fetched ahead from two steps past the one read)
-            let plan = crate::disk_cache::PlanNextUse::new(at, steps);
-            crate::disk_cache::attach(&sched, dc, plan, 2, steps);
+            let plan = crate::plan_cache::PlanNextUse::new(at, steps);
+            crate::plan_cache::attach(&sched, dc, plan, 2, steps);
         }
         Ok(RowSource {
             cfg,
