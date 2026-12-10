@@ -386,8 +386,8 @@ Credentials come from the usual AWS environment. This example needs a bucket, so
 ## Blobs, codecs and kinds
 
 A blob column holds bytes that the lanes decode according to its **kind**. A [`forebay.kinds.Kind`][forebay.kinds.Kind]
-has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `FBZC`, `RAW`, `NPY`, `H264`, `HEVC`, `FLAC`,
-`WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
+has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `TIFF`, `JPEG2000`, `FBZC`, `RAW`, `NPY`, `H264`,
+`HEVC`, `FLAC`, `WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
 transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors also carry a `dtype` and a
 `shape`.
 

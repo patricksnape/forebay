@@ -122,8 +122,8 @@ pipelines are checked to deliver the same batches as their canonical loaders.
 - **Ops not in the table.** These include `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical
   distortions, and 3D augmentation ops. Volumes come through [`.patches`](https://forebay.readthedocs.io/en/latest/guides/augment/#patches-3d) without
   them.
-- **Arbitrary decoders.** The lanes decode JPEG, PNG, WebP, AVIF, FBZC, H.264, HEVC, AV1, FLAC, WAV, AAC and
-  raw tensors ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/#blobs-codecs-and-kinds)). Other formats are `OPAQUE` bytes for
+- **Arbitrary decoders.** The lanes decode JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC, H.264, HEVC, AV1, FLAC,
+  WAV, AAC and raw tensors ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/#blobs-codecs-and-kinds)). Other formats are `OPAQUE` bytes for
   `.python`.
 - **Sharing a loaded dataset between runs.** Pipelines share nothing in memory, so two pipelines over one
   dataset each read and decode it

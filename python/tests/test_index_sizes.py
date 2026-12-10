@@ -37,10 +37,10 @@ def test_index_files_records_image_sizes(tmp_path):
 
 
 def test_unknown_size_leaves_no_partial_columns(tmp_path):
-    # One image whose size the header parser does not read (WebP): no width / height columns at all.
+    # One image whose size the header parser does not read (GIF): no width / height columns at all.
     _write(str(tmp_path / "img" / "a" / "0.jpg"), 20, 10, "JPEG")
-    _write(str(tmp_path / "img" / "a" / "1.webp"), 20, 10, "WEBP")
-    rows = {"image": [str(tmp_path / "img" / "a" / "0.jpg"), str(tmp_path / "img" / "a" / "1.webp")]}
+    _write(str(tmp_path / "img" / "a" / "1.gif"), 20, 10, "GIF")
+    rows = {"image": [str(tmp_path / "img" / "a" / "0.jpg"), str(tmp_path / "img" / "a" / "1.gif")]}
     forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
     attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
     assert "width" not in attrs and "height" not in attrs

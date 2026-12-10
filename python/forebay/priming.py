@@ -1010,7 +1010,7 @@ def _lossy_columns(pipe: "Pipeline") -> set[str]:
 def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) -> dict[str, Codec]:
     """Each column's image codec, from the first bytes of `samples` evenly spaced blobs.
 
-    JPEG, PNG, WebP or AVIF when every sample agrees; absent otherwise (mixed, unknown, or unreadable)."""
+    JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000 when every sample agrees; absent otherwise (mixed, unknown, or unreadable)."""
     from forebay.tools.union import _objects_at, _read_manifest
 
     def codec_of(head: bytes) -> Codec | None:
@@ -1022,6 +1022,10 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
             return Codec.WEBP
         if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
             return Codec.AVIF
+        if head[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+            return Codec.TIFF
+        if head[:12] == b"\0\0\0\x0cjP  \r\n\x87\n" or head[:4] == b"\xff\x4f\xff\x51":
+            return Codec.JPEG2000
         return None
 
     uri, endpoint = src.uri, getattr(src, "endpoint", None)

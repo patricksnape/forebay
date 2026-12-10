@@ -17,6 +17,10 @@ zune-png = "0.5"
 zune-core = "0.5"
 forebay-codec = { workspace = true }
 fast_image_resize = "6"
+# The formats decoded whole on the CPU besides PNG and AVIF (pure Rust: no native libraries to bundle).
+image-webp = "0.2"
+tiff = "0.11"
+jpeg2k = { version = "0.11", default-features = false }
 
 [build-dependencies]
 cc = "1"

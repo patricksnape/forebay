@@ -11,9 +11,9 @@ the decoder, which reads only the part of each image the crop keeps.
 The smallest pipeline is in [Your first pipeline](../getting-started/first-pipeline.md). The examples here use
 the toy ImageFolder from that page, indexed as `data/sized` with each image's `width` and `height` as
 attributes. Crop boxes, aspect buckets and detection canvases need those sizes.
-[`forebay.index.files`](ingest.md#files-and-folders) records them for local JPEG, PNG and AVIF files; for other
-data, supply them through [`index_table`](ingest.md#a-table-of-files-and-byte-ranges), a Lance ingest or
-[annotations](annotations.md).
+[`forebay.index.files`](ingest.md#files-and-folders) records them for local JPEG, PNG, AVIF, WebP, TIFF and
+JPEG 2000 files; for other data, supply them through
+[`index_table`](ingest.md#a-table-of-files-and-byte-ranges), a Lance ingest or [annotations](annotations.md).
 
 ```python
 --8<-- "snippets/make_toy_sized.py"
@@ -133,13 +133,15 @@ the bottleneck.
 ## Formats
 
 The format of each encoded image is detected per image. The default, `forebay.ImageFormat.AUTO`, accepts
-JPEG and PNG in any mix within a column, and AVIF; `ava256` reads its camera AVIFs through this lane, and
-they are decoded whole on the CPU. `ImageFormat.FBZC` is for columns of FBZC blobs written with
+JPEG, PNG, AVIF, WebP, TIFF and JPEG 2000 in any mix within a column. Every format but JPEG is decoded whole on
+the decode threads, and the crop and resize run after it, on the GPU or on the CPU as for JPEG; `ava256` reads
+its camera AVIFs through this lane. TIFF files give their first image, and JPEG 2000 comes as a JP2 file or a
+raw codestream. As with PNG, the image arrives as 8-bit RGB: 16-bit samples keep their high byte, alpha is
+dropped and grey is repeated in each channel. `ImageFormat.FBZC` is for columns of FBZC blobs written with
 [`forebay.writer.encode_blob`][forebay.writer.encode_blob]. FBZC is lossless like PNG, and it is decompressed in chunks
 on the GPU with nvCOMP, so PCIe carries compressed bytes. The default decompression,
 `forebay.Decompress.AUTO`, uses nvCOMP when `nvidia-libnvcomp-cu13` or `-cu12` is installed, and the CPU
-otherwise. FBZC is the only format you have to name. WebP is a recognised [`forebay.Codec`][forebay.Codec],
-but this lane does not decode it (see the limits).
+otherwise. FBZC is the only format you have to name.
 
 ```python
 --8<-- "snippets/images_lossless.py"
@@ -233,7 +235,7 @@ its lanes.
 
 - The image lane yields `uint8` `[B, 3, H, W]`, RGB and channels first. Other layouts, dtypes and
   normalisation come from `.transform(forebay.Normalize(...))` or `.map`.
-- Greyscale JPEG and PNG, and RGBA PNG, are delivered as 3 channels. There is no 4-channel or 16-bit
+- Greyscale images and images with alpha are delivered as 3 channels. There is no 4-channel or 16-bit
   output, and formats other than those above are not decoded.
 - The `GPU` and `HARDWARE` JPEG decoders require `resize_on=GPU`.
 - Video frames stored as JPEG rows are read as clips (see [Clips](clips.md)). The plan's items are then

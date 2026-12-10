@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- The image lane decodes WebP, TIFF and JPEG 2000 (`forebay.Codec.TIFF`, `forebay.Codec.JPEG2000`), detected per
+  image like PNG and AVIF, as 8-bit RGB. `forebay.index.files` indexes `.webp`, `.tif`, `.tiff`, `.jp2`, `.j2k`
+  and `.j2c` files with their sizes.
 - `forebay.tuning.IO(cache_mb=, cache_store=, cache_dir=, cache_prefetch=)`: a local cache of a remote dataset's
   reads. Later epochs and later runs read the cached items from it instead of the store. When the dataset does not
   fit, the cache drops the items the plan reads furthest ahead, so it holds the ones needed soonest.

@@ -4010,8 +4010,8 @@ fn png_to_fbzc<'py>(
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
-/// Decode a PNG (format "auto") or FBZC image (format "fbzc") to (height, width, packed RGB bytes)
-/// on the CPU, for checks and tools.
+/// Decode a PNG, WebP, TIFF or JPEG 2000 (format "auto") or FBZC image (format "fbzc") to (height, width, packed RGB
+/// bytes) on the CPU, for checks and tools.
 #[pyfunction]
 #[pyo3(signature = (data, format="auto"))]
 fn decode_lossless<'py>(
@@ -4403,7 +4403,7 @@ fn quiesce(py: Python<'_>) {
     py.detach(forebay_engine::quiesce);
 }
 
-/// (width, height) of a JPEG, PNG, AVIF or FBZC image, from its header.
+/// (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image, from its header.
 #[pyfunction]
 fn image_size(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32)> {
     py.detach(|| {

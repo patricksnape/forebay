@@ -1,0 +1,86 @@
+"""WebP, TIFF and JPEG 2000 through the image lane: indexed, recognised, and decoded exactly when stored losslessly."""
+
+import os
+
+import numpy as np
+import pytest
+
+import forebay
+
+PIL = pytest.importorskip("PIL.Image")
+
+# (extension, Pillow save arguments) of lossless encodings, and the codec each is recorded as.
+FORMATS = {
+    "webp": ({"lossless": True}, forebay.Codec.WEBP),
+    "tif": ({"compression": "tiff_deflate"}, forebay.Codec.TIFF),
+    "jp2": ({"irreversible": False}, forebay.Codec.JPEG2000),
+}
+
+
+def _images(n=8, h=48, w=64):
+    rng = np.random.default_rng(0)
+    y, x = np.mgrid[0:h, 0:w]
+    return [np.stack([x * 4 % 256, y * 5 % 256, (x + y + 9 * i) % 256], -1).astype(np.uint8)
+            + rng.integers(0, 3, (h, w, 3), dtype=np.uint8) for i in range(n)]
+
+
+def _dataset(tmp_path, ext, images, save=None):
+    d = tmp_path / ext / "a"
+    d.mkdir(parents=True)
+    kw = FORMATS[ext][0] if save is None else save
+    for i, a in enumerate(images):
+        PIL.fromarray(a).save(d / f"{i:02d}.{ext}", **kw)
+    root = str(tmp_path / f"{ext}_ds")
+    forebay.index.files(root, str(tmp_path / ext / "**" / f"*.{ext}"), path=forebay.index.IMAGE_FOLDER)
+    return root
+
+
+def _decode(root, device, n):
+    plan = forebay.Plan(forebay.Dataset(root), batch=n, shuffle=forebay.Shuffle.NONE)
+    h, w = 48, 64
+    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((h, w)))
+    out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
+    _, b = next(iter(out))
+    x = b["image"]
+    x = x.cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)
+    return x.transpose(0, 2, 3, 1)
+
+
+@pytest.mark.parametrize("ext", sorted(FORMATS))
+def test_lossless_formats_decode_exactly_on_the_cpu(tmp_path, ext):
+    images = _images()
+    root = _dataset(tmp_path, ext, images)
+    kinds = forebay.kinds.kinds(forebay.Dataset(root))
+    assert kinds["image"].codec == FORMATS[ext][1]
+    got = _decode(root, "cpu", len(images))
+    assert np.array_equal(got, np.stack(images))
+
+
+@pytest.mark.skipif(not os.environ.get("FOREBAY_GPU_TESTS"), reason="GPU test")
+@pytest.mark.parametrize("ext", sorted(FORMATS))
+def test_lossless_formats_decode_exactly_on_the_gpu(tmp_path, ext):
+    pytest.importorskip("torch")
+    images = _images()
+    root = _dataset(tmp_path, ext, images)
+    assert np.array_equal(_decode(root, "cuda:0", len(images)), np.stack(images))
+
+
+def test_sizes_come_from_the_headers(tmp_path):
+    images = _images(n=1, h=30, w=41)
+    for ext in FORMATS:
+        _dataset(tmp_path, ext, images)
+        path = next((tmp_path / ext / "a").iterdir())
+        assert forebay._forebay.image_size(path.read_bytes()) == (41, 30)
+
+
+def test_sixteen_bit_and_grey_tiffs_decode_as_8_bit_rgb(tmp_path):
+    grey16 = (np.arange(48 * 64, dtype=np.uint16).reshape(48, 64) * 21)
+    d = tmp_path / "g" / "a"
+    d.mkdir(parents=True)
+    PIL.fromarray(grey16).save(d / "00.tif")
+    PIL.fromarray((grey16 >> 8).astype(np.uint8)).save(d / "01.tif")
+    root = str(tmp_path / "g_ds")
+    forebay.index.files(root, str(tmp_path / "g" / "**" / "*.tif"), path=forebay.index.IMAGE_FOLDER)
+    got = _decode(root, "cpu", 2)
+    want = np.repeat((grey16 >> 8).astype(np.uint8)[..., None], 3, -1)
+    assert np.array_equal(got[0], want) and np.array_equal(got[1], want)

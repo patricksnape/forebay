@@ -49,12 +49,16 @@ pub fn size(data: &[u8]) -> Result<(u32, u32)> {
         png_size(data)
     } else if is_fbzc(data) {
         fbzc_size(data)
+    } else if crate::is_lossless(data, crate::Format::Auto) {
+        crate::lossless_size(data, crate::Format::Auto)
     } else {
-        Err(Error::Png("not a JPEG, PNG or FBZC image".into()))
+        Err(Error::Png(
+            "not a JPEG, PNG, WebP, TIFF, JPEG 2000 or FBZC image".into(),
+        ))
     }
 }
 
-/// Decode a JPEG, PNG or FBZC image to packed 8-bit RGB: (pixels, width, height).
+/// Decode a JPEG, PNG, WebP, TIFF, JPEG 2000 or FBZC image to packed 8-bit RGB: (pixels, width, height).
 pub fn decode_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     if is_jpeg(data) {
         let mut out = Vec::new();
@@ -68,7 +72,7 @@ pub fn decode_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     if is_fbzc(data) {
         fbzc_decode_rgb(data, &mut out, &mut scratch)?;
     } else {
-        png_decode_rgb(data, &mut out, &mut scratch)?;
+        crate::lossless_decode_rgb(data, crate::Format::Auto, &mut out, &mut scratch)?;
     }
     Ok((out, w, h))
 }

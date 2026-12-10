@@ -280,7 +280,7 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
 
 
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
-IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif")
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2", ".j2k", ".j2c")
 
 
 def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:

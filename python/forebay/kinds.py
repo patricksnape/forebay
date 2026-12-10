@@ -2,7 +2,7 @@
 
 New data types compose from the parts instead of being enumerated:
 
-- codec: how the bytes decode: jpeg / png / webp / avif / fbzc / raw (dtype, shape) / npy / h264 / hevc /
+- codec: how the bytes decode: jpeg / png / webp / avif / tiff / jpeg2000 / fbzc / raw (dtype, shape) / npy / h264 / hevc /
   flac / wav / aac / utf8 / opaque;
 - role: how the column behaves under joint geometric transforms (`forebay.geometric`): image
   (resampled), mask (nearest), vector_field (resampled; values scale with the resize, negate on a
@@ -28,7 +28,7 @@ from forebay.options import Codec, DType, Role, dtype_of
 if TYPE_CHECKING:
     from forebay import Dataset, Pack
 
-IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF)
+IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF, Codec.TIFF, Codec.JPEG2000)
 """The codecs that decode to an image."""
 
 
@@ -79,6 +79,9 @@ _BY_EXT = {
     "jpg": Kind(Codec.JPEG, Role.IMAGE), "jpeg": Kind(Codec.JPEG, Role.IMAGE), "png": Kind(Codec.PNG, Role.IMAGE),
     "avif": Kind(Codec.AVIF, Role.IMAGE),
     "webp": Kind(Codec.WEBP, Role.IMAGE), "fbzc": Kind(Codec.FBZC, Role.IMAGE),
+    "tif": Kind(Codec.TIFF, Role.IMAGE), "tiff": Kind(Codec.TIFF, Role.IMAGE),
+    "jp2": Kind(Codec.JPEG2000, Role.IMAGE), "j2k": Kind(Codec.JPEG2000, Role.IMAGE),
+    "j2c": Kind(Codec.JPEG2000, Role.IMAGE),
     "flo": Kind(Codec.RAW, Role.VECTOR_FIELD, DType.FLOAT32), "npy": Kind(Codec.NPY), "mp4": Kind(Codec.H264),
     "mkv": Kind(Codec.H264), "flac": Kind(Codec.FLAC), "wav": Kind(Codec.WAV), "m4a": Kind(Codec.AAC),
     "txt": Kind(Codec.UTF8), "json": Kind(Codec.UTF8), "pfm": Kind(Codec.RAW, Role.DEPTH, DType.FLOAT32),

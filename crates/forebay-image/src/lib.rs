@@ -9,6 +9,7 @@
 //! [`Decoder::decode_crop`] returns the decoded pixels plus the crop's exact position inside them,
 //! so the caller (CPU resizer or a GPU kernel) finishes the crop and resize.
 pub mod avif;
+pub mod formats;
 pub mod transcode;
 use std::ffi::CStr;
 
@@ -26,6 +27,9 @@ pub enum Error {
     Png(String),
     #[error("fbzc: {0}")]
     Fbzc(String),
+    /// A format decoded by [`formats`]: its name, and the decoder's error.
+    #[error("{0}: {1}")]
+    Format(&'static str, String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -499,9 +503,14 @@ pub fn fbzc_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Resul
     Ok((w, h))
 }
 
-/// Whether `b` is an image forebay decodes whole (PNG, AVIF, or any blob under Fbzc).
+/// Whether `b` is an image forebay decodes whole (PNG, AVIF, WebP, TIFF, JPEG 2000, or any blob under Fbzc).
 pub fn is_lossless(b: &[u8], format: Format) -> bool {
-    format == Format::Fbzc || is_png(b) || avif::is_avif(b)
+    format == Format::Fbzc
+        || is_png(b)
+        || avif::is_avif(b)
+        || formats::webp::is_webp(b)
+        || formats::tiff::is_tiff(b)
+        || formats::jp2::is_jp2(b)
 }
 
 /// (width, height) of a baseline / progressive JPEG from its SOF marker (no decoder needed).
@@ -550,16 +559,20 @@ pub fn image_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     }
 }
 
-/// Size of a whole-decoded image (PNG, AVIF, or FBZC under [`Format::Fbzc`]).
+/// Size of a whole-decoded image (PNG, AVIF, WebP, TIFF, JPEG 2000, or FBZC under [`Format::Fbzc`]).
 pub fn lossless_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     match format {
         Format::Fbzc => fbzc_size(b),
         Format::Auto if avif::is_avif(b) => avif::size(b),
+        Format::Auto if formats::webp::is_webp(b) => formats::webp::size(b),
+        Format::Auto if formats::tiff::is_tiff(b) => formats::tiff::size(b),
+        Format::Auto if formats::jp2::is_jp2(b) => formats::jp2::size(b),
         Format::Auto => png_size(b),
     }
 }
 
-/// Decode a lossless image to packed 8-bit RGB on the CPU.
+/// Decode a whole-decoded image other than AVIF (which the engine decodes with dav1d) to packed 8-bit RGB on the
+/// CPU.
 pub fn lossless_decode_rgb(
     b: &[u8],
     format: Format,
@@ -568,6 +581,9 @@ pub fn lossless_decode_rgb(
 ) -> Result<(u32, u32)> {
     match format {
         Format::Fbzc => fbzc_decode_rgb(b, out, scratch),
+        Format::Auto if formats::webp::is_webp(b) => formats::webp::decode_rgb(b, out, scratch),
+        Format::Auto if formats::tiff::is_tiff(b) => formats::tiff::decode_rgb(b, out),
+        Format::Auto if formats::jp2::is_jp2(b) => formats::jp2::decode_rgb(b, out),
         Format::Auto => png_decode_rgb(b, out, scratch),
     }
 }
