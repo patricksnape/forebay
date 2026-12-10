@@ -47,6 +47,9 @@ pub struct Tuning {
     /// `~/.cache/forebay/data`).
     pub disk_cache: Option<u64>,
     pub disk_cache_dir: Option<String>,
+    /// Fetch the plan's coming reads into the disk cache while the lane's own reads leave the
+    /// store idle (default on with a disk cache).
+    pub disk_prefetch: Option<bool>,
 }
 
 impl Tuning {

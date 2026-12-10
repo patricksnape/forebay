@@ -1938,6 +1938,70 @@ struct Planned {
 
 type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
 
+/// Bytes of the pieces clips are read in through the disk cache: each piece is an entry, found again
+/// by later clips of its video (their byte ranges differ from epoch to epoch).
+const DISK_CHUNK: u64 = 1 << 20;
+
+/// `ranges` of `obj` (inside its video's `media`), read as the [`DISK_CHUNK`] pieces of the media
+/// that cover them (crate::disk_cache::chunk_cover) and copied out, one buffer per range.
+async fn read_chunked(
+    sched: &Scheduler,
+    obj: &Arc<str>,
+    media: std::ops::Range<u64>,
+    ranges: &[std::ops::Range<u64>],
+) -> Vec<std::result::Result<BufMut, forebay_io::Error>> {
+    let mut pieces: Vec<std::ops::Range<u64>> = ranges
+        .iter()
+        .flat_map(|r| crate::disk_cache::chunk_cover(media.clone(), r.clone(), DISK_CHUNK))
+        .collect();
+    pieces.sort_by_key(|p| p.start);
+    pieces.dedup();
+    let got = sched
+        .read_many(
+            pieces
+                .iter()
+                .map(|p| Read::new(obj.clone(), p.clone()))
+                .collect(),
+        )
+        .await;
+    let mut out = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        let fatal = |e: String| forebay_io::Error::new(forebay_io::ErrorKind::Fatal, e);
+        let mut b = match sched.arena().alloc((r.end - r.start) as usize).await {
+            Ok(b) => b,
+            Err(e) => {
+                out.push(Err(fatal(e.to_string())));
+                continue;
+            }
+        };
+        let i0 = pieces.partition_point(|p| p.end <= r.start);
+        let (mut res, mut at) = (Ok(()), r.start);
+        for (p, g) in pieces[i0..].iter().zip(&got[i0..]) {
+            if p.start >= r.end {
+                break;
+            }
+            match g {
+                Ok(g) => {
+                    let (a, e) = (r.start.max(p.start), r.end.min(p.end));
+                    b[(a - r.start) as usize..(e - r.start) as usize]
+                        .copy_from_slice(&g[(a - p.start) as usize..(e - p.start) as usize]);
+                    at = e;
+                }
+                Err(e) => {
+                    res = Err(e.clone());
+                    break;
+                }
+            }
+        }
+        if res.is_ok() && at < r.end {
+            // (a range outside its video's media: never filled)
+            res = Err(fatal(format!("{obj}: {r:?} outside the video's bytes")));
+        }
+        out.push(res.map(|()| b));
+    }
+    out
+}
+
 /// Plan one item's clip from its media index: the frames to show, the packet groups to read and
 /// decode, the crop and the audio cut (None: unplannable or skipped). Counts into `stats`.
 #[allow(clippy::too_many_arguments)]
@@ -2659,6 +2723,10 @@ fn open_video(
                     (&cfg.uri, cfg.endpoint.as_deref(), &cfg.region),
                 )?,
             };
+            // (the disk cache keeps each manifest version's entries apart)
+            if let Some(v) = dir.file_name() {
+                crate::disk_cache::note_version(&cfg.uri, &v.to_string_lossy());
+            }
             let (o, r) = manifest_rows(
                 &dir,
                 &cfg.uri,
@@ -2848,7 +2916,13 @@ fn open_video(
                     ..Default::default()
                 }),
             );
-            let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
+            let disk = crate::disk_cache::for_dataset(
+                &cfg.tuning,
+                &cfg.uri,
+                wsched.arena().clone(),
+                rt.handle(),
+            );
+            let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
             sched.set_cache(rc.clone());
             (Some((wp, rc)), sched)
         }
@@ -3119,6 +3193,42 @@ impl VideoLane {
             cfg.spacing.clone(),
             cfg.short,
         );
+        // A remote dataset's disk cache (window plans: the window reader's). Clips are read as chunks
+        // of their video's media, kept by when the plan next reads the video (stream positions).
+        let disk = match (&window, remote) {
+            (None, true) => crate::disk_cache::for_dataset(
+                &cfg.tuning,
+                &cfg.uri,
+                sched.arena().clone(),
+                rt.handle(),
+            ),
+            _ => None,
+        };
+        if let Some(dc) = &disk {
+            let media = |rows: &VideoRows, objects: &[Arc<str>], r: u64| {
+                let m = rows.get(r).media;
+                Read::new(objects[m.0 as usize].clone(), m.1..m.1 + m.2)
+            };
+            let (p, rw, ob) = (plan.clone(), rows.clone(), objects.clone());
+            let block = (p.epoch_len(0) / rank.size.max(1))
+                .next_multiple_of(b)
+                .max(b);
+            let of_block: crate::disk_cache::ReadsIn = Arc::new(move |k| {
+                let q0 = k * block;
+                video_feed(p.clone(), bucketed, rank, q0 / b, q0, b)
+                    .take_while(|(q, ..)| *q < q0 + block)
+                    .map(|(q, it, _)| (q, vec![media(&rw, &ob, it.span.sample)]))
+                    .collect()
+            });
+            let plan = crate::disk_cache::Chunked::new(
+                crate::disk_cache::PlanNextUse::by_block(of_block, block),
+                (0..n).map(|r| media(&rows, &objects, r)),
+                DISK_CHUNK,
+            );
+            // (fetched ahead from past the clips the lane reads at once)
+            let lead = (cfg.lookahead.max(1) as u64 + 1) * b;
+            crate::disk_cache::attach(&sched, dc, plan, lead, block);
+        }
         // The rank's item stream: (index in the stream, planner item, bucket).
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with
         // stream index q = step * b + slot.
@@ -3165,6 +3275,7 @@ impl VideoLane {
         let budget_units = ((arena_bytes as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
         let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
         let jobs_io = CloseOnDrop(jobs.clone());
+        let chunked = disk.is_some();
         let io = rt.spawn(async move {
             let mut current: Option<Arc<Batch>> = None;
             // Stage 1 (concurrent, in order): index (cached / built) + frame plan. Small memory.
@@ -3241,6 +3352,12 @@ impl VideoLane {
                                 + p.aud.as_ref().map_or(0, |a| a.range.end - a.range.start)
                         })
                     };
+                    // (read in chunks: the chunks, up to one more at each end, and the copies)
+                    let need = if chunked && need > 0 {
+                        2 * (need + DISK_CHUNK)
+                    } else {
+                        need
+                    };
                     let permits = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                     let permit = budget.acquire_many_owned(permits).await.ok();
                     (q, it, bucket, planned, permit, pool)
@@ -3256,6 +3373,7 @@ impl VideoLane {
                         stats2.clone(),
                     );
                     let wcache = wcache.clone();
+                    let disk = disk.clone();
                     let feats = feats_io.clone();
                     async move {
                         // Window plans: the clip's window is resident before its ranges are read
@@ -3330,7 +3448,25 @@ impl VideoLane {
                                     ((a - i0).max(0) as usize, (e - a).max(0) as usize)
                                 })
                                 .collect();
-                            let mut got = sched.read_many_mut(reqs).await;
+                            let mut got = match &disk {
+                                // The clip's media through the disk cache, in chunks; the columns
+                                // as they are.
+                                Some(dc) => {
+                                    dc.advance(q);
+                                    let m = groups.len() + aud.is_some() as usize;
+                                    let cols = reqs.split_off(m);
+                                    let ranges: Vec<_> =
+                                        reqs.into_iter().map(|r| r.range).collect();
+                                    let media = r.media.1..r.media.1 + r.media.2;
+                                    let (mut a, b) = futures::join!(
+                                        read_chunked(&sched, &obj, media, &ranges),
+                                        sched.read_many_mut(cols)
+                                    );
+                                    a.extend(b);
+                                    a
+                                }
+                                None => sched.read_many_mut(reqs).await,
+                            };
                             // (the columns' reads came last, in order: popped from the back)
                             let mut tail: Vec<Option<BufMut>> = feat_read
                                 .iter()

@@ -180,7 +180,7 @@ jobs:
           "C:\forebay-deps\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode
+      - run: cargo test -p forebay-io -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode
         shell: bash
       - name: The wheel, Python tests (GPU tests skip)
         shell: bash

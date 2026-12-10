@@ -95,8 +95,17 @@ cache that holds half the dataset serves about half of each later epoch from dis
 nearby items are fetched in one request, the bytes between them are other items: the cache keeps the ones the
 plan reads soon, so they cost no request of their own.
 
-The image, tensor, audio, patch and Python lanes read through the disk cache, except with window plans and
-image clips, which keep their own pools. Video reads without it.
+Every lane reads through the disk cache except image clips. A window plan keeps each block's reads as entries,
+used again by the windows that read the block. A video clip's byte range changes from epoch to epoch, so video
+reads its clips in 1 MiB pieces of each video. The pieces are the entries, and the plan keeps the pieces of the
+videos it reads soonest.
+
+The plan also says what comes next, so the cache does not wait for the lane to ask. While the lane's own reads
+leave the store idle, the cache fetches the items the plan reads later, up to an epoch ahead. It fetches only
+items it would keep, so a cache full of items needed sooner fetches nothing. The first epoch then fills the cache
+in the gaps between the lane's reads, rather than only from them. `forebay.tuning.IO(disk_prefetch=False)` turns
+this off.
+
 The cache changes the speed, never the batches. `pipe.tuned(forebay.Tuning(io=forebay.tuning.IO(
 disk_cache_mb=200_000)))` gives it 200 GB, and `pipe.stats()["io"]` reports its hits and the bytes still
 fetched from the store.

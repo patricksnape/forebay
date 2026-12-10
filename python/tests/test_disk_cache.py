@@ -3,6 +3,9 @@ items from disk, a cache smaller than the dataset keeps what the plan reads soon
 Needs an S3-compatible store: FOREBAY_S3_ENDPOINT and FOREBAY_S3_BUCKET (as the CI s3 job), with AWS_* keys."""
 import io
 import os
+import shutil
+import subprocess
+import time
 import uuid
 
 import numpy as np
@@ -10,6 +13,7 @@ import pytest
 from PIL import Image
 
 import forebay
+from forebay.tools import ingest_video
 
 EP, BUCKET = os.environ.get("FOREBAY_S3_ENDPOINT"), os.environ.get("FOREBAY_S3_BUCKET")
 pytestmark = pytest.mark.skipif(not (EP and BUCKET), reason="needs FOREBAY_S3_ENDPOINT and FOREBAY_S3_BUCKET")
@@ -55,8 +59,9 @@ LANES = {
 OUT = {"image": "image", "tensor": "t", "audio": "audio", "python": "n"}
 
 
-def _epochs(uri, tuning, n=3, lane="image"):
-    pipe = LANES[lane](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0))).tuned(tuning)
+def _epochs(uri, tuning, n=3, lane="image", window=None):
+    plan = forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0, window=window)
+    pipe = LANES[lane](forebay.Pipeline(plan)).tuned(tuning)
     out, fetched = [], []
     for e in range(n):
         p = pipe.to_numpy()
@@ -74,6 +79,38 @@ def test_every_lane_reads_later_epochs_from_disk(remote, tmp_path, lane):
                               lane=lane)
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
     assert fetched[1] == fetched[2] == 0.0
+
+
+@pytest.mark.parametrize("lane", ["image", "tensor"])
+def test_window_plans_read_later_epochs_from_disk(remote, tmp_path, lane):
+    uri, _ = remote
+    w = forebay.Window(reuse=1, pool_mb=8, block_mb=1)
+    plain, _ = _epochs(uri, forebay.Tuning(), lane=lane, window=w)
+    cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path))),
+                              lane=lane, window=w)
+    assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
+    assert fetched[1] == fetched[2] == 0.0
+    assert any(f.is_file() for f in tmp_path.rglob("*-*-*"))
+
+
+def test_prefetch_fills_the_cache_while_the_lane_waits(remote, tmp_path):
+    """A consumer that waits leaves the store idle: the items the plan reads next are fetched into the cache
+    meanwhile, well past what the lane reads ahead itself (a few steps of 4 items)."""
+    uri, _ = remote
+
+    def entries(prefetch):
+        d = tmp_path / str(prefetch)
+        t = forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(d), disk_prefetch=prefetch))
+        p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=4, seed=0)))
+        p = p.tuned(t).to_numpy()
+        it = iter(p.epoch(0))
+        next(it)
+        time.sleep(2)
+        n = sum(1 for f in d.rglob("*-*-*") if f.is_file() and ".tmp" not in f.name)
+        del it, p
+        return n
+
+    assert entries(False) < 120 == entries(True)
 
 
 def test_later_epochs_read_from_disk(remote, tmp_path):
@@ -102,3 +139,43 @@ def test_a_small_cache_holds_part_of_the_dataset(remote, tmp_path):
     assert hits > 0.3 * reads
     held = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
     assert held <= size / 2
+
+
+@pytest.fixture(scope="module")
+def remote_video(tmp_path_factory):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    d = tmp_path_factory.mktemp("vids")
+    paths = []
+    for i in range(6):
+        p = str(d / f"{i}.mp4")
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=duration=4:size=96x80:rate=16", "-c:v", "libx264", "-g", "16", "-pix_fmt",
+                        "yuv420p", p], check=True)
+        paths.append(p)
+    uri = f"s3://{BUCKET}/disk-cache-video-{uuid.uuid4().hex[:8]}"
+    ingest_video.main([uri, *paths, "--endpoint", EP, "--seed", "-1"])
+    return uri
+
+
+def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
+    """Clips differ from epoch to epoch, so video keeps the pieces of each video its clips read: once every video's
+    clips have been read, the pieces they need are on disk."""
+
+    def run(tuning, n=4):
+        pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(remote_video, endpoint=EP), batch=3, seed=0))
+        pipe = pipe.video(frames=4).transform(forebay.Resize((32, 32))).tuned(tuning)
+        out, fetched = [], []
+        for e in range(n):
+            p = pipe.to_numpy()
+            out += [np.asarray(b["video"]).copy() for _, b in p.epoch(e)]
+            fetched.append(p.stats()["io"][0])
+        return out, fetched
+
+    plain, _ = run(forebay.Tuning())
+    t = forebay.Tuning(io=forebay.tuning.IO(disk_cache_mb=64, disk_cache_dir=str(tmp_path)))
+    cached, _ = run(t)
+    assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
+    # (the 1 MiB pieces of these small videos are whole videos: a later run reads none from the store)
+    _, again = run(t, 1)
+    assert " 0.0 MB" in again[0], again

@@ -935,6 +935,12 @@ impl TensorLane {
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
+            let disk = crate::disk_cache::for_dataset(
+                &cfg.tuning,
+                &cfg.uri,
+                sched.arena().clone(),
+                rt.handle(),
+            );
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
                     locs3
@@ -945,7 +951,8 @@ impl TensorLane {
                         })
                         .collect()
                 });
-                let mut reader = crate::window_io::WindowReader::new(sched3, wp.clone(), reads);
+                let mut reader =
+                    crate::window_io::WindowReader::new(sched3, wp.clone(), reads, disk);
                 for s in start.. {
                     let bt = wp.rank_batch(s, rank.size, rank.rank);
                     let Some(parts) = reader.batch(&bt).await else {
@@ -1000,9 +1007,13 @@ impl TensorLane {
             })
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
-            let disk = crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri, sched.arena().clone());
+            let disk = crate::disk_cache::for_dataset(
+                &cfg.tuning,
+                &cfg.uri,
+                sched.arena().clone(),
+                rt.handle(),
+            );
             if let Some(dc) = &disk {
-                sched.set_cache(dc.clone());
                 let (p, lc, ob, sp) = (plan.clone(), locs.clone(), objects.clone(), specs.clone());
                 let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
                     let row = lc.row(p.item(rank.position(b, q)).unit);
@@ -1015,7 +1026,10 @@ impl TensorLane {
                         .collect()
                 });
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
-                dc.set_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
+                // (fetched ahead from past the positions the lane reads at once)
+                let plan = crate::disk_cache::PlanNextUse::new(at, per_epoch);
+                let lead = (par as u64).max(b);
+                crate::disk_cache::attach(&sched, dc, plan, lead, per_epoch);
             }
             rt.spawn(async move {
                 let msgs = futures::stream::iter(start * b..)

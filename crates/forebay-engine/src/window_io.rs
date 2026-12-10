@@ -10,6 +10,7 @@ use forebay_core::Buf;
 use forebay_io::{Read, Scheduler};
 use forebay_plan::{Layout, Repeats, Rule, WindowBatch, WindowConfig, WindowPlan};
 
+use crate::disk_cache::LaneDisk;
 use crate::{Error, Result};
 
 /// Window-plan settings for a lane.
@@ -145,6 +146,92 @@ pub fn build_plan(
 /// The reads of one unit (one per part: an image's blob, a row's tensors, ...).
 pub type UnitReads = Arc<dyn Fn(u64) -> Vec<Read> + Send + Sync>;
 
+/// A block's reads as the window readers fetch them: its units' reads merged where adjacent (within
+/// the scheduler's gap), one request (and one disk cache entry) per merged run, whatever window
+/// the block falls in.
+struct BlockReads {
+    /// The merged runs.
+    runs: Vec<Read>,
+    /// Each unit of the block (excluded ones too, with no parts), each part: (run, its range).
+    parts: Vec<Vec<(usize, std::ops::Range<u64>)>>,
+}
+
+fn block_reads(
+    plan: &WindowPlan,
+    reads: &UnitReads,
+    b: usize,
+    cfg: &forebay_io::Config,
+) -> BlockReads {
+    let mut reqs = Vec::new();
+    let mut counts = Vec::new();
+    for u in plan.layout().block_units(b) {
+        let r = if plan.excluded(u) {
+            Vec::new()
+        } else {
+            reads(u)
+        };
+        counts.push(r.len());
+        reqs.extend(r);
+    }
+    let groups = forebay_io::coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
+    let mut run_of = vec![0; reqs.len()];
+    for (g, (_, members)) in groups.iter().enumerate() {
+        for &i in members {
+            run_of[i] = g;
+        }
+    }
+    let mut k = 0;
+    let parts = counts
+        .into_iter()
+        .map(|n| {
+            let v = (k..k + n)
+                .map(|i| (run_of[i], reqs[i].range.clone()))
+                .collect();
+            k += n;
+            v
+        })
+        .collect();
+    BlockReads {
+        runs: groups.into_iter().map(|(g, _)| g).collect(),
+        parts,
+    }
+}
+
+/// The disk cache's clock for window plans: epoch `e`'s window `w` (an epoch per index block).
+fn clock(e: u32, w: u32) -> u64 {
+    (e as u64) << 32 | w as u64
+}
+
+/// Attach `disk` (a remote dataset's disk cache) to `sched`, the scheduler a window reader reads
+/// through, evicting by the plan's window order: each block's merged runs are entries, used again
+/// in the windows that read the block. Windows are fetched ahead into it from past the ones the
+/// reader holds and prefetches (the previous, this one and two more) to the end of the next epoch.
+fn attach_disk(
+    sched: &Scheduler,
+    plan: &Arc<WindowPlan>,
+    reads: &UnitReads,
+    disk: Option<LaneDisk>,
+) -> Option<LaneDisk> {
+    let dc = disk?;
+    let (p, rd, cfg) = (plan.clone(), reads.clone(), sched.config().clone());
+    let of_epoch: crate::disk_cache::ReadsIn = Arc::new(move |e| {
+        let e = e as u32;
+        (0..p.windows(e))
+            .map(|w| {
+                let runs = p
+                    .window_reads(e, w)
+                    .into_iter()
+                    .flat_map(|(b, _)| block_reads(&p, &rd, b as usize, &cfg).runs)
+                    .collect();
+                (clock(e, w), runs)
+            })
+            .collect()
+    });
+    let plan = crate::disk_cache::PlanNextUse::by_block(of_epoch, 1 << 32);
+    crate::disk_cache::attach(sched, &dc, plan, 3, 1 << 32);
+    Some(dc)
+}
+
 /// A window's reads: read index -> (its block's first unit, each unit's parts).
 type Win = Arc<HashMap<u32, (u64, Vec<Vec<Option<Buf>>>)>>;
 
@@ -156,6 +243,7 @@ pub struct WindowReader {
     pending: BTreeMap<(u32, u32), tokio::task::JoinHandle<Win>>,
     /// Completion of the last fetch started: each fetch waits for it before reading (FetchChain).
     chain: FetchChain,
+    disk: Option<LaneDisk>,
 }
 
 /// Window fetches read one after another, in the order they were started. Concurrent fetches
@@ -180,7 +268,15 @@ impl FetchChain {
 }
 
 impl WindowReader {
-    pub fn new(sched: Scheduler, plan: Arc<WindowPlan>, reads: UnitReads) -> Self {
+    /// `disk`: the remote dataset's disk cache (crate::disk_cache::for_dataset), attached to
+    /// `sched` here.
+    pub fn new(
+        sched: Scheduler,
+        plan: Arc<WindowPlan>,
+        reads: UnitReads,
+        disk: Option<LaneDisk>,
+    ) -> Self {
+        let disk = attach_disk(&sched, &plan, &reads, disk);
         WindowReader {
             sched,
             plan,
@@ -188,50 +284,47 @@ impl WindowReader {
             wins: BTreeMap::new(),
             pending: BTreeMap::new(),
             chain: FetchChain::default(),
+            disk,
         }
     }
 
     fn fetch(&mut self, e: u32, w: u32) -> tokio::task::JoinHandle<Win> {
         let (sched, plan, reads) = (self.sched.clone(), self.plan.clone(), self.reads.clone());
+        let disk = self.disk.clone();
         let (prev, done) = self.chain.link();
         tokio::spawn(async move {
             if let Some(p) = prev {
                 let _ = p.await;
             }
+            if let Some(dc) = &disk {
+                dc.advance(clock(e, w));
+            }
             let range = plan.window_read_range(e, w);
+            let cfg = sched.config().clone();
             let mut reqs = Vec::new();
-            // (read index, first unit, first request, units, parts per unit)
+            // (read index, first unit, first run, the block's parts)
             let mut spans = Vec::new();
             for (i, (b, _)) in plan.window_reads(e, w).into_iter().enumerate() {
-                let units = plan.layout().block_units(b as usize);
-                let at = reqs.len();
-                let mut parts = Vec::new();
-                for u in units.clone() {
-                    let r = if plan.excluded(u) {
-                        Vec::new()
-                    } else {
-                        reads(u)
-                    };
-                    parts.push(r.len());
-                    reqs.extend(r);
-                }
-                spans.push((range.start + i as u32, units.start, at, parts));
+                let br = block_reads(&plan, &reads, b as usize, &cfg);
+                let first = plan.layout().block_units(b as usize).start;
+                spans.push((range.start + i as u32, first, reqs.len(), br.parts));
+                reqs.extend(br.runs);
             }
-            let bufs = sched.read_many(reqs).await;
+            let bufs = sched.read_many(reqs.clone()).await;
             drop(done);
             let map = spans
                 .into_iter()
                 .map(|(ri, first, at, parts)| {
-                    let mut k = at;
                     let per = parts
                         .into_iter()
-                        .map(|n| {
-                            let v = bufs[k..k + n]
-                                .iter()
-                                .map(|b| b.as_ref().ok().cloned())
-                                .collect();
-                            k += n;
-                            v
+                        .map(|p| {
+                            p.into_iter()
+                                .map(|(g, r)| {
+                                    let b = bufs[at + g].as_ref().ok()?;
+                                    let s = reqs[at + g].range.start;
+                                    Some(b.slice((r.start - s) as usize..(r.end - s) as usize))
+                                })
+                                .collect()
                         })
                         .collect();
                     (ri, (first, per))
@@ -312,6 +405,7 @@ pub struct RangeCache {
     plan: Arc<WindowPlan>,
     reads: UnitReads,
     state: std::sync::Mutex<CacheState>,
+    disk: Option<LaneDisk>,
 }
 
 #[derive(Default)]
@@ -321,13 +415,21 @@ struct CacheState {
 }
 
 impl RangeCache {
-    /// `sched` reads the windows (it must not itself use this cache).
-    pub fn new(sched: Scheduler, plan: Arc<WindowPlan>, reads: UnitReads) -> Arc<Self> {
+    /// `sched` reads the windows (it must not itself use this cache); `disk`: the remote
+    /// dataset's disk cache (crate::disk_cache::for_dataset), attached to `sched` here.
+    pub fn new(
+        sched: Scheduler,
+        plan: Arc<WindowPlan>,
+        reads: UnitReads,
+        disk: Option<LaneDisk>,
+    ) -> Arc<Self> {
+        let disk = attach_disk(&sched, &plan, &reads, disk);
         Arc::new(RangeCache {
             sched,
             plan,
             reads,
             state: Default::default(),
+            disk,
         })
     }
 
@@ -346,9 +448,13 @@ impl RangeCache {
         }
         let (prev, done) = st.chain.link();
         let (sched, plan, reads) = (self.sched.clone(), self.plan.clone(), self.reads.clone());
+        let disk = self.disk.clone();
         let cell = async move {
             if let Some(p) = prev {
                 let _ = p.await;
+            }
+            if let Some(dc) = &disk {
+                dc.advance(clock(k.0, k.1));
             }
             let win = Self::fetch(sched, plan, reads, k.0, k.1).await;
             drop(done);
@@ -368,25 +474,19 @@ impl RangeCache {
         e: u32,
         w: u32,
     ) -> Arc<WinBytes> {
-        let mut reqs = Vec::new();
-        for (b, _) in plan.window_reads(e, w) {
-            for u in plan.read_units(b as usize) {
-                reqs.extend(reads(u));
-            }
-        }
-        // Keep the merged runs (not per-request slices): a reader that merges adjacent ranges of
-        // its own (clip frames) then finds its merged range inside one run.
+        // Each block's merged runs (not per-request slices): a reader that merges adjacent ranges
+        // of its own (clip frames) finds its merged range inside one run, as it lies in one unit.
         let cfg = sched.config().clone();
-        let groups = forebay_io::coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
-        let got = futures::future::join_all(groups.into_iter().map(|(g, _)| {
-            let s = sched.clone();
-            async move { (g.object.clone(), g.range.start, s.read(g).await) }
-        }))
-        .await;
+        let runs: Vec<Read> = plan
+            .window_reads(e, w)
+            .into_iter()
+            .flat_map(|(b, _)| block_reads(&plan, &reads, b as usize, &cfg).runs)
+            .collect();
+        let got = sched.read_many(runs.clone()).await;
         let mut map: WinBytes = HashMap::new();
-        for (o, start, b) in got {
+        for (r, b) in runs.into_iter().zip(got) {
             if let Ok(b) = b {
-                map.entry(o).or_default().push((start, b));
+                map.entry(r.object).or_default().push((r.range.start, b));
             }
         }
         Arc::new(map)

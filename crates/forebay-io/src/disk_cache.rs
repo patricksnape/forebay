@@ -15,9 +15,10 @@
 //! cache drops the least recently used. Only speed depends on the cache: a missing or unreadable
 //! file is a miss.
 //!
-//! One cache per directory per process ([`DiskCache::shared`]), holding at most its `cap`. Several
-//! processes may share a directory (each counts its own entries against its own `cap`, and an entry
-//! another process removed is a miss).
+//! The cache decides what to keep; a [`Store`] holds the bytes. [`FileStore`] keeps each entry as a
+//! file in a directory. One cache per directory per process ([`DiskCache::shared`]), holding at most
+//! its `cap`. Several processes may share a directory (each counts its own entries against its own
+//! `cap`, and an entry another process removed is a miss).
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
 use std::ops::Range;
@@ -49,6 +50,85 @@ pub trait NextUse: Send + Sync + 'static {
     }
 }
 
+/// Where a [`DiskCache`] keeps its entries' bytes. The cache decides what to keep and when to drop it;
+/// a store only writes, reads and removes entries by key, and lists the ones it already holds.
+pub trait Store: Send + Sync + 'static {
+    /// The entries held when the cache opens (left by an earlier run), each with when it was
+    /// written (newest are kept first within the cap).
+    fn scan(&self) -> Vec<(Option<std::time::SystemTime>, Key)>;
+    /// Write an entry (on the cache's writer thread). False: not written.
+    fn write(&self, k: Key, data: &[u8]) -> bool;
+    /// Read an entry into `dst`, which is exactly its length. False: missing or unreadable.
+    fn read(&self, k: Key, dst: &mut [u8]) -> bool;
+    /// Remove an entry (missing: nothing to do).
+    fn remove(&self, k: Key);
+}
+
+/// A [`Store`] of one file per entry in a directory: `<dir>/<first hash byte>/<hash>-<start>-<len>`,
+/// written to a temporary name and renamed.
+pub struct FileStore {
+    dir: PathBuf,
+}
+
+impl FileStore {
+    /// The store in `dir` (created if missing).
+    pub fn open(dir: &Path) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        Ok(FileStore {
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    fn path(&self, k: Key) -> PathBuf {
+        self.dir
+            .join(format!("{:02x}", k.0 >> 56))
+            .join(format!("{:016x}-{}-{}", k.0, k.1, k.2))
+    }
+}
+
+impl Store for FileStore {
+    fn scan(&self) -> Vec<(Option<std::time::SystemTime>, Key)> {
+        let mut found = Vec::new();
+        let Ok(subs) = std::fs::read_dir(&self.dir) else {
+            return found;
+        };
+        for sub in subs.flatten() {
+            let Ok(files) = std::fs::read_dir(sub.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let age = f.metadata().and_then(|m| m.modified()).ok();
+                let Some(k) = parse_name(&f.file_name().to_string_lossy()) else {
+                    // (a write a stopped process left; a younger one may be another's in progress)
+                    let old = age
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|d| d > STALE_TMP);
+                    if old {
+                        let _ = std::fs::remove_file(f.path());
+                    }
+                    continue;
+                };
+                found.push((age, k));
+            }
+        }
+        found
+    }
+
+    fn write(&self, k: Key, data: &[u8]) -> bool {
+        write_file(&self.path(k), data).is_ok()
+    }
+
+    fn read(&self, k: Key, dst: &mut [u8]) -> bool {
+        std::fs::File::open(self.path(k))
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, dst))
+            .is_ok()
+    }
+
+    fn remove(&self, k: Key) {
+        let _ = std::fs::remove_file(self.path(k));
+    }
+}
+
 /// The 64-bit FNV-1a hash of an object name: the key a [`NextUse`] is asked about.
 pub fn object_hash(object: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -68,8 +148,8 @@ const REFRESH: usize = 256;
 /// A temporary file older than this is a write a stopped process left (younger: in progress).
 const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(3600);
 
-/// (object hash, start, len)
-type Key = (u64, u64, u64);
+/// An entry's key: (object hash ([`object_hash`]), start, len).
+pub type Key = (u64, u64, u64);
 
 struct Entry {
     /// Next use (the eviction order: the largest goes first).
@@ -119,7 +199,7 @@ struct Lane {
 }
 
 struct Shared {
-    dir: PathBuf,
+    store: Arc<dyn Store>,
     cap: u64,
     state: Mutex<State>,
     lanes: Mutex<Vec<Weak<Lane>>>,
@@ -129,12 +209,6 @@ struct Shared {
 }
 
 impl Shared {
-    fn path(&self, k: Key) -> PathBuf {
-        self.dir
-            .join(format!("{:02x}", k.0 >> 56))
-            .join(format!("{:016x}-{}-{}", k.0, k.1, k.2))
-    }
-
     /// The live lanes that have a plan.
     fn plans(&self) -> Vec<Arc<Lane>> {
         let mut ls = self.lanes.lock().unwrap();
@@ -230,39 +304,22 @@ impl DiskCache {
         })
     }
 
-    /// Open (or create) the cache in `dir`, holding at most `cap` bytes. Entries a previous run
-    /// left are kept (the oldest dropped past `cap`), and come first out when nothing says
-    /// otherwise.
+    /// Open (or create) the cache in `dir` (a [`FileStore`]), holding at most `cap` bytes.
     pub fn open(dir: &Path, cap: u64) -> std::io::Result<Arc<Self>> {
-        std::fs::create_dir_all(dir)?;
+        Self::with_store(Arc::new(FileStore::open(dir)?), cap)
+    }
+
+    /// A cache of at most `cap` bytes kept in `store`. Entries a previous run left are kept (the
+    /// oldest dropped past `cap`), and come first out when nothing says otherwise.
+    pub fn with_store(store: Arc<dyn Store>, cap: u64) -> std::io::Result<Arc<Self>> {
         let mut st = State::default();
-        let mut found = Vec::new();
-        for sub in std::fs::read_dir(dir)?.flatten() {
-            let Ok(files) = std::fs::read_dir(sub.path()) else {
-                continue;
-            };
-            for f in files.flatten() {
-                let name = f.file_name();
-                let age = f.metadata().and_then(|m| m.modified()).ok();
-                let Some(k) = parse_name(&name.to_string_lossy()) else {
-                    // (a write a stopped process left; a younger one may be another's in progress)
-                    let old = age
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|d| d > STALE_TMP);
-                    if old {
-                        let _ = std::fs::remove_file(f.path());
-                    }
-                    continue;
-                };
-                found.push((age, k, f.path()));
-            }
-        }
+        let mut found = store.scan();
         // Newest first: the newest are kept within `cap`.
         found.sort_by_key(|x| std::cmp::Reverse(x.0));
         let mut kept = Vec::new();
-        for (_, k, p) in found {
+        for (_, k) in found {
             if st.used + k.2 > cap {
-                let _ = std::fs::remove_file(p);
+                store.remove(k);
                 continue;
             }
             st.used += k.2;
@@ -277,7 +334,7 @@ impl DiskCache {
             st.by_next.insert((next, k));
         }
         let shared = Arc::new(Shared {
-            dir: dir.to_path_buf(),
+            store,
             cap,
             state: Mutex::new(st),
             lanes: Mutex::new(Vec::new()),
@@ -292,10 +349,10 @@ impl DiskCache {
             .spawn(move || {
                 for job in rx {
                     for e in job.evict {
-                        let _ = std::fs::remove_file(w.path(e));
+                        w.store.remove(e);
                     }
                     let k = job.key;
-                    let ok = write_file(&w.path(k), &job.data).is_ok();
+                    let ok = w.store.write(k, &job.data);
                     let mut st = w.state.lock().unwrap();
                     match (ok, st.map.get_mut(&k)) {
                         (true, Some(e)) => {
@@ -305,7 +362,7 @@ impl DiskCache {
                         (true, None) => {
                             // (evicted while queued)
                             drop(st);
-                            let _ = std::fs::remove_file(w.path(k));
+                            w.store.remove(k);
                         }
                         (false, _) => st.remove(k),
                     }
@@ -351,9 +408,7 @@ impl DiskCache {
             st.set_next(k, n);
         }
         let mut b = arena.try_alloc(k.2 as usize).ok().flatten()?;
-        let ok = std::fs::File::open(s.path(k))
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))
-            .is_ok();
+        let ok = s.store.read(k, &mut b);
         if !ok {
             // (deleted by another process, or cut short: a miss, and no longer an entry)
             s.state.lock().unwrap().remove(k);
@@ -368,6 +423,33 @@ impl DiskCache {
     /// entry's that can make room. `data` is copied only when it is kept.
     fn offer(&self, object: &str, offset: u64, data: Data<'_>) {
         self.offer_key((object_hash(object), offset, data.len() as u64), data);
+    }
+
+    /// Whether an offer of `k` now would be kept: not held, and needed before entries that can
+    /// make room (or there is room).
+    fn would_keep(&self, k: Key) -> bool {
+        let s = &self.shared;
+        if k.2 == 0 || k.2 > self.max_entry() {
+            return false;
+        }
+        let plans = s.plans();
+        let mut st = s.state.lock().unwrap();
+        if st.map.contains_key(&k) {
+            return false;
+        }
+        s.refresh(&mut st, &plans);
+        let next = s.next_of(&mut st, &plans, k);
+        if next == u64::MAX {
+            return false;
+        }
+        let mut free = s.cap - st.used.min(s.cap);
+        for &(n, e) in st.by_next.iter().rev() {
+            if free >= k.2 || n <= next {
+                break;
+            }
+            free += e.2;
+        }
+        free >= k.2
     }
 
     fn offer_key(&self, k: Key, data: Data<'_>) {
@@ -461,6 +543,18 @@ impl View {
         self.lane.now.fetch_max(now, Relaxed);
     }
 
+    /// The position this lane has reached.
+    pub fn now(&self) -> u64 {
+        self.lane.now.load(Relaxed)
+    }
+
+    /// Whether `object[range]` is worth fetching ahead into the cache: not held, read again by a
+    /// plan, and kept if offered now.
+    pub fn wants(&self, object: &str, range: Range<u64>) -> bool {
+        self.cache
+            .would_keep((object_hash(object), range.start, range.end - range.start))
+    }
+
     /// The shared cache.
     pub fn cache(&self) -> &Arc<DiskCache> {
         &self.cache
@@ -518,10 +612,14 @@ fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         SEQ.fetch_add(1, Relaxed)
     ));
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(data)?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    let res = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(data))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        // (a full disk, or on Windows a rename onto an entry another process has open)
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 #[cfg(test)]
@@ -576,6 +674,54 @@ mod tests {
         let d = std::env::temp_dir().join(format!("fb-dc-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// Entries in memory: a store other than files.
+    #[derive(Default)]
+    struct Mem(Mutex<HashMap<Key, Vec<u8>>>);
+    impl Store for Mem {
+        fn scan(&self) -> Vec<(Option<std::time::SystemTime>, Key)> {
+            self.0.lock().unwrap().keys().map(|&k| (None, k)).collect()
+        }
+        fn write(&self, k: Key, data: &[u8]) -> bool {
+            self.0.lock().unwrap().insert(k, data.to_vec());
+            true
+        }
+        fn read(&self, k: Key, dst: &mut [u8]) -> bool {
+            match self.0.lock().unwrap().get(&k) {
+                Some(v) if v.len() == dst.len() => {
+                    dst.copy_from_slice(v);
+                    true
+                }
+                _ => false,
+            }
+        }
+        fn remove(&self, k: Key) {
+            self.0.lock().unwrap().remove(&k);
+        }
+    }
+
+    #[test]
+    fn any_store_holds_the_entries_and_wants_follows_the_plan() {
+        let store = Arc::new(Mem::default());
+        let c = DiskCache::with_store(store.clone(), 32)
+            .unwrap()
+            .view(Arena::heap(1 << 20));
+        let uses: HashMap<u64, Vec<u64>> = (0..9u64).map(|i| (4 * i, vec![10 + i])).collect();
+        c.set_next_use(Arc::new(Plan(uses)));
+        assert!(c.wants("o", 0..4));
+        assert!(!c.wants("o", 100..104)); // (never read)
+        for i in 0..8u64 {
+            c.put("o", 4 * i, &[i as u8; 4]);
+        }
+        settle(&c);
+        assert_eq!(store.0.lock().unwrap().len(), 8);
+        assert_eq!(&*c.get("o", 12..16).unwrap(), &[3; 4]);
+        // Held, or needed after everything held: not wanted.
+        assert!(!c.wants("o", 0..4) && !c.wants("o", 32..36));
+        c.advance(14);
+        // Past the reads of items 0..=4: their room goes to item 8.
+        assert!(c.wants("o", 32..36));
     }
 
     #[test]

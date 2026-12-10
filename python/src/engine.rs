@@ -2720,6 +2720,7 @@ fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_eng
         hybrid_extra_mb: kwarg(d, "hybrid_extra_mb", None)?,
         disk_cache: kwarg(d, "disk_cache", None)?,
         disk_cache_dir: kwarg(d, "disk_cache_dir", None)?,
+        disk_prefetch: kwarg(d, "disk_prefetch", None)?,
     })
 }
 

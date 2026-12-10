@@ -20,14 +20,32 @@ pub(crate) fn note_version(uri: &str, version: &str) {
     v.push((uri, version.to_string()));
 }
 
+/// A lane's handle on a disk cache: its view (the clock: `advance`), and where and whether it fetches
+/// ahead.
+#[derive(Clone)]
+pub struct LaneDisk {
+    view: Arc<DiskCacheView>,
+    rt: tokio::runtime::Handle,
+    prefetch: bool,
+}
+
+impl std::ops::Deref for LaneDisk {
+    type Target = DiskCacheView;
+    fn deref(&self) -> &DiskCacheView {
+        &self.view
+    }
+}
+
 /// A lane's handle on the disk cache of the remote dataset `uri` (None: off, a local dataset, or
-/// no manifest version known). Each dataset and manifest version gets its own directory under the
-/// tuning's (default `~/.cache/forebay/data`); older versions' directories are removed.
+/// no manifest version known), returning hits in `arena` and fetching ahead on `rt`. Each dataset
+/// and manifest version gets its own directory under the tuning's (default
+/// `~/.cache/forebay/data`); older versions' directories are removed.
 pub fn for_dataset(
     tuning: &Tuning,
     uri: &str,
     arena: forebay_core::Arena,
-) -> Option<Arc<DiskCacheView>> {
+    rt: &tokio::runtime::Handle,
+) -> Option<LaneDisk> {
     let cap = tuning.disk_cache.filter(|&c| c > 0)?;
     if !uri.contains("://") || uri.starts_with("file://") {
         return None;
@@ -56,7 +74,11 @@ pub fn for_dataset(
         }
     }
     match DiskCache::shared(&dir, cap) {
-        Ok(c) => Some(c.view(arena)),
+        Ok(c) => Some(LaneDisk {
+            view: c.view(arena),
+            rt: rt.clone(),
+            prefetch: tuning.disk_prefetch != Some(false),
+        }),
         Err(e) => {
             eprintln!(
                 "forebay: disk cache {} not opened ({e}); reading without it",
@@ -79,13 +101,20 @@ pub type ReadsFrom = Arc<dyn Fn(u64) -> Box<dyn Iterator<Item = Vec<Read>>> + Se
 struct Block {
     uses: HashMap<(u64, u64, u64), Vec<u64>>,
     by_object: HashMap<u64, Vec<(u64, u64)>>,
+    /// Every read in position order (for fetching ahead): (position, key).
+    by_pos: Vec<(u64, (u64, u64, u64))>,
+    names: HashMap<u64, Arc<str>>,
 }
+
+/// The reads of one block of positions: each position with its reads (positions with none may be
+/// left out). For plans whose clock is sparse (window plans: an epoch per block).
+pub type ReadsIn = Arc<dyn Fn(u64) -> Vec<(u64, Vec<Read>)> + Send + Sync>;
 
 /// A lane's next uses from its plan: the reads of each position, indexed `block` positions at a
 /// time (the current block and the next: a range read no sooner counts as not read again). The
 /// lane's `advance` prepares the next block on a background thread.
 pub struct PlanNextUse {
-    from: ReadsFrom,
+    of_block: ReadsIn,
     block: u64,
     blocks: Mutex<HashMap<u64, Arc<Block>>>,
     /// Blocks being built in the background.
@@ -107,9 +136,18 @@ impl PlanNextUse {
 
     /// As [`PlanNextUse::new`], from the reads of the positions from a given one, in order.
     pub fn from_stream(from: ReadsFrom, block: u64) -> Arc<Self> {
+        let block = block.max(1024);
+        Self::by_block(
+            Arc::new(move |b| (b * block..(b + 1) * block).zip(from(b * block)).collect()),
+            block,
+        )
+    }
+
+    /// From each block's reads (`of_block(b)`: the positions `b * block..(b + 1) * block`).
+    pub fn by_block(of_block: ReadsIn, block: u64) -> Arc<Self> {
         Arc::new_cyclic(|me| PlanNextUse {
-            from,
-            block: block.max(1024),
+            of_block,
+            block: block.max(1),
             blocks: Mutex::new(HashMap::new()),
             building: Mutex::new(Vec::new()),
             me: me.clone(),
@@ -117,9 +155,8 @@ impl PlanNextUse {
     }
 
     fn build(&self, b: u64) -> Block {
-        let r: Range<u64> = b * self.block..(b + 1) * self.block;
         let mut blk = Block::default();
-        for (q, reads) in r.zip((self.from)(b * self.block)) {
+        for (q, reads) in (self.of_block)(b) {
             for rd in reads {
                 let h = object_hash(&rd.object);
                 let k = (h, rd.range.start, rd.range.end - rd.range.start);
@@ -128,11 +165,17 @@ impl PlanNextUse {
                     blk.by_object.entry(h).or_default().push((k.1, k.2));
                 }
                 v.push(q);
+                blk.by_pos.push((q, k));
+                blk.names.entry(h).or_insert(rd.object);
             }
         }
         for v in blk.by_object.values_mut() {
             v.sort_unstable();
         }
+        for v in blk.uses.values_mut() {
+            v.sort_unstable();
+        }
+        blk.by_pos.sort_unstable();
         blk
     }
 
@@ -144,6 +187,36 @@ impl PlanNextUse {
         let mut bl = self.blocks.lock().unwrap();
         bl.retain(|&k, _| k + 1 >= b); // (the block before stays for reads still in flight)
         bl.entry(b).or_insert(blk).clone()
+    }
+}
+
+/// The reads a lane's plan makes ahead, for fetching them into the cache early.
+pub trait Ahead: Send + Sync + 'static {
+    /// The reads at the first `positions` positions in `from..to` that have reads, in position
+    /// order.
+    fn ahead(&self, from: u64, to: u64, positions: usize) -> Vec<(u64, Read)>;
+}
+
+impl Ahead for PlanNextUse {
+    fn ahead(&self, from: u64, to: u64, positions: usize) -> Vec<(u64, Read)> {
+        let mut out: Vec<(u64, Read)> = Vec::new();
+        let mut seen = 0;
+        let mut b = from / self.block;
+        while b.saturating_mul(self.block) < to {
+            let ix = self.index(b);
+            let i = ix.by_pos.partition_point(|&(q, _)| q < from);
+            for &(q, k) in ix.by_pos[i..].iter().take_while(|&&(q, _)| q < to) {
+                if out.last().is_none_or(|x| x.0 != q) {
+                    if seen == positions {
+                        return out;
+                    }
+                    seen += 1;
+                }
+                out.push((q, Read::new(ix.names[&k.0].clone(), k.1..k.1 + k.2)));
+            }
+            b += 1;
+        }
+        out
     }
 }
 
@@ -204,5 +277,286 @@ impl NextUse for PlanNextUse {
                     p.building.lock().unwrap().retain(|&x| x != next);
                 }
             });
+    }
+}
+
+/// Positions fetched ahead per round, at most.
+const AHEAD_STEP: usize = 256;
+
+/// Attach `disk` to the lane's scheduler `sched`, evicting by `plan`, and (unless the tuning turns it
+/// off) fetch ahead: see [`prefetch`].
+pub fn attach<P: NextUse + Ahead>(
+    sched: &forebay_io::Scheduler,
+    disk: &LaneDisk,
+    plan: Arc<P>,
+    lead: u64,
+    horizon: u64,
+) {
+    sched.set_cache(disk.view.clone());
+    disk.view.set_next_use(plan.clone());
+    if disk.prefetch {
+        prefetch(&disk.rt, sched, &disk.view, plan, lead, horizon);
+    }
+}
+
+/// Fetch what the plan reads from `lead` positions past the lane's to `horizon` past it into the
+/// disk cache, while the scheduler has no read of the lane's waiting and uses under half its limit:
+/// the store's idle time becomes later hits. Only reads the cache would keep are fetched (a full cache of reads needed sooner
+/// fetches nothing), a round at a time, at most an eighth of the scheduler's arena at once. Runs on
+/// `rt` until the lane drops its scheduler.
+pub fn prefetch(
+    rt: &tokio::runtime::Handle,
+    sched: &forebay_io::Scheduler,
+    disk: &Arc<DiskCacheView>,
+    plan: Arc<dyn Ahead>,
+    lead: u64,
+    horizon: u64,
+) {
+    let (ws, wd) = (sched.downgrade(), Arc::downgrade(disk));
+    let budget = (sched.arena().capacity() as u64 / 8).max(1);
+    rt.spawn(async move {
+        let idle = || tokio::time::sleep(std::time::Duration::from_millis(20));
+        let mut cur = 0u64;
+        loop {
+            let (Some(s), Some(d)) = (ws.upgrade(), wd.upgrade()) else {
+                return;
+            };
+            let now = d.now();
+            cur = cur.max(now + lead);
+            let end = now + horizon;
+            let st = s.stats();
+            if cur >= end || st.queued > 0 || st.inflight as f64 >= st.limit / 2.0 {
+                drop((s, d));
+                idle().await;
+                continue;
+            }
+            let p = plan.clone();
+            let round = tokio::task::spawn_blocking(move || p.ahead(cur, end, AHEAD_STEP)).await;
+            let Ok(reads) = round else {
+                return;
+            };
+            // The round covers up to its last position (all of `end` when the plan has fewer
+            // positions with reads left before it).
+            let distinct = 1 + reads.windows(2).filter(|w| w[0].0 != w[1].0).count();
+            let to = match reads.last() {
+                Some(&(q, _)) if distinct == AHEAD_STEP => q + 1,
+                _ => end,
+            };
+            // This round: the reads the cache would keep, up to the byte budget (the round
+            // ends before the position that would pass it).
+            let (mut want, mut bytes) = (Vec::new(), 0u64);
+            let mut next = to;
+            for (q, r) in reads {
+                let n = r.range.end - r.range.start;
+                if !d.wants(&r.object, r.range.clone()) {
+                    continue;
+                }
+                if bytes > 0 && bytes + n > budget {
+                    next = q;
+                    break;
+                }
+                bytes += n;
+                want.push(r);
+            }
+            cur = next.max(cur + 1);
+            if want.is_empty() {
+                continue;
+            }
+            drop(d);
+            // (offered to the cache as they arrive; the bytes are not kept here)
+            drop(s.read_many(want).await);
+        }
+    });
+}
+
+/// The `chunk`-byte pieces of `span` (aligned to its start; the last may be shorter) that cover
+/// `r`, a range inside it.
+pub fn chunk_cover(span: Range<u64>, r: Range<u64>, chunk: u64) -> Vec<Range<u64>> {
+    let chunk = chunk.max(1);
+    let first = (r.start.max(span.start) - span.start) / chunk;
+    let last = (r.end.min(span.end).saturating_sub(span.start)).div_ceil(chunk);
+    (first..last)
+        .map(|k| span.start + k * chunk..(span.start + (k + 1) * chunk).min(span.end))
+        .collect()
+}
+
+/// Next uses of the chunks of larger planned reads (see [`chunk_cover`]): a chunk counts as read
+/// whenever the planned read that holds it is. For video, whose clips' byte ranges are known only
+/// once a video is indexed: the plan names each clip's whole video, and clips are read as chunks.
+pub struct Chunked {
+    inner: Arc<PlanNextUse>,
+    /// Each object's planned spans, `(start, len)` by start.
+    spans: HashMap<u64, Vec<(u64, u64)>>,
+    chunk: u64,
+}
+
+impl Chunked {
+    /// `spans`: every read `inner` plans (disjoint within an object).
+    pub fn new(
+        inner: Arc<PlanNextUse>,
+        spans: impl IntoIterator<Item = Read>,
+        chunk: u64,
+    ) -> Arc<Self> {
+        let mut by: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
+        for r in spans {
+            by.entry(object_hash(&r.object))
+                .or_default()
+                .push((r.range.start, r.range.end - r.range.start));
+        }
+        for v in by.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+        Arc::new(Chunked {
+            inner,
+            spans: by,
+            chunk: chunk.max(1),
+        })
+    }
+
+    /// The planned span holding `object[start..start + len]`.
+    fn span_of(&self, object: u64, start: u64, len: u64) -> Option<(u64, u64)> {
+        let v = self.spans.get(&object)?;
+        let &(a, n) = v.get(v.partition_point(|&(a, _)| a <= start).checked_sub(1)?)?;
+        (start + len <= a + n).then_some((a, n))
+    }
+}
+
+impl Ahead for Chunked {
+    fn ahead(&self, from: u64, to: u64, positions: usize) -> Vec<(u64, Read)> {
+        self.inner
+            .ahead(from, to, positions)
+            .into_iter()
+            .flat_map(|(q, r)| {
+                chunk_cover(r.range.clone(), r.range.clone(), self.chunk)
+                    .into_iter()
+                    .map(move |c| (q, Read::new(r.object.clone(), c)))
+            })
+            .collect()
+    }
+}
+
+impl NextUse for Chunked {
+    fn next_use(&self, object: u64, start: u64, len: u64, now: u64) -> u64 {
+        match self.span_of(object, start, len) {
+            Some((a, n)) => self.inner.next_use(object, a, n, now),
+            None => u64::MAX,
+        }
+    }
+
+    fn within(&self, object: u64, span: Range<u64>, now: u64) -> Vec<(u64, u64)> {
+        let Some(v) = self.spans.get(&object) else {
+            return Vec::new();
+        };
+        let i = v.partition_point(|&(a, n)| a + n <= span.start);
+        let mut out = Vec::new();
+        for &(a, n) in v[i..].iter().take_while(|&&(a, _)| a < span.end) {
+            if self.inner.next_use(object, a, n, now) == u64::MAX {
+                continue;
+            }
+            for c in chunk_cover(a..a + n, span.clone(), self.chunk) {
+                if c.start >= span.start && c.end <= span.end {
+                    out.push((c.start, c.end - c.start));
+                }
+            }
+        }
+        out
+    }
+
+    fn prepare(&self, now: u64) {
+        self.inner.prepare(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_cover_a_range_aligned_to_the_span() {
+        assert_eq!(
+            chunk_cover(100..350, 120..230, 100),
+            vec![100..200, 200..300]
+        );
+        assert_eq!(chunk_cover(100..350, 300..350, 100), vec![300..350]);
+        assert_eq!(
+            chunk_cover(100..350, 100..100, 100),
+            Vec::<Range<u64>>::new()
+        );
+    }
+
+    #[test]
+    fn prefetch_fills_the_cache_ahead_and_the_lane_then_hits() {
+        use forebay_io::sim::{SimConfig, SimStore};
+        let dir = std::env::temp_dir().join(format!("fb-prefetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let store = Arc::new(SimStore::new(SimConfig {
+            rtt: std::time::Duration::from_millis(1),
+            ..Default::default()
+        }));
+        let sched = forebay_io::Scheduler::new(
+            store.clone(),
+            forebay_core::Arena::heap(8 << 20),
+            forebay_io::Config::default(),
+        );
+        // Position q reads 4 KiB at 64 KiB * q, every epoch of 100 positions.
+        let read = |q: u64| Read::new(Arc::from("o"), (q % 100) << 16..((q % 100) << 16) + 4096);
+        let at: ReadsAt = Arc::new(move |q| vec![read(q)]);
+        let cache = DiskCache::open(&dir, 1 << 20).unwrap();
+        let disk = LaneDisk {
+            view: cache.view(sched.arena().clone()),
+            rt: rt.handle().clone(),
+            prefetch: true,
+        };
+        attach(&sched, &disk, PlanNextUse::new(at, 100), 10, 100);
+        // The lane stays at 0: positions 10..100 are fetched ahead and written.
+        let t = std::time::Instant::now();
+        while cache.counters().2 < 90 * 4096 && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(cache.counters().2, 90 * 4096);
+        let fetched = store
+            .counters
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert!(fetched > 0);
+        // The lane's own reads of them are hits.
+        let got = rt.block_on(sched.read_many((10..100).map(read).collect()));
+        assert!(got.iter().all(|b| b.is_ok()));
+        assert_eq!(cache.counters().0, 90);
+        assert_eq!(
+            store
+                .counters
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed),
+            fetched
+        );
+        drop((sched, disk));
+        rt.shutdown_timeout(std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chunk_is_used_when_its_span_is() {
+        let at: ReadsAt = Arc::new(|q| match q {
+            3 | 9 => vec![Read::new(Arc::from("a"), 1000..5000)],
+            5 => vec![Read::new(Arc::from("b"), 0..100)],
+            _ => Vec::new(),
+        });
+        let spans = [
+            Read::new(Arc::from("a"), 1000..5000),
+            Read::new(Arc::from("b"), 0..100),
+        ];
+        let c = Chunked::new(PlanNextUse::new(at, 16), spans, 1024);
+        let a = object_hash("a");
+        assert_eq!(c.next_use(a, 2024, 1024, 0), 3);
+        assert_eq!(c.next_use(a, 2024, 1024, 3), 9);
+        assert_eq!(c.next_use(a, 2024, 1024, 9), u64::MAX);
+        // (not inside a planned span)
+        assert_eq!(c.next_use(a, 4500, 1024, 0), u64::MAX);
+        // A merged read's whole chunks inside it, of spans read again.
+        assert_eq!(c.within(a, 1500..4100, 0), vec![(2024, 1024), (3048, 1024)]);
+        assert!(c.within(a, 1500..4100, 9).is_empty());
     }
 }

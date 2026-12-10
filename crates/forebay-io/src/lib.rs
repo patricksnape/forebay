@@ -6,11 +6,11 @@ pub mod scheduler;
 pub mod sim;
 pub mod transport;
 
-pub use disk_cache::{DiskCache, NextUse, View as DiskCacheView, object_hash};
+pub use disk_cache::{DiskCache, FileStore, NextUse, Store, View as DiskCacheView, object_hash};
 pub use inflate::InflateTransport;
 pub use scheduler::{
-    Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts, coalesce,
-    coalesce_disjoint,
+    Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts, WeakScheduler,
+    coalesce, coalesce_disjoint,
 };
 pub use transport::{
     Cancel, ChunkSink, Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult,

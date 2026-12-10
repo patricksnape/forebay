@@ -144,6 +144,14 @@ impl Items {
 const BUDGET_UNIT: u64 = 64 << 10;
 
 /// Rows of a manifest with an `image` blob and a `label` column.
+/// The URI of a manifest source.
+fn manifest_uri(s: &Source) -> Option<&str> {
+    match s {
+        Source::Manifest { uri, .. } => Some(uri),
+        _ => None,
+    }
+}
+
 fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<Arc<str>>, Items)> {
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
@@ -3611,7 +3619,15 @@ impl ImageLane {
                         ..Default::default()
                     }),
                 );
-                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
+                let disk = manifest_uri(&cfg.source).and_then(|uri| {
+                    crate::disk_cache::for_dataset(
+                        &cfg.tuning,
+                        uri,
+                        wsched.arena().clone(),
+                        rt.handle(),
+                    )
+                });
+                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
                 sched.set_cache(rc.clone());
                 Some((wp.clone(), rc))
             }
@@ -3628,11 +3644,14 @@ impl ImageLane {
             let (sample_buckets_io, buckets_io) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
             let item_sizes_io = cfg.item_sizes.clone();
             let size = cfg.size;
+            let disk = manifest_uri(&cfg.source).and_then(|uri| {
+                crate::disk_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
+            });
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads =
                     Arc::new(move |u| vec![item_read(&idx3, &objects3, u)]);
                 let mut reader =
-                    crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads);
+                    crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads, disk);
                 let g_global = batch as u64 * rank.size;
                 for s in start.. {
                     let b = wp.rank_batch(s, rank.size, rank.rank);
@@ -4056,14 +4075,10 @@ impl ImageLane {
             })
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
-            let disk = match &cfg.source {
-                Source::Manifest { uri, .. } => {
-                    crate::disk_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone())
-                }
-                _ => None,
-            };
+            let disk = manifest_uri(&cfg.source).and_then(|uri| {
+                crate::disk_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
+            });
             if let Some(dc) = &disk {
-                sched.set_cache(dc.clone());
                 let (p, ix, ob) = (plan.clone(), idx.clone(), objects.clone());
                 let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
                     vec![item_read(
@@ -4073,7 +4088,11 @@ impl ImageLane {
                     )]
                 });
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
-                dc.set_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
+                // (the lane advances the clock to the end of the group it plans; fetched ahead
+                // from a group further)
+                let plan = crate::disk_cache::PlanNextUse::new(at, per_epoch);
+                let lead = (group * batch) as u64;
+                crate::disk_cache::attach(&sched, dc, plan, lead, per_epoch);
             }
             rt.spawn(async move {
                 // Reads in groups of `group` batches of consecutive stream positions (one read_many

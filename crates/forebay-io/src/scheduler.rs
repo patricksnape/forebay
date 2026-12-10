@@ -717,6 +717,16 @@ struct Inner {
 #[derive(Clone)]
 pub struct Scheduler(Arc<Inner>);
 
+/// A [`Scheduler`] that does not keep it alive (a background task's handle).
+#[derive(Clone)]
+pub struct WeakScheduler(std::sync::Weak<Inner>);
+
+impl WeakScheduler {
+    pub fn upgrade(&self) -> Option<Scheduler> {
+        self.0.upgrade().map(Scheduler)
+    }
+}
+
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
@@ -756,6 +766,10 @@ impl Scheduler {
 
     pub fn arena(&self) -> &Arena {
         &self.0.arena
+    }
+
+    pub fn downgrade(&self) -> WeakScheduler {
+        WeakScheduler(Arc::downgrade(&self.0))
     }
 
     pub fn config(&self) -> &Config {

@@ -83,10 +83,13 @@ class IO:
         disk_cache_mb: A local disk cache of a remote dataset's reads, in MiB (default 0, off). The lanes keep
             each item's bytes in a file, and a later epoch or run reads them from disk instead of the store.
             A full cache drops the items the plan reads furthest ahead, and does not keep an item read later than
-            all of those, so a cache smaller than the dataset holds the items needed soonest. Window plans, image
-            clips and video read without it. The batches never depend on it.
+            all of those, so a cache smaller than the dataset holds the items needed soonest. Window plans keep
+            each block's reads, and video keeps its clips' bytes in 1 MiB pieces of each video. Image clips read
+            without it. The batches never depend on it.
         disk_cache_dir: The cache's directory (default `~/.cache/forebay/data`). Each dataset gets its own
             directory inside it, which later runs use again. The processes of one machine can share it.
+        disk_prefetch: With a disk cache, fetch the plan's coming reads into it while the lane's own reads leave
+            the store idle (default on). Only items the cache would keep are fetched, up to an epoch ahead.
     """
 
     io_limit: int | None = None
@@ -96,6 +99,7 @@ class IO:
     inline_first: bool | None = None
     disk_cache_mb: float | None = None
     disk_cache_dir: str | None = None
+    disk_prefetch: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -362,7 +366,8 @@ class Tuning:
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
                   read_arena=b(im.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
                   hybrid_extra_mb=vi.hybrid_extra_mb, disk_cache=b(io.disk_cache_mb),
-                  disk_cache_dir=None if io.disk_cache_dir is None else os.path.expanduser(io.disk_cache_dir))
+                  disk_cache_dir=None if io.disk_cache_dir is None else os.path.expanduser(io.disk_cache_dir),
+                  disk_prefetch=io.disk_prefetch)
         return {k: v for k, v in kw.items() if v is not None}
 
     def save(self, path: str, note: str | None = None) -> str:

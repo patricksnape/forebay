@@ -108,7 +108,7 @@ Run what CI runs; a red `main` blocks everyone.
 | python | `cd python && mypy` (strict); `cd python && ty check` (both configured in `python/pyproject.toml`) |
 | docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
 | python-versions | the engine job's abi3 wheel and the Python suite on CPython 3.13 and 3.14 |
-| engine-cpu | the engine crates' tests on macOS and Windows |
+| engine-cpu | the engine crates' and forebay-io's tests on macOS and Windows |
 
 The engine jobs build against `ci/release/build-deps.sh`; changing that script rebuilds the bundled libraries
 in CI. After pushing, check the run (`gh run list --branch main`), and fix a red run first.

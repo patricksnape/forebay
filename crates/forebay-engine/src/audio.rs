@@ -1090,14 +1090,19 @@ impl AudioLane {
         let caps2 = caps.clone();
         let (start, lookahead) = (cfg.start_step, cfg.lookahead.max(1));
         let cfg_batch = cfg.batch;
-        // A remote dataset's disk cache (not with window plans), evicted by this plan's next uses
-        // (steps).
-        let disk = window
-            .is_none()
-            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri, sched.arena().clone()))
-            .flatten();
+        // A remote dataset's disk cache, evicted by this plan's next uses (steps; window plans:
+        // the window reader's).
+        let disk = crate::disk_cache::for_dataset(
+            &cfg.tuning,
+            &cfg.uri,
+            sched.arena().clone(),
+            rt.handle(),
+        );
+        let (wdisk, disk) = match window {
+            Some(_) => (disk, None),
+            None => (None, disk),
+        };
         if let Some(dc) = &disk {
-            sched.set_cache(dc.clone());
             let (p, bk, bg, lc, ob) = (
                 plan.clone(),
                 bucketed,
@@ -1120,7 +1125,10 @@ impl AudioLane {
                 )
             });
             let steps = plan.epoch_len(0) / (cfg.batch as u64 * rank.size).max(1);
-            dc.set_next_use(crate::disk_cache::PlanNextUse::from_stream(from, steps));
+            // (fetched ahead from past the steps the lane reads at once)
+            let plan = crate::disk_cache::PlanNextUse::from_stream(from, steps);
+            let lead = lookahead as u64 + 1;
+            crate::disk_cache::attach(&sched, dc, plan, lead, steps);
         }
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
@@ -1142,7 +1150,8 @@ impl AudioLane {
                         off..off + len as u64,
                     )]
                 });
-                let reader = crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads);
+                let reader =
+                    crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads, wdisk);
                 let g = cfg_batch as u64 * rank.size;
                 futures::stream::unfold((reader, start), move |(mut reader, s)| {
                     let (wp, buckets) = (wp.clone(), buckets.clone());
