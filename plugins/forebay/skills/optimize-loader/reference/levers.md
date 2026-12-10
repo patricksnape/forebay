@@ -116,7 +116,7 @@ The levers, in order:
    plan reads the fewest requests: `Plan(window=forebay.Window(reuse=1, pool_mb=256, block_mb=8))`.
    `forebay.Runs(k)` and `forebay.Blocks(b, w)` are a smaller step. A block shuffle merges the reads of the
    batches that share its window, up to a quarter of the read arena: keep `b x w x` the mean item size under
-   `read_arena_mb / 4` (256 MiB by default), or raise `forebay.tuning.Image(read_arena_mb=)`. A dataset
+   `read_arena_mb / 4` (256 MiB by default), or raise `forebay.tuning.IO(read_arena_mb=)`. A dataset
    ingested in source order has a meaningful stored order (by class, speaker or video), and runs would batch
    near-duplicates. Prime it instead, which keeps the shuffle.
 2. **Prime onto the store.** `forebay.priming.prime_for(pipe, "s3://...")` writes a copy in the order the plan reads it

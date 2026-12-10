@@ -32,11 +32,12 @@ uses fewer buffers than the cap.
 
 ## Host RAM
 
-**Read arena.** Reads land in an arena of host memory, and the decode threads read from it. For image
-pipelines on local files, the arena is sized from the work in flight as
-`2 x batch x (lookahead + 2) x mean item bytes`, within 32 to 256 MiB. Remote stores, clips and window
-plans use 256 MiB or more; a window plan's arena is `4 x (pool + block) + 2 x block`, as described below.
-`forebay.tuning.Image(read_arena_mb=)` overrides the size. The arena is touched when the lane starts, so
+**Read arena.** Reads land in an arena of host memory, and the decode threads read from it. For image and
+audio pipelines on local files, the arena is sized from the work in flight as
+`2 x batch x (lookahead + 2) x mean item bytes`, within 32 to 256 MiB. Remote stores, clips, the other lanes
+and window plans use 256 MiB or more (the Python stage 512 MiB); a window plan's arena is
+`4 x (pool + block) + 2 x block`, as described below. On a GPU the tensor lane's arena is pinned.
+`forebay.tuning.IO(read_arena_mb=)` overrides the size for every lane. The arena is touched when the lane starts, so
 its full size shows in the resident set at once.
 
 Reads in flight from remote stores are capped separately by `forebay.tuning.IO(max_inflight_mb=)`. The cap
@@ -160,6 +161,46 @@ A smaller arena would deadlock, so you cannot tune the bound below this. To use 
 `pool_mb`. Each halving roughly halves the arena and costs reuse, because fewer rows sit in the pool.
 `forebay.tuning.Image(gpu_pool_mb=)` is the VRAM side, described above.
 
+## Before training: what a pipeline will hold
+
+`pipe.resources()` lists every allocation the pipeline's lanes will make, before it reads anything but the
+manifest. Each lane reports the sizes it allocates, worked out by the same code that allocates them, so the
+list is what the lanes take. Each line gives where the allocation lives (pageable host memory, pinned host
+memory, GPU memory or disk), whether it is taken when the pipeline starts or grows to its size, and the
+setting that sizes it. The totals are compared with what the machine has free, and the notes say what to
+change when a place is short. Call it on the pipeline as it will run, with its output call, since the
+device changes the sizes:
+
+```python
+--8<-- "snippets/resources.py"
+```
+
+```text
+resources (at most, while training):
+  image read arena       host       34 MB  up front  (io.read_arena_mb)
+  image staging regions  pinned    116 MB  up front  (image.staging_buffers, image.staging_mb)
+  image device staging   gpu        19 MB  up front  (image.staging_mb)
+  image output batches   gpu       193 MB  grows to  (loader.max_batches_out)
+totals:
+  host      149 MB (of which pinned 116 MB) of 12.72 GB available
+  gpu       212 MB of 8.18 GB on the GPU (the model's own memory comes on top)
+reads per epoch: 2 MB
+- the epoch's 2 MB fits in the page cache beside the pipeline: epochs after the first read from memory
+pinned: 116 MB -> 58 MB
+```
+
+This is the toy data on a workstation with an RTX 2060 SUPER. The output batches are ten buffers: the four of
+`max_batches_out`, and six more for the batches that the helper threads gather ahead (`loader.prefetch`). A
+pipeline short of pinned memory can compare settings before a run, as the last line does. The report does not
+count the interpreter, the model, NVDEC's own decode surfaces or the decode threads' scratch memory.
+
+For a remote dataset the report also models the cache ([Reuse](reuse.md#the-cache-remote-data-kept-locally)).
+With `forebay.tuning.IO(cache_mb=)` set, it gives the share of each later epoch that the cache serves. Without
+a cache, it says which one to add: a size that holds an epoch's reads, in the store that has room for it
+(files on disk; files read straight into GPU memory for a tensor lane on a GPU; or RAM). `Pipeline.explain()`
+suggests the same cache when the loop waited for data, and `forebay.tune` adds it to its report. Neither turns
+it on: the cache is your choice.
+
 ## Budgeting a container
 
 Add up the pieces for your pipeline. Every number below is per process, which means per GPU under
@@ -197,7 +238,7 @@ The window plan's knobs are on `Window`.
 | `loader.prefetch` | batches gathered and mapped ahead on helper threads, each costing 2 more lane buffers | 2 (0 with a GIL-bound `.map`) | see above; 0 saves buffers at some cost in throughput |
 | `image.staging_buffers` | the image lane's pinned staging regions | 6 | the loop starves the lane (raise it; `forebay.tune` measures it), or pinned memory is capped (lower it) |
 | `image.staging_mb` | the image lane's starting region size, in MiB per region | 0: the batch's output bytes, at least 16 MiB | full frames (clips, PNG) overflow the region |
-| `image.read_arena_mb` | the image lane's read arena | 32 to 256 MiB from the work in flight; 256+ for remote stores, clips and window plans | many large files per batch (raise it); containers (lower it) |
+| `io.read_arena_mb` | every lane's read arena | image and audio: 32 to 256 MiB from the work in flight; otherwise 256 MiB (Python stage 512), more for window plans | many large files per batch (raise it); containers (lower it) |
 | `io.max_inflight_mb` | bytes requested and not yet received | 512 | remote stores: about bandwidth x latency |
 | `tensor.local_staged_mb`, `tensor.remote_staged_mb` | the tensor lane's bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep the local one small so chunks stay in cache |
 | `pools.decoded_pool_mb` | the host decoded pool for audio and patches | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |

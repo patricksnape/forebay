@@ -222,7 +222,39 @@ fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
     }
 }
 
+/// What a row source holds while it runs (see crate::footprint).
+pub fn footprint(cfg: &RowConfig) -> Vec<crate::footprint::Use> {
+    use crate::footprint::{Place, Use};
+    let mut v = vec![Use::new(
+        "read arena",
+        Place::Host,
+        cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes) as u64,
+        true,
+        "io.read_arena_mb",
+    )];
+    if let Some(w) = &cfg.plan_window {
+        v.push(Use::new(
+            "window arena",
+            Place::Host,
+            window_arena(w) as u64,
+            true,
+            "Window(pool_mb=, block_mb=)",
+        ));
+    }
+    v
+}
+
+/// The window reader's arena.
+fn window_arena(w: &crate::window_io::WindowSpec) -> usize {
+    crate::window_io::arena_bytes(w, 256 << 20)
+}
+
 impl RowSource {
+    /// What the source holds while it runs (see crate::footprint).
+    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+        footprint(&self.cfg)
+    }
+
     pub fn new(cfg: RowConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(4)?;
         let (transport, dir) = open_store(
@@ -261,7 +293,7 @@ impl RowSource {
         });
         let sched = Scheduler::new(
             transport.clone(),
-            Arena::heap(cfg.arena_bytes),
+            Arena::heap(cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes)),
             io_cfg.clone(),
         );
         let plan = Arc::new(
@@ -307,11 +339,7 @@ impl RowSource {
                         })
                         .collect()
                 });
-                let wsched = Scheduler::new(
-                    transport,
-                    Arena::heap(crate::window_io::arena_bytes(spec, 256 << 20)),
-                    io_cfg,
-                );
+                let wsched = Scheduler::new(transport, Arena::heap(window_arena(spec)), io_cfg);
                 let disk = crate::plan_cache::for_dataset(
                     &cfg.tuning,
                     &cfg.uri,

@@ -87,7 +87,7 @@ A different 30 s message, `forebay image lane: waited 30 s for step N: IO has di
 means a read or decode is not finishing. The line also prints the state of the read arena and of the IO
 scheduler. The usual cause is a slow or hung store, and `pipe.stats()["io"]` shows its retries and latency.
 The other common cause is a read arena too small for the batch. Its size is the `read_arena_mb` field of
-`forebay.tuning.Image`.
+`forebay.tuning.IO`.
 
 ### Relative file paths in `index_table` / `index_files`
 

@@ -208,6 +208,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     _cpu_note(pipe, r)
     _apply_ceiling(pipe, st, r)
     _tuning_note(pipe, st, r)
+    _cache_note(pipe, st, r)
     if "startup" in st:
         r.summary.append(f"first batch after {st['startup']:.1f} s (planning, lane start-up; excluded above)")
     if print_report:
@@ -286,6 +287,39 @@ def _map_note(st: _Stats, r: Report) -> None:
             "larger stages, and tokenizer processes for .text stages "
             "(forebay.Tuning(text={out: forebay.tuning.Text(workers=N)}))",
             gain=wait / max(wait - total, 1e-3), kind=FindingKind.SPEED))
+
+
+def _cache_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
+    """Report a remote dataset's cache, or the cache to add.
+
+    With a cache: the share of each later epoch it serves. Without one, when the loop waited for data: the cache
+    to add (the user turns it on; it never changes the batches)."""
+    from forebay.host import available_ram_bytes
+    from forebay.options import CacheStore
+    from forebay.resources import cache_note, epoch_bytes, is_remote, suggest_cache
+
+    if not is_remote(pipe):
+        return
+    io = pipe._tuning.io if pipe._tuning is not None else None
+    per_epoch = epoch_bytes(pipe)
+    if io is not None and io.cache_mb:
+        share = 1.0 if not per_epoch else min(1.0, io.cache_mb * (1 << 20) / per_epoch)
+        r.summary.append(f"cache: {io.cache_mb:,.0f} MiB ({io.cache_store or CacheStore.DISK!r}), about "
+                         f"{100 * share:.0f}% of each later epoch served locally")
+        return
+    wall = max(st["last"] - st["t0"], 1e-9)
+    waited = sum(st["waits"]) / wall
+    if waited <= 0.10:
+        return
+    c = suggest_cache(pipe, per_epoch, available_ram_bytes())
+    if c is None:
+        return
+    r.findings.append(Finding(
+        "Cache the remote dataset locally",
+        f"the loop waited for data {100 * waited:.0f}% of the time, and every epoch fetches "
+        f"{'the dataset' if per_epoch is None else _mb(per_epoch)} from the remote store again",
+        cache_note(c),
+        gain=1 / max(1 - waited * c.share, 0.05), kind=FindingKind.SPEED))
 
 
 def _tuning_note(pipe: Pipeline, st: _Stats, r: Report) -> None:

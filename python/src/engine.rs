@@ -8,7 +8,7 @@ use forebay_engine::{
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyCapsule};
+use pyo3::types::{PyByteArray, PyBytes, PyCapsule, PyDict};
 use std::sync::Mutex;
 
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
@@ -1516,6 +1516,12 @@ pub struct ImagePlanner {
 
 #[pymethods]
 impl ImagePlanner {
+    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
+    /// `up_front`, `knob`), computed as the lane sizes them.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        footprint_dicts(py, self.planner.footprint())
+    }
+
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
@@ -1960,6 +1966,12 @@ pub struct VideoPlanner {
 
 #[pymethods]
 impl VideoPlanner {
+    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
+    /// `up_front`, `knob`), computed as the lane sizes them.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        footprint_dicts(py, self.planner.footprint().map_err(err)?)
+    }
+
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
@@ -2536,6 +2548,12 @@ pub struct TensorPlanner {
 
 #[pymethods]
 impl TensorPlanner {
+    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
+    /// `up_front`, `knob`), computed as the lane sizes them.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        footprint_dicts(py, self.planner.footprint())
+    }
+
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
@@ -2688,6 +2706,24 @@ impl TensorPlanner {
 // Patch lane (3D volumes).
 
 /// `kw[name]` or `default`.
+/// A lane's footprint (forebay_engine::footprint) as Python dicts.
+fn footprint_dicts<'py>(
+    py: Python<'py>,
+    uses: Vec<forebay_engine::footprint::Use>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    uses.into_iter()
+        .map(|u| {
+            let d = PyDict::new(py);
+            d.set_item("what", u.what)?;
+            d.set_item("place", u.place.name())?;
+            d.set_item("bytes", u.bytes)?;
+            d.set_item("up_front", u.up_front)?;
+            d.set_item("knob", u.knob)?;
+            Ok(d)
+        })
+        .collect()
+}
+
 fn kwarg<'py, T: FromPyObjectOwned<'py>>(
     kw: Option<&Bound<'py, pyo3::types::PyDict>>,
     name: &str,
@@ -2818,6 +2854,12 @@ pub struct PatchPlanner {
 
 #[pymethods]
 impl PatchPlanner {
+    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
+    /// `up_front`, `knob`), computed as the lane sizes them.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        footprint_dicts(py, self.planner.footprint())
+    }
+
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
@@ -3069,6 +3111,12 @@ pub struct RowSource {
 
 #[pymethods]
 impl RowSource {
+    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
+    /// `up_front`, `knob`), computed as the lane sizes them.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        footprint_dicts(py, self.src.footprint())
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, columns=None, **kw))]
     fn new(
@@ -3436,6 +3484,12 @@ pub struct AudioPlanner {
 
 #[pymethods]
 impl AudioPlanner {
+    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
+    /// `up_front`, `knob`), computed as the lane sizes them.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        footprint_dicts(py, self.planner.footprint())
+    }
+
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))

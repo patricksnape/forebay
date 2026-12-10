@@ -13,7 +13,7 @@ if len(sys.argv) > 1:
     arena = float(sys.argv[2]) if len(sys.argv) > 2 else None
     tuning = forebay.Tuning(
         loader=forebay.tuning.Loader(max_batches_out=n),
-        image=forebay.tuning.Image(read_arena_mb=arena),
+        io=forebay.tuning.IO(read_arena_mb=arena),
     )
     plan = forebay.Plan(forebay.Dataset("data/ds"), batch=128, seed=0)
     pipe = (

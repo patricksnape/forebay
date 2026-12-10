@@ -307,6 +307,57 @@ pub struct TensorStepTable {
 }
 
 /// What a tensor lane will read, without reading or a GPU.
+/// The read arena (window plans: at least the window reader's).
+fn arena_size(cfg: &TensorConfig) -> usize {
+    match (cfg.tuning.read_arena, &cfg.plan_window) {
+        (Some(b), _) => b,
+        (None, Some(w)) => crate::window_io::arena_bytes(w, cfg.arena_bytes),
+        (None, None) => cfg.arena_bytes,
+    }
+}
+
+/// Host batches per tensor on the CPU: the device pool's count, plus the max_batches_out batches
+/// the consumer may hold as its HostTensors (as the image lane's staging).
+fn host_outputs(cfg: &TensorConfig) -> usize {
+    2 * cfg.max_batches_out.max(1)
+}
+
+/// What the tensor lane holds while it runs (see crate::footprint).
+pub fn footprint(cfg: &TensorConfig) -> Vec<crate::footprint::Use> {
+    use crate::footprint::{Place, Use, staging_place};
+    let gpu = cfg.device != Device::Cpu;
+    let batch: u64 = cfg
+        .tensors
+        .iter()
+        .map(|s| (s.bytes() * cfg.batch) as u64)
+        .sum();
+    let mut v = vec![Use::new(
+        "read arena",
+        staging_place(gpu),
+        arena_size(cfg) as u64,
+        true,
+        "io.read_arena_mb",
+    )];
+    v.push(if gpu {
+        Use::new(
+            "output batches",
+            Place::Gpu,
+            batch * cfg.max_batches_out as u64,
+            false,
+            "loader.max_batches_out",
+        )
+    } else {
+        Use::new(
+            "output batches",
+            Place::Host,
+            batch * host_outputs(cfg) as u64,
+            true,
+            "loader.max_batches_out",
+        )
+    });
+    v
+}
+
 pub struct TensorPlanner {
     window: Option<Arc<forebay_plan::WindowPlan>>,
     cfg: TensorConfig,
@@ -316,6 +367,11 @@ pub struct TensorPlanner {
 }
 
 impl TensorPlanner {
+    /// What the lane holds while it runs (see crate::footprint).
+    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+        footprint(&self.cfg)
+    }
+
     /// First global step of epoch `e` (see crate::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(self.window.as_deref(), |e| self.plan.epoch_first_step(e), e)
@@ -858,9 +914,7 @@ impl TensorLane {
         repeats_of(&cfg, n)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, n);
         let window = tensor_window(&cfg, &locs)?;
-        let arena_bytes = cfg.plan_window.as_ref().map_or(cfg.arena_bytes, |w| {
-            crate::window_io::arena_bytes(w, cfg.arena_bytes)
-        });
+        let arena_bytes = arena_size(&cfg);
         let arena = match &ctx {
             Some(c) => forebay_cuda::pinned::local_pinned_arena(c, arena_bytes)?,
             None => forebay_core::Arena::heap(arena_bytes),
@@ -886,9 +940,7 @@ impl TensorLane {
                 ctx: ctx.clone(),
             },
             _ => {
-                // (The device pool's count, plus the max_batches_out batches the consumer may
-                // hold as its HostTensors, as the image lane's staging.)
-                let n = 2 * cfg.max_batches_out.max(1);
+                let n = host_outputs(&cfg);
                 let free = cfg
                     .tensors
                     .iter()

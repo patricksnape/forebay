@@ -102,7 +102,7 @@ def main(argv: list[str]) -> int:
     makers = {name: (lambda kw=kw: pipeline(ds, **kw)) for name, kw in configs.items()}
     # A block shuffle merges the reads of up to a quarter of the read arena (256 MiB by default): Blocks(256, 16)
     # needs 16 x 256 images, about 230 MB of ImageNet, so it merges only with a larger arena.
-    tunings = {"Blocks(256,16) arena 1GB": forebay.Tuning(image=forebay.tuning.Image(read_arena_mb=1024))}
+    tunings = {"Blocks(256,16) arena 1GB": forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=1024))}
     makers["Blocks(256,16) arena 1GB"] = makers["Blocks(256,16)"]
     predicted = {}
     try:

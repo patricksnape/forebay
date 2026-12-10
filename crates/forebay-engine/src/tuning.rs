@@ -33,8 +33,9 @@ pub struct Tuning {
     /// padded to it) and batched workers (default 4).
     pub hw_jpeg_batch: Option<usize>,
     pub hw_jpeg_workers: Option<usize>,
-    /// Image lane: read arena (bytes; default: local item reads 2 x the bytes of the batches in
-    /// flight, 32 MiB to 256 MiB; remote reads, clips and window plans 256 MiB).
+    /// Every lane's read arena (bytes; default: the lane's own: image and audio item reads 2 x the
+    /// bytes of the batches in flight, 32 MiB to 256 MiB; otherwise the lane's `arena_bytes`, and for
+    /// window plans at least the window reader's).
     pub read_arena: Option<usize>,
     /// Video lane (hybrid): nice value of the CPU decode workers relative to the NVDEC sessions
     /// (default 5): sessions need a little CPU (parsing, feeding) to keep the decoder busy, and

@@ -217,3 +217,26 @@ def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
     # (the 1 MiB pieces of these small videos are whole videos: a later run reads none from the store)
     _, again = run(t, 1)
     assert " 0.0 MB" in again[0], again
+
+
+def test_resources_model_the_cache(remote, tmp_path):
+    """Before a run: a remote pipeline without a cache is told which to add; with one, the share of each later
+    epoch it serves; tune's report carries the same suggestion."""
+    uri, _ = remote
+
+    def pipe(tuning):
+        p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0)))
+        return p.tuned(tuning).to_numpy()
+
+    rep = pipe(forebay.Tuning(io=forebay.tuning.IO(cache_dir=str(tmp_path)))).resources()
+    assert rep.remote and rep.epoch_bytes == 120 * 256
+    assert rep.cache is not None and rep.cache.suggested and rep.cache.share == 1.0
+    assert rep.cache.store is forebay.CacheStore.DISK  # (a tensor lane on the CPU: files)
+    assert "cache_mb=" in rep.text()
+    half = rep.epoch_bytes / 2 / 2**20
+    rep = pipe(forebay.Tuning(io=forebay.tuning.IO(cache_mb=half, cache_dir=str(tmp_path)))).resources()
+    assert rep.cache is not None and not rep.cache.suggested and 0.4 < rep.cache.share < 0.6
+    assert any(u.lane == "cache" and u.place is forebay.resources.Place.DISK for u in rep.uses)
+    from forebay.tuning import _cache_notes
+
+    assert _cache_notes(pipe(forebay.Tuning()), forebay.Tuning())

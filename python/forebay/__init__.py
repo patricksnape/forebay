@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
     from forebay._forebay import CpuPool
     from forebay.annotations import Attributes
+    from forebay.resources import Resources
     from forebay.arrays import Library
     from forebay.check import CheckReport
     from forebay.explain import Report
@@ -163,7 +164,7 @@ __all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tu
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
 _SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
-               "mosaic", "options", "priming", "randaugment", "schema", "sizing", "text", "tuning", "writer")
+               "mosaic", "options", "priming", "randaugment", "resources", "schema", "sizing", "text", "tuning", "writer")
 
 
 def __dir__() -> list[str]:
@@ -2524,6 +2525,14 @@ class Pipeline:
             The pipeline with the stage."""
         return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
 
+    def _lanes_max_batches_out(self) -> int:
+        """Return the output buffers per column the lanes are given.
+
+        `max_batches_out`, and with prefetch what is held ahead: both queues, the map thread's batch and its
+        one-ahead launch, and the consumer's."""
+        prefetch = self._prefetch_depth()
+        return self._max_batches_out + (2 * prefetch + 2 if prefetch > 0 else 0)
+
     def _prefetch_depth(self) -> int:
         """Batches produced (and mapped) ahead on helper threads.
 
@@ -2592,7 +2601,7 @@ class Pipeline:
         # The lanes' output buffers must cover what is held ahead: both queues, the map thread's
         # batch and its one-ahead launch, and the consumer's (else the gather thread waits for a
         # buffer only the consumer can free while the consumer waits for the queue).
-        object.__setattr__(pg, "_max_batches_out", self._max_batches_out + 2 * prefetch + 2)
+        object.__setattr__(pg, "_max_batches_out", self._lanes_max_batches_out())
         keys = ("step", "position", "_mapped_n")
         # Shutdown order: the map thread stops first (its kernels read the lanes' buffers), the
         # device finishes its queued work, then the gather thread closes the lanes.
@@ -4049,6 +4058,23 @@ class Pipeline:
             it.close()
             if "stats" in sub._state:  # (stats() and explain() report this epoch's run)
                 self._state["stats"] = sub._state["stats"]
+
+    def resources(self) -> Resources:
+        """Return what this pipeline will hold while it trains, before it starts.
+
+        Every allocation of every lane (read arenas, staging regions, output batches, decoded and window pools,
+        the cache), where it lives (host, pinned host, GPU, disk), whether it is taken up front or grows to its
+        size, and the setting that sizes it. The lanes report the sizes they allocate, from the configuration and
+        the manifest: nothing is read beyond the manifest. The report compares the totals with what the machine
+        has free, and says what to change when a place is short. For a remote dataset it models the cache: the
+        share of each later epoch a cache serves, or the cache to add when there is none. Call it on the pipeline
+        as it will run (with its output call, `to_torch("cuda")`), since the device changes the sizes.
+
+        Returns:
+            A `forebay.resources.Resources`; `print(rep.text())` shows it."""
+        from forebay.resources import resources
+
+        return resources(self)
 
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,
                   resolve: bool = False, media_sample: int = 32, columns: Sequence[str] = ()) -> PlanView:

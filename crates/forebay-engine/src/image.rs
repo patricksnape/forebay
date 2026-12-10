@@ -2589,6 +2589,177 @@ struct ReadModel {
     group: usize,
 }
 
+/// The image lane's host and device sizes, from its configuration and the manifest's mean item size.
+struct Sizes {
+    /// The read arena.
+    arena: usize,
+    /// Clips with a window plan: the window reader's arena (beside the item arena).
+    clip_window_arena: Option<usize>,
+    /// One batch's output bytes (every slot at the largest output size).
+    out_bytes: usize,
+    /// Clip extras' output bytes per batch (0: none).
+    extra_bytes: usize,
+    /// Staging regions and their starting size.
+    n_staging: usize,
+    staging_bytes: usize,
+    /// Resize::Cpu with clip extras: where the extras start in a staging region (0: none).
+    cpu_extra: usize,
+}
+
+/// Whether the image source is on this machine.
+fn local_source(src: &Source) -> bool {
+    match src {
+        Source::Manifest { uri, .. } => !uri.contains("://") || uri.starts_with("file://"),
+        Source::File(_) => true,
+        Source::S3 { .. } => false,
+    }
+}
+
+impl Sizes {
+    fn of(cfg: &ImageConfig, mean_len: u64) -> Sizes {
+        let clips = cfg.clips.as_ref();
+        let slots = cfg.batch * clips.map_or(1, |c| c.frames as usize);
+        // Window plans keep a few windows of compressed blocks resident (the current one, the one
+        // before it for carried uses, the next one prefetching).
+        let arena = match (&cfg.window, cfg.tuning.read_arena) {
+            (_, Some(b)) => b,
+            (Some(w), None) => crate::window_io::arena_bytes(w, ARENA),
+            // Local item reads: the bytes of the batches in flight, twice (the arena is resident:
+            // its pages are faulted in up front). Remote stores want latency x bandwidth in flight.
+            (None, None) if local_source(&cfg.source) && clips.is_none() => {
+                let in_flight = (cfg.batch * (cfg.lookahead + 2)) as u64;
+                ((2 * in_flight * mean_len) as usize).clamp(32 << 20, ARENA)
+            }
+            (None, None) => ARENA,
+        };
+        let clip_window_arena = match (clips, &cfg.window) {
+            (Some(_), Some(w)) => Some(crate::window_io::arena_bytes(w, ARENA)),
+            _ => None,
+        };
+        // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
+        // reserved zero pixel at offset 0 for failed items.
+        let cpu = cfg.resize == Resize::Cpu;
+        let max_px = cfg
+            .buckets
+            .iter()
+            .map(|&(h, w)| (h * w) as usize)
+            .max()
+            .unwrap_or(0)
+            .max((cfg.size.0 * cfg.size.1) as usize);
+        let out_bytes = slots * 3 * max_px;
+        // Resize::Cpu with clip extras: the clips' decoded extras follow the images ([B, bytes]).
+        let extra_bytes = clips
+            .and_then(|c| c.extra.as_ref())
+            .map_or(0, |x| x.bytes * cfg.batch);
+        let cpu_extra = if cpu && extra_bytes > 0 {
+            (CPU_OUT + out_bytes).next_multiple_of(CPU_OUT)
+        } else {
+            0
+        };
+        let staging_bytes = if cpu {
+            // zero pixel + finished planar batch (+ the extras block)
+            if cpu_extra > 0 {
+                cpu_extra + extra_bytes
+            } else {
+                CPU_OUT + out_bytes
+            }
+        } else if cfg.staging_bytes > 0 {
+            cfg.staging_bytes
+        } else {
+            // The batch's output bytes to start with: decodes that need more spill (a pageable copy)
+            // and recycled regions grow to the high-water need (fit_staging). Sizing for the worst
+            // case (twice the output side, per slot) held ~1 GB of pinned memory for detection
+            // canvases where batches need tens of MB.
+            out_bytes.max(16 << 20)
+        };
+        // On the CPU the consumer holds up to max_batches_out regions (its HostTensors) on top of
+        // those being decoded.
+        let n_staging = cfg.tuning.staging_buffers.unwrap_or(6).max(2)
+            + if cfg.device == Device::Cpu {
+                cfg.max_batches_out
+            } else {
+                0
+            };
+        Sizes {
+            arena,
+            clip_window_arena,
+            out_bytes,
+            extra_bytes,
+            n_staging,
+            staging_bytes,
+            cpu_extra,
+        }
+    }
+
+    fn footprint(&self, cfg: &ImageConfig) -> Vec<crate::footprint::Use> {
+        use crate::footprint::{Place, Use, staging_place};
+        let gpu = cfg.device != Device::Cpu;
+        let mbo = cfg.max_batches_out as u64;
+        let window = "Window(pool_mb=, block_mb=)";
+        let mut v = vec![Use::new(
+            "read arena",
+            Place::Host,
+            self.arena as u64,
+            true,
+            match (cfg.tuning.read_arena, &cfg.window) {
+                (None, Some(_)) => window,
+                _ => "io.read_arena_mb",
+            },
+        )];
+        if let Some(a) = self.clip_window_arena {
+            v.push(Use::new(
+                "clip window arena",
+                Place::Host,
+                a as u64,
+                true,
+                window,
+            ));
+        }
+        v.push(Use::new(
+            "staging regions",
+            staging_place(gpu),
+            (self.n_staging * self.staging_bytes) as u64,
+            true,
+            "image.staging_buffers, image.staging_mb",
+        ));
+        if gpu {
+            v.push(Use::new(
+                "device staging",
+                Place::Gpu,
+                self.staging_bytes as u64,
+                true,
+                "image.staging_mb",
+            ));
+            v.push(Use::new(
+                "output batches",
+                Place::Gpu,
+                self.out_bytes as u64 * mbo,
+                false,
+                "loader.max_batches_out",
+            ));
+            if self.extra_bytes > 0 {
+                v.push(Use::new(
+                    "clip extras",
+                    Place::Gpu,
+                    self.extra_bytes as u64 * mbo,
+                    false,
+                    "loader.max_batches_out",
+                ));
+            }
+            if cfg.gpu_pool_bytes > 0 {
+                v.push(Use::new(
+                    "decoded pool",
+                    Place::Gpu,
+                    cfg.gpu_pool_bytes as u64,
+                    true,
+                    "image.gpu_pool_mb",
+                ));
+            }
+        }
+        v
+    }
+}
+
 /// The source's transport, object names, per-row blob locations and (Lance) manifest directory.
 #[allow(clippy::type_complexity)]
 fn open_source(
@@ -2820,6 +2991,11 @@ pub struct StepTable {
 type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
 
 impl ImagePlanner {
+    /// What the lane holds while it runs (see crate::footprint).
+    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+        Sizes::of(&self.cfg, self.model.idx.mean_len()).footprint(&self.cfg)
+    }
+
     fn plan(&self) -> &Plan<PerSample> {
         self.plan
             .get_or_init(|| image_plan(&self.cfg, self.model.n_items, self.cfg.shuffle))
@@ -3382,25 +3558,8 @@ impl ImageLane {
             max_coalesced: MAX_COALESCED,
             ..Default::default()
         });
-        // Window plans keep a few windows of compressed blocks resident (the current one, the one
-        // before it for carried uses, the next one prefetching).
-        let local = match &cfg.source {
-            Source::Manifest { uri, .. } => !uri.contains("://") || uri.starts_with("file://"),
-            Source::File(_) => true,
-            Source::S3 { .. } => false,
-        };
-        let arena_bytes = match (&cfg.window, cfg.tuning.read_arena) {
-            (_, Some(b)) => b,
-            (Some(w), None) => crate::window_io::arena_bytes(w, ARENA),
-            // Local item reads: the bytes of the batches in flight, twice (the arena is resident:
-            // its pages are faulted in up front). Remote stores want latency x bandwidth in flight.
-            (None, None) if local && clips.is_none() => {
-                let mean = idx.mean_len();
-                let in_flight = (cfg.batch * (cfg.lookahead + 2)) as u64;
-                ((2 * in_flight * mean) as usize).clamp(32 << 20, ARENA)
-            }
-            (None, None) => ARENA,
-        };
+        let sizes = Sizes::of(&cfg, idx.mean_len());
+        let arena_bytes = sizes.arena;
         let window_transport = transport.clone();
         let sched = Scheduler::new(transport, Arena::heap(arena_bytes), io_cfg);
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
@@ -3419,52 +3578,13 @@ impl ImageLane {
             }
         };
         let ctx = cuda0.as_ref().map(|c| c.0.clone());
-        // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
-        // reserved zero pixel at offset 0 for failed items.
         let cpu = cfg.resize == Resize::Cpu;
-        let max_px = cfg
-            .buckets
-            .iter()
-            .map(|&(h, w)| (h * w) as usize)
-            .max()
-            .unwrap_or(0)
-            .max((cfg.size.0 * cfg.size.1) as usize);
-        let out_bytes = slots * 3 * max_px;
-        // Resize::Cpu with clip extras: the clips' decoded extras follow the images ([B, bytes]).
-        let extra_bytes = cfg
-            .clips
-            .as_ref()
-            .and_then(|c| c.extra.as_ref())
-            .map_or(0, |x| x.bytes * cfg.batch);
-        let cpu_extra = if cpu && extra_bytes > 0 {
-            (CPU_OUT + out_bytes).next_multiple_of(CPU_OUT)
-        } else {
-            0
-        };
-        let staging_bytes = if cpu {
-            // zero pixel + finished planar batch (+ the extras block)
-            if cpu_extra > 0 {
-                cpu_extra + extra_bytes
-            } else {
-                CPU_OUT + out_bytes
-            }
-        } else if cfg.staging_bytes > 0 {
-            cfg.staging_bytes
-        } else {
-            // The batch's output bytes to start with: decodes that need more spill (a pageable copy)
-            // and recycled regions grow to the high-water need (fit_staging). Sizing for the worst
-            // case (twice the output side, per slot) held ~1 GB of pinned memory for detection
-            // canvases where batches need tens of MB.
-            out_bytes.max(16 << 20)
-        };
-        // On the CPU the consumer holds up to max_batches_out regions (its HostTensors) on top of
-        // those being decoded.
-        let n_staging = cfg.tuning.staging_buffers.unwrap_or(6).max(2)
-            + if ctx.is_none() {
-                cfg.max_batches_out
-            } else {
-                0
-            };
+        let (out_bytes, staging_bytes, n_staging, cpu_extra) = (
+            sizes.out_bytes,
+            sizes.staging_bytes,
+            sizes.n_staging,
+            sizes.cpu_extra,
+        );
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(n_staging);
         let stats_init = (n_staging * staging_bytes) as u64;
         for _ in 0..n_staging {
@@ -3611,7 +3731,11 @@ impl ImageLane {
                 });
                 let wsched = Scheduler::new(
                     window_transport.clone(),
-                    Arena::heap(crate::window_io::arena_bytes(spec, ARENA)),
+                    Arena::heap(
+                        sizes
+                            .clip_window_arena
+                            .unwrap_or(crate::window_io::arena_bytes(spec, ARENA)),
+                    ),
                     cfg.tuning.io(IoConfig {
                         hedge: None,
                         initial_limit: cfg.io_limit,

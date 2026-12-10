@@ -2227,6 +2227,176 @@ pub struct VideoStepTable {
 
 /// What a video lane will read and decode, step by step, without a GPU. Plan columns need no IO;
 /// `resolve` reads the media indexes (small; the lane reads the same ones and caches them).
+/// Host batches on the CPU: the device pool's count, plus the max_batches_out batches the consumer
+/// may hold (they come back when its HostTensors drop).
+fn host_outputs(cfg: &VideoConfig) -> usize {
+    2 * cfg.max_batches_out.max(1)
+}
+
+/// The video lane's host and device sizes, from its configuration and its batch shapes.
+struct Sizes {
+    /// One clip's output bytes (the largest shape), and a batch's.
+    slot_bytes: usize,
+    out_bytes: usize,
+    /// Hybrid decode: output batches beyond max_batches_out for the CPU workers' look-ahead.
+    hybrid_extra: usize,
+    /// The audio window (s), a batch's audio bytes, and the audio (and feature) staging regions.
+    audio_secs: Option<f64>,
+    /// The audio batch's channels and samples.
+    audio_shape: Option<(u32, usize)>,
+    audio_bytes: usize,
+    n_audio: usize,
+}
+
+impl Sizes {
+    fn of(cfg: &VideoConfig, shapes: &[(u32, u32, u32)], bucketed: bool) -> Result<Sizes> {
+        let slot_bytes = shapes
+            .iter()
+            .map(|&(f, h, w)| f as usize * 3 * (h * w) as usize)
+            .max()
+            .unwrap_or(0);
+        let out_bytes = cfg.batch * slot_bytes;
+        // Each batch holds an output buffer from creation (decoders write into it), so the pool bounds
+        // batches in flight. Hybrid needs CPU items' batches far enough ahead to have slack: add the
+        // lookahead's batches (at most 1 GiB more), else CPU workers find no item they can take.
+        let hybrid_extra = if cfg.sessions > 0 && cfg.cpu_decoders > 0 {
+            let cap = cfg.tuning.hybrid_extra_mb.unwrap_or(1024) << 20;
+            (cfg.lookahead.div_ceil(cfg.batch.max(1))).min(cap / out_bytes.max(1))
+        } else {
+            0
+        };
+        // Audio: window length, pinned [B, C, S] host buffers (3), device pool.
+        let audio_secs = match (cfg.audio, &cfg.spacing) {
+            (None, _) => None,
+            (Some(a), _) if a.seconds.is_some() => a.seconds,
+            (Some(_), Spacing::Fps(f)) if !bucketed => Some(cfg.frames as f64 / *f),
+            (Some(_), Spacing::Spread(w)) => Some(*w),
+            (Some(_), _) => {
+                return Err(Error::Other(
+                    "Pipeline.audio(seconds=) is needed with .video(stride=) or video buckets: a clip's span in seconds differs per video, so the audio window must be given".into(),
+                ));
+            }
+        };
+        let audio_shape = cfg.audio.zip(audio_secs).map(|(a, secs)| {
+            (
+                a.channels.clamp(1, 2),
+                (secs * a.rate as f64).round() as usize,
+            )
+        });
+        let audio_bytes = audio_shape.map_or(0, |(c, n)| cfg.batch * c as usize * n * 4);
+        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
+        let n_audio = 3 + if cfg.device == Device::Cpu {
+            cfg.max_batches_out
+        } else {
+            0
+        };
+        Ok(Sizes {
+            slot_bytes,
+            out_bytes,
+            hybrid_extra,
+            audio_secs,
+            audio_shape,
+            audio_bytes,
+            n_audio,
+        })
+    }
+
+    fn footprint(&self, cfg: &VideoConfig, remote_folder: bool) -> Vec<crate::footprint::Use> {
+        use crate::footprint::{Place, Use, staging_place};
+        let gpu = cfg.device != Device::Cpu;
+        let mbo = cfg.max_batches_out as u64;
+        let mut v = vec![Use::new(
+            "read arena",
+            Place::Host,
+            cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes) as u64,
+            true,
+            "io.read_arena_mb",
+        )];
+        if remote_folder {
+            v.push(Use::new(
+                "whole videos read to index them",
+                Place::Host,
+                512 << 20,
+                true,
+                "a manifest (forebay.index) instead of a folder",
+            ));
+        }
+        if let Some(w) = &cfg.plan_window {
+            v.push(Use::new(
+                "window arena",
+                Place::Host,
+                crate::window_io::arena_bytes(w, 256 << 20) as u64,
+                true,
+                "Window(pool_mb=, block_mb=)",
+            ));
+        }
+        v.push(if gpu {
+            Use::new(
+                "output batches",
+                Place::Gpu,
+                self.out_bytes as u64 * (mbo + self.hybrid_extra as u64),
+                false,
+                if self.hybrid_extra > 0 {
+                    "loader.max_batches_out, video.hybrid_extra_mb"
+                } else {
+                    "loader.max_batches_out"
+                },
+            )
+        } else {
+            Use::new(
+                "output batches",
+                Place::Host,
+                (self.out_bytes * host_outputs(cfg)) as u64,
+                true,
+                "loader.max_batches_out",
+            )
+        });
+        let side: u64 = self.audio_bytes as u64
+            + cfg
+                .feats
+                .iter()
+                .map(|f| (cfg.batch * f.rows * f.row_bytes) as u64)
+                .sum::<u64>();
+        if side > 0 {
+            v.push(Use::new(
+                "audio and feature staging",
+                staging_place(gpu),
+                side * self.n_audio as u64,
+                true,
+                "batch",
+            ));
+            if gpu {
+                v.push(Use::new(
+                    "audio and feature batches",
+                    Place::Gpu,
+                    side * mbo,
+                    false,
+                    "loader.max_batches_out",
+                ));
+            }
+        }
+        if gpu && cfg.sessions > 0 {
+            v.push(Use::new(
+                "NVDEC sessions' zero clips",
+                Place::Gpu,
+                (cfg.sessions * self.slot_bytes) as u64,
+                true,
+                "video(sessions=)",
+            ));
+        }
+        if gpu && cfg.gpu_pool_bytes > 0 {
+            v.push(Use::new(
+                "decoded pool",
+                Place::Gpu,
+                cfg.gpu_pool_bytes as u64,
+                false,
+                "video.gpu_pool_mb",
+            ));
+        }
+        v
+    }
+}
+
 pub struct VideoPlanner {
     cfg: VideoConfig,
     model: VideoModel,
@@ -2234,6 +2404,14 @@ pub struct VideoPlanner {
 }
 
 impl VideoPlanner {
+    /// What the lane holds while it runs (see crate::footprint). NVDEC's own decode surfaces are not
+    /// counted: the driver sizes them from each stream.
+    pub fn footprint(&self) -> Result<Vec<crate::footprint::Use>> {
+        let m = &self.model;
+        let remote_folder = m.remote && self.cfg.source == SourceKind::Folder;
+        Ok(Sizes::of(&self.cfg, &m.shapes, m.bucketed)?.footprint(&self.cfg, remote_folder))
+    }
+
     /// First global step of epoch `e` (see crate::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
@@ -3000,7 +3178,7 @@ impl VideoLane {
         // took 145 ms of the lane's start-up. (Sizing it to the source - a 6.9 MB dataset holds
         // 256 MiB resident - deadlocked 3 runs in 6 at 32 MiB: some reads take arena space outside
         // the byte budget. Kept at the configured size until that is found.)
-        let cap = cfg.arena_bytes;
+        let cap = cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes);
         let arena_for = move |_media: u64, _remote: bool| -> usize { cap };
         let VideoModel {
             remote,
@@ -3034,21 +3212,9 @@ impl VideoLane {
             .store(t_setup.elapsed().as_nanos() as u64, Relaxed);
 
         let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
-        let slot_bytes = shapes
-            .iter()
-            .map(|&(f, h, w)| f as usize * 3 * (h * w) as usize)
-            .max()
-            .unwrap();
-        let out_bytes = cfg.batch * slot_bytes;
-        // Each batch holds an output buffer from creation (decoders write into it), so the pool bounds
-        // batches in flight. Hybrid needs CPU items' batches far enough ahead to have slack: add the
-        // lookahead's batches (at most 1 GiB more), else CPU workers find no item they can take.
-        let hybrid_extra = if cfg.sessions > 0 && cfg.cpu_decoders > 0 {
-            let cap = cfg.tuning.hybrid_extra_mb.unwrap_or(1024) << 20;
-            (cfg.lookahead.div_ceil(cfg.batch.max(1))).min(cap / out_bytes.max(1))
-        } else {
-            0
-        };
+        let sizes = Sizes::of(&cfg, &shapes, bucketed)?;
+        let (slot_bytes, out_bytes, hybrid_extra) =
+            (sizes.slot_bytes, sizes.out_bytes, sizes.hybrid_extra);
         let pool = ctx
             .as_ref()
             .map(|c| BufferPool::new(c.clone(), out_bytes, cfg.max_batches_out + hybrid_extra));
@@ -3056,38 +3222,19 @@ impl VideoLane {
         // (they come back when its HostTensors drop).
         // (The device pool's count, plus the max_batches_out batches the consumer may hold.)
         let frames_free = match &ctx {
-            None => Some(HostFree::new(2 * cfg.max_batches_out.max(1), out_bytes)?),
+            None => Some(HostFree::new(host_outputs(&cfg), out_bytes)?),
             Some(_) => None,
         };
 
         let jobs = Arc::new(JobQueue::new(cfg.lookahead.max(1)));
         let hybrid = cfg.sessions > 0 && cfg.cpu_decoders > 0;
         let (done_tx, done_rx) = sync_channel::<Arc<Batch>>(cfg.max_batches_out.max(1));
-        // Audio: window length, pinned [B, C, S] host buffers (3), device pool.
-        let audio_secs = match (cfg.audio, &cfg.spacing) {
-            (None, _) => None,
-            (Some(a), _) if a.seconds.is_some() => a.seconds,
-            (Some(_), Spacing::Fps(f)) if !bucketed => Some(cfg.frames as f64 / *f),
-            (Some(_), Spacing::Spread(w)) => Some(*w),
-            (Some(_), _) => {
-                return Err(Error::Other(
-                    "Pipeline.audio(seconds=) is needed with .video(stride=) or video buckets: a clip's span in seconds differs per video, so the audio window must be given".into(),
-                ));
-            }
-        };
-        let audio_shape = cfg.audio.zip(audio_secs).map(|(a, secs)| {
-            (
-                a.channels.clamp(1, 2),
-                (secs * a.rate as f64).round() as usize,
-            )
-        });
-        let audio_bytes = audio_shape.map_or(0, |(c, n)| cfg.batch * c as usize * n * 4);
-        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
-        let n_audio = 3 + if ctx.is_none() {
-            cfg.max_batches_out
-        } else {
-            0
-        };
+        let (audio_secs, audio_shape, audio_bytes, n_audio) = (
+            sizes.audio_secs,
+            sizes.audio_shape,
+            sizes.audio_bytes,
+            sizes.n_audio,
+        );
         let (audio_free_tx, audio_free2) = if audio_bytes > 0 {
             let (tx, rx) = sync_channel::<Arc<PinnedRegion>>(n_audio);
             for _ in 0..n_audio {

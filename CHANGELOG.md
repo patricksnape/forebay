@@ -18,6 +18,12 @@ All notable changes to forebay are recorded here. The format follows
   by default). Every lane uses it except image clips. Window plans keep each block's reads, and video keeps its
   clips' bytes in 1 MiB pieces of each video. The scheduler now looks each request up in its cache before merging
   nearby requests, so a cached item is found whatever it is merged with.
+- `Pipeline.resources()`: what a pipeline will hold while it trains, before it starts. It lists every allocation
+  of every lane (read arenas, staging regions, output batches, decoded and window pools, the cache), where it lives
+  (host, pinned host, GPU, disk), whether it is taken up front, and the setting that sizes it. The lanes report
+  the sizes they allocate. The totals are compared with what the machine has free, with notes on what to change
+  when a place is short. For a remote dataset it models the share of each later epoch a cache serves, or
+  suggests one; `explain()` and `forebay.tune` suggest it too, and leave turning it on to you.
 - `forebay.Dataset` has `len(ds)` (its rows), `ds.classes` (the class names in label order, as torchvision's
   `ImageFolder.classes`) and `ds[i]` (row `i`'s manifest record: its source, label and attributes).
 - [Training frameworks](https://forebay.readthedocs.io/en/latest/guides/trainers/): a complete, tested script for
@@ -54,6 +60,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `read_arena_mb` moved from `forebay.tuning.Image` to `forebay.tuning.IO`, and sizes every lane's read arena (the
+  tensor, audio, patch, video and Python lanes used a fixed size).
 - The host decoded pool of the audio and patch lanes (`forebay.tuning.Pools(decoded_pool_mb=)`) evicts by next
   use: the plan gives every use ahead, so a full pool drops the value needed furthest ahead and skips values
   needed later than all it holds. On an oversampled audio plan with a pool of two thirds of the rows, hits rose
@@ -263,7 +271,7 @@ All notable changes to forebay are recorded here. The format follows
   store, so it chose lossless FBZC (GPU decode, about 3.3 times JPEG's size) for an S3 output: the primed copy read
   at 3.0k images/s against 7.6k for the source read in place with a window plan. For a remote output the samples are now written to and read from that
   store, and deleted afterwards.
-- A block shuffle could not merge its reads past a fixed 64 MiB group, whatever `forebay.tuning.Image(read_arena_mb=)`
+- A block shuffle could not merge its reads past a fixed 64 MiB group, whatever `forebay.tuning.IO(read_arena_mb=)`
   said: `Blocks(256, 16)` over ImageNet on S3 kept 0.6 requests per sample. The merge groups now follow the tuned read
   arena (0.17 requests per sample and 1.8x the rate at 1 GiB).
 - Writing a large object to S3 (a primed media file, up to `file_mb`) was one PUT with a 30-second timeout and failed

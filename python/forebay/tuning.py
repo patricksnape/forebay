@@ -80,6 +80,12 @@ class IO:
         inline_first: Poll a read of one part once on the calling task before handing it to the runtime
             (default off). This helps sequential readers whose data is in the page cache, and hurts callers that
             issue many reads from one task.
+        read_arena_mb: Each lane's read arena, in MiB: the host memory the bytes of reads in flight land in, taken in
+            full when the lane starts. By default the image and audio lanes size it from the batches in flight
+            (twice their bytes, 32 to 256 MiB, for local item reads), and the other lanes and remote reads use
+            256 MiB (the Python stage 512 MiB); window plans use at least `Window.memory_mb`. On a GPU the tensor
+            lane's arena is pinned. Lower it when host memory is short; raise it when many large items are in
+            flight.
         cache_mb: A local cache of a remote dataset's reads, in MiB (default 0, off). A later epoch or run reads
             the cached items from the cache instead of the store. A full cache drops the items the plan reads
             furthest ahead, and does not keep an item read later than all of those, so a cache smaller than the
@@ -99,6 +105,7 @@ class IO:
     io_threads: int | None = None
     part_mb: float | None = None
     max_inflight_mb: float | None = None
+    read_arena_mb: float | None = None
     inline_first: bool | None = None
     cache_mb: float | None = None
     cache_store: CacheStore | None = None
@@ -119,8 +126,6 @@ class Image:
         decode_chunk: The decode jobs a decode thread takes from the shared queue at a time (default 1).
             Taking several with one lock reduces contention at high thread counts, at the cost of a few items of
             imbalance at the end of each batch.
-        read_arena_mb: The read arena, in MiB. By default, local item reads use twice the bytes of the batches
-            in flight, between 32 and 256 MiB; remote reads, clips and window plans use 256 MiB.
         hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`, the images per batched nvJPEG call (default 64).
             Shorter chunks are padded to this size.
         hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`, the batched nvJPEG workers (default 4).
@@ -133,7 +138,6 @@ class Image:
     staging_mb: int | None = None
     staging_buffers: int | None = None
     decode_chunk: int | None = None
-    read_arena_mb: float | None = None
     hw_jpeg_batch: int | None = None
     hw_jpeg_workers: int | None = None
     gpu_pool_mb: int | None = None
@@ -370,7 +374,7 @@ class Tuning:
                   local_window=te.local_window, remote_window=te.remote_window, inline_first=io.inline_first,
                   max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
-                  read_arena=b(im.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
+                  read_arena=b(io.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
                   hybrid_extra_mb=vi.hybrid_extra_mb, cache=b(io.cache_mb),
                   cache_store=None if io.cache_store is None else io.cache_store.value,
                   cache_dir=None if io.cache_dir is None else os.path.expanduser(io.cache_dir),
@@ -468,6 +472,8 @@ class TuneReport:
         trials: One `Trial` per knob value measured or rejected.
         gbps: Delivered GB/s of device tensors, keyed by the string of each tuning measured.
         ram_budget_gb: Host RAM in GB a trial may add (`forebay.tune(ram_budget_gb=)`).
+        notes: Settings `tune` does not measure but suggests: for a remote dataset without a cache, the cache to add
+            (it pays off from the second epoch, past what `tune` runs, and is the user's choice).
     """
     tuning: Tuning
     baseline: float
@@ -476,6 +482,7 @@ class TuneReport:
     trials: list[Trial] = field(default_factory=list)
     gbps: dict[str, float] = field(default_factory=dict)
     ram_budget_gb: float = 0.0
+    notes: list[str] = field(default_factory=list)
 
     def text(self) -> str:
         """Return the report as text: the change in rate, the tuning, and one line per trial."""
@@ -488,6 +495,7 @@ class TuneReport:
                 continue
             lines.append(f"  {t.knob}={t.value}: {t.rate:.1f} {self.unit} ({', '.join(f'{r:.0f}' for r in t.runs)}), "
                          f"+{t.ram_gb:.2f} GB RAM" + ("  <- kept" if t.kept else ""))
+        lines += [f"- {n}" for n in self.notes]
         return "\n".join(lines)
 
 
@@ -760,4 +768,17 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
             if kept:
                 cur, best = t, m
     rep.tuning, rep.best = cur, best
+    rep.notes += _cache_notes(pipe, cur)
     return rep
+
+
+def _cache_notes(pipe: "Pipeline", t: Tuning) -> list[str]:
+    """Return the cache to add for a remote dataset with no cache in `t`, as a note.
+
+    Modelled from the plan, not measured: a cache pays off from the second epoch."""
+    from forebay.resources import cache_note, epoch_bytes, is_remote, suggest_cache
+
+    if not is_remote(pipe) or t.io.cache_mb:
+        return []
+    c = suggest_cache(pipe, epoch_bytes(pipe), available_ram_bytes())
+    return [] if c is None else [cache_note(c) + " (modelled from the plan; not measured by tune)"]

@@ -9,6 +9,7 @@ pub mod debug;
 pub mod decoded_pool;
 pub mod device;
 mod exec_buf;
+pub mod footprint;
 pub mod geometric_exec;
 pub mod image;
 pub mod kernel_exec;

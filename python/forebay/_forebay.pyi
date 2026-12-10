@@ -1239,6 +1239,11 @@ class ImagePlanner:
     def read_plan(self, steps: int, shuffle: str | None = ..., gap: int | None = ...,
                   window: int = ...) -> dict[str, int]: ...
 
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+
 @final
 class VideoPlanner:
     """What a video lane will read and decode, without a GPU (same arguments as `VideoLane`; resolve reads the media indexes)."""
@@ -1308,6 +1313,11 @@ class VideoPlanner:
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
     def tables(self, steps: int, start: int | None = ..., resolve: bool = ..., shuffle: str | None = ...,
                media_sample: int = ...) -> tuple[_Columns, _Columns]: ...
+
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
 
 @final
 class VideoLane:
@@ -1420,6 +1430,11 @@ class TensorPlanner:
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
 
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
+
 @final
 class TensorLane:
     def __new__(
@@ -1506,6 +1521,11 @@ class AudioPlanner:
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
+
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
 
 @final
 class AudioLane:
@@ -1603,6 +1623,11 @@ class PatchPlanner:
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def volume(self, row: int) -> _VolumeInfo: ...
     def tables(self, steps: int, start: int = ...) -> tuple[_PatchColumns, _Columns]: ...
+
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
 
 @final
 class PatchLane:
@@ -1703,6 +1728,11 @@ class RowSource:
              copy: bool = ...) -> list[list[Blob | bytes | None]]: ...
     def row_bytes(self, rows: Sequence[int]) -> list[int]: ...
     def io_stats(self) -> str: ...
+
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        ...
+
 
 @final
 class AugmentExec:

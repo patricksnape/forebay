@@ -6,6 +6,14 @@
 
 ::: forebay.PipelineStats
 
+::: forebay.resources.Resources
+
+::: forebay.resources.Use
+
+::: forebay.resources.Place
+
+::: forebay.resources.CacheModel
+
 ::: forebay.explain.Report
 
 ::: forebay.explain.Finding

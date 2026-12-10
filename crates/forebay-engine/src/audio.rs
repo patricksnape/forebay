@@ -657,12 +657,139 @@ pub struct AudioStepTable {
 }
 
 /// What an audio lane will read, step by step, without reading or a GPU.
+/// The audio lane's host and device sizes, from its configuration and the manifest.
+struct Sizes {
+    /// The read arena.
+    arena: usize,
+    /// Staging regions and their size.
+    regions: usize,
+    staging_bytes: usize,
+    /// One output batch [B, C, T].
+    pool_bytes: usize,
+}
+
+/// Host batches on the CPU: the device pool's count, plus the batches the consumer may hold as
+/// HostTensors.
+fn host_outputs(cfg: &AudioConfig) -> usize {
+    2 * cfg.max_batches_out.max(1)
+}
+
+impl Sizes {
+    /// `mean_bytes`: the mean row's bytes; `durations`: the rows' (empty when not loaded).
+    fn of(cfg: &AudioConfig, mean_bytes: f64, durations: &[f64]) -> Sizes {
+        const ARENA: usize = 256 << 20;
+        // The read arena (resident: its pages are faulted in up front): twice the bytes of the
+        // batches in flight (a budget batch holds budget / mean duration clips), 32 to 256 MiB.
+        let arena = match (cfg.tuning.read_arena, &cfg.plan_window) {
+            (Some(b), _) => b,
+            (None, Some(w)) => crate::window_io::arena_bytes(w, ARENA),
+            (None, None) => {
+                let known: Vec<f64> = durations
+                    .iter()
+                    .copied()
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .collect();
+                let mean_s = known.iter().sum::<f64>() / (known.len().max(1) as f64);
+                let clips = match &cfg.budget {
+                    Some(b) if mean_s > 0.0 => (b.seconds / mean_s).ceil().min(cfg.batch as f64),
+                    _ => cfg.batch as f64,
+                };
+                let in_flight = (cfg.lookahead + 2) as f64 * clips * mean_bytes;
+                ((2.0 * in_flight) as usize).clamp(32 << 20, ARENA)
+            }
+        };
+        // Staging per batch: each clip's C planes packed at its planned length (a slot cap: the
+        // window, or the manifest duration + 2% + 0.1 s, at most max_seconds). A budget bounds a
+        // batch's planned seconds, so its staging is the budget's (LibriSpeech, 200 s: 13 MB, not
+        // 256 x 30 s = 491 MB); without one, batch x the largest slot.
+        let ch = cfg.channels as usize;
+        let rate = cfg.rate as f64;
+        let max_samples = (cfg.max_seconds * rate).ceil() as usize;
+        let slot_samples = cfg
+            .window
+            .map_or(max_samples, |w| (w * rate).round() as usize)
+            .max(1);
+        let margin = (rate / 10.0) as usize; // (0.1 s)
+        let full = cfg.batch * ch * slot_samples;
+        let budget_floats = cfg.budget.as_ref().map(|b| {
+            let secs = b.bucket_seconds.iter().copied().fold(b.seconds, f64::max);
+            (((secs * rate * 1.02).ceil() as usize + cfg.batch * margin) * ch).min(full)
+        });
+        let staging_bytes = budget_floats.unwrap_or(full) * 4;
+        // The device batch [B, C, T]: a padded budget bounds B x T as well.
+        let pool_bytes = match &cfg.budget {
+            Some(b) if b.padded && cfg.window.is_none() => staging_bytes,
+            _ => full * 4,
+        };
+        Sizes {
+            arena,
+            regions: cfg.lookahead.max(1) + 2,
+            staging_bytes,
+            pool_bytes,
+        }
+    }
+
+    fn footprint(&self, cfg: &AudioConfig) -> Vec<crate::footprint::Use> {
+        use crate::footprint::{Place, Use, staging_place};
+        let gpu = cfg.device != Device::Cpu;
+        let mut v = vec![
+            Use::new(
+                "read arena",
+                Place::Host,
+                self.arena as u64,
+                true,
+                "io.read_arena_mb",
+            ),
+            Use::new(
+                "staging regions",
+                staging_place(gpu),
+                (self.regions * self.staging_bytes) as u64,
+                true,
+                "loader.lookahead",
+            ),
+        ];
+        v.push(if gpu {
+            Use::new(
+                "output batches",
+                Place::Gpu,
+                (self.pool_bytes * cfg.max_batches_out) as u64,
+                false,
+                "loader.max_batches_out",
+            )
+        } else {
+            Use::new(
+                "output batches",
+                Place::Host,
+                (self.pool_bytes * host_outputs(cfg)) as u64,
+                true,
+                "loader.max_batches_out",
+            )
+        });
+        if cfg.decoded_pool_bytes > 0 {
+            v.push(Use::new(
+                "decoded pool",
+                Place::Host,
+                cfg.decoded_pool_bytes as u64,
+                false,
+                "pools.decoded_pool_mb",
+            ));
+        }
+        v
+    }
+}
+
 pub struct AudioPlanner {
     cfg: AudioConfig,
     model: AudioModel,
 }
 
 impl AudioPlanner {
+    /// What the lane holds while it runs (see crate::footprint).
+    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+        let m = &self.model;
+        Sizes::of(&self.cfg, m.locs.mean_len(0), &m.durations).footprint(&self.cfg)
+    }
+
     /// First global step of epoch `e` (see crate::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
@@ -986,27 +1113,8 @@ impl AudioLane {
             max_limit: 1024,
             ..Default::default()
         });
-        const ARENA: usize = 256 << 20;
-        // The read arena (resident: its pages are faulted in up front): twice the bytes of the
-        // batches in flight (a budget batch holds budget / mean duration clips), 32 to 256 MiB.
-        let arena = match &cfg.plan_window {
-            Some(w) => crate::window_io::arena_bytes(w, ARENA),
-            None => {
-                let mean_bytes = locs.mean_len(0);
-                let known: Vec<f64> = durations
-                    .iter()
-                    .copied()
-                    .filter(|d| d.is_finite() && *d > 0.0)
-                    .collect();
-                let mean_s = known.iter().sum::<f64>() / (known.len().max(1) as f64);
-                let clips = match &cfg.budget {
-                    Some(b) if mean_s > 0.0 => (b.seconds / mean_s).ceil().min(cfg.batch as f64),
-                    _ => cfg.batch as f64,
-                };
-                let in_flight = (cfg.lookahead + 2) as f64 * clips * mean_bytes;
-                ((2.0 * in_flight) as usize).clamp(32 << 20, ARENA)
-            }
-        };
+        let sizes = Sizes::of(&cfg, locs.mean_len(0), &durations);
+        let arena = sizes.arena;
         let sched = Scheduler::new(transport, forebay_core::arena::Arena::heap(arena), io_cfg);
         let budget_units = ((arena as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
@@ -1033,19 +1141,9 @@ impl AudioLane {
                 })
                 .collect(),
         );
-        let full = cfg.batch * ch * slot_samples;
-        let budget_floats = cfg.budget.as_ref().map(|b| {
-            let secs = b.bucket_seconds.iter().copied().fold(b.seconds, f64::max);
-            (((secs * rate * 1.02).ceil() as usize + cfg.batch * margin) * ch).min(full)
-        });
-        let staging_floats = budget_floats.unwrap_or(full);
-        let staging_bytes = staging_floats * 4;
-        // The device batch [B, C, T]: a padded budget bounds B x T as well.
-        let pool_bytes = match &cfg.budget {
-            Some(b) if b.padded && cfg.window.is_none() => staging_bytes,
-            _ => full * 4,
-        };
-        let regions = cfg.lookahead.max(1) + 2;
+        let (staging_bytes, pool_bytes, regions) =
+            (sizes.staging_bytes, sizes.pool_bytes, sizes.regions);
+        let staging_floats = staging_bytes / 4;
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(regions);
         for _ in 0..regions {
             free_tx
@@ -1062,7 +1160,7 @@ impl AudioLane {
         // On the CPU: the [B, C, T] batches the consumer may hold, as host buffers.
         let host_out = match cuda {
             // (The device pool's count, plus the batches the consumer may hold as HostTensors.)
-            None => Some(HostFree::new(2 * cfg.max_batches_out.max(1), pool_bytes)?),
+            None => Some(HostFree::new(host_outputs(&cfg), pool_bytes)?),
             Some(_) => None,
         };
 

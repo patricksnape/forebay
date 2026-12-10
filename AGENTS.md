@@ -60,6 +60,9 @@ for step, batch in pipe.epoch(0):                                         # batc
   them per machine with `forebay.tune(pipe.to_torch(device))` and save the result.
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
   change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
+- `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
+  the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
+  (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.
 - Look up exact signatures with `help(forebay.Pipeline.image)` and friends: the docstrings are the API reference.
 
 ### What forebay does not do

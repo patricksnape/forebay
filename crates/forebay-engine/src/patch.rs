@@ -938,12 +938,153 @@ pub struct PatchStepTable {
     pub pool_hits: Vec<u32>,
 }
 
+/// The patch lane's host and device sizes, from its configuration and the volumes' indexes.
+struct Sizes {
+    /// One patch's image bytes (stored dtype), its float32 output with intensity (else the same),
+    /// and its label bytes.
+    img_slot: usize,
+    out_slot: usize,
+    lab_slot: usize,
+    /// Window plans: the window reader's arena.
+    window_arena: Option<usize>,
+    /// Staging regions and their size.
+    nstage: usize,
+    stage_bytes: usize,
+    /// GPU decompression: the compressed bytes a step can stage (0 without).
+    gpu_cap: usize,
+}
+
+impl Sizes {
+    fn of(cfg: &PatchConfig, m: &PatchModel) -> Sizes {
+        let vox: usize = cfg.size.iter().map(|&x| x as usize).product();
+        let (img_slot, lab_slot) = (m.channels as usize * vox * m.dtype.size(), vox);
+        let b = cfg.batch;
+        // (With intensity the image batches are float32; the stored dtype goes through a scratch buffer.)
+        let out_slot = match cfg.intensity {
+            Some(_) => m.channels as usize * vox * DType::F32.size(),
+            None => img_slot,
+        };
+        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
+        let nstage = cfg.lookahead.max(1)
+            + 2
+            + if cfg.device == Device::Cpu {
+                cfg.max_batches_out
+            } else {
+                0
+            };
+        // GPU mode stages compressed chunks plus their tables: bound by the chunks a patch can touch
+        // (a box spans size / chunk + 2 chunks per axis), each at most its raw size (+ zstd framing).
+        let gpu_cap = if cfg.gpu_decompress {
+            let mut cap = 0usize;
+            for vi in m.index.iter() {
+                let raw = vi.chunk.iter().map(|&c| c as usize).product::<usize>()
+                    * (vi.channels as usize * vi.dtype.size() + 1);
+                let per: usize = (0..3)
+                    .map(|k| cfg.size[k] as usize / vi.chunk[k] as usize + 2)
+                    .product();
+                cap = cap.max(b * per * (raw + raw / 16 + 4 * GPU_ALIGN + 4096));
+            }
+            cap
+        } else {
+            0
+        };
+        let gpu_tail = if cfg.gpu_decompress {
+            gpu_cap / 64 + (1 << 20)
+        } else {
+            0
+        };
+        Sizes {
+            img_slot,
+            out_slot,
+            lab_slot,
+            window_arena: cfg
+                .plan_window
+                .as_ref()
+                .map(|w| crate::window_io::arena_bytes(w, 256 << 20)),
+            nstage,
+            stage_bytes: ((img_slot + lab_slot) * b).max(gpu_cap + gpu_tail),
+            gpu_cap,
+        }
+    }
+
+    fn footprint(&self, cfg: &PatchConfig) -> Vec<crate::footprint::Use> {
+        use crate::footprint::{Place, Use, staging_place};
+        let gpu = cfg.device != Device::Cpu;
+        let (b, mbo) = (cfg.batch as u64, cfg.max_batches_out as u64);
+        let mut v = vec![Use::new(
+            "read arena",
+            Place::Host,
+            cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes) as u64,
+            true,
+            "io.read_arena_mb",
+        )];
+        if let Some(a) = self.window_arena {
+            v.push(Use::new(
+                "window arena",
+                Place::Host,
+                a as u64,
+                true,
+                "Window(pool_mb=, block_mb=)",
+            ));
+        }
+        v.push(Use::new(
+            "staging regions",
+            staging_place(gpu),
+            (self.nstage * self.stage_bytes) as u64,
+            true,
+            "loader.lookahead",
+        ));
+        if gpu {
+            v.push(Use::new(
+                "output batches",
+                Place::Gpu,
+                (self.out_slot + self.lab_slot) as u64 * b * mbo,
+                false,
+                "loader.max_batches_out",
+            ));
+            if cfg.intensity.is_some() {
+                v.push(Use::new(
+                    "intensity scratch",
+                    Place::Gpu,
+                    self.img_slot as u64 * b,
+                    true,
+                    "batch",
+                ));
+            }
+            if cfg.gpu_decompress {
+                v.push(Use::new(
+                    "device staging",
+                    Place::Gpu,
+                    self.stage_bytes as u64,
+                    true,
+                    "loader.lookahead",
+                ));
+            }
+        }
+        if cfg.decoded_pool_bytes > 0 && pools_chunks(cfg) {
+            v.push(Use::new(
+                "decoded pool",
+                Place::Host,
+                cfg.decoded_pool_bytes as u64,
+                false,
+                "pools.decoded_pool_mb",
+            ));
+        }
+        v
+    }
+}
+
 pub struct PatchPlanner {
     cfg: PatchConfig,
     model: Arc<PatchModel>,
 }
 
 impl PatchPlanner {
+    /// What the lane holds while it runs (see crate::footprint).
+    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+        Sizes::of(&self.cfg, &self.model).footprint(&self.cfg)
+    }
+
     /// First global step of epoch `e` (see crate::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
@@ -1345,8 +1486,8 @@ impl PatchLane {
             rank: cfg.rank,
         };
         let (dtype, channels, volumes) = (m.dtype, m.channels, m.locs.len() as u64);
-        let vox: usize = cfg.size.iter().map(|&x| x as usize).product();
-        let (img_slot, lab_slot) = (channels as usize * vox * dtype.size(), vox);
+        let sizes = Sizes::of(&cfg, &m);
+        let (img_slot, lab_slot) = (sizes.img_slot, sizes.lab_slot);
         let b = cfg.batch;
         // CPU decompression lays the staging out as the batch tensors: images [B, C, D, H, W], then
         // labels [B, 1, D, H, W] from `labels_at` (one copy each to the device, or the batch itself
@@ -1360,7 +1501,7 @@ impl PatchLane {
         });
         let sched = Scheduler::new(
             m.transport.clone(),
-            Arena::heap(cfg.arena_bytes),
+            Arena::heap(cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes)),
             io_cfg.clone(),
         );
         let rc = match (&m.window, &cfg.plan_window) {
@@ -1379,7 +1520,11 @@ impl PatchLane {
                 });
                 let wsched = Scheduler::new(
                     m.transport.clone(),
-                    Arena::heap(crate::window_io::arena_bytes(spec, 256 << 20)),
+                    Arena::heap(
+                        sizes
+                            .window_arena
+                            .unwrap_or(crate::window_io::arena_bytes(spec, 256 << 20)),
+                    ),
                     io_cfg,
                 );
                 let disk = crate::plan_cache::for_dataset(
@@ -1399,10 +1544,7 @@ impl PatchLane {
             Some(ctx) => {
                 let stream = ctx.new_stream()?;
                 // (With intensity the image batches are float32; the stored dtype goes through a scratch buffer.)
-                let out_slot = match cfg.intensity {
-                    Some(_) => channels as usize * vox * DType::F32.size(),
-                    None => img_slot,
-                };
+                let out_slot = sizes.out_slot;
                 let pools = (
                     BufferPool::new(ctx.clone(), out_slot * b, cfg.max_batches_out),
                     BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
@@ -1429,36 +1571,7 @@ impl PatchLane {
             None => None,
         };
         let ctx = cuda.as_ref().map(|c| c.ctx.clone());
-        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
-        let nstage = cfg.lookahead.max(1)
-            + 2
-            + if cuda.is_none() {
-                cfg.max_batches_out
-            } else {
-                0
-            };
-        // GPU mode stages compressed chunks plus their tables: bound by the chunks a patch can touch
-        // (a box spans size / chunk + 2 chunks per axis), each at most its raw size (+ zstd framing).
-        let gpu_cap = if cfg.gpu_decompress {
-            let mut cap = 0usize;
-            for vi in m.index.iter() {
-                let raw = vi.chunk.iter().map(|&c| c as usize).product::<usize>()
-                    * (vi.channels as usize * vi.dtype.size() + 1);
-                let per: usize = (0..3)
-                    .map(|k| cfg.size[k] as usize / vi.chunk[k] as usize + 2)
-                    .product();
-                cap = cap.max(b * per * (raw + raw / 16 + 4 * GPU_ALIGN + 4096));
-            }
-            cap
-        } else {
-            0
-        };
-        let gpu_tail = if cfg.gpu_decompress {
-            gpu_cap / 64 + (1 << 20)
-        } else {
-            0
-        };
-        let stage_bytes = ((img_slot + lab_slot) * b).max(gpu_cap + gpu_tail);
+        let (nstage, stage_bytes, gpu_cap) = (sizes.nstage, sizes.stage_bytes, sizes.gpu_cap);
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(nstage);
         for _ in 0..nstage {
             free_tx

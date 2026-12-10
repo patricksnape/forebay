@@ -112,6 +112,14 @@ One change at a time, re-measured, checked for its tier.
 - **Your own stages.** A `.python(fn)` stage is limited by the GIL, and `.map` by what it runs; `explain()` says
   when. Move the work to a built-in op, `.transform`, or a Triton `.kernel` (same results, by construction or by a
   check against the old stage).
+- **A remote dataset: a local cache.** Over S3 or HTTP every epoch fetches the dataset again.
+  `forebay.tuning.IO(cache_mb=, cache_store=)` keeps the fetched items on disk, in RAM, or in files the tensor lane
+  reads straight into GPU memory (`forebay.CacheStore`); the plan decides what stays and fetches ahead into it, and
+  the batches never change. `pipe.resources()` (before a run), `explain()` and `forebay.tune`'s report suggest a
+  size and store; `tune` does not measure it, since it pays off from the second epoch. Ask before turning it on:
+  it takes disk or RAM. Compare epochs after the first.
+- **Memory is short.** `pipe.resources()` lists every allocation with the setting that sizes it, against what the
+  machine has free, before a run: compare candidate settings with it rather than by trial and error.
 - **Several GPUs per machine.** Ranks share the cores. One process per GPU, each pinned to its own cores, delivered
   the most in forebay's measurements (35.0k against 29.9k images/s on 4 A100s); state each rank's share with
   `forebay.host.limits(cores=)`, which forebay takes whole. One process driving all GPUs (`to_torch([0, 1, 2, 3])`)
@@ -166,7 +174,7 @@ with `pipe.tradeoffs()` first.
   order the per-batch label mix narrows: check it (fidelity.md) and prefer a primed copy, which is stored in a
   shuffled order, or a smaller `k` / `b`. A block shuffle merges reads only up to a quarter of the read arena:
   keep `b x w x` the mean item size under `read_arena_mb / 4` (256 MiB by default) or raise
-  `forebay.tuning.Image(read_arena_mb=)`. Past it, `Blocks(256, 16)` on ImageNet fell from 4.9k to 2.8k/s.
+  `forebay.tuning.IO(read_arena_mb=)`. Past it, `Blocks(256, 16)` on ImageNet fell from 4.9k to 2.8k/s.
 - **Window plans** (`Plan(window=forebay.Window(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
   and serve several uses from one read, for oversampled data and rules over remote data. On data stored in a
   random order they read the fewest requests of any in-place plan: `Window(reuse=1, pool_mb=256, block_mb=8)`
