@@ -3,7 +3,7 @@
 A training run uses most rows more than once: across epochs, when the plan oversamples rare classes, when
 several crops come from one video, and when overlapping patches come from one volume. A repeated use can be
 almost free or cost a full read and decode, depending on where an earlier copy still is. The plan decides
-how often each row is used; four caches then make the repeated uses cheaper, and a sixth row of the table is a
+how often each row is used; five caches then make the repeated uses cheaper, and the last row of the table is a
 cache of the plan itself. `plan_view` shows the effect of most of them before you train. To skip to the answer, see [Choosing what to turn on](#choosing-what-to-turn-on).
 
 | | what a repeated use skips | how to get it | what shows it |
@@ -12,6 +12,7 @@ cache of the plan itself. `plan_view` shows the effect of most of them before yo
 | [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.Window(reuse=k))` | `plan_view`: reads and bytes per step |
 | [decoded pools](#decoded-pools-one-decode-several-uses) | the read and the decode | `gpu_pool_mb=` for images and video, `decoded_pool_mb=` for audio and patches | `plan_view`: pool hits (`resolve=True` for images and video) |
 | [the page cache](#the-page-cache-warm-epochs) | the read from storage | local datasets that fit in RAM | `fincore`; `prime_for` says whether the data fits |
+| [the disk cache](#the-disk-cache-remote-data-on-local-disk) | the read from the object store | `forebay.tuning.IO(disk_cache_mb=)` for remote datasets | `pipe.stats()["io"]`: cache hits and bytes fetched |
 | [at rest](#at-rest-priming) | storing and moving the bytes twice | `forebay.prime`, `forebay.priming.prime_for` | the prime report: unique blobs, sharing |
 | [the plan's working set](#the-plans-working-set) | compiling the plan again | automatic for row-level plans | `~/.cache/forebay/working` |
 
@@ -78,6 +79,22 @@ in [Memory and caching](memory.md#where-the-memory-goes).
 A local dataset that fits in free RAM is read from storage once, and every later epoch is served from memory,
 with no setting ([Memory and caching](memory.md#the-page-cache)). Priming, the next level, makes a dataset
 small enough to fit more often.
+
+## The disk cache: remote data on local disk
+
+A dataset on S3 or an HTTP server is fetched again every epoch, and each fetch pays the store's latency and
+its request cost. `forebay.tuning.IO(disk_cache_mb=)` keeps the fetched items on local disk, so a later epoch,
+or a later run, reads them from the disk instead. Each dataset gets its own directory under
+`disk_cache_dir` (default `~/.cache/forebay/data`), and the processes of one machine can share it.
+
+When the dataset does not fit, the plan decides what stays. The plan knows when every item is read next, so a
+full cache drops the items read furthest ahead, and does not keep an item read later than all of those. A
+cache that holds half the dataset serves about half of each later epoch from disk, whatever the shuffle.
+
+The image lane reads through the disk cache, except with window plans and clips, which keep their own pools.
+The cache changes the speed, never the batches. `pipe.tuned(forebay.Tuning(io=forebay.tuning.IO(
+disk_cache_mb=200_000)))` gives it 200 GB, and `pipe.stats()["io"]` reports its hits and the bytes still
+fetched from the store.
 
 ## At rest: priming
 

@@ -2693,6 +2693,8 @@ fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_eng
         read_arena: kwarg(d, "read_arena", None)?,
         cpu_decode_nice: kwarg(d, "cpu_decode_nice", None)?,
         hybrid_extra_mb: kwarg(d, "hybrid_extra_mb", None)?,
+        disk_cache: kwarg(d, "disk_cache", None)?,
+        disk_cache_dir: kwarg(d, "disk_cache_dir", None)?,
     })
 }
 

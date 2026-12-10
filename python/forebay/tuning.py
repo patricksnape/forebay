@@ -80,6 +80,13 @@ class IO:
         inline_first: Poll a read of one part once on the calling task before handing it to the runtime
             (default off). This helps sequential readers whose data is in the page cache, and hurts callers that
             issue many reads from one task.
+        disk_cache_mb: A local disk cache of a remote dataset's reads, in MiB (default 0, off). The image lane
+            keeps each item's bytes in a file, and a later epoch or run reads them from disk instead of the store.
+            A full cache drops the items the plan reads furthest ahead, and does not keep an item read later than
+            all of those, so a cache smaller than the dataset holds the items needed soonest. Window plans and
+            clips read without it. The batches never depend on it.
+        disk_cache_dir: The cache's directory (default `~/.cache/forebay/data`). Each dataset gets its own
+            directory inside it, which later runs use again. The processes of one machine can share it.
     """
 
     io_limit: int | None = None
@@ -87,6 +94,8 @@ class IO:
     part_mb: float | None = None
     max_inflight_mb: float | None = None
     inline_first: bool | None = None
+    disk_cache_mb: float | None = None
+    disk_cache_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -340,7 +349,7 @@ class Tuning:
             return {"gpu_pool_mb": int(self.image.gpu_pool_mb)}
         return {}
 
-    def as_kw(self) -> dict[str, int | bool]:
+    def as_kw(self) -> dict[str, int | bool | str]:
         """Return the lanes' `tuning` argument: the IO knobs under the lanes' names, sizes in bytes."""
         def b(v: float | None) -> int | None:
             return None if v is None else int(v * _MB)
@@ -352,7 +361,8 @@ class Tuning:
                   max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
                   read_arena=b(im.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
-                  hybrid_extra_mb=vi.hybrid_extra_mb)
+                  hybrid_extra_mb=vi.hybrid_extra_mb, disk_cache=b(io.disk_cache_mb),
+                  disk_cache_dir=None if io.disk_cache_dir is None else os.path.expanduser(io.disk_cache_dir))
         return {k: v for k, v in kw.items() if v is not None}
 
     def save(self, path: str, note: str | None = None) -> str:

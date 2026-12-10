@@ -797,38 +797,75 @@ impl Scheduler {
             return Ok(b);
         }
         let b = self.fetch(&r).await?.freeze();
-        if let Some(c) = self.0.cache.get() {
-            c.put(&r.object, r.range.start, &b);
-        }
+        self.cache_put(&r, &b);
         Ok(b)
     }
 
     /// Read into a unique, writable buffer (e.g. for in-place bitstream rewriting).
     pub async fn read_mut(&self, r: Read) -> Result<BufMut, Error> {
         if let Some(b) = self.cache_get(&r) {
-            return match b.try_mut() {
-                Ok(m) => Ok(m),
-                Err(b) => {
-                    let mut m = self.alloc(b.len()).await?;
-                    m.copy_from_slice(&b);
-                    Ok(m)
-                }
-            };
+            return self.unique(b).await;
         }
         let b = self.fetch(&r).await?;
-        if let Some(c) = self.0.cache.get() {
-            c.put(&r.object, r.range.start, &b);
-        }
+        self.cache_put(&r, &b);
         Ok(b)
+    }
+
+    /// `b` as a unique, writable buffer (a copy when it is shared).
+    async fn unique(&self, b: Buf) -> Result<BufMut, Error> {
+        match b.try_mut() {
+            Ok(m) => Ok(m),
+            Err(b) => {
+                let mut m = self.alloc(b.len()).await?;
+                m.copy_from_slice(&b);
+                Ok(m)
+            }
+        }
+    }
+
+    fn cache_put(&self, r: &Read, b: &[u8]) {
+        if let Some(c) = self.0.cache.get() {
+            c.put(&r.object, r.range.start, b);
+        }
+    }
+
+    /// Look every request up in the cache: the hits go into `out`, and the misses come back (their
+    /// indices and reads), to be coalesced and fetched. Requests are cached one by one, so a
+    /// request's cache entry does not depend on what it was merged with.
+    fn split_hits<T>(
+        &self,
+        reqs: &[Read],
+        out: &mut [Option<Result<T, Error>>],
+        hit: impl Fn(Buf) -> T,
+    ) -> (Vec<usize>, Vec<Read>) {
+        let (mut idx, mut miss) = (Vec::new(), Vec::new());
+        for (i, r) in reqs.iter().enumerate() {
+            match self.cache_get(r) {
+                Some(b) => out[i] = Some(Ok(hit(b))),
+                None => {
+                    idx.push(i);
+                    miss.push(r.clone());
+                }
+            }
+        }
+        (idx, miss)
     }
 
     /// Read many ranges into unique, writable buffers, merging nearby disjoint ranges of the same
     /// object into one request (see [`coalesce_disjoint`]) whose buffer is split per range without
     /// a copy. Results are in request order.
-    pub async fn read_many_mut(&self, reqs: Vec<Read>) -> Vec<Result<BufMut, Error>> {
+    pub async fn read_many_mut(&self, all: Vec<Read>) -> Vec<Result<BufMut, Error>> {
         let cfg = &self.0.cfg;
+        let mut shared: Vec<Option<Result<Buf, Error>>> = (0..all.len()).map(|_| None).collect();
+        let (idx, reqs) = self.split_hits(&all, &mut shared, |b| b);
+        let mut out: Vec<Option<Result<BufMut, Error>>> = Vec::with_capacity(all.len());
+        for h in shared {
+            out.push(match h {
+                Some(Ok(b)) => Some(self.unique(b).await),
+                _ => None,
+            });
+        }
         let groups = coalesce_disjoint(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
-        let mut out: Vec<Option<Result<BufMut, Error>>> = (0..reqs.len()).map(|_| None).collect();
         let futs = groups.into_iter().map(|(g, members)| {
             let s = self.clone();
             let useful: u64 = members.iter().map(|&i| reqs_len(&reqs[i])).sum();
@@ -843,14 +880,14 @@ impl Scheduler {
                     );
                 }
                 let base = g.range.start;
-                (members, base, s.read_mut(g).await)
+                (members, base, s.fetch(&g).await)
             }
         });
         for (members, base, res) in futures::future::join_all(futs).await {
             match res {
                 Err(e) => {
                     for i in members {
-                        out[i] = Some(Err(e.clone()));
+                        out[idx[i]] = Some(Err(e.clone()));
                     }
                 }
                 Ok(mut buf) => {
@@ -859,7 +896,9 @@ impl Scheduler {
                     for i in members {
                         let r = &reqs[i].range;
                         drop(buf.split_to((r.start - at) as usize));
-                        out[i] = Some(Ok(buf.split_to((r.end - r.start) as usize)));
+                        let b = buf.split_to((r.end - r.start) as usize);
+                        self.cache_put(&reqs[i], &b);
+                        out[idx[i]] = Some(Ok(b));
                         at = r.end;
                     }
                 }
@@ -870,10 +909,11 @@ impl Scheduler {
 
     /// Read many ranges, coalescing nearby ranges of the same object into single reads. Results are
     /// in request order; coalesced results share one allocation.
-    pub async fn read_many(&self, reqs: Vec<Read>) -> Vec<Result<Buf, Error>> {
+    pub async fn read_many(&self, all: Vec<Read>) -> Vec<Result<Buf, Error>> {
         let cfg = &self.0.cfg;
+        let mut out: Vec<Option<Result<Buf, Error>>> = (0..all.len()).map(|_| None).collect();
+        let (idx, reqs) = self.split_hits(&all, &mut out, |b| b);
         let groups = coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
-        let mut out: Vec<Option<Result<Buf, Error>>> = (0..reqs.len()).map(|_| None).collect();
         let futs = groups.into_iter().map(|(g, members)| {
             let s = self.clone();
             let useful: u64 = members.iter().map(|&i| reqs_len(&reqs[i])).sum();
@@ -888,15 +928,19 @@ impl Scheduler {
                     );
                 }
                 let base = g.range.start;
-                let res = s.read(g).await;
+                let res = s.fetch(&g).await.map(BufMut::freeze);
                 (members, base, res)
             }
         });
         for (members, base, res) in futures::future::join_all(futs).await {
             for i in members {
                 let r = &reqs[i].range;
-                out[i] = Some(match &res {
-                    Ok(b) => Ok(b.slice((r.start - base) as usize..(r.end - base) as usize)),
+                out[idx[i]] = Some(match &res {
+                    Ok(b) => {
+                        let b = b.slice((r.start - base) as usize..(r.end - base) as usize);
+                        self.cache_put(&reqs[i], &b);
+                        Ok(b)
+                    }
                     Err(e) => Err(e.clone()),
                 });
             }
@@ -1059,16 +1103,25 @@ impl Scheduler {
     /// Read `r` into `dst`, the caller's buffer of exactly `r.len()` bytes (for instance a slot of an output
     /// batch, so the bytes land where they are used without a second copy). Bypasses the cache. Split into
     /// parts of at most `part_size` like any read; every part has finished, or failed, when this returns.
-    pub async fn read_into(&self, r: Read, dst: BufMut) -> Result<BufMut, Error> {
+    pub async fn read_into(&self, r: Read, mut dst: BufMut) -> Result<BufMut, Error> {
         assert_eq!(dst.len(), r.len(), "read_into: destination length");
-        let t0 = Instant::now();
-        self.0.c.requests.fetch_add(1, Ordering::Relaxed);
         let len = r.len();
         if len == 0 {
+            self.0.c.requests.fetch_add(1, Ordering::Relaxed);
             return Ok(dst);
         }
+        if let Some(b) = self.cache_get(&r) {
+            dst.copy_from_slice(&b);
+            return Ok(dst);
+        }
+        let t0 = Instant::now();
+        self.0.c.requests.fetch_add(1, Ordering::Relaxed);
         let res = self.fetch_parts(&r, dst).await;
-        self.account(len, t0, res)
+        let res = self.account(len, t0, res);
+        if let Ok(b) = &res {
+            self.cache_put(&r, b);
+        }
+        res
     }
 
     /// Fetch `r` into `buf` as parts of at most `part_size`, each on its own task; returns the buffer whole

@@ -4055,6 +4055,24 @@ impl ImageLane {
                 }
             })
         } else {
+            // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
+            let disk = match &cfg.source {
+                Source::Manifest { uri, .. } => crate::disk_cache::for_dataset(&cfg.tuning, uri),
+                _ => None,
+            };
+            if let Some(dc) = &disk {
+                sched.set_cache(dc.view(sched.arena().clone()));
+                let (p, ix, ob) = (plan.clone(), idx.clone(), objects.clone());
+                let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
+                    vec![item_read(
+                        &ix,
+                        &ob,
+                        p.item(rank.position(batch as u64, q)).unit,
+                    )]
+                });
+                let per_epoch = plan.epoch_len(0) / rank.size.max(1);
+                dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
+            }
             rt.spawn(async move {
                 // Reads in groups of `group` batches of consecutive stream positions (one read_many
                 // each, so runs of adjacent items coalesce, across batches too: a block shuffle
@@ -4072,8 +4090,13 @@ impl ImageLane {
                 let planned = futures::stream::iter(0u64..).then(move |k| {
                     let (plan, idx, objects, budget) =
                         (plan2.clone(), idx2.clone(), objects2.clone(), budget.clone());
+                    let disk = disk.clone();
                     async move {
                         let q0 = start_pos + k * span;
+                        // (past the planned positions: a read's next use is one after them)
+                        if let Some(dc) = &disk {
+                            dc.advance(q0 + span);
+                        }
                         let items: Vec<_> = (q0..q0 + span)
                             .map(|q| plan.item(rank.position(batch as u64, q)))
                             .collect();

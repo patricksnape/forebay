@@ -43,6 +43,10 @@ pub struct Tuning {
     /// Video lane (hybrid): device memory (MiB) for the extra output batches CPU workers decode
     /// ahead into (default 1024; whole-video 222^2 batches: ~1.2 GB of a hybrid lane's ~2 GB).
     pub hybrid_extra_mb: Option<usize>,
+    /// Disk cache of remote reads, bytes (None / 0: off), and its directory (default
+    /// `~/.cache/forebay/data`).
+    pub disk_cache: Option<u64>,
+    pub disk_cache_dir: Option<String>,
 }
 
 impl Tuning {

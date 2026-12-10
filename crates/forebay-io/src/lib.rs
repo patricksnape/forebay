@@ -1,10 +1,12 @@
 //! Transport trait and read scheduler for object stores: part splitting, coalescing, in-flight budget,
 //! AIMD, hedging.
+pub mod disk_cache;
 pub mod inflate;
 pub mod scheduler;
 pub mod sim;
 pub mod transport;
 
+pub use disk_cache::{DiskCache, NextUse, View as DiskCacheView, object_hash};
 pub use inflate::InflateTransport;
 pub use scheduler::{
     Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts, coalesce,
