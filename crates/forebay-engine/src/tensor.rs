@@ -702,6 +702,9 @@ struct Copier {
     specs: Vec<TensorSpec>,
     batch: usize,
     inflight: VecDeque<(CudaEvent, Buf)>,
+    /// Retired copies' events, recorded again for later chunks (creating and destroying an event per chunk takes
+    /// a driver lock).
+    spare: Vec<CudaEvent>,
     steps: BTreeMap<u64, Pending>,
     host_dsts: HostDsts,
 }
@@ -751,7 +754,9 @@ impl Copier {
                     break;
                 }
             }
-            self.inflight.pop_front();
+            if let Some((ev, _)) = self.inflight.pop_front() {
+                self.spare.push(ev);
+            }
         }
     }
 
@@ -801,9 +806,12 @@ impl Copier {
                         }
                         // Blocking sync: the copier waits on these; a default (spinning) event kept
                         // a core busy polling (half the lane's CPU at 12 GB/s).
-                        let ev = ctx.new_event(Some(
-                            cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
-                        ))?;
+                        let ev = match self.spare.pop() {
+                            Some(ev) => ev,
+                            None => ctx.new_event(Some(
+                                cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                            ))?,
+                        };
                         ev.record(stream)?;
                         self.inflight.push_back((ev, buf));
                     }
@@ -1050,6 +1058,7 @@ impl TensorLane {
                 specs: cfg.tensors.clone(),
                 batch: cfg.batch,
                 inflight: VecDeque::new(),
+                spare: Vec::new(),
                 steps: BTreeMap::new(),
                 host_dsts: host_dsts.clone(),
             };

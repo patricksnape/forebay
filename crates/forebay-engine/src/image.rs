@@ -890,7 +890,6 @@ struct Batch {
     /// GPU JPEG: slots decoded by nvJPEG (their descriptors hold device addresses), the device
     /// buffers they were decoded into, and the decode streams' events the kernel waits on.
     jpeg_slots: Mutex<Vec<bool>>,
-    jpeg_bufs: Mutex<Vec<CudaSlice<u8>>>,
     jpeg_blocks: Mutex<Vec<DevBlock>>,
     jpeg_events: Mutex<Vec<Arc<CudaEvent>>>,
 }
@@ -1429,22 +1428,51 @@ struct GpuJpeg {
     )>,
     planes: Option<(DevBlock, usize)>,
     outs: Vec<BatchOut>,
+    evs: Vec<(std::sync::Weak<Batch>, Arc<CudaEvent>)>,
+    /// Images above this many pixels decode with the Huffman stage on the GPU (`gpu`, created on the first).
+    gpu_huffman_px: u64,
+    gpu: Option<forebay_cuda::nvjpeg::JpegDecoder>,
 }
 
-/// A decode thread's share of one batch: the event it records after each of its images (the lane stream waits on
-/// it before the crop kernel) and the device chunk it places their RGB images in (attached to the batch, freed
-/// after that kernel).
+/// The device chunk a decode thread places its RGB images of one batch in (attached to the batch, freed after the
+/// crop kernel). The thread's event for the batch is kept apart, by [`batch_done`].
 struct BatchOut {
     /// (Held weakly, so that the batch's address is not reused while this is matched to it.)
     batch: std::sync::Weak<Batch>,
-    done: Arc<CudaEvent>,
     chunk: u64,
     used: usize,
     cap: usize,
 }
 
-/// How many batches a decode thread keeps a [`BatchOut`] for (more batches in flight only means more events and
-/// chunks).
+/// Record `stream`'s work so far on this worker's event for batch `b`, the event the lane stream waits on before the
+/// batch's crop kernel (created and attached to the batch on the batch's first record). None: no event.
+fn batch_done(
+    evs: &mut Vec<(std::sync::Weak<Batch>, Arc<CudaEvent>)>,
+    b: &Arc<Batch>,
+    stream: &Arc<CudaStream>,
+) -> Option<()> {
+    if let Some((_, ev)) = evs
+        .iter()
+        .find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(b)))
+    {
+        return ev.record(stream).ok();
+    }
+    evs.retain(|(w, _)| w.strong_count() > 0);
+    if evs.len() >= BATCH_OUTS {
+        evs.remove(0);
+    }
+    let ev = Arc::new(stream.record_event(None).ok()?);
+    b.jpeg_events.lock().unwrap().push(ev.clone());
+    evs.push((Arc::downgrade(b), ev));
+    Some(())
+}
+
+/// With `JpegDecode::Gpu`, images above this many pixels run the Huffman decode on the GPU (tuning.gpu_huffman_px;
+/// 3 MP images, RTX 2060 SUPER, 12 threads: 1,470 -> 2,365 images/s).
+const GPU_HUFFMAN_PX: u64 = 1_000_000;
+
+/// How many batches a decode thread keeps a [`BatchOut`] and an event for (more batches in flight only means more
+/// events and chunks).
 const BATCH_OUTS: usize = 8;
 
 /// The smallest device chunk a decode thread places a batch's RGB images in.
@@ -1611,6 +1639,7 @@ fn planes_to_rgb(
     p: &Planes,
     b: &Arc<Batch>,
     outs: &mut Vec<BatchOut>,
+    evs: &mut Vec<(std::sync::Weak<Batch>, Arc<CudaEvent>)>,
     slot: usize,
     position: u64,
     fixed: Option<[f32; 4]>,
@@ -1628,11 +1657,8 @@ fn planes_to_rgb(
             if outs.len() >= BATCH_OUTS {
                 outs.remove(0);
             }
-            let done = Arc::new(stream.record_event(None).ok()?);
-            b.jpeg_events.lock().unwrap().push(done.clone());
             outs.push(BatchOut {
                 batch: Arc::downgrade(b),
-                done,
                 chunk: 0,
                 used: 0,
                 cap: 0,
@@ -1653,7 +1679,7 @@ fn planes_to_rgb(
     ycc_launch(kernel, stream, at, p, ptr)?;
     // The batch's item is complete only after this returns, so the lane stream's wait (at the batch's upload)
     // sees the last record.
-    o.done.record(stream).ok()?;
+    batch_done(evs, b, stream)?;
     mark_gpu_slot(b, slot);
     Some(match crop {
         Some(([x, y, w, h], flip)) => CropDesc {
@@ -1685,7 +1711,11 @@ fn decode_gpu_jpeg(
     if g.dec.is_none() {
         g.ctx.bind_to_thread().ok()?;
         let st = g.ctx.new_stream().ok()?;
-        let d = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone()).ok()?;
+        let d = forebay_cuda::nvjpeg::JpegDecoder::new(
+            g.lib.clone(),
+            forebay_cuda::nvjpeg::Huffman::Cpu,
+        )
+        .ok()?;
         let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
         g.dec = Some((st, d, k));
     }
@@ -1696,18 +1726,27 @@ fn decode_gpu_jpeg(
         None => (whole, None, None),
     };
     let at = p.place(stream, &mut g.planes)?;
+    let dec = if u64::from(whole.w) * u64::from(whole.h) > g.gpu_huffman_px {
+        if g.gpu.is_none() {
+            let huffman = forebay_cuda::nvjpeg::Huffman::Gpu;
+            g.gpu = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone(), huffman).ok();
+        }
+        g.gpu.as_mut().unwrap_or(dec)
+    } else {
+        dec
+    };
     dec.decode_planes(jpeg, at, region, stream).ok()?;
-    let outs = &mut g.outs;
+    let (outs, evs) = (&mut g.outs, &mut g.evs);
     planes_to_rgb(
-        kernel, stream, at, &p, b, outs, slot, position, fixed, crop, aug,
+        kernel, stream, at, &p, b, outs, evs, slot, position, fixed, crop, aug,
     )
 }
 
 /// A crop box [x, y, w, h] inside a decoded region, and its flip flags.
 type RegionCrop = ([f32; 4], i32);
 
-/// A random resized crop's region of the image for nvJPEG to decode, so that the decode skips the rest: its planes, the region [x, y, w, h] with its origin on an MCU boundary, and the crop inside it with
-/// its flip. None decodes the whole image (fixed boxes and the other crop modes, which can reach past the image).
+/// A random resized crop's region of the image for nvJPEG to decode, so that the decode skips the rest: its planes,
+/// the region [x, y, w, h] with its origin on an MCU boundary, and the crop inside it with its flip. None decodes the whole image (fixed boxes and the other crop modes, which can reach past the image).
 fn crop_region(
     p: &Planes,
     position: u64,
@@ -2128,15 +2167,18 @@ fn decode_worker(
     aug: Aug,
     extra: Option<Extra>,
     stats: Arc<ImageStats>,
-    gpu_jpeg: Option<(Arc<CudaContext>, Arc<forebay_cuda::nvjpeg::Nvjpeg>)>,
+    gpu_jpeg: Option<(Arc<CudaContext>, Arc<forebay_cuda::nvjpeg::Nvjpeg>, u64)>,
     chunk: usize,
 ) {
-    let mut gj = gpu_jpeg.map(|(ctx, lib)| GpuJpeg {
+    let mut gj = gpu_jpeg.map(|(ctx, lib, gpu_huffman_px)| GpuJpeg {
         ctx,
         lib,
         dec: None,
         planes: None,
         outs: Vec::new(),
+        evs: Vec::new(),
+        gpu_huffman_px,
+        gpu: None,
     });
     let Ok(mut dec) = Decoder::new() else { return };
     let mut cr = CpuResize {
@@ -2283,6 +2325,10 @@ fn hw_decode_worker(
     let table_d0 = table_d.device_ptr(&stream).0;
     let mut table_ev: [Option<CudaEvent>; 2] = [None, None];
     let mut tick = 0usize;
+    // The chunk's planes (reused in the stream's order, grown to fit) and this worker's event per batch it decodes
+    // for (as decode_gpu_jpeg's).
+    let mut planes: Option<(DevBlock, usize)> = None;
+    let mut done_evs: Vec<(std::sync::Weak<Batch>, Arc<CudaEvent>)> = Vec::new();
     let mut chunk: Vec<Job> = Vec::with_capacity(batch);
     loop {
         {
@@ -2344,15 +2390,14 @@ fn hw_decode_worker(
         };
         let one = sizes.first().map_or(0, |&(y, c)| al(y) + 2 * al(c));
         let total: usize = sizes.iter().map(|&(y, c)| al(y) + 2 * al(c)).sum::<usize>() + pad * one;
-        let arena = if hw.is_empty() {
-            None
-        } else {
-            // SAFETY: written by nvJPEG and read by the planes -> RGB kernels after it, on `stream`;
-            // freed in stream order after those kernels.
-            unsafe { stream.alloc::<u8>(total) }.ok()
-        };
-        if let Some(arena) = arena {
-            let base = arena.device_ptr(&stream).0;
+        // (Written by nvJPEG and read by the planes -> RGB kernels after it, on `stream`, before the next chunk's
+        // decode reuses it.)
+        if !hw.is_empty() && planes.as_ref().is_none_or(|(_, cap)| *cap < total) {
+            let cap = total.next_power_of_two();
+            planes = DevBlock::new(&stream, cap).map(|b| (b, cap)); // (the old one freed in stream order)
+        }
+        if let Some((arena, _)) = planes.as_ref().filter(|_| !hw.is_empty()) {
+            let base = arena.ptr;
             let mut off = 0u64;
             let at: Vec<PlaneAddrs> = hw
                 .iter()
@@ -2415,17 +2460,17 @@ fn hw_decode_worker(
                 );
                 let mut rows = 0usize;
                 let mut max_px = 0u32;
-                let mut bufs: Vec<(Arc<Batch>, CudaSlice<u8>)> = Vec::new();
+                let mut bufs: Vec<(Arc<Batch>, DevBlock)> = Vec::new();
                 for (_, members) in &groups {
                     let bytes: Vec<usize> = members
                         .iter()
                         .map(|&m| ((hw[m].1.w * hw[m].1.h * 3) as usize).next_multiple_of(256))
                         .collect();
-                    // SAFETY: fully written by the conversion kernel below before the crop kernel reads it.
-                    let Some(buf) = unsafe { stream.alloc::<u8>(bytes.iter().sum()) }.ok() else {
+                    // (Fully written by the conversion kernel below before the crop kernel reads it.)
+                    let Some(buf) = DevBlock::new(&stream, bytes.iter().sum()) else {
                         continue;
                     };
-                    let base_rgb = buf.device_ptr(&stream).0;
+                    let base_rgb = buf.ptr;
                     let mut off_rgb = 0u64;
                     for (&m, &nb) in members.iter().zip(&bytes) {
                         let (i, p) = (hw[m].0, &hw[m].1);
@@ -2494,21 +2539,24 @@ fn hw_decode_worker(
                         }
                         .is_ok()
                 };
-                table_ev[hh] = ctx
-                    .new_event(Some(
-                        cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
-                    ))
-                    .ok()
-                    .and_then(|ev| ev.record(&stream).ok().map(|_| ev));
+                let recorded = match &table_ev[hh] {
+                    Some(ev) => ev.record(&stream).is_ok(),
+                    None => false,
+                };
+                if !recorded {
+                    table_ev[hh] = ctx
+                        .new_event(Some(
+                            cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                        ))
+                        .ok()
+                        .and_then(|ev| ev.record(&stream).ok().map(|_| ev));
+                }
                 if launched {
                     stats.hw_jpeg.fetch_add(rows as u64, Relaxed);
                     for (b0, buf) in bufs {
-                        match stream.record_event(None) {
-                            Ok(ev) => {
-                                b0.jpeg_bufs.lock().unwrap().push(buf);
-                                b0.jpeg_events.lock().unwrap().push(Arc::new(ev));
-                            }
-                            Err(_) => {
+                        match batch_done(&mut done_evs, &b0, &stream) {
+                            Some(()) => b0.jpeg_blocks.lock().unwrap().push(buf),
+                            None => {
                                 for (i, _) in &hw {
                                     if Arc::ptr_eq(&chunk[*i].batch, &b0) {
                                         descs[*i] = None; // (decoded on the CPU below)
@@ -2523,7 +2571,6 @@ fn hw_decode_worker(
                     }
                 }
             }
-            drop(arena); // freed in stream order, after the kernels
         }
         let _fin = crate::trace::span(c"image.hw.finish");
         for (i, job) in chunk.drain(..).enumerate() {
@@ -3818,10 +3865,10 @@ impl ImageLane {
             let (j, d) = (job_rx.clone(), done_tx.clone());
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             let st = stats.clone();
-            let gj = nvjpeg
-                .as_ref()
-                .zip(ctx.as_ref())
-                .map(|(l, c)| (c.clone(), l.clone()));
+            let gj = nvjpeg.as_ref().zip(ctx.as_ref()).map(|(l, c)| {
+                let gh = cfg.tuning.gpu_huffman_px.unwrap_or(GPU_HUFFMAN_PX);
+                (c.clone(), l.clone(), gh)
+            });
             let chunk = cfg.tuning.decode_chunk.unwrap_or(1).max(1);
             std::thread::Builder::new()
                 .name("forebay-decode".into())
@@ -4104,7 +4151,6 @@ impl ImageLane {
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
-                        jpeg_bufs: Mutex::new(Vec::new()),
                         jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
                         out: bout,
@@ -4374,7 +4420,6 @@ impl ImageLane {
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
-                        jpeg_bufs: Mutex::new(Vec::new()),
                         jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
                         out: size,
@@ -4571,7 +4616,6 @@ impl ImageLane {
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
-                        jpeg_bufs: Mutex::new(Vec::new()),
                         jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
                         out: out_size,
@@ -5136,14 +5180,6 @@ impl ImageLane {
         // GPU JPEG buffers: freed in the lane stream's order, after the kernel (which waited for the decode streams).
         for block in std::mem::take(&mut *b.jpeg_blocks.lock().unwrap()) {
             block.free_on(&cu.stream);
-        }
-        let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());
-        if !bufs.is_empty() {
-            let read = cu.stream.record_event(None)?;
-            for buf in bufs {
-                buf.stream().wait(&read)?;
-                drop(buf);
-            }
         }
         let extra = match (
             &cu.extra_pool,

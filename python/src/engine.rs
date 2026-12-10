@@ -2796,6 +2796,7 @@ fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_eng
         decode_chunk: kwarg(d, "decode_chunk", None)?,
         hw_jpeg_batch: kwarg(d, "hw_jpeg_batch", None)?,
         hw_jpeg_workers: kwarg(d, "hw_jpeg_workers", None)?,
+        gpu_huffman_px: kwarg(d, "gpu_huffman_px", None)?,
         read_arena: kwarg(d, "read_arena", None)?,
         cpu_decode_nice: kwarg(d, "cpu_decode_nice", None)?,
         hybrid_extra_mb: kwarg(d, "hybrid_extra_mb", None)?,

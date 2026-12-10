@@ -129,6 +129,9 @@ class Image:
         hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`, the images per batched nvJPEG call (default 64).
             Shorter chunks are padded to this size.
         hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`, the batched nvJPEG workers (default 4).
+        gpu_huffman_px: With `jpeg=forebay.Jpeg.GPU`, images above this many pixels run nvJPEG's Huffman decode on
+            the GPU, and smaller ones on the decode threads (default 1,000,000). Lower it when the CPU is the
+            bottleneck and the GPU has room.
         gpu_pool_mb: With a window plan, the GPU decoded pool in MiB of VRAM (default 0, off). A later use of an
             image is then cut from the whole decoded image, with a fresh crop and flip, without decoding it
             again. With the pool on, every image is decoded whole at full resolution, whether it hits or misses,
@@ -140,6 +143,7 @@ class Image:
     decode_chunk: int | None = None
     hw_jpeg_batch: int | None = None
     hw_jpeg_workers: int | None = None
+    gpu_huffman_px: int | None = None
     gpu_pool_mb: int | None = None
 
 
@@ -374,6 +378,7 @@ class Tuning:
                   local_window=te.local_window, remote_window=te.remote_window, inline_first=io.inline_first,
                   max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
+                  gpu_huffman_px=im.gpu_huffman_px,
                   read_arena=b(io.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
                   hybrid_extra_mb=vi.hybrid_extra_mb, cache=b(io.cache_mb),
                   cache_store=None if io.cache_store is None else io.cache_store.value,
@@ -550,6 +555,8 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         if pipe._image.jpeg == Jpeg.HARDWARE:
             g["image.hw_jpeg_batch"] = [16, 32, 64, 128]
             g["image.hw_jpeg_workers"] = [1, 2, 3, 4]
+        if pipe._image.jpeg == Jpeg.GPU:
+            g["image.gpu_huffman_px"] = [250_000, 1_000_000, 4_000_000]
     if "video" in lanes and pipe._video is not None:
         if pipe._video.decode != VideoDecode.CPU and pipe._device is not None:
             g["video.sessions"] = [2, 3, 5, 8]   # (one per NVDEC engine and then some: the A100 has 5)

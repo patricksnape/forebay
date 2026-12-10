@@ -84,7 +84,7 @@ small amount.
 | Option | Values | Meaning |
 |---|---|---|
 | `jpeg=` ([`forebay.Jpeg`][forebay.Jpeg]) | `CPU` (default) | the decode threads decode only the crop's region with libjpeg-turbo, DCT-scaled toward the output size |
-| | `GPU` | nvJPEG: the decode threads run the Huffman decode and the GPU runs the IDCT and colour conversion of the whole image; CMYK images, and images nvJPEG cannot decode, fall back to the CPU |
+| | `GPU` | nvJPEG: the GPU runs the IDCT and colour conversion, of only the crop's region with `RandomResizedCrop` and of the whole image otherwise. The decode threads run the Huffman decode, and the GPU runs it too for images above `forebay.tuning.Image(gpu_huffman_px=)` (default 1,000,000 pixels). CMYK images, and images nvJPEG cannot decode, fall back to the CPU |
 | | `HARDWARE` | a fixed share of the items (`jpeg_share`, chosen by a hash of their stream position) goes to batched nvJPEG workers, which use the JPEG engine on A100, A30, H100 and L4-class GPUs and nvJPEG's GPU-hybrid decode elsewhere; the rest decode on the CPU as with `CPU`. Progressive, 4:1:0, 4:1:1 and 12-bit JPEGs go to the CPU |
 | `resize_on=` ([`forebay.ResizeOn`][forebay.ResizeOn]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
 | | `GPU` | the decode threads decode only the crop, and a kernel resizes it on the lane's stream |
@@ -98,8 +98,9 @@ The `GPU` and `HARDWARE` JPEG decoders need `resize_on=forebay.ResizeOn.GPU` and
 the CUDA toolkit or from `pip install nvidia-nvjpeg-cu13`. The hardware share is part of the data spec, not
 a tuned knob, because it decides which decoder an image always gets and so its pixels (within IDCT
 rounding). [`forebay.tune`][forebay.tune] sweeps the hardware decoder's batch size and worker count in
-`forebay.tuning.Image(hw_jpeg_batch=, hw_jpeg_workers=)`, but never the share. `pipe.explain()` reports how
-busy each side is.
+`forebay.tuning.Image(hw_jpeg_batch=, hw_jpeg_workers=)`, but never the share. With `GPU`, it sweeps
+`gpu_huffman_px`, which moves work between the CPU and the GPU without changing any pixel: the Huffman decode
+is lossless on both. `pipe.explain()` reports how busy each side is.
 
 The example compares every variant against the defaults on one batch:
 

@@ -327,6 +327,14 @@ struct Slot {
 }
 
 /// A thread's JPEG decoder (not shared between threads).
+/// Where a [`JpegDecoder`] runs the Huffman decode: on the calling thread (nvJPEG's hybrid backend), or on the GPU
+/// (its GPU-hybrid backend, which pays off on large images: DALI's default above 1 MP).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Huffman {
+    Cpu,
+    Gpu,
+}
+
 pub struct JpegDecoder {
     lib: Arc<Nvjpeg>,
     decoder: Handle,
@@ -339,7 +347,7 @@ pub struct JpegDecoder {
 unsafe impl Send for JpegDecoder {}
 
 impl JpegDecoder {
-    pub fn new(lib: Arc<Nvjpeg>) -> Result<Self, String> {
+    pub fn new(lib: Arc<Nvjpeg>, huffman: Huffman) -> Result<Self, String> {
         let h = lib.handle;
         let mut d = JpegDecoder {
             lib: lib.clone(),
@@ -351,7 +359,14 @@ impl JpegDecoder {
         // SAFETY: out-pointers are valid; every created object is destroyed in Drop.
         unsafe {
             ok(
-                (lib.decoder_create)(h, BACKEND_HYBRID, &mut d.decoder),
+                (lib.decoder_create)(
+                    h,
+                    match huffman {
+                        Huffman::Cpu => BACKEND_HYBRID,
+                        Huffman::Gpu => BACKEND_GPU_HYBRID,
+                    },
+                    &mut d.decoder,
+                ),
                 "nvjpegDecoderCreate",
             )?;
             ok(

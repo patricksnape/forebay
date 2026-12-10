@@ -33,6 +33,9 @@ pub struct Tuning {
     /// padded to it) and batched workers (default 4).
     pub hw_jpeg_batch: Option<usize>,
     pub hw_jpeg_workers: Option<usize>,
+    /// Image lane, JpegDecode::Gpu: images above this many pixels run the Huffman decode on the GPU (default
+    /// 1,000,000); smaller ones decode it on the decode thread.
+    pub gpu_huffman_px: Option<u64>,
     /// Every lane's read arena (bytes; default: the lane's own: image and audio item reads 2 x the
     /// bytes of the batches in flight, 32 MiB to 256 MiB; otherwise the lane's `arena_bytes`, and for
     /// window plans at least the window reader's).

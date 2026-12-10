@@ -47,11 +47,12 @@ def _folder(tmp_path, n=48):
     return root
 
 
-def _batches(root, jpeg, steps=3, share=0.25):
+def _batches(root, jpeg, steps=3, share=0.25, image=None):
     import torch
 
+    tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2), image=image or fb.tuning.Image())
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle=fb.Shuffle.NONE))
-         .image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+         .image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=tuning))
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):
@@ -98,6 +99,15 @@ def test_share_one_matches_gpu_decode(tmp_path):
     done, total = r.hw_jpeg.decoded, r.hw_jpeg.jpegs
     # (lookahead decodes past the 3 batches read) every 8th image is progressive: the engine's CPU fallback
     assert total > 0 and 0 < done <= total * 7 / 8 + 1
+
+
+def test_gpu_huffman_gives_the_same_pixels(tmp_path):
+    """The Huffman decode on the GPU (every image above 0 pixels) or on the decode threads: the same batches."""
+    pytest.importorskip("torch")
+    root = _folder(tmp_path)
+    a, _ = _batches(root, fb.Jpeg.GPU)
+    b, _ = _batches(root, fb.Jpeg.GPU, image=fb.tuning.Image(gpu_huffman_px=0))
+    assert np.array_equal(a, b)
 
 
 def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):

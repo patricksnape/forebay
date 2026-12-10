@@ -81,6 +81,9 @@ All notable changes to forebay are recorded here. The format follows
 - `.image(jpeg=forebay.Jpeg.GPU)` decodes about 1.9x faster: with `RandomResizedCrop`, nvJPEG decodes only the
   crop's region (and the resize filter's reach around it, so the output is unchanged), and the decode threads no
   longer allocate device memory or create CUDA events per image.
+- `.image(jpeg=forebay.Jpeg.GPU)` runs nvJPEG's Huffman decode on the GPU for images above
+  `forebay.tuning.Image(gpu_huffman_px=)` (default 1,000,000 pixels; `forebay.tune` sweeps it): about 1.6x faster
+  on 3 MP images. The pixels do not change.
 - `forebay.index.shards` rows: `source` is `<shard>#<key>`, unique across the dataset; new columns `key` (the
   sample key, the old `source`) and `shard`.
 - Built-in stages draw from `batch["draw"]` (each sample's stream position unless `Plan(draws=)` keys it by row),
