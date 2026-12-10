@@ -785,6 +785,8 @@ impl Sizes {
 pub struct AudioPlanner {
     cfg: AudioConfig,
     model: AudioModel,
+    /// First step of each epoch walked so far (buckets and budgets: see epoch_first_step).
+    epoch_starts: std::sync::Mutex<Vec<u64>>,
 }
 
 impl AudioPlanner {
@@ -804,13 +806,35 @@ impl AudioPlanner {
         Sizes::of(&self.cfg, m.locs.mean_len(0), &m.durations).footprint(&self.cfg)
     }
 
-    /// First global step of epoch `e` (see crate::epoch_first_step).
+    /// First global step of epoch `e` (see crate::epoch_first_step). Duration buckets and budgets
+    /// pack each batch from the clips ahead, so their epochs hold as many steps as the batches
+    /// emitted: those are walked (from the last epoch start known), not counted from the plan.
     pub fn epoch_first_step(&self, e: u32) -> u64 {
-        crate::epoch_first_step(
-            self.model.window.as_deref(),
-            |e| self.model.plan.epoch_first_step(e),
-            e,
-        )
+        let m = &self.model;
+        if m.window.is_some() || !(m.bucketed || m.budget.is_some()) {
+            return crate::epoch_first_step(m.window.as_deref(), |e| m.plan.epoch_first_step(e), e);
+        }
+        let mut starts = self.epoch_starts.lock().unwrap();
+        while starts.len() <= e as usize {
+            let (k, s0) = (starts.len() as u32 - 1, *starts.last().expect("epoch 0"));
+            // The epoch of a step is its first item's (rank 0's slice: every rank's step starts
+            // together). A step past MAX_STEPS of an epoch that never ends stops the walk.
+            const MAX_STEPS: u64 = 1 << 32;
+            let rank0 = crate::Rank {
+                size: self.cfg.rank.size,
+                rank: 0,
+            };
+            let next = step_items(m.plan.clone(), m.bucketed, m.budget.clone(), rank0, s0)
+                .take_while(|(s, _)| s - s0 < MAX_STEPS)
+                .find(|(_, items)| {
+                    items
+                        .first()
+                        .is_some_and(|&(_, p, _)| m.plan.epoch_of(p) > k)
+                })
+                .map_or(u64::MAX, |(s, _)| s);
+            starts.push(next);
+        }
+        starts[e as usize]
     }
 
     /// This rank's real items in step `s` (see crate::valid_items).
@@ -839,7 +863,11 @@ impl AudioPlanner {
             .enable_all()
             .build()?;
         let (_, model) = open_audio(&cfg, &rt, true)?;
-        Ok(AudioPlanner { cfg, model })
+        Ok(AudioPlanner {
+            cfg,
+            model,
+            epoch_starts: std::sync::Mutex::new(vec![0]),
+        })
     }
 
     /// Clips per epoch.

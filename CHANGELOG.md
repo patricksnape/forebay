@@ -68,6 +68,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.index.shards` rows: `source` is `<shard>#<key>`, unique across the dataset; new columns `key` (the
+  sample key, the old `source`) and `shard`.
 - Built-in stages draw from `batch["draw"]` (each sample's stream position unless `Plan(draws=)` keys it by row),
   and their draw functions take `draw_keys=` where they took `positions=`; `forebay.geometric.batch_draws(batch)`
   reads it. A user kernel's binding is `forebay.kernel.DRAWS` (was `POSITIONS`), and `forebay.kernel.run` takes
@@ -220,6 +222,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A finite audio epoch with duration buckets or a budget (`pipe.epoch(e)`, `epoch_bounds`, `steps_per_epoch`)
+  ended before its last batches: its bounds counted the plan's steps, not the batches the budget packs. They now
+  follow the batches emitted.
+- `forebay.index.shards` merged samples with the same key in different shards into one row, keeping the last
+  shard's members. Each shard's samples are now rows of their own.
+- Indexing video files again into the same dataset could overwrite the media index files an earlier manifest
+  version used. The indexes are now named by their content, so every version keeps its own.
 - The cache keeps each manifest version's entries apart, so a dataset written again at the same location is
   not read from the old version's files. Each lane counts its own position for eviction, a finished pipeline's plan
   no longer steers it, a full write queue no longer leaves files beyond the cap, entries a previous run left are

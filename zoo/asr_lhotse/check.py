@@ -57,7 +57,11 @@ def ks(a, b):
 for q in (None, 30.0):
     tag = f"quadratic {q}" if q else "linear"
     lb = R.epoch(d, MAXD, 10, quadratic=q)
-    fbb = fb_epoch(L.pipeline(uri, edges, MAXD, quadratic=q))
+    fpipe = L.pipeline(uri, edges, MAXD, quadratic=q)
+    fbb = fb_epoch(fpipe)
+    # (the bounds a trainer's pipe.epoch(0) uses: the epoch's batches, all of them)
+    r.check(f"[{tag}] steps_per_epoch(0) == the epoch's batches", fpipe.steps_per_epoch(0) == len(fbb),
+            steps_per_epoch=fpipe.steps_per_epoch(0), batches=len(fbb))
     for name, bs in (("lhotse", lb), ("forebay", fbb)):
         used = np.bincount(np.concatenate([np.asarray(b) for b in bs]), minlength=n)
         r.check(f"[{tag}] {name}: each utterance once per epoch", bool((used == 1).all()), batches=len(bs))

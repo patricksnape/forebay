@@ -56,14 +56,22 @@ names the rank that delivers a position another rank holds.
 
 `positions_of` computes a row's positions by inverting the plan's shuffle and weights, so finding a row in epoch
 89 does not walk the 89 epochs before it. Window plans, duration buckets and budgets make their batches their own
-way; for those it walks the plan.
+way, regrouping positions into steps of their own; for those it walks the plan, and `item_at` finds a position's
+step there too. `item_at` returns the sample whose position you asked for, or raises an error saying why its
+batch does not hold it.
 
 ## What can differ
 
-A sample is the same wherever you ask for it, with three exceptions. Pixels can differ slightly between CPU and
-GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples after it
-in its batch; `item_at` finds a sample by its position. A `.map` or `.python` function that draws its own random
-numbers is outside the rule unless it draws them from the batch's `draw` keys.
+A sample is the same wherever you ask for it, with three exceptions:
+
+- **A failed read.** A run replaces an unreadable sample with the next one (`batch["skipped"]` counts them),
+  which moves every later sample one position on. A step alone is exact while no read failed before it. To
+  rebuild a step after failures exactly as the run delivered it, pass the cursor the run saved before the step,
+  its `state_dict()["position"]`: `batch_at(step, start_position=)` and `item_at(position, start_position=)`.
+- **CPU and GPU decoding.** Pixels can differ slightly between them, so ask the pipeline that trains, with its
+  output call.
+- **User randomness.** A `.map` or `.python` function that draws its own random numbers is outside the rule unless
+  it draws them from the batch's `draw` keys.
 
 `item_at` and `batch_at` start the lanes for one batch, which costs a lane start-up. To look at many consecutive
 steps, iterate `Pipeline.iter(start_step=)`.

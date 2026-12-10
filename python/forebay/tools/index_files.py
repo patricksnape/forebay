@@ -24,6 +24,7 @@ the dataset's store (one filesystem / bucket / host). Rows of a table may share 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import pathlib
 import warnings
@@ -313,11 +314,17 @@ def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media"
     d = os.path.join(dataset_uri, "_forebay_media")
     os.makedirs(d, exist_ok=True)
     cols: dict[str, list[Any]] = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
-    for i, p in enumerate(paths):
+    for p in paths:
         index, s = _forebay.ingest(p)
-        f = os.path.join(d, f"{column}-{i:08d}.fbix")
-        with open(f, "wb") as fh:
-            fh.write(index)
+        # Named by content: a file under a name is never rewritten with other bytes, so every manifest
+        # version keeps the indexes it was built with (an index written again for reordered or changed videos
+        # gets names of its own; identical indexes share a file).
+        f = os.path.join(d, f"{column}-{hashlib.sha256(index).hexdigest()[:32]}.fbix")
+        if not os.path.exists(f):
+            tmp = f"{f}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as fh:
+                fh.write(index)
+            os.replace(tmp, f)
         cols["media_index"].append(f)
         duration = s.get("duration_s", 0.0)
         assert isinstance(duration, (int, float))

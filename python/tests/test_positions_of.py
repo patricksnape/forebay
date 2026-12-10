@@ -107,3 +107,70 @@ def test_draws_per_use_is_the_default_and_keys_on_the_position(ds):
     assert np.array_equal(np.asarray(b["draw"]), np.asarray(b["position"]))
     us = _uses(pipe, 3, epochs=1)[0]
     assert len(us) >= 2 and not np.array_equal(us[0][0], us[1][0])  # (repeats augmented afresh)
+
+
+def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
+    """Row 0's file is gone: the run replaces it and every later sample moves one position on. batch_at(step)
+    alone gives the plan's batch; with the cursor the run saved before the step, the run's own."""
+    import os
+
+    paths = []
+    for i in range(7):
+        p = tmp_path / f"{i}.jpg"
+        Image.fromarray(np.random.default_rng(i).integers(0, 255, (24, 28, 3), np.uint8)).save(p)
+        paths.append(str(p))
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [0] * 7}, files={"image": forebay.index.File()})
+    os.remove(paths[0])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4, seed=0, shuffle=forebay.Shuffle.NONE)
+    pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(16)).to_numpy()
+    live, cursors = {}, {}
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for step, b in pipe.iter(start_step=0):
+            live[step] = np.asarray(b["row"]).tolist()
+            cursors[step + 1] = pipe.state_dict()["position"]
+            if step == 1:
+                break
+        assert live[0] == [1, 2, 3, 4] and live[1] == [5, 6, 1, 2]
+        assert np.asarray(pipe.batch_at(1)["row"]).tolist() == [4, 5, 6, 1]  # (the plan's step 1)
+        assert np.asarray(pipe.batch_at(1, start_position=cursors[1])["row"]).tolist() == live[1]
+        with pytest.raises(ValueError, match="does not hold it"):
+            pipe.item_at(0)  # (row 0 is never delivered: replaced)
+
+
+@pytest.fixture(scope="module")
+def wavs(tmp_path_factory):
+    import wave
+
+    d = tmp_path_factory.mktemp("wavs")
+    paths, durs = [], []
+    for i in range(12):
+        dur = (0.10, 0.15, 0.20, 0.25)[i % 4]
+        p = d / f"{i}.wav"
+        with wave.open(str(p), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes((np.sin(np.arange(int(8000 * dur)) / 9) * 8000).astype(np.int16).tobytes())
+        paths.append(str(p))
+        durs.append(dur)
+    forebay.index.table(str(d / "ds"), {"audio": paths, "duration": durs, "label": [0] * 12},
+                        files={"audio": forebay.index.File()})
+    return str(d / "ds")
+
+
+def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs):
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(wavs), batch=4, seed=1)).audio(
+        rate=8000, max_seconds=0.25, buckets=[0.18, 0.30], budget=forebay.Budget(seconds=0.5, flush_epochs=True),
+    ).to_numpy()
+    for e in (0, 1):
+        batches = list(pipe.epoch(e))
+        assert len(batches) == pipe.steps_per_epoch(e)
+        rows = np.concatenate([np.asarray(b["row"]) for _, b in batches])
+        assert sorted(rows.tolist()) == list(range(12)), e  # (every clip once)
+        assert all((np.asarray(b["epoch"]) == e).all() for _, b in batches)
+        for _, b in batches[:3]:
+            for p in np.asarray(b["position"])[:2]:
+                assert pipe.item_at(int(p))["position"] == p

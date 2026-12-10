@@ -96,8 +96,10 @@ file.
 ## WebDataset shards
 
 [`forebay.index.shards(root)`][forebay.index.shards] scans every `.tar` (or stored `.zip`) under `root`
-once, reading headers with ranged reads. It groups members into samples by key, so `dir/abc.jpg` and
-`dir/abc.cls` both belong to sample `dir/abc`. Image members become the `image` blob column and `.cls`
+once, reading headers with ranged reads. It groups members into samples by key within each shard, so
+`dir/abc.jpg` and `dir/abc.cls` both belong to sample `dir/abc`; the same key in two shards is two samples, as
+WebDataset reads them. Each row's `key` column holds its key, `shard` its shard, and `source`, which is unique,
+`<shard>#<key>`. Image members become the `image` blob column and `.cls`
 members become the integer `label`. Small text members (`.txt`, `.json`, `.caption` and `.id`) become string
 columns named by their extension, and every other binary extension gets a blob column of its own. The
 manifest points into the shards, so nothing is extracted or copied.

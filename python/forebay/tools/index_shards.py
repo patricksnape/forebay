@@ -7,14 +7,15 @@ indexing reads only headers, with ranged reads.
     forebay.index.shards(ROOT, pattern="*.tar")
 
 Every shard under ROOT matching `pattern` (recursive) is scanned once for its members' byte ranges;
-members group into samples by key (the member path up to the first '.' of its file name:
-`dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`). The manifest (ROOT/_forebay) points straight
+members group into samples by key within their shard (the member path up to the first '.' of its file
+name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same key in two shards is two samples. The manifest (ROOT/_forebay) points straight
 into the shards, so any lane reads them with ranged reads (local, s3:// or http(s):// once ROOT is
 uploaded or served as is; the object paths are rebased onto the dataset URI):
 - image members (--image-ext) -> blob column `image` (the image lane's), other binary members ->
   a blob column per extension (e.g. `npy`, `seg.png`), readable by .python(columns=...) / tensors;
 - `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members
-  (--text-ext) -> string scalar columns named by extension; `source` = the sample key.
+  (--text-ext) -> string scalar columns named by extension; `key` = the sample key, `shard` = its shard and
+  `source` = `<shard>#<key>`, unique across the dataset.
 Zip members stored uncompressed are byte ranges (zero copy). Deflated members (zip's default) get a
 virtual object (`<zip>#deflate@<offset>+<length>`): lanes inflate them on read (forebay_io
 InflateTransport), so they cost one inflate per read instead of none; `zip -0` avoids it. Other
@@ -113,9 +114,11 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
     if not uris:
         raise ValueError(f"no shards matching {pattern!r} under {root}")
     M.check_same_store(root, uris)
-    samples: dict[str, dict[str, tuple[int, int, int]]] = {}  # key -> {ext: (object, offset, size)}
-    order: list[str] = []
-    texts: dict[str, dict[str, str]] = {}  # key -> {ext: str}
+    # A sample is (shard, key): keys are a shard's own (WebDataset repeats them across shards).
+    Sample = tuple[int, str]
+    samples: dict[Sample, dict[str, tuple[int, int, int]]] = {}  # (shard, key) -> {ext: (object, offset, size)}
+    order: list[Sample] = []
+    texts: dict[Sample, dict[str, str]] = {}  # (shard, key) -> {ext: str}
     objects = [M.object_name(u) for u in uris]
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
@@ -125,11 +128,12 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
             else:
                 members = [(n, o, s, None, d) for n, o, s, d in
                            _tar_members(f, lambda n: _split(n)[1] in text_ext)]
-            need_text: list[tuple[str, str, int, int, int | None]] = []
+            need_text: list[tuple[Sample, str, int, int, int | None]] = []
             for name, off, size, packed, payload in members:
-                key, ext = _split(name)
+                k, ext = _split(name)
                 if not ext:
                     continue
+                key = (oi, k)
                 if key not in samples:
                     samples[key] = {}
                     order.append(key)
@@ -158,7 +162,8 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
         exts = [e for e in blob_ext if col[e] == n]
         loc = [next((samples[k][e] for e in exts if e in samples[k]), (0, 0, 0)) for k in order]
         blobs[n] = ([x[0] for x in loc], [x[1] for x in loc], [x[2] for x in loc])
-    scalars: dict[str, list[Any]] = {"source": order}
+    scalars: dict[str, list[Any]] = {"source": [f"{objects[oi]}#{k}" for oi, k in order],
+                                      "key": [k for _, k in order], "shard": [objects[oi] for oi, _ in order]}
     for e in sorted({e for k in texts for e in texts[k]}):
         vals = [texts.get(k, {}).get(e) for k in order]
         if e == "cls":

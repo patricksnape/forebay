@@ -2956,21 +2956,29 @@ class Pipeline:
                 out += [int(p) for p in np.asarray(sm["position"])[np.asarray(sm["row"]) == row]]
         return out
 
-    def batch_at(self, step: int) -> Batch:
+    def batch_at(self, step: int, start_position: int | None = None) -> Batch:
         """Return the batch of step `step` (the batch's index), as training will receive it there.
 
         Any step, the last epoch's included, is made on its own: the same samples and the same random draws, since
-        those depend only on the plan. It starts the lanes on a copy of this pipeline (the pipeline's own resume
-        point is unchanged), so it costs a lane start-up; to look at many steps, iterate `iter(start_step=)`
-        instead. Pixels can differ slightly between CPU and GPU decoding, so ask the pipeline that trains (with its
-        output call). With several ranks, it is this rank's part of the batch.
+        those depend only on the plan. The step alone is exact while no read failed before it in the run. A failed
+        read is replaced by the next sample (`batch["skipped"]` counts them), which moves every later sample one
+        position on; to reproduce a step after that exactly, pass `start_position`, the stream position the run's
+        `state_dict()["position"]` held before the step. It starts the lanes on a copy of this pipeline (the
+        pipeline's own resume point is unchanged), so it costs a lane start-up; to look at many steps, iterate
+        `iter(start_step=)` instead. Pixels can differ slightly between CPU and GPU decoding, so ask the pipeline
+        that trains (with its output call). With several ranks, it is this rank's part of the batch.
 
         Args:
             step: The step.
+            start_position: The stream position the step starts at (a run's saved `state_dict()["position"]`).
+                `None`: the plan's, as in a run whose reads before the step all succeeded.
 
         Returns:
             The batch: the same dict the training loop gets, on the same device."""
-        it = replace(self).iter(start_step=step)
+        sub = replace(self)
+        it = sub.iter(start_step=step)
+        if start_position is not None:
+            object.__setattr__(sub, "_start_position", int(start_position))
         try:
             got, batch = next(it)
         finally:
@@ -2979,36 +2987,65 @@ class Pipeline:
             raise RuntimeError(f"batch_at({step}): the pipeline delivered step {got}")
         return cast(Batch, batch)
 
-    def item_at(self, position: int) -> dict[str, Any]:
+    def _step_of(self, position: int) -> int:
+        """The step whose batch holds `position` on this rank, from the plan.
+
+        A plan the planner inverts directly places position p in step p // batch. Duration buckets, budgets and
+        window plans make their batches their own way, and reorder or regroup positions: the plan view is searched
+        over the position's epoch and the next."""
+        import numpy as np
+
+        if self._planner().row_positions(0, []) is not None:  # (a plan that is a function of the position)
+            return position // self.plan.batch
+        e = int(self._planner().epochs_of([position])[0])
+        a, _ = self.epoch_bounds(e)
+        _, b = self.epoch_bounds(e + 1)
+        for s0 in range(a, b, 2048):
+            sm = self.plan_view(steps=min(2048, b - s0), start=s0).samples
+            hit = np.flatnonzero(np.asarray(sm["position"]) == position)
+            if len(hit):
+                return int(sm["step"][hit[0]])
+        raise ValueError(f"item_at({position}): no step of epochs {e} and {e + 1} delivers position {position} on "
+                         f"rank {self.plan.rank[1]} of {self.plan.rank[0]}")
+
+    def item_at(self, position: int, start_position: int | None = None) -> dict[str, Any]:
         """Return the sample at `position` (its absolute index in the plan's stream), as training will receive it.
 
-        The sample's entries of `batch_at(position // plan.batch)`: its tensors (`image`, `label`, ...) on the output
+        The sample's entries of its step's batch (`batch_at`): its tensors (`image`, `label`, ...) on the output
         device and its metadata (`row`, `position`, `epoch`), with the step added. `positions_of(row)` gives the
         positions of a dataset row, so `item_at(positions_of(row, epochs=[89])[0])` shows how that row will be
-        augmented in epoch 89. A failed read moves the samples after it in their batch; the sample is found by its
-        position.
+        augmented in epoch 89. The step comes from the plan (duration buckets and budgets regroup positions), and
+        the sample is found in it by its position. As for `batch_at`, `start_position` reproduces a run whose reads
+        failed before the step.
 
         Args:
             position: The position.
+            start_position: The stream position the step starts at in the run (`batch_at`).
 
         Returns:
             The sample's entries, by key.
 
         Raises:
-            ValueError: Another rank delivers the position."""
+            ValueError: Another rank delivers the position, or its batch does not hold it: a read failed (the
+                sample was replaced), or one before it moved it to the next step (pass `start_position`)."""
         import numpy as np
 
         p = self.plan
-        step, i = divmod(position, p.batch)
         size, rank = p.rank
-        local = p.local_batch
-        if i // local != rank:
-            raise ValueError(f"item_at({position}): rank {i // local} of {size} delivers it, not rank {rank}")
-        batch = self.batch_at(step)
-        pos = batch.get("position")
-        hit = np.flatnonzero(np.asarray(pos) == position) if pos is not None else np.zeros(0, np.int64)
-        slot = int(hit[0]) if len(hit) else i % local
-        n = len(batch["row"]) if "row" in batch else local
+        if self._planner().row_positions(0, []) is not None:
+            i = position % p.batch
+            if i // p.local_batch != rank:
+                raise ValueError(f"item_at({position}): rank {i // p.local_batch} of {size} delivers it, not "
+                                 f"rank {rank}")
+        step = self._step_of(position)
+        batch = self.batch_at(step, start_position)
+        hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
+        if not len(hit):
+            raise ValueError(f"item_at({position}): step {step}'s batch does not hold it: its read failed and was "
+                             "replaced, or a failed read before it moved it on (pass start_position, the run's saved "
+                             "state_dict()['position'] before the step)")
+        slot = int(hit[0])
+        n = len(batch["position"])
         item = {k: v[slot] for k, v in batch.items()
                 if not isinstance(v, (str, bytes, int, float)) and hasattr(v, "__len__") and len(v) == n}
         item["step"] = step

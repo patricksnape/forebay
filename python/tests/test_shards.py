@@ -35,7 +35,8 @@ def test_index_tar(tmp_path):
         assert ipc.open_file(pa.py_buffer(member)).read_all().column("path").to_pylist() == objs
     except ImportError:
         pass
-    assert rows["source"] == [f"d/k{i}" for i in range(5)]
+    assert rows["key"] == [f"d/k{i}" for i in range(5)] and set(rows["shard"]) == {objs[0]}
+    assert rows["source"] == [f"{objs[0]}#d/k{i}" for i in range(5)]
     assert rows["label"] == [0, 1, 2, 0, 1] and rows["txt"][3] == "caption 3"
     assert objs[0].endswith("a.tar")
     raw = (tmp_path / "a.tar").read_bytes()
@@ -43,3 +44,33 @@ def test_index_tar(tmp_path):
         o, ln = rows["image.offset"][i], rows["image.len"][i]
         assert raw[o:o + ln] == data[(f"d/k{i}", "jpg")]
     assert rows["seg.png.len"][2] == 0 and rows["seg.png.len"][4] == 4
+
+
+def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
+    """WebDataset repeats keys across shards: each shard's `0001` is its own sample, with its own image and
+    label, and `source` names the shard."""
+    import numpy as np
+    from PIL import Image
+
+    import forebay as fb
+    from forebay import _table
+    from forebay.tools._manifest import read_rows as _read_rows
+
+    imgs = {}
+    for shard, lab in (("a", 0), ("b", 1)):
+        b = io.BytesIO()
+        Image.fromarray(np.full((8, 8, 3), 40 + 100 * lab, np.uint8)).save(b, "JPEG")
+        imgs[shard] = b.getvalue()
+        with tarfile.open(tmp_path / f"{shard}.tar", "w") as tf:
+            for ext, data in (("jpg", imgs[shard]), ("cls", str(lab).encode())):
+                ti = tarfile.TarInfo(f"0001.{ext}")
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+    out = fb.index.shards(str(tmp_path))
+    rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
+    assert rows["key"] == ["0001", "0001"] and rows["label"] == [0, 1]
+    assert len(set(rows["source"])) == 2 and all(s.endswith("#0001") for s in rows["source"])
+    raw = {s: (tmp_path / f"{s}.tar").read_bytes() for s in ("a", "b")}
+    for i, s in enumerate(("a", "b")):
+        o, ln = rows["image.offset"][i], rows["image.len"][i]
+        assert raw[s][o:o + ln] == imgs[s]
