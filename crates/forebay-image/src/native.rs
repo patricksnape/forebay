@@ -289,7 +289,7 @@ fn decode_native(b: &[u8], jpeg: &mut Option<crate::Decoder>) -> Result<Native> 
         });
     }
     if formats::jp2::is_jp2(b) {
-        let img = jpeg2k::Image::from_bytes_with(b, jpeg2k::DecodeParameters::new().threads(1))
+        let img = jpeg2k::Image::from_bytes_with(b, jpeg2k::DecodeParameters::new())
             .map_err(|e| bad("jpeg2000", e))?;
         let (w, h) = (img.width(), img.height());
         let comps = img.components();

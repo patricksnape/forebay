@@ -9,13 +9,17 @@ import forebay
 rng = np.random.default_rng(0)
 os.makedirs("data/scans/a", exist_ok=True)
 for i in range(16):
-    Image.fromarray(rng.integers(0, 65536, (96, 128), dtype=np.uint16)).save(f"data/scans/a/{i:02d}.png")
+    Image.fromarray(rng.integers(0, 65536, (96, 128), dtype=np.uint16)).save(
+        f"data/scans/a/{i:02d}.png"
+    )
 forebay.index.files("data/scans_ds", "data/scans/**/*.png", path=forebay.index.IMAGE_FOLDER)
 
 plan = forebay.Plan(forebay.Dataset("data/scans_ds"), batch=16, seed=0)
 pipe = (
     forebay.Pipeline(plan)
-    .image(pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16))  # the stored channels, 16-bit
+    .image(
+        pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+    )  # the stored channels, 16-bit
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_numpy()
 )

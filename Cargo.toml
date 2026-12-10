@@ -86,6 +86,27 @@ opt-level = "z"
 [profile.wheel.package.fast_image_resize]
 opt-level = 3
 
+[profile.wheel.package.image-webp]
+opt-level = 3
+
+[profile.wheel.package.tiff]
+opt-level = 3
+
+[profile.wheel.package.jpeg2k]
+opt-level = 3
+
+[profile.wheel.package.openjp2]
+opt-level = 3
+
+[profile.wheel.package.weezl]
+opt-level = 3
+
+[profile.wheel.package.zune-jpeg]
+opt-level = 3
+
+[profile.wheel.package.flate2]
+opt-level = 3
+
 [profile.wheel.package.zstd]
 opt-level = 3
 

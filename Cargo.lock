@@ -3176,6 +3176,7 @@ dependencies = [
  "byteorder",
  "log",
  "openjp2-ctypes",
+ "rayon",
  "smallvec",
 ]
 

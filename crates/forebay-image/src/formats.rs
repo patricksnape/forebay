@@ -167,7 +167,7 @@ pub mod jp2 {
     /// Decode to packed 8-bit RGB in `out`: one component is grey, two are grey and alpha, three or more are RGB
     /// (sYCC converted), at any precision up to 16 bits. Components must share the image's size.
     pub fn decode_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32)> {
-        let img = jpeg2k::Image::from_bytes_with(b, jpeg2k::DecodeParameters::new().threads(1))
+        let img = jpeg2k::Image::from_bytes_with(b, jpeg2k::DecodeParameters::new())
             .map_err(|e| err("jpeg2000")(e.to_string()))?;
         let (w, h) = (img.width(), img.height());
         let n = check_out(out, w, h, "jpeg2000")?;

@@ -20,7 +20,7 @@ fast_image_resize = "6"
 # The formats decoded whole on the CPU besides PNG and AVIF (pure Rust: no native libraries to bundle).
 image-webp = "0.2"
 tiff = "0.11"
-jpeg2k = { version = "0.11", default-features = false }
+jpeg2k = { version = "0.11", default-features = false, features = ["threads"] }
 
 [build-dependencies]
 cc = "1"
