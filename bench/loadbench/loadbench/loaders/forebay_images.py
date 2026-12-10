@@ -2,19 +2,20 @@
 on the GPU (torch tensors, or JAX arrays). The dataset is indexed in place (forebay.index.files) or primed."""
 
 
-def _pipe(uri: str, batch: int, threads: int | None):
+def _pipe(uri: str, batch: int, threads: int | None, resize_on: str = "auto", dct_scaling: bool = True):
     import forebay
 
     plan = forebay.Plan(forebay.Dataset(uri), batch=batch, seed=0)
-    pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+    image = forebay.Pipeline(plan).image(resize_on=forebay.ResizeOn(resize_on), dct_scaling=dct_scaling)
+    pipe = image.transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     if threads:
         pipe = pipe.tuned(forebay.Tuning(loader=forebay.tuning.Loader(threads=threads)))
     return pipe
 
 
-def forebay(uri: str, batch: int = 256, threads: int | None = None):
-    """PyTorch."""
-    for _, b in _pipe(uri, batch, threads).to_torch("cuda:0"):
+def forebay(uri: str, batch: int = 256, threads: int | None = None, resize_on: str = "auto", dct_scaling: bool = True):
+    """PyTorch. JPEGs decode on the CPU (the default); `resize_on="cpu"` keeps the crop's resize there too."""
+    for _, b in _pipe(uri, batch, threads, resize_on, dct_scaling).to_torch("cuda:0"):
         yield b["image"], b["label"]
 
 
