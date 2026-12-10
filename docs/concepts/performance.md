@@ -146,10 +146,11 @@ on the loader) against `python.step` (your step).
 | CPU at 100 %, with many pipelines or ranks on one box | oversubscribed threads: ranks that each see one GPU, or several pipelines at once, each take every core | `forebay.tuning.Loader(threads=cores() // n)`, or pin the affinity per rank ([torchrun](#several-gpus-one-process-per-gpu-torchrun)) |
 | CPU at 100 %, in your `.python` function | the function holds the GIL | `forebay.tuning.Python(threads=)` helps only if the function releases the GIL; move the work to a lane, a `.map` or a kernel |
 | low read throughput on object storage, with high GET counts | one GET per item | `shuffle=forebay.Runs(k)` or `Blocks`, a window plan, `prime_for`, packed shards; `io.io_limit` |
+| a remote dataset, every epoch as slow as the first | each epoch fetches the dataset again | a local cache: `forebay.tuning.IO(cache_mb=, cache_store=)` ([Reuse](reuse.md#the-cache-remote-data-kept-locally)); `pipe.resources()` suggests a size and a store |
 | low read throughput, drive busy, bytes read well above bytes used | the read amplification of a global shuffle | prime in plan order; runs or blocks ([`over_read` and `read/use`](#local-nvme-larger-than-ram)) |
 | NVDEC at its limit (video) | the decoder engine binds; NVML's decoder % reads about 30 % at saturation on an RTX 2060 SUPER, so use `explain`'s session busy figure | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
 | padding wastes compute (audio) | batches padded to the longest clip | `.audio(buckets=...)` |
-| memory grows | `loader.lookahead`, `loader.max_batches_out`, pools, kept batches | [Memory](memory.md) |
+| memory grows, or a container runs out | `loader.lookahead`, `loader.max_batches_out`, staging, read arenas, pools, kept batches | `pipe.resources()` lists each allocation with the setting that sizes it, before a run ([Memory](memory.md#before-training-what-a-pipeline-will-hold)) |
 | the first batch takes seconds | planning and lane start-up; for video folders, indexing | `explain` prints the time to the first batch; ingest folders once |
 
 Each message `explain` can print is listed, with its fix, in [The findings](#the-findings).
@@ -266,6 +267,12 @@ The levers, in order:
    store: by default the model assumes 25 ms and 64 streams for `s3://`.
 6. **Tensors and many small values** are read item by item, and runs, blocks and priming do not merge them.
    Store several items per row, so that one GET serves several.
+7. **Keep the data locally after the first epoch.** `forebay.tuning.IO(cache_mb=, cache_store=)` keeps the
+   fetched items on local disk, in RAM, or in files the tensor lane reads straight into GPU memory
+   ([Reuse](reuse.md#the-cache-remote-data-kept-locally)). The plan decides what stays, so a cache smaller than
+   the dataset serves about its share of each later epoch, and it fetches the coming items ahead while the store
+   is idle. The batches never change. `pipe.resources()` suggests a size and a store before a run, and `explain`
+   suggests one when the loop waits; neither turns it on, since it takes disk or RAM.
 
 These numbers come only from a local S3-compatible store with added latency. They leave out the CPU cost of
 TLS and real S3's per-prefix limits. A folder of videos on S3 is indexed by downloading each object whole
@@ -478,6 +485,7 @@ when the stage takes a third of the wait. The table lists every message the code
 |---|---|---|---|
 | Measure this machine's IO knobs (forebay.tune) (speed) | all | the loop waits and the knobs are at their defaults | [`forebay.tune`](tuning.md) |
 | Map stages take N% of the loop's wait (speed) | all | `.map`, `.transform` or `.text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
+| Cache the remote dataset locally (speed) | all | a remote dataset with no cache, and the loop waits: every epoch fetches it again | `forebay.tuning.IO(cache_mb=, cache_store=)`, sized and placed as the finding says ([Reuse](reuse.md#the-cache-remote-data-kept-locally)) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | [`.to_torch("cuda")`][forebay.Pipeline.to_torch] if there is a GPU |
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
 | Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [prime](priming.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |

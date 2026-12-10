@@ -173,7 +173,14 @@ Measure the original loader and the forebay pipeline the same way, with the opti
 (the machine's anonymous and shared memory, which covers worker processes). Give the original its best
 `num_workers`: try 4, 8, the core count and 1.5 times it, with `persistent_workers=True`, and report the best.
 Report samples per second for both. Then call `pipe.explain()` and include
-its verdict. Tuning, priming and the other speed levers are the **optimize-loader** skill: do not mix them into
+its verdict.
+
+Before the first run, and always for a container or a shared machine, print `pipe.resources()` on the pipeline as
+it will run (with its `to_torch(...)`). It lists the host, pinned and GPU memory each lane will take, against what
+the machine has free, with the setting behind each line. The original's `num_workers` processes and `pin_memory`
+buffers are gone, while forebay pins its staging regions, so a container sized for the old loader may need its
+memory limit rechecked. For a remote dataset it also suggests a local cache (`forebay.tuning.IO(cache_mb=)`):
+mention it in the report, but leave it off in the comparison, which is about the conversion. Tuning, priming and the other speed levers are the **optimize-loader** skill: do not mix them into
 the conversion, so the check above stays about correctness.
 
 ## 7. When forebay does not fit
