@@ -78,6 +78,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `.image(jpeg=forebay.Jpeg.GPU)` decodes about 1.5x faster: the decode threads no longer allocate device memory or
+  create CUDA events per image.
 - `forebay.index.shards` rows: `source` is `<shard>#<key>`, unique across the dataset; new columns `key` (the
   sample key, the old `source`) and `shard`.
 - Built-in stages draw from `batch["draw"]` (each sample's stream position unless `Plan(draws=)` keys it by row),

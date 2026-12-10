@@ -891,7 +891,8 @@ struct Batch {
     /// buffers they were decoded into, and the decode streams' events the kernel waits on.
     jpeg_slots: Mutex<Vec<bool>>,
     jpeg_bufs: Mutex<Vec<CudaSlice<u8>>>,
-    jpeg_events: Mutex<Vec<CudaEvent>>,
+    jpeg_blocks: Mutex<Vec<DevBlock>>,
+    jpeg_events: Mutex<Vec<Arc<CudaEvent>>>,
 }
 
 /// A decoded-pool fill: (slot, source, where the source is, pool offset, bytes).
@@ -1416,7 +1417,8 @@ fn decode_one(
 }
 
 /// A decode thread's nvJPEG decoder, its stream and the planes -> RGB kernel (created on the first
-/// GPU JPEG).
+/// GPU JPEG), the planes scratch it reuses (in its stream's order), and what it holds for each batch it decodes
+/// for (the batches in flight interleave in the job queue).
 struct GpuJpeg {
     ctx: Arc<CudaContext>,
     lib: Arc<forebay_cuda::nvjpeg::Nvjpeg>,
@@ -1425,6 +1427,66 @@ struct GpuJpeg {
         forebay_cuda::nvjpeg::JpegDecoder,
         forebay_cuda::triton::Kernel,
     )>,
+    planes: Option<(DevBlock, usize)>,
+    outs: Vec<BatchOut>,
+}
+
+/// A decode thread's share of one batch: the event it records after each of its images (the lane stream waits on
+/// it before the crop kernel) and the device chunk it places their RGB images in (attached to the batch, freed
+/// after that kernel).
+struct BatchOut {
+    /// (Held weakly, so that the batch's address is not reused while this is matched to it.)
+    batch: std::sync::Weak<Batch>,
+    done: Arc<CudaEvent>,
+    chunk: u64,
+    used: usize,
+    cap: usize,
+}
+
+/// How many batches a decode thread keeps a [`BatchOut`] for (more batches in flight only means more events and
+/// chunks).
+const BATCH_OUTS: usize = 8;
+
+/// The smallest device chunk a decode thread places a batch's RGB images in.
+const OUT_CHUNK: usize = 8 << 20;
+
+/// Device memory from the stream-ordered allocator without cudarc's tracking events (a `CudaSlice` creates two
+/// per allocation, and creating and destroying events per image serialises the decode threads on the driver).
+/// Work on other streams is ordered by the caller's events. Freed on its stream when dropped, or on another
+/// stream with [`DevBlock::free_on`].
+struct DevBlock {
+    ptr: u64,
+    stream: Arc<CudaStream>,
+}
+
+impl DevBlock {
+    fn new(stream: &Arc<CudaStream>, bytes: usize) -> Option<DevBlock> {
+        // SAFETY: a live stream; the memory is written before it is read (the callers' kernels and nvJPEG).
+        let ptr = unsafe { cudarc::driver::result::malloc_async(stream.cu_stream(), bytes.max(1)) }
+            .ok()?;
+        Some(DevBlock {
+            ptr,
+            stream: stream.clone(),
+        })
+    }
+
+    /// Free in `stream`'s order: after the work already queued on it, which must include (or wait for) every
+    /// use of the block.
+    fn free_on(mut self, stream: &CudaStream) {
+        // SAFETY: as above; the pointer is not used again (Drop skips a zero pointer).
+        let _ = unsafe { cudarc::driver::result::free_async(self.ptr, stream.cu_stream()) };
+        self.ptr = 0;
+    }
+}
+
+impl Drop for DevBlock {
+    fn drop(&mut self) {
+        if self.ptr != 0 && self.stream.context().bind_to_thread().is_ok() {
+            // SAFETY: freed after the work queued on its own stream (no other stream read it: an unread block).
+            let _ =
+                unsafe { cudarc::driver::result::free_async(self.ptr, self.stream.cu_stream()) };
+        }
+    }
 }
 
 /// Device (address, pitch) of a JPEG's Y, Cb and Cr planes.
@@ -1466,19 +1528,27 @@ impl Planes {
         })
     }
 
-    /// Device planes (Y w x h, Cb / Cr cw x ch) and their (address, pitch) for nvJPEG.
-    fn alloc(&self, stream: &Arc<CudaStream>) -> Option<(CudaSlice<u8>, PlaneAddrs)> {
+    /// The (address, pitch) of the planes (Y w x h, Cb / Cr cw x ch) for nvJPEG, in `scratch` (grown to fit). The
+    /// scratch is reused in `stream`'s order: nvJPEG writes it and the planes -> RGB kernel reads it, both on
+    /// `stream`, before the next image's decode.
+    fn place(
+        &self,
+        stream: &Arc<CudaStream>,
+        scratch: &mut Option<(DevBlock, usize)>,
+    ) -> Option<PlaneAddrs> {
         let (yb, cb) = ((self.w * self.h) as usize, (self.cw * self.ch) as usize);
-        // SAFETY: written by nvJPEG and read by the planes -> RGB kernel after it, on `stream`; freed
-        // in stream order after that kernel (planes_to_rgb).
-        let planes = unsafe { stream.alloc::<u8>(yb + 2 * cb) }.ok()?;
-        let base = planes.device_ptr(stream).0;
+        let need = yb + 2 * cb;
+        if scratch.as_ref().is_none_or(|(_, cap)| *cap < need) {
+            let cap = need.next_power_of_two();
+            *scratch = Some((DevBlock::new(stream, cap)?, cap)); // (the old one freed in stream order)
+        }
+        let base = scratch.as_ref().unwrap().0.ptr;
         let at = [
             (base, self.w as usize),
             (base + yb as u64, self.cw as usize),
             (base + (yb + cb) as u64, self.cw as usize),
         ];
-        Some((planes, at))
+        Some(at)
     }
 }
 
@@ -1529,8 +1599,8 @@ fn mark_gpu_slot(b: &Batch, slot: usize) {
     js[slot] = true;
 }
 
-/// The planes -> RGB conversion of one image into a new w x h x 3 device buffer, attached to the batch with an
-/// event after the kernel (the lane stream waits on it): the item's descriptor holds the buffer's device address
+/// The planes -> RGB conversion of one image into w x h x 3 bytes of this thread's chunk for the batch, then the
+/// thread's event for the batch recorded after the kernel (the lane stream waits on it): the item's descriptor holds the buffer's device address
 /// and the crop (a given box or a random resized crop + flip from the item's draws, as for PNG); the crop kernel
 /// cuts it. (The batched workers convert a whole chunk into one buffer per batch, with one event: hw_decode_worker.)
 #[allow(clippy::too_many_arguments)]
@@ -1539,19 +1609,50 @@ fn planes_to_rgb(
     stream: &Arc<CudaStream>,
     at: PlaneAddrs,
     p: &Planes,
-    b: &Batch,
+    b: &Arc<Batch>,
+    outs: &mut Vec<BatchOut>,
     slot: usize,
     position: u64,
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    // SAFETY: fully written by the planes -> RGB kernel before the crop kernel reads it.
-    let buf = unsafe { stream.alloc::<u8>((p.w * p.h * 3) as usize) }.ok()?;
-    let ptr = buf.device_ptr(stream).0;
+    let bytes = (p.w * p.h * 3) as usize;
+    let i = match outs
+        .iter()
+        .position(|o| std::ptr::eq(o.batch.as_ptr(), Arc::as_ptr(b)))
+    {
+        Some(i) => i,
+        None => {
+            outs.retain(|o| o.batch.strong_count() > 0);
+            if outs.len() >= BATCH_OUTS {
+                outs.remove(0);
+            }
+            let done = Arc::new(stream.record_event(None).ok()?);
+            b.jpeg_events.lock().unwrap().push(done.clone());
+            outs.push(BatchOut {
+                batch: Arc::downgrade(b),
+                done,
+                chunk: 0,
+                used: 0,
+                cap: 0,
+            });
+            outs.len() - 1
+        }
+    };
+    let o = &mut outs[i];
+    if o.used + bytes > o.cap {
+        // (Fully written by the planes -> RGB kernels before the crop kernel reads it.)
+        let cap = bytes.max(OUT_CHUNK);
+        let chunk = DevBlock::new(stream, cap)?;
+        (o.chunk, o.used, o.cap) = (chunk.ptr, 0, cap);
+        b.jpeg_blocks.lock().unwrap().push(chunk);
+    }
+    let ptr = o.chunk + o.used as u64;
+    o.used = (o.used + bytes).next_multiple_of(256);
     ycc_launch(kernel, stream, at, p, ptr)?;
-    let ev = stream.record_event(None).ok()?;
-    b.jpeg_bufs.lock().unwrap().push(buf);
-    b.jpeg_events.lock().unwrap().push(ev);
+    // The batch's item is complete only after this returns, so the lane stream's wait (at the batch's upload)
+    // sees the last record.
+    o.done.record(stream).ok()?;
     mark_gpu_slot(b, slot);
     Some(lossless_desc(p.w, p.h, ptr, position, fixed, aug))
 }
@@ -1561,7 +1662,7 @@ fn planes_to_rgb(
 /// unknown sampling, nvJPEG failure): the caller decodes on the CPU.
 fn decode_gpu_jpeg(
     g: &mut GpuJpeg,
-    b: &Batch,
+    b: &Arc<Batch>,
     slot: usize,
     jpeg: &[u8],
     position: u64,
@@ -1577,11 +1678,20 @@ fn decode_gpu_jpeg(
     }
     let (stream, dec, kernel) = g.dec.as_mut().unwrap();
     let p = Planes::of(&dec.info(jpeg).ok()?)?;
-    let (planes, at) = p.alloc(stream)?;
+    let at = p.place(stream, &mut g.planes)?;
     dec.decode_planes(jpeg, at, stream).ok()?;
-    let d = planes_to_rgb(kernel, stream, at, &p, b, slot, position, fixed, aug);
-    drop(planes); // freed in stream order, after the kernel
-    d
+    planes_to_rgb(
+        kernel,
+        stream,
+        at,
+        &p,
+        b,
+        &mut g.outs,
+        slot,
+        position,
+        fixed,
+        aug,
+    )
 }
 
 /// PNG or FBZC (lossless sources such as optical-flow frames): decoded whole into the staging region; the
@@ -1974,6 +2084,8 @@ fn decode_worker(
         ctx,
         lib,
         dec: None,
+        planes: None,
+        outs: Vec::new(),
     });
     let Ok(mut dec) = Decoder::new() else { return };
     let mut cr = CpuResize {
@@ -2343,7 +2455,7 @@ fn hw_decode_worker(
                         match stream.record_event(None) {
                             Ok(ev) => {
                                 b0.jpeg_bufs.lock().unwrap().push(buf);
-                                b0.jpeg_events.lock().unwrap().push(ev);
+                                b0.jpeg_events.lock().unwrap().push(Arc::new(ev));
                             }
                             Err(_) => {
                                 for (i, _) in &hw {
@@ -3942,6 +4054,7 @@ impl ImageLane {
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
                         jpeg_bufs: Mutex::new(Vec::new()),
+                        jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
                         out: bout,
                     });
@@ -4211,6 +4324,7 @@ impl ImageLane {
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
                         jpeg_bufs: Mutex::new(Vec::new()),
+                        jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
                         out: size,
                     });
@@ -4407,6 +4521,7 @@ impl ImageLane {
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
                         jpeg_bufs: Mutex::new(Vec::new()),
+                        jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
                         out: out_size,
                     });
@@ -4967,7 +5082,10 @@ impl ImageLane {
             }
             .map_err(Error::Other)?;
         }
-        // GPU JPEG buffers: freed (stream-ordered on their decode streams) after the kernel read them.
+        // GPU JPEG buffers: freed in the lane stream's order, after the kernel (which waited for the decode streams).
+        for block in std::mem::take(&mut *b.jpeg_blocks.lock().unwrap()) {
+            block.free_on(&cu.stream);
+        }
         let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());
         if !bufs.is_empty() {
             let read = cu.stream.record_event(None)?;

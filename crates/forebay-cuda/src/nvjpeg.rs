@@ -310,6 +310,10 @@ impl Drop for Nvjpeg {
     }
 }
 
+/// How many decode states a [`JpegDecoder`] rotates through: a state's pinned buffer feeds its image's transfer, so
+/// reusing it waits for that transfer (more states: the wait is for an older image, and rarely blocks).
+const SLOTS: usize = 2;
+
 /// One decode state with its buffers and parsed stream, and the event after its last device work.
 struct Slot {
     state: Handle,
@@ -355,7 +359,7 @@ impl JpegDecoder {
                 (lib.set_output)(d.params, OUTPUT_YUV),
                 "nvjpegDecodeParamsSetOutputFormat",
             )?;
-            for _ in 0..2 {
+            for _ in 0..SLOTS {
                 let mut s = Slot {
                     state: std::ptr::null_mut(),
                     pinned: std::ptr::null_mut(),
