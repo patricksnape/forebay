@@ -4057,11 +4057,13 @@ impl ImageLane {
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
             let disk = match &cfg.source {
-                Source::Manifest { uri, .. } => crate::disk_cache::for_dataset(&cfg.tuning, uri),
+                Source::Manifest { uri, .. } => {
+                    crate::disk_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone())
+                }
                 _ => None,
             };
             if let Some(dc) = &disk {
-                sched.set_cache(dc.view(sched.arena().clone()));
+                sched.set_cache(dc.clone());
                 let (p, ix, ob) = (plan.clone(), idx.clone(), objects.clone());
                 let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
                     vec![item_read(
@@ -4071,7 +4073,7 @@ impl ImageLane {
                     )]
                 });
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
-                dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
+                dc.set_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
             }
             rt.spawn(async move {
                 // Reads in groups of `group` batches of consecutive stream positions (one read_many

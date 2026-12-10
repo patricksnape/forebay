@@ -1025,7 +1025,7 @@ impl PatchPlanner {
                 let (d, chunks, reads) = slot_reads(m, cfg, s);
                 for &c in &chunks {
                     let vi = &m.index[s.unit as usize];
-                    n_hits += pl.place((s.unit, c), vi.chunk_bytes(c)).is_hit() as u32;
+                    n_hits += pl.place_planned((s.unit, c), vi.chunk_bytes(c)) as u32;
                 }
                 n_chunks += chunks.len() as u32;
                 st.step.push(step);
@@ -1606,10 +1606,10 @@ impl PatchLane {
         let disk = m
             .window
             .is_none()
-            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri))
+            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri, sched.arena().clone()))
             .flatten();
         if let Some(dc) = &disk {
-            sched.set_cache(dc.view(sched.arena().clone()));
+            sched.set_cache(dc.clone());
             let (m3, cfg3) = (m.clone(), cfg.clone());
             let at: crate::disk_cache::ReadsAt = Arc::new(move |step| {
                 step_slots(&m3, &cfg3, step)
@@ -1619,7 +1619,7 @@ impl PatchLane {
                     .collect()
             });
             let steps = m.plan.epoch_len(0) / (cfg.batch as u64 * cfg.rank.size).max(1);
-            dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, steps));
+            dc.set_next_use(crate::disk_cache::PlanNextUse::new(at, steps));
         }
         let free_rx = Arc::new(Mutex::new(free_rx));
         let io = rt.spawn(async move {

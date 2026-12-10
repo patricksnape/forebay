@@ -619,6 +619,40 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
             unsafe {
                 let (w, h) = (f.width as usize, f.height as usize);
                 let fmt = f.format;
+                // Without an nclx box, the AV1 sequence header's colour (as libavif): its matrix,
+                // else BT.601; its range.
+                let matrix = a.matrix.unwrap_or(match f.colorspace as u16 {
+                    2 => 6, // (unspecified)
+                    m => m,
+                });
+                let full_range = a
+                    .full_range
+                    .unwrap_or(f.color_range == ff::AVColorRange::AVCOL_RANGE_JPEG);
+                if fmt == ff::AVPixelFormat::AV_PIX_FMT_GRAY8 as i32 {
+                    // Monochrome (4:0:0): Y in all three channels.
+                    let (w, h, ys) = (f.width as usize, f.height as usize, f.linesize[0] as usize);
+                    if w != a.width as usize || h != a.height as usize {
+                        return Err(format!(
+                            "avif: decoded {w} x {h}, ispe {} x {}",
+                            a.width, a.height
+                        ));
+                    }
+                    let y = std::slice::from_raw_parts(f.data[0], ys * h);
+                    for r in 0..h {
+                        for c in 0..w {
+                            let v = y[r * ys + c] as f32;
+                            let v = if full_range {
+                                v
+                            } else {
+                                (v - 16.0) * 255.0 / 219.0
+                            };
+                            let v = v.round().clamp(0.0, 255.0) as u8;
+                            out[(r * w + c) * 3..(r * w + c) * 3 + 3].fill(v);
+                        }
+                    }
+                    got = Some((w as u32, h as u32));
+                    return Ok(());
+                }
                 let (ssx, ssy) = if fmt == ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
                     || fmt == ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
                 {
@@ -651,8 +685,8 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
                     cs,
                     (w, h),
                     (ssx, ssy),
-                    a.matrix,
-                    a.full_range,
+                    matrix,
+                    full_range,
                     out,
                 );
                 got = Some((w as u32, h as u32));

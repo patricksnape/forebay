@@ -62,7 +62,7 @@ impl<U: Units> Plan<U> {
         let mut cache = None;
         loop {
             let p = cur.next;
-            if budget.flush_epochs && p > 0 && self.locate(p).1 == 0 {
+            if budget.flush_epochs && p > 0 && self.locate_stream(p).1 == 0 {
                 // The epoch ended: its leftovers first, oldest first.
                 if let Some(b) = cur.oldest_pending() {
                     let positions = cur.take_pending(b);

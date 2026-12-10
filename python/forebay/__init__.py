@@ -3880,7 +3880,8 @@ class Pipeline:
                     raise ValueError(f"forebay.Order: epoch {e} has unit {int(a.min() if a.min() < 0 else a.max())}; "
                                      f"the plan has {n} (0 .. {n - 1})")
                 return a.astype("<u8").tobytes()
-            except Exception as ex:  # noqa: BLE001 (re-raised on the consumer's thread)
+            except BaseException as ex:  # noqa: BLE001 (re-raised on the consumer's thread; a Ctrl-C too: an
+                # exception reaching the lane would poison its locks)
                 if not errors:
                     errors.append(ex)
                 return np.arange(n, dtype="<u8").tobytes()

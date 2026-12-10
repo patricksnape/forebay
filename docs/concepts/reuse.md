@@ -85,11 +85,15 @@ small enough to fit more often.
 A dataset on S3 or an HTTP server is fetched again every epoch, and each fetch pays the store's latency and
 its request cost. `forebay.tuning.IO(disk_cache_mb=)` keeps the fetched items on local disk, so a later epoch,
 or a later run, reads them from the disk instead. Each dataset gets its own directory under
-`disk_cache_dir` (default `~/.cache/forebay/data`), and the processes of one machine can share it.
+`disk_cache_dir` (default `~/.cache/forebay/data`), and the processes of one machine can share it; each
+process counts its own entries against `disk_cache_mb`. A new version of the dataset's manifest starts a new
+directory, so a dataset written again at the same location is never read from the old files.
 
 When the dataset does not fit, the plan decides what stays. The plan knows when every item is read next, so a
 full cache drops the items read furthest ahead, and does not keep an item read later than all of those. A
-cache that holds half the dataset serves about half of each later epoch from disk, whatever the shuffle.
+cache that holds half the dataset serves about half of each later epoch from disk, whatever the shuffle. When
+nearby items are fetched in one request, the bytes between them are other items: the cache keeps the ones the
+plan reads soon, so they cost no request of their own.
 
 The image, tensor, audio, patch and Python lanes read through the disk cache, except with window plans and
 image clips, which keep their own pools. Video reads without it.

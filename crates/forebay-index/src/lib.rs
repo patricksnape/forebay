@@ -200,8 +200,17 @@ pub fn plan_clip(ix: &MediaIndex, t0: f64, t1: f64) -> Result<ClipPlan, PlanErro
     let video_ix: Vec<usize> = (start..=last).collect();
 
     let mut audio_cuts = Vec::new();
-    let mut lo = p.pos[start];
-    let mut hi = p.end(last);
+    // (over every packet: a file's packets in decode order need not ascend in file position)
+    let mut lo = video_ix
+        .iter()
+        .map(|&i| p.pos[i])
+        .min()
+        .unwrap_or(p.pos[start]);
+    let mut hi = video_ix
+        .iter()
+        .map(|&i| p.end(i))
+        .max()
+        .unwrap_or(p.end(last));
     for (ti, a) in ix.audio.iter().enumerate() {
         let ap = &a.packets;
         let sr = a.sample_rate as f64;

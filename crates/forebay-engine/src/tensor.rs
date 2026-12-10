@@ -1000,9 +1000,9 @@ impl TensorLane {
             })
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
-            let disk = crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri);
+            let disk = crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri, sched.arena().clone());
             if let Some(dc) = &disk {
-                sched.set_cache(dc.view(sched.arena().clone()));
+                sched.set_cache(dc.clone());
                 let (p, lc, ob, sp) = (plan.clone(), locs.clone(), objects.clone(), specs.clone());
                 let at: crate::disk_cache::ReadsAt = Arc::new(move |q| {
                     let row = lc.row(p.item(rank.position(b, q)).unit);
@@ -1015,7 +1015,7 @@ impl TensorLane {
                         .collect()
                 });
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
-                dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
+                dc.set_next_use(crate::disk_cache::PlanNextUse::new(at, per_epoch));
             }
             rt.spawn(async move {
                 let msgs = futures::stream::iter(start * b..)

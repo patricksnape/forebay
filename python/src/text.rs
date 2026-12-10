@@ -136,6 +136,12 @@ impl TextOps {
             )));
         }
         let n = offs.len().saturating_sub(1);
+        if valid.is_some_and(|v| v.len() < n) {
+            return Err(PyValueError::new_err(format!(
+                "TextOps.take: {} valid flags for {n} rows",
+                valid.map_or(0, |v| v.len())
+            )));
+        }
         py.detach(|| {
             rows.iter()
                 .zip(pos)

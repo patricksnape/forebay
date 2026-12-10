@@ -406,12 +406,15 @@ impl WindowPlan {
     pub fn batch(&self, s: u64) -> WindowBatch {
         let (e, k) = self.locate(s);
         let mut ep = self.epoch(e);
-        if (k as usize) < ep.progress.lock().unwrap().released {
-            // (a released step asked for again: composed anew, on an epoch of its own)
-            ep = Arc::new(self.prologue(e));
-        }
-        let (window, uses, well_formed, real) = {
+        let (window, uses, well_formed, real) = loop {
             let mut p = ep.progress.lock().unwrap();
+            if (k as usize) < p.released {
+                // (a released step asked for again: composed anew, on an epoch of its own; the
+                // check and the read are under one lock, so a release cannot come between them)
+                drop(p);
+                ep = Arc::new(self.prologue(e));
+                continue;
+            }
             assert!(
                 self.ensure(e, &ep, &mut p, k as usize),
                 "step {s} located in epoch {e}"
@@ -421,7 +424,7 @@ impl WindowPlan {
                 Some((i, r)) if i == k as usize => r,
                 _ => u.len(),
             };
-            (w, u, ok, real)
+            break (w, u, ok, real);
         };
         WindowBatch {
             step: s,

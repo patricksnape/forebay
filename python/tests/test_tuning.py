@@ -55,11 +55,11 @@ def test_loader_knobs_override(tmp_path):
     assert pipe.tuned(t)._threads == 11
 
 
-def test_to_torch_keeps_tuned_knobs():
+def test_to_torch_keeps_tuned_knobs(tmp_path):
     """.tuned(t).to_torch(device) keeps t (it used to reset the tuning and threads to defaults)."""
     import forebay as fb
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset("file:///nonexistent"), batch=4))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=4))
     t = fb.Tuning(loader=fb.tuning.Loader(threads=12, lookahead=8))
     q = p.tuned(t).to_torch("cpu")
     assert q._tuning == t and q._threads == 12 and q._lookahead == 8
@@ -73,10 +73,10 @@ def test_to_torch_keeps_tuned_knobs():
     assert (r._threads, r._lookahead) == (3, 4)
 
 
-def test_to_torch_prefetch_knob():
+def test_to_torch_prefetch_knob(tmp_path):
     import forebay as fb
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset("file:///nonexistent"), batch=4))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=4))
     # (auto: no map stages -> 2 ahead on helper threads, so the lanes' uploads leave the training loop's thread)
     assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 2
     txt = p.text("txt", tokenizer=lambda texts: texts)  # (a Python tokenizer holds the GIL: inline)

@@ -136,6 +136,12 @@ pub fn apply_filter(filter: Filter, data: &[u8]) -> Result<Vec<u8>> {
             if elem == 0 || !data.len().is_multiple_of(elem) {
                 return Err(Error::Format("data is not whole elements".into()));
             }
+            if elem > u8::MAX as usize {
+                // (the header stores the element size in one byte)
+                return Err(Error::Format(format!(
+                    "shuffle element of {elem} bytes: at most 255"
+                )));
+            }
             let n = data.len() / elem;
             let mut o = vec![0u8; data.len()];
             for (i, e) in data.chunks_exact(elem).enumerate() {

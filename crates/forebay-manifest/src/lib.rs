@@ -65,10 +65,25 @@ pub fn default_cache_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("forebay-manifests"))
 }
 
+/// A temporary file's tag, unique to this process and call: two threads (or two `Manifest`s) filling
+/// the same cache file at once each write their own, and the last rename wins whole.
+fn tmp_tag() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{n}", std::process::id())
+}
+
 /// Is the IPC file in `buf` compressed (its first record batch carries a compression codec)?
 fn ipc_compressed(buf: &[u8]) -> Result<bool, ManifestError> {
+    let short = || ManifestError::Invalid(format!("IPC file cut short ({} bytes)", buf.len()));
+    if buf.len() < 10 {
+        return Err(short());
+    }
     let trailer: [u8; 10] = buf[buf.len() - 10..].try_into().unwrap();
     let footer_len = read_footer_length(trailer)?;
+    if footer_len + 10 > buf.len() {
+        return Err(short());
+    }
     let footer = root_as_footer(&buf[buf.len() - 10 - footer_len..buf.len() - 10])
         .map_err(|e| ManifestError::Invalid(format!("bad IPC footer: {e}")))?;
     let Some(blk) = footer.recordBatches().and_then(|b| b.iter().next()) else {
@@ -118,7 +133,7 @@ fn uncompressed_copy(
         return Ok(out);
     }
     std::fs::create_dir_all(cache_dir)?;
-    let tmp = cache_dir.join(format!("{h}.{}.tmp", std::process::id()));
+    let tmp = cache_dir.join(format!("{h}.{}.tmp", tmp_tag()));
     {
         let r = arrow::ipc::reader::FileReader::try_new(data, None)?;
         let schema = r.schema();
@@ -804,7 +819,7 @@ impl Grouped {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let tmp = path.with_extension(format!("tmp-{}", tmp_tag()));
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
@@ -844,8 +859,15 @@ pub struct Manifest {
 
 /// Zero-copy decode of an Arrow IPC file held in `buf`.
 fn decode_ipc(buf: Buffer) -> Result<Vec<RecordBatch>, ManifestError> {
+    let short = || ManifestError::Invalid(format!("IPC file cut short ({} bytes)", buf.len()));
+    if buf.len() < 10 {
+        return Err(short());
+    }
     let trailer: [u8; 10] = buf[buf.len() - 10..].try_into().unwrap();
     let footer_len = read_footer_length(trailer)?;
+    if footer_len + 10 > buf.len() {
+        return Err(short());
+    }
     let footer = root_as_footer(&buf[buf.len() - 10 - footer_len..buf.len() - 10])
         .map_err(|e| ManifestError::Invalid(format!("bad IPC footer: {e}")))?;
     let schema = fb_to_schema(

@@ -417,3 +417,28 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
     r = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,
                        env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
     assert r.returncode == 0 and "ok" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]
+
+
+def test_cpu_stages_read_host_tensors_in_place():
+    from forebay import _forebay as F
+
+    pool = F.CpuPool(1)
+    ex = F.CpuHeatmapExec([(-1, -1), (-1, -1)], (8, 8), (8, 8), 1.0, 3.0, 0.0, False, 0.5)
+    hm = ex.run(np.full((1, 2, 2), 3.0, np.float32), pool=pool)
+    pts = hm.reinterpret("float32", [1, 64, 2])  # a forebay HostTensor as a stage's input
+    ex2 = F.CpuHeatmapExec([(-1, -1)] * 64, (8, 8), (8, 8), 1.0, 3.0, 0.0, False, 0.5)
+    ex2.run(pts, pool=pool)
+    assert np.asarray(pts).shape == (1, 64, 2)  # still in the batch
+    # A wrong-sized destination leaves the tensor in the batch too.
+    with pytest.raises(ValueError, match="copy_to_host"):
+        pts.copy_to_host(np.empty(3, np.uint8))
+    assert np.asarray(pts).shape == (1, 64, 2)
+
+
+def test_text_take_checks_the_valid_flags():
+    from forebay import _forebay as F
+
+    t = F.TextOps([], 0)
+    offs, data = np.array([0, 1, 2, 3], np.int64), np.frombuffer(b"abc", np.uint8).copy()
+    with pytest.raises(ValueError, match="valid flags"):
+        t.take(offs, data, np.ones(1, np.uint8), np.array([2], np.int64), np.array([0], np.int64))

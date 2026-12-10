@@ -97,5 +97,8 @@ def test_a_small_cache_holds_part_of_the_dataset(remote, tmp_path):
             pass
     io_ = p.stats()["io"][0]
     reads, hits = int(io_.split(" reads")[0]), int(io_.split("cache hits ")[1].split(",")[0])
-    # About half of the last epoch's reads (and those read ahead) come from the disk.
-    assert 0.3 * reads < hits < 0.8 * reads
+    # Half the dataset fits, yet more than half the reads come from the disk: the items a merged read fetched
+    # alongside are kept when the plan reads them soon. The files stay within the cap.
+    assert hits > 0.3 * reads
+    held = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
+    assert held <= size / 2

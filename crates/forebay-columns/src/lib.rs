@@ -259,7 +259,15 @@ pub fn from_python(name: &str, c: &Bound<'_, PyTuple>) -> PyResult<(ArrayRef, bo
             let vb: Vec<u8> = c.get_item(2)?.extract()?;
             let ob: Vec<u8> = c.get_item(3)?.extract()?;
             let values = prim_from(&dt, &vb)?;
-            let offs: Vec<i32> = offsets_i64(&ob).into_iter().map(|x| x as i32).collect();
+            let offs: Vec<i32> = offsets_i64(&ob)
+                .into_iter()
+                .map(i32::try_from)
+                .collect::<Result<_, _>>()
+                .map_err(|_| {
+                    pyo3::exceptions::PyValueError::new_err(
+                        "a list column holds more than 2^31 - 1 values in all; split the dataset",
+                    )
+                })?;
             let field = Arc::new(Field::new("item", values.data_type().clone(), false));
             let l = ListArray::try_new(
                 field,

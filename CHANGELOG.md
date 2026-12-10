@@ -196,6 +196,24 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- The disk cache keeps each manifest version's entries apart, so a dataset written again at the same location is
+  not read from the old version's files. Each lane counts its own position for eviction, a finished pipeline's plan
+  no longer steers it, a full write queue no longer leaves files beyond the cap, entries a previous run left are
+  evicted first without a plan, and streamed reads larger than an entry are not gathered in memory.
+- The disk cache keeps the other items a merged read fetched when the plan reads them soon, at no extra request.
+- A decoded-pool hit whose fill failed decodes its own read (audio), and a failed fill is filled again instead of
+  failing every later hit (audio, patches, video clips).
+- A GPU tensor exported with DLPack `stream=None` or `-1` is reused only after the GPU finishes the work queued on
+  it; such an export no longer drops the ordering a stage set up.
+- CPU stages read forebay host tensors in place: `.heatmaps()` on a CPU pipeline no longer empties the points
+  tensor in the batch. `copy_to_host` checks the destination's size before taking the tensor.
+- Ctrl-C inside an `Order` function no longer leaves the pipeline unusable.
+- AVIF images without an `nclx` colour box take the range and matrix from the AV1 stream, and monochrome AVIFs
+  decode. An audio file with one corrupt packet decodes, skipping that packet.
+- Two threads opening the same dataset's manifest at once no longer corrupt its cached copy; a truncated cached
+  table raises instead of panicking. MP4 clips whose packets are not in file order read the right byte range.
+- A list column of more than 2^31 values raises a clear error instead of panicking. `encode_blob` rejects shuffle
+  elements over 255 bytes, which its header cannot store.
 - Transforms and stage specs take list arguments as torchvision code writes them
   (`forebay.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])`); they raised `unhashable type: 'list'` at
   the first batch.

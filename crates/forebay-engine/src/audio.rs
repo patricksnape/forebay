@@ -280,14 +280,24 @@ fn decode_worker(
         let n = (|| {
             use crate::decoded_pool::HostUse;
             let hold: Option<Arc<Planes>>;
+            // A hit whose fill failed (its read, say) decodes its own read, as a miss: the pool
+            // never changes which clips fail.
+            let pool = match pool {
+                HostUse::Hit(c) => match c.wait() {
+                    Some(p) => Ok(p),
+                    None => Err(HostUse::Miss),
+                },
+                other => Err(other),
+            };
             let (src, total): (&[f32], usize) = match pool {
-                HostUse::Hit(c) => {
-                    hold = c.wait();
+                Ok(p) => {
+                    hold = Some(p);
                     stats.pool_hits.fetch_add(1, Relaxed);
-                    let p = hold.as_ref()?;
+                    let p = hold.as_ref().unwrap();
                     (&p.0[..], p.1)
                 }
-                HostUse::Fill(f) => {
+                Err(HostUse::Hit(_)) => unreachable!("hits are resolved above"),
+                Err(HostUse::Fill(f)) => {
                     let file = job.file.as_ref()?;
                     stats.bytes.fetch_add(file.len() as u64, Relaxed);
                     let mut v = Vec::new();
@@ -298,7 +308,7 @@ fn decode_worker(
                     let p = hold.as_ref().unwrap();
                     (&p.0[..], p.1)
                 }
-                HostUse::Miss => {
+                Err(HostUse::Miss) => {
                     let file = job.file.as_ref()?;
                     stats.bytes.fetch_add(file.len() as u64, Relaxed);
                     let t = decode_planes(file, shape, &mut planes)?;
@@ -743,7 +753,7 @@ impl AudioPlanner {
             let (mut hits, mut dsec) = (0u32, 0f64);
             for (i, x) in b.uses.iter().enumerate() {
                 let d = m.durations[x.unit as usize];
-                let hit = pl.place(x.unit, pooled_bytes(cfg, d)).is_hit();
+                let hit = pl.place_planned(x.unit, pooled_bytes(cfg, d));
                 st.pool_hit.push(hit);
                 hits += hit as u32;
                 if !hit {
@@ -849,7 +859,7 @@ impl AudioPlanner {
             let (mut hits, mut dsec) = (0u32, 0f64);
             for (i, &(row, pos, bucket)) in items.iter().enumerate() {
                 let d = m.durations[row as usize];
-                let hit = pl.place(row, pooled_bytes(cfg, d)).is_hit();
+                let hit = pl.place_planned(row, pooled_bytes(cfg, d));
                 st.pool_hit.push(hit);
                 hits += hit as u32;
                 if !hit {
@@ -1084,10 +1094,10 @@ impl AudioLane {
         // (steps).
         let disk = window
             .is_none()
-            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri))
+            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri, sched.arena().clone()))
             .flatten();
         if let Some(dc) = &disk {
-            sched.set_cache(dc.view(sched.arena().clone()));
+            sched.set_cache(dc.clone());
             let (p, bk, bg, lc, ob) = (
                 plan.clone(),
                 bucketed,
@@ -1110,7 +1120,7 @@ impl AudioLane {
                 )
             });
             let steps = plan.epoch_len(0) / (cfg.batch as u64 * rank.size).max(1);
-            dc.add_next_use(crate::disk_cache::PlanNextUse::from_stream(from, steps));
+            dc.set_next_use(crate::disk_cache::PlanNextUse::from_stream(from, steps));
         }
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its

@@ -244,7 +244,13 @@ pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
         if pkt.track_id != id {
             continue;
         }
-        let buf = dec.decode(&pkt)?;
+        let buf = match dec.decode(&pkt) {
+            Ok(b) => b,
+            // A corrupt packet is skipped, as ffmpeg and torchaudio do (the decoder recovers at the
+            // next one).
+            Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
         if rate == 0 || channels == 0 {
             rate = buf.spec().rate();
             channels = buf.spec().channels().count() as u32;

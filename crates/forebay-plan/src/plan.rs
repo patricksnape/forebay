@@ -182,7 +182,7 @@ impl<U: Units> Plan<U> {
 
     /// (epoch, position within the epoch) of stream position `p`, with Drop / Partial's step
     /// layout (padding slots wrap to the epoch's first items).
-    fn locate_stream(&self, p: u64) -> (u32, u64) {
+    pub(crate) fn locate_stream(&self, p: u64) -> (u32, u64) {
         if self.last == Last::Wrap {
             return self.locate(p);
         }

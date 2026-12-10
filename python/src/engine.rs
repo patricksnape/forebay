@@ -363,8 +363,16 @@ impl HostTensor {
                 "copy_to_host: `out` must be a writable C-contiguous buffer",
             ));
         }
-        let t = self.take()?;
         let n = buf.len_bytes();
+        // (checked before the tensor is taken: a wrong `out` leaves it in the batch)
+        let have = self.inner.lock().unwrap().as_ref().map(|t| t.bytes());
+        if have.is_some_and(|b| b != n) {
+            return Err(PyValueError::new_err(format!(
+                "copy_to_host: `out` holds {n} bytes, the tensor {}",
+                have.unwrap_or(0)
+            )));
+        }
+        let t = self.take()?;
         let addr = buf.buf_ptr() as usize;
         py.detach(move || {
             // SAFETY: `buf` (held by the caller's frame until we return) is a writable, contiguous
@@ -492,6 +500,15 @@ pub(crate) fn import_array(
             .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
         return forebay_engine::Imported::borrow(t, consumer_stream(stream as isize)?).map_err(err);
     }
+    // forebay's host tensors too: through a NumPy view of their buffer (the view holds the tensor, whose open
+    // views keep it from being handed over).
+    let view;
+    let obj = if obj.cast::<HostTensor>().is_ok() {
+        view = obj.py().import("numpy")?.call_method1("asarray", (obj,))?;
+        &view
+    } else {
+        obj
+    };
     let (dev, _id): (i32, i32) = obj.call_method0("__dlpack_device__")?.extract()?;
     let kw = pyo3::types::PyDict::new(obj.py());
     if dev == 2 {
@@ -614,8 +631,16 @@ impl GpuTensor {
                 "copy_to_host: `out` must be a writable C-contiguous buffer",
             ));
         }
-        let t = take(&self.inner)?;
         let n = buf.len_bytes();
+        // (checked before the tensor is taken: a wrong `out` leaves it in the batch)
+        let have = self.inner.lock().unwrap().as_ref().map(|t| t.bytes());
+        if have.is_some_and(|b| b != n) {
+            return Err(PyValueError::new_err(format!(
+                "copy_to_host: `out` holds {n} bytes, the tensor {}",
+                have.unwrap_or(0)
+            )));
+        }
+        let t = take(&self.inner)?;
         let addr = buf.buf_ptr() as usize;
         py.detach(move || {
             // SAFETY: `buf` (held by the caller's frame until we return) is a writable, contiguous

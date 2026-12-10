@@ -241,6 +241,11 @@ impl<T> HostCell<T> {
         }
     }
 
+    /// The fill failed (it was dropped unset); false while it is pending.
+    fn failed(&self) -> bool {
+        matches!(*self.v.lock().unwrap(), Some(None))
+    }
+
     /// The fill's value (blocks until it is set).
     pub fn wait(&self) -> Option<Arc<T>> {
         let mut g = self.v.lock().unwrap();
@@ -384,6 +389,14 @@ impl<K: std::hash::Hash + Eq + Ord + Clone, T> HostPlacement<K, T> {
         }
     }
 
+    fn remove(&mut self, key: &K) {
+        if let Some((_, bytes, next)) = self.map.remove(key) {
+            let s = self.seq.remove(key).expect("resident");
+            self.by_next.remove(&(next, s, key.clone()));
+            self.used -= bytes;
+        }
+    }
+
     fn set_next(&mut self, key: &K, next: u64) {
         let e = self.map.get_mut(key).expect("resident");
         let s = self.seq[key];
@@ -406,10 +419,15 @@ impl<K: std::hash::Hash + Eq + Ord + Clone, T> HostPlacement<K, T> {
         };
         if let Some((c, _, _)) = self.map.get(&key) {
             let c = c.clone();
-            if !fifo {
-                self.set_next(&key, next);
+            if c.failed() {
+                // (a failed fill is not a value: placed again, as a new fill)
+                self.remove(&key);
+            } else {
+                if !fifo {
+                    self.set_next(&key, next);
+                }
+                return HostUse::Hit(c);
             }
-            return HostUse::Hit(c);
         }
         if bytes > self.cap || (next == u64::MAX && self.used + bytes > self.cap) {
             return HostUse::Miss;
@@ -443,9 +461,35 @@ impl<K: std::hash::Hash + Eq + Ord + Clone, T> HostPlacement<K, T> {
     }
 }
 
+impl<K: std::hash::Hash + Eq + Ord + Clone> HostPlacement<K, ()> {
+    /// [`HostPlacement::place`] for a planner's model of the pool (plan_view): whether the use hits.
+    /// A fill is completed at once, as the lane's would be.
+    pub fn place_planned(&mut self, key: K, bytes: u64) -> bool {
+        match self.place(key, bytes) {
+            HostUse::Hit(_) => true,
+            HostUse::Fill(f) => {
+                f.put(Arc::new(()));
+                false
+            }
+            HostUse::Miss => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod host_tests {
     use super::*;
+
+    /// A fill whose value is put (a dropped fill fails, and is placed again).
+    fn filled(u: HostUse<u32>) -> bool {
+        match u {
+            HostUse::Fill(f) => {
+                f.put(Arc::new(0));
+                true
+            }
+            _ => false,
+        }
+    }
 
     /// A placement over the given steps of (key, bytes).
     fn pool(cap: u64, steps: &[&[(u32, u64)]]) -> HostPlacement<u32, u32> {
@@ -468,9 +512,9 @@ mod host_tests {
                 &[(2, 4)],
             ],
         );
-        assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
-        assert!(matches!(p.place(2, 4), HostUse::Fill(_)));
-        assert!(matches!(p.place(3, 4), HostUse::Fill(_))); // evicts 2
+        assert!(filled(p.place(1, 4)));
+        assert!(filled(p.place(2, 4)));
+        assert!(filled(p.place(3, 4))); // evicts 2
         assert!(p.place(1, 4).is_hit());
         assert!(p.place(3, 4).is_hit());
         assert!(matches!(p.place(2, 4), HostUse::Miss)); // no next use: not kept when full
@@ -484,8 +528,8 @@ mod host_tests {
             8,
             &[&[(1, 4), (2, 4)], &[(3, 4), (2, 4)], &[(1, 4), (3, 4)]],
         );
-        assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
-        assert!(matches!(p.place(2, 4), HostUse::Fill(_)));
+        assert!(filled(p.place(1, 4)));
+        assert!(filled(p.place(2, 4)));
         assert!(matches!(p.place(3, 4), HostUse::Miss));
         assert!(p.place(2, 4).is_hit());
         assert!(p.place(1, 4).is_hit());
@@ -501,11 +545,11 @@ mod host_tests {
     #[test]
     fn without_a_use_stream_evicts_the_oldest() {
         let mut p: HostPlacement<u32, u32> = HostPlacement::new(10, None);
-        assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
+        assert!(filled(p.place(1, 4)));
         assert!(p.place(1, 4).is_hit());
-        assert!(matches!(p.place(2, 6), HostUse::Fill(_)));
+        assert!(filled(p.place(2, 6)));
         assert!(matches!(p.place(3, 11), HostUse::Miss));
-        assert!(matches!(p.place(3, 3), HostUse::Fill(_))); // evicts 1
+        assert!(filled(p.place(3, 3))); // evicts 1
         assert!(!p.place(1, 4).is_hit()); // refilled: evicts 2
         assert!(p.place(3, 3).is_hit());
         assert!(!p.place(2, 6).is_hit());
@@ -532,5 +576,12 @@ mod host_tests {
         };
         drop(f);
         assert_eq!(h.wait().map(|v| *v), None);
+        // A failed fill is placed again as a fill, not served as a hit.
+        let mut p = pool(10, &[&[(1, 1), (1, 1)]]);
+        let HostUse::Fill(f) = p.place(1, 1) else {
+            panic!()
+        };
+        drop(f);
+        assert!(filled(p.place(1, 1)));
     }
 }

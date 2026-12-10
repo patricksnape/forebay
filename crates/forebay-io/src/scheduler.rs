@@ -180,6 +180,21 @@ pub trait Cache: Send + Sync + 'static {
     fn get(&self, object: &str, range: Range<u64>) -> Option<Buf>;
     /// Offer freshly fetched bytes `object[offset..offset + data.len()]`.
     fn put(&self, object: &str, offset: u64, data: &[u8]);
+    /// Whether a read of `len` bytes could be kept: a streamed read is gathered for `put_owned`
+    /// only then.
+    fn admits(&self, len: u64) -> bool {
+        let _ = len;
+        false
+    }
+    /// [`Cache::put`] of bytes the cache may keep without a copy.
+    fn put_owned(&self, object: &str, offset: u64, data: Vec<u8>) {
+        self.put(object, offset, &data);
+    }
+    /// Offer a merged read's whole span, `object[offset..offset + data.len()]`: the cache may keep
+    /// the other reads inside it that it expects (the requests themselves are offered with `put`).
+    fn offer_span(&self, object: &str, offset: u64, data: &[u8]) {
+        let _ = (object, offset, data);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -823,6 +838,13 @@ impl Scheduler {
         }
     }
 
+    /// Offer a merged read's span (its gaps hold other rows the plan may read soon).
+    fn offer_span(&self, g: &Read, b: &[u8]) {
+        if let Some(c) = self.0.cache.get() {
+            c.offer_span(&g.object, g.range.start, b);
+        }
+    }
+
     fn cache_put(&self, r: &Read, b: &[u8]) {
         if let Some(c) = self.0.cache.get() {
             c.put(&r.object, r.range.start, b);
@@ -880,7 +902,11 @@ impl Scheduler {
                     );
                 }
                 let base = g.range.start;
-                (members, base, s.fetch(&g).await)
+                let res = s.fetch(&g).await;
+                if let Ok(b) = &res {
+                    s.offer_span(&g, b);
+                }
+                (members, base, res)
             }
         });
         for (members, base, res) in futures::future::join_all(futs).await {
@@ -929,6 +955,9 @@ impl Scheduler {
                 }
                 let base = g.range.start;
                 let res = s.fetch(&g).await.map(BufMut::freeze);
+                if let Ok(b) = &res {
+                    s.offer_span(&g, b);
+                }
                 (members, base, res)
             }
         });
@@ -1000,11 +1029,16 @@ impl Scheduler {
                 return futures::stream::iter(chunks).boxed();
             }
             self.0.c.requests.fetch_add(1, Ordering::Relaxed);
-            // With a cache, the chunks are gathered as they come and offered whole at the end.
-            let gather = self.0.cache.get().cloned().map(|c| {
-                let len = (range.end - range.start) as usize;
-                (c, Arc::new(Mutex::new((vec![0u8; len], 0usize))))
-            });
+            // With a cache that could keep it, the chunks are gathered as they come and offered
+            // whole at the end.
+            let len = range.end - range.start;
+            let gather = self
+                .0
+                .cache
+                .get()
+                .filter(|c| c.admits(len))
+                .cloned()
+                .map(|c| (c, Arc::new(Mutex::new((vec![0u8; len as usize], 0usize)))));
             let (gobj, gstart) = (object.clone(), range.start);
             let seg = (self.0.cfg.part_size as u64)
                 .max(chunk)
@@ -1048,7 +1082,7 @@ impl Scheduler {
                             g.0[at..at + ch.buf.len()].copy_from_slice(&ch.buf);
                             g.1 += ch.buf.len();
                             if g.1 == g.0.len() {
-                                cache.put(&gobj, gstart, &g.0);
+                                cache.put_owned(&gobj, gstart, std::mem::take(&mut g.0));
                             }
                         }
                         c

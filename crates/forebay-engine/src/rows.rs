@@ -164,7 +164,7 @@ pub struct RowSource {
     names: Vec<String>,
     plan: Arc<Plan<PerSample>>,
     window: Option<(Arc<WindowPlan>, Arc<crate::window_io::RangeCache>)>,
-    disk: Option<Arc<forebay_io::DiskCache>>,
+    disk: Option<Arc<forebay_io::DiskCacheView>>,
 }
 
 /// The transport for a dataset URI and its local manifest directory (fetched for s3://).
@@ -189,6 +189,10 @@ pub(crate) fn open_store(
                     (uri, endpoint, region),
                 )?,
             };
+            // (the disk cache keeps each manifest version's entries apart)
+            if let Some(v) = dir.file_name() {
+                crate::disk_cache::note_version(uri, &v.to_string_lossy());
+            }
             (
                 Arc::new(forebay_io::InflateTransport::new(Arc::new(
                     ObjectStoreTransport::new(r.store),
@@ -317,10 +321,10 @@ impl RowSource {
         // (steps; `step` advances it).
         let disk = window
             .is_none()
-            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri))
+            .then(|| crate::disk_cache::for_dataset(&cfg.tuning, &cfg.uri, sched.arena().clone()))
             .flatten();
         if let Some(dc) = &disk {
-            sched.set_cache(dc.view(sched.arena().clone()));
+            sched.set_cache(dc.clone());
             let (p, lc, ob, rank, local) = (
                 plan.clone(),
                 locs.clone(),
@@ -342,7 +346,7 @@ impl RowSource {
                     .collect()
             });
             let steps = plan.epoch_len(0) / (local * cfg.rank.size).max(1);
-            dc.add_next_use(crate::disk_cache::PlanNextUse::new(at, steps));
+            dc.set_next_use(crate::disk_cache::PlanNextUse::new(at, steps));
         }
         Ok(RowSource {
             cfg,

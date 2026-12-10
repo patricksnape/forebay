@@ -13,9 +13,10 @@ pub struct Avif {
     pub data: Vec<u8>,
     /// av1C config OBUs (often empty: the sequence header rides in the bitstream).
     pub config_obus: Vec<u8>,
-    /// nclx matrix coefficients (ITU-T H.273; 1 BT.709, 5/6 BT.601, 0 identity / RGB) and range.
-    pub matrix: u16,
-    pub full_range: bool,
+    /// nclx matrix coefficients (ITU-T H.273; 1 BT.709, 5/6 BT.601, 0 identity / RGB) and range;
+    /// `None` without an nclx `colr` box: the AV1 sequence header's then.
+    pub matrix: Option<u16>,
+    pub full_range: Option<bool>,
 }
 
 /// Whether `b` is an AVIF file (ftyp brand avif / avis or a compatible brand).
@@ -190,7 +191,7 @@ pub fn parse(b: &[u8]) -> Result<Avif> {
     // Properties (first ispe / colr / av1C in ipco: single-image files).
     let (_, ips, ipe) = find(b"iprp").ok_or_else(|| bad("no iprp"))?;
     let (mut width, mut height, mut matrix, mut full_range, mut cfg) =
-        (0, 0, 6u16, true, Vec::new());
+        (0, 0, None, None, Vec::new());
     for (t, s, e) in boxes(b, ips, ipe)? {
         if &t != b"ipco" {
             continue;
@@ -202,8 +203,8 @@ pub fn parse(b: &[u8]) -> Result<Avif> {
                     height = be32(b, s2 + 8);
                 }
                 b"colr" if &b[s2..s2 + 4] == b"nclx" => {
-                    matrix = be16(b, s2 + 8);
-                    full_range = b[s2 + 10] >> 7 == 1;
+                    matrix = Some(be16(b, s2 + 8));
+                    full_range = Some(b[s2 + 10] >> 7 == 1);
                 }
                 b"av1C" if cfg.is_empty() => cfg = b[(s2 + 4).min(e2)..e2].to_vec(),
                 _ => {}

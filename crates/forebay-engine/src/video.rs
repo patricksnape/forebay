@@ -2397,12 +2397,10 @@ impl VideoPlanner {
             st.height.push(h);
             let (mut bytes, mut gets) = (0u64, 0u32);
             let hit = match p.as_ref().and_then(|p| Some((p, p.ix.video.as_ref()?))) {
-                Some((p, v)) => pl
-                    .place(
-                        (row, p.shown.clone()),
-                        crate::video_pool::clip_bytes(p.shown.len(), v.width, v.height),
-                    )
-                    .is_hit(),
+                Some((p, v)) => pl.place_planned(
+                    (row, p.shown.clone()),
+                    crate::video_pool::clip_bytes(p.shown.len(), v.width, v.height),
+                ),
                 None => false,
             };
             st.pool_hit.push(hit);

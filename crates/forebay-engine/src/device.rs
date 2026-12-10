@@ -294,6 +294,10 @@ pub struct DeviceTensor {
     pub ready: Arc<CudaEvent>,
     pub device: i32,
     consumer: Option<sys::CUstream>,
+    /// Exported with no consumer stream (DLPack `stream=None` / `-1`): the consumer's work on the
+    /// buffer is on a stream forebay does not know, so the buffer is reused only after the context
+    /// synchronises.
+    unordered: bool,
 }
 
 // SAFETY: the raw consumer stream handle is only used to record an event on release; CUDA stream
@@ -324,6 +328,7 @@ impl DeviceTensor {
             ready,
             device,
             consumer: None,
+            unordered: false,
         }
     }
 
@@ -350,6 +355,7 @@ impl DeviceTensor {
             dtype,
             ready,
             consumer: None,
+            unordered: false,
         }
     }
 
@@ -410,7 +416,11 @@ impl DeviceTensor {
                 return Err(Error::Other(format!("cuStreamWaitEvent: {r:?}")));
             }
         }
-        self.consumer = consumer;
+        match consumer {
+            Some(_) => self.consumer = consumer,
+            // (an earlier consumer's ordering is kept)
+            None => self.unordered = true,
+        }
         Ok(())
     }
 
@@ -507,6 +517,12 @@ impl Drop for DeviceTensor {
             p.0.out.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
         let ctx = self.ctx.clone();
+        if self.unordered {
+            // (no stream to record on: wait for all the context's work, the consumer's included)
+            if ctx.bind_to_thread().is_ok() {
+                let _ = ctx.synchronize();
+            }
+        }
         let released = self.consumer.and_then(|s| {
             ctx.bind_to_thread().ok()?;
             let ev = ctx.new_event(None).ok()?;
