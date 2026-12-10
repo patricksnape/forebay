@@ -96,9 +96,46 @@ jobs:
           pip install "pylance>=14" "pyarrow>=14"
           # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job)
           cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
+      # (the abi3 wheel serves every CPython from 3.12: the python-versions job tests it on the newer ones)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux
+          path: wheels/*.whl
+          retention-days: 3
       # The stub of the native module (forebay/_forebay.pyi): stubtest against this wheel.
       # (torch, CPU build: the package's modules import it for their types, as in the python job)
       - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
+
+  # The engine job's abi3 wheel (one build for every CPython from 3.12) on the newer Pythons: its native dependencies
+  # from the same cache, then the Python suite (GPU tests skip).
+  python-versions:
+    needs: engine
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/forebay-deps
+          key: forebay-deps-${{ runner.os }}-${{ hashFiles('ci/release/build-deps.sh') }}
+          fail-on-cache-miss: true
+      - run: echo "LD_LIBRARY_PATH=$HOME/forebay-deps/lib" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-linux
+          path: wheels
+      - run: |
+          pip install pytest pytest-timeout numpy Pillow wheels/*.whl
+          # (the Lance tests skip without pylance, which may not have a wheel for the newest Python yet)
+          pip install "pyarrow>=14" && { pip install "pylance>=14" || true; }
+          cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
 
   # The CPU paths on macOS (arm64) and Windows (x64), as the release wheels build them: the same native dependencies
   # (ci/release/before-all-*.{sh,ps1} through build-deps.sh, cached by those scripts' contents), then the Rust tests of
