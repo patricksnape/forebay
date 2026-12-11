@@ -80,6 +80,34 @@ async fn read_into_fills_the_callers_buffer_in_parts() {
     assert_eq!(s.stats().failures, 1);
 }
 
+/// With `inline_first`, a one-part `read_into` is polled on the calling task first: the bytes and the accounting are
+/// the same as through a task of its own, and a multi-part read still splits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_into_inline_first_reads_the_same() {
+    let cfg = Config {
+        part_size: 64 << 10,
+        inline_first: true,
+        ..Default::default()
+    };
+    let sim = SimConfig {
+        object_size: 1 << 20,
+        ..fast_sim()
+    };
+    let (s, _) = sched(sim, cfg, 1);
+    let batch = Arena::heap(2 << 20);
+    for (len, at) in [(8196usize, 4096u64), (65_536, 12_345), (200_000, 50)] {
+        let dst = batch.alloc(len).await.unwrap();
+        let b = s
+            .read_into(Read::new("a", at..at + len as u64), dst)
+            .await
+            .unwrap();
+        assert_eq!(&b[..], &expected("a", at, len)[..], "len {len}");
+    }
+    let st = s.stats();
+    assert_eq!((st.requests, st.failures), (3, 0));
+    assert!(st.parts >= 1 + 1 + 4, "the large read was split: {st}");
+}
+
 fn random_reads(n: usize, len: u64, objects: usize, seed: u64) -> Vec<Read> {
     let mut x = seed | 1;
     (0..n)

@@ -1208,7 +1208,32 @@ impl Scheduler {
         }
         let t0 = Instant::now();
         self.0.c.requests.fetch_add(1, Ordering::Relaxed);
-        let res = self.fetch_parts(&r, dst).await;
+        let res = if len <= self.0.cfg.part_size && self.0.cfg.inline_first {
+            // One part, polled once here first (`Config::inline_first`): a local read the page cache holds
+            // completes without a task of its own; otherwise it gets one, as below.
+            let mut f = Box::pin(fetch_part(
+                self.0.clone(),
+                r.object.clone(),
+                r.range.start,
+                dst,
+                r.deadline,
+            ));
+            match std::future::poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx))).await {
+                Poll::Ready(x) => (x, Instant::now()),
+                Poll::Pending => {
+                    match AbortOnDrop(tokio::spawn(async move { (f.await, Instant::now()) })).await
+                    {
+                        Ok(x) => x,
+                        Err(e) => (
+                            Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
+                            Instant::now(),
+                        ),
+                    }
+                }
+            }
+        } else {
+            self.fetch_parts(&r, dst).await
+        };
         let res = self.account(len, t0, res);
         if let Ok(b) = &res {
             self.cache_put(&r, b);
