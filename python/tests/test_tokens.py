@@ -282,3 +282,46 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
             break
     with pytest.raises(ValueError, match="loss_mask and fim"):
         forebay.Pipeline(plan).tokens(16, loss_mask=True, fim=forebay.FIM(0.5, 2, 3, 4))
+
+
+def test_document_packing_packs_whole_documents(tmp_path: Path) -> None:
+    rng = np.random.default_rng(5)
+    lens = rng.integers(10, 120, size=400).tolist() + [500]  # (one longer than a sample: cut to it)
+    ids = (100 + np.arange(sum(lens)) % 60000).astype(np.uint16)
+    half = sum(lens[:200])
+    _megatron(tmp_path / "a", ids[:half], lens[:200])
+    _megatron(tmp_path / "b", ids[half:], lens[200:])
+    starts = np.concatenate([[0], np.cumsum(lens)])
+    first_ids = {int(ids[a]): k for k, a in enumerate(starts[:-1])}
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=1, shuffle=forebay.Blocks(16, 4))
+    pipe = forebay.Pipeline(plan).tokens(
+        seq_len=255, packing=forebay.DocumentPacking(pad_id=7), loss_mask=True,
+        documents=forebay.Documents(cu_seqlens=True)).to_numpy()
+    seen: set[int] = set()
+    for step, b in pipe.epoch(0):
+        t, cu, lm = np.asarray(b["tokens"]), np.asarray(b["cu_seqlens"]), np.asarray(b["loss_mask"])
+        for slot in range(len(t)):
+            if b["source_epoch"][slot] != 0:  # (the epoch's last step carries on into the next)
+                continue
+            row, at, segs = t[slot], 0, _starts(cu, slot, 255)
+            k = 0
+            while at < 256 and row[at] != 7:
+                d = first_ids[int(row[at])]  # (each segment starts a document)
+                n = min(lens[d], 256 - at)
+                np.testing.assert_array_equal(row[at:at + n], ids[starts[d]:starts[d] + n])
+                assert segs[k] == at and lm[slot, at:at + n - 1].all() and (at + n > 255 or lm[slot, at + n - 1] == 0)
+                assert d not in seen
+                seen.add(d)
+                at, k = at + n, k + 1
+            assert (row[at:] == 7).all() and not lm[slot, at:].any()
+    assert len(seen) == len(lens)  # (every document once in the epoch)
+
+
+def test_packing_needs_a_document_index(tmp_path: Path) -> None:
+    np.save(tmp_path / "x.npy", _stream(2000, 0).astype(np.uint16))
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
+    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=2)).tokens(
+        16, packing=forebay.DocumentPacking()).to_numpy()
+    with pytest.raises(ValueError, match="document index"):
+        next(iter(pipe))

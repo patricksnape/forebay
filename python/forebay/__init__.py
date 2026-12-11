@@ -36,7 +36,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
-from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
+from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
@@ -158,7 +158,7 @@ __all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "d
            "Plan", "Order", "StorageWindow", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "TimeWindows", "Clips", "ClipUnits",
-           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "FIM", "RulePolicy", "Multi",
+           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
@@ -1316,6 +1316,7 @@ class _Tokens:
     documents: Documents | None = None
     fim: FIM | None = None
     loss_mask: bool = False
+    packing: DocumentPacking | None = None
 
 
 @dataclass(frozen=True)
@@ -2086,7 +2087,8 @@ class Pipeline:
             yield step, batch
 
     def tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
-               fim: FIM | None = None, loss_mask: bool = False) -> Pipeline:
+               fim: FIM | None = None, loss_mask: bool = False,
+               packing: DocumentPacking | None = None) -> Pipeline:
         """Deliver windows of a tokenized corpus for language-model training.
 
         The dataset is token shards indexed with [`forebay.index.tokens`][forebay.index.tokens]:
@@ -2120,14 +2122,18 @@ class Pipeline:
             fim: Fill-in-the-middle. `None`: off.
             loss_mask: Deliver `batch["loss_mask"]`, float32 `(B, seq_len)`: 1 where the target `tokens[:, 1:]`
                 counts in the loss, from the loss masks beside the files (`forebay.index.tokenize(prompt=)` writes
-                them for supervised fine-tuning; datatrove's `.loss`). Rows without one count every id.
+                them for supervised fine-tuning; datatrove's `.loss`). Rows without one count every id. With
+                `packing`, targets in the padding or in the next document count 0, with or without masks.
+            packing: Pack whole documents into each sample ([`forebay.DocumentPacking`][forebay.DocumentPacking])
+                instead of cutting windows from the stream. `batch["window"]` is then each sample's bin in its
+                source's epoch.
 
         Returns:
             A pipeline that delivers token windows.
 
         Raises:
-            ValueError: `seq_len` is not positive, `documents` and `fim` give different `eos` ids, or `loss_mask`
-                comes with `fim` (the rewrite moves the ids the mask covers)."""
+            ValueError: `seq_len` is not positive, `documents` and `fim` give different `eos` ids, `loss_mask` or
+                `packing` comes with `fim` (the rewrite moves the ids they cover)."""
         if int(seq_len) < 1:
             raise ValueError("Pipeline.tokens(seq_len=): a positive number of tokens")
         if (documents is not None and fim is not None and None not in (documents.eos, fim.eos)
@@ -2135,7 +2141,9 @@ class Pipeline:
             raise ValueError("Pipeline.tokens: Documents(eos=) and FIM(eos=) differ")
         if loss_mask and fim is not None:
             raise ValueError("Pipeline.tokens: loss_mask and fim together: the rewrite moves the ids the mask covers")
-        return replace(self, _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask)))
+        if packing is not None and fim is not None:
+            raise ValueError("Pipeline.tokens: packing and fim together: pack the documents, or rewrite them")
+        return replace(self, _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
@@ -4021,13 +4029,17 @@ class Pipeline:
         tk, p = self._tokens, self.plan
         assert tk is not None
         codes, weights = self._token_sources() if sources is None else sources
-        kind = kinds_of(p.source).get(tk.column)
+        kinds = kinds_of(p.source)
+        kind = kinds.get(tk.column)
         if kind is None or kind.dtype not in (DType.UINT16, DType.UINT32, DType.INT32):
             raise ValueError(f"forebay: Pipeline.tokens: column {tk.column!r} is not token ids (index the corpus with "
                              "forebay.index.tokens)")
         sh = p.shuffle
+        whole_epoch = (1 << 64) - 1  # (a pool of every chunk)
         if isinstance(sh, Blocks):
             chunk, pool, ordered = int(sh.block), int(sh.window or 64), False
+        elif tk.packing is not None:  # (GLOBAL and NONE pack the whole epoch, a document per read)
+            chunk, pool, ordered = 1, whole_epoch, sh is Shuffle.NONE
         elif sh is Shuffle.NONE:
             chunk, pool, ordered = 0, 1, True
         else:
@@ -4047,6 +4059,11 @@ class Pipeline:
             kw.update(cu_seqlens=docs.cu_seqlens, segment_ids=docs.segment_ids, position_ids=docs.position_ids)
         if tk.loss_mask:
             kw["loss_mask"] = True
+        if tk.packing is not None:
+            if not any(c in kinds for c in ("doc_lengths", "doc_ends")):
+                raise ValueError("forebay: DocumentPacking needs a document index: index Megatron .bin/.idx or "
+                                 "datatrove .ds files, or tokenize with forebay.index.tokenize")
+            kw["packing"] = int(tk.packing.pad_id)
         if fim is not None:
             kw["fim"] = (float(fim.rate), float(fim.spm_rate), int(fim.prefix_id), int(fim.middle_id),
                          int(fim.suffix_id))

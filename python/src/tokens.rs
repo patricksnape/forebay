@@ -39,6 +39,7 @@ fn token_cfg(
     docs: forebay_engine::tokens::DocSpec,
     fim: Option<Fim>,
     loss_mask: bool,
+    packing: Option<i32>,
 ) -> PyResult<TokenLaneConfig> {
     let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
     cfg.weights = weights;
@@ -63,6 +64,7 @@ fn token_cfg(
     cfg.tuning = tuning_of(tuning)?;
     cfg.docs = docs;
     cfg.loss_mask = loss_mask;
+    cfg.packing = packing;
     cfg.fim = fim.map(
         |(rate, spm_rate, prefix, middle, suffix)| forebay_engine::tokens::FimSpec {
             rate,
@@ -112,7 +114,7 @@ impl TokenLane {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false))]
+        position_ids=false, fim=None, loss_mask=false, packing=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -144,6 +146,7 @@ impl TokenLane {
         position_ids: bool,
         fim: Option<Fim>,
         loss_mask: bool,
+        packing: Option<i32>,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -179,6 +182,7 @@ impl TokenLane {
             },
             fim,
             loss_mask,
+            packing,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         Ok(TokenLane {
@@ -241,7 +245,7 @@ impl TokenPlanner {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false))]
+        position_ids=false, fim=None, loss_mask=false, packing=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -273,6 +277,7 @@ impl TokenPlanner {
         position_ids: bool,
         fim: Option<Fim>,
         loss_mask: bool,
+        packing: Option<i32>,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
             uri,
@@ -305,6 +310,7 @@ impl TokenPlanner {
             },
             fim,
             loss_mask,
+            packing,
         )?;
         let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
         Ok(TokenPlanner { planner })
@@ -335,7 +341,7 @@ impl TokenPlanner {
     /// Each source's windows per epoch, and its positions per mixture block.
     fn sources<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        d.set_item("windows", self.planner.opened.plan.windows())?;
+        d.set_item("windows", self.planner.opened.per_epoch())?;
         d.set_item("per_block", self.planner.opened.plan.shares().to_vec())?;
         Ok(d)
     }
@@ -344,17 +350,25 @@ impl TokenPlanner {
     /// epoch: the source's epoch, token: the first token in the source's stream, chunk, row).
     fn windows<'py>(&self, py: Python<'py>, positions: Vec<u64>) -> PyResult<Bound<'py, PyDict>> {
         let o = &self.planner.opened;
-        let ws: Vec<_> = py.detach(|| positions.iter().map(|&p| o.plan.window(p)).collect());
+        let its: Vec<_> = py.detach(|| positions.iter().map(|&p| o.item(p)).collect());
+        let places: Vec<(u64, u64)> = its.iter().map(|it| o.place(it)).collect();
         let d = PyDict::new(py);
-        d.set_item("source", ws.iter().map(|w| w.source).collect::<Vec<_>>())?;
-        d.set_item("window", ws.iter().map(|w| w.index).collect::<Vec<_>>())?;
-        d.set_item("epoch", ws.iter().map(|w| w.epoch).collect::<Vec<_>>())?;
-        d.set_item("token", ws.iter().map(|w| w.token).collect::<Vec<_>>())?;
-        d.set_item("chunk", ws.iter().map(|w| w.chunk).collect::<Vec<_>>())?;
+        d.set_item(
+            "source",
+            its.iter().map(|it| it.source()).collect::<Vec<_>>(),
+        )?;
+        d.set_item("window", places.iter().map(|x| x.0).collect::<Vec<_>>())?;
+        d.set_item("epoch", its.iter().map(|it| it.epoch()).collect::<Vec<_>>())?;
+        d.set_item("token", places.iter().map(|x| x.1).collect::<Vec<_>>())?;
+        d.set_item(
+            "chunk",
+            its.iter().map(|it| o.chunks(it)[0]).collect::<Vec<_>>(),
+        )?;
         d.set_item(
             "row",
-            ws.iter()
-                .map(|w| o.row_of(w.source, w.token))
+            its.iter()
+                .zip(&places)
+                .map(|(it, x)| o.row_of(it.source(), x.1))
                 .collect::<Vec<_>>(),
         )?;
         Ok(d)
@@ -391,23 +405,28 @@ impl TokenPlanner {
                 let mut reads = 0u64;
                 let mut bytes = 0u64;
                 for (slot, p) in pl.positions(t).enumerate() {
-                    let w = o.plan.window(p);
-                    if seen.insert((w.source, w.epoch, w.chunk)) {
-                        let (lo, hi) = o.plan.chunk_tokens(w.source, w.chunk);
-                        reads += 1;
-                        bytes += (hi - lo) * tb;
+                    let it = o.item(p);
+                    let (s, e) = (it.source(), it.epoch());
+                    let cs = o.chunks(&it);
+                    for &c in &cs {
+                        if seen.insert((s, e, c)) {
+                            let (lo, hi) = o.chunk_tokens(s, c);
+                            reads += 1;
+                            bytes += (hi - lo) * tb;
+                        }
                     }
+                    let (number, token) = o.place(&it);
                     for (c, v) in a.iter_mut().zip([
                         t,
                         slot as u64,
                         p,
                         p / n,
-                        w.source as u64,
-                        w.index,
-                        w.epoch,
-                        o.row_of(w.source, w.token),
-                        w.token,
-                        w.chunk,
+                        s as u64,
+                        number,
+                        e,
+                        o.row_of(s, token),
+                        token,
+                        cs[0],
                         window_bytes,
                     ]) {
                         c.push(v);

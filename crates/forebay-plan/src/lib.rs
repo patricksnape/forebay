@@ -11,6 +11,7 @@ pub mod kernel;
 pub mod keys;
 pub mod mesh;
 pub mod order;
+pub mod packing;
 pub mod philox;
 pub mod plan;
 pub mod prime;

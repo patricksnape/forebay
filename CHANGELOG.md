@@ -17,7 +17,8 @@ All notable changes to forebay are recorded here. The format follows
   `segment_ids`, `position_ids`) from the Megatron and datatrove indexes, file ends and an EOS id, and
   `.tokens(fim=forebay.FIM(...))` applies fill-in-the-middle. `forebay.index.tokenize` encodes JSONL, Parquet
   and text files with any Hugging Face tokenizer into Megatron shards, with loss masks for prompt / response
-  records, and `.tokens(loss_mask=True)` delivers them. See the "Language models" guide.
+  records, and `.tokens(loss_mask=True)` delivers them. `.tokens(packing=forebay.DocumentPacking(pad_id))`
+  packs whole documents into each sample for fine-tuning. See the "Language models" guide.
 - Wheels for free-threaded CPython 3.14t and 3.15t. Importing forebay keeps the GIL off, and `.python` functions
   run on all of the lane's threads at once.
 - `tools/gpu_check.py` runs the GPU suite at a pull request's head commit and posts a signed report, which

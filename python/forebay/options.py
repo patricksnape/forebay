@@ -293,6 +293,26 @@ class FIM:
             raise ValueError("FIM(rate=, spm_rate=): probabilities in [0, 1]")
 
 
+@dataclass(frozen=True)
+class DocumentPacking:
+    """`Pipeline.tokens` spec: whole documents packed into each sample, as supervised fine-tuning wants them.
+
+    Each sample holds whole documents, packed into its `seq_len + 1` ids best fit and longest first, then padded
+    with `pad_id`. A document longer than a sample fills one of its own and is cut to it. Every document is in one
+    sample per epoch. The documents are those the dataset's document index records (Megatron `.idx`, datatrove
+    `.ds.index`, `forebay.index.tokenize`), and each file ends one.
+
+    The plan's shuffle sets which documents are packed together: `Shuffle.GLOBAL` packs a whole epoch at once and
+    reads each document on its own, `Blocks(block, window)` packs the documents of `window` blocks of `block`
+    consecutive documents and reads a block at once, and `Shuffle.NONE` packs the whole epoch in storage order.
+
+    Args:
+        pad_id: The id that pads each sample after its documents.
+    """
+
+    pad_id: int = 0
+
+
 SHUFFLES = (Shuffle, Runs, Blocks)
 ShuffleSpec: TypeAlias = "Shuffle | Runs | Blocks"
 """A `Plan.shuffle` value."""
@@ -896,7 +916,7 @@ class Severity(Option):
     """Informational."""
 
 
-__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "Documents", "FIM", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
+__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentPacking", "FIM", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
            "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]

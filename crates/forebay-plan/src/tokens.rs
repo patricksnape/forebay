@@ -71,15 +71,60 @@ struct SourcePlan {
     last: u64,
 }
 
-pub struct TokenPlan {
-    cfg: TokenConfig,
-    src: Vec<SourcePlan>,
+/// Sources blended by weight: each block of `block` positions holds each source's share (the weights rounded by
+/// largest remainder), interleaved by smooth weighted round robin.
+#[derive(Debug, Clone)]
+pub struct Blend {
+    block: u64,
     /// The block's sources, position by position.
     order: Vec<u32>,
     /// Per source: its count among the block's first `i` positions (`block + 1` entries).
     counts: Vec<Vec<u64>>,
     /// Per source: its positions in a block.
     per_block: Vec<u64>,
+}
+
+impl Blend {
+    /// # Panics
+    /// A weight that is not positive, or more sources than `block` positions.
+    pub fn new(weights: &[f64], block: u64) -> Self {
+        let per_block = block_shares(weights, block);
+        let order = interleave(&per_block);
+        let mut counts = vec![vec![0u64; order.len() + 1]; weights.len()];
+        for (i, &s) in order.iter().enumerate() {
+            for (t, c) in counts.iter_mut().enumerate() {
+                c[i + 1] = c[i] + u64::from(t == s as usize);
+            }
+        }
+        Blend {
+            block,
+            order,
+            counts,
+            per_block,
+        }
+    }
+
+    /// Each source's positions per block.
+    pub fn shares(&self) -> &[u64] {
+        &self.per_block
+    }
+
+    /// The source of global sample position `p`, and its index in that source's stream (how many earlier positions
+    /// the source took).
+    pub fn source_of(&self, p: u64) -> (u32, u64) {
+        let (k, r) = (p / self.block, (p % self.block) as usize);
+        let s = self.order[r];
+        (
+            s,
+            k * self.per_block[s as usize] + self.counts[s as usize][r],
+        )
+    }
+}
+
+pub struct TokenPlan {
+    cfg: TokenConfig,
+    src: Vec<SourcePlan>,
+    blend: Blend,
 }
 
 impl TokenPlan {
@@ -123,21 +168,8 @@ impl TokenPlan {
                 }
             })
             .collect();
-        let per_block = block_shares(&cfg.weights, cfg.block);
-        let order = interleave(&per_block);
-        let mut counts = vec![vec![0u64; order.len() + 1]; cfg.sources.len()];
-        for (i, &s) in order.iter().enumerate() {
-            for (t, c) in counts.iter_mut().enumerate() {
-                c[i + 1] = c[i] + u64::from(t == s as usize);
-            }
-        }
-        TokenPlan {
-            cfg,
-            src,
-            order,
-            counts,
-            per_block,
-        }
+        let blend = Blend::new(&cfg.weights, cfg.block);
+        TokenPlan { cfg, src, blend }
     }
 
     pub fn config(&self) -> &TokenConfig {
@@ -151,19 +183,13 @@ impl TokenPlan {
 
     /// Each source's positions per block (its share of every `block` samples).
     pub fn shares(&self) -> &[u64] {
-        &self.per_block
+        self.blend.shares()
     }
 
     /// The source of global sample position `p`, and its index in that source's stream (how many earlier positions
     /// the source took).
     pub fn source_of(&self, p: u64) -> (u32, u64) {
-        let b = self.cfg.block;
-        let (k, r) = (p / b, (p % b) as usize);
-        let s = self.order[r];
-        (
-            s,
-            k * self.per_block[s as usize] + self.counts[s as usize][r],
-        )
+        self.blend.source_of(p)
     }
 
     /// The window at global sample position `p`.

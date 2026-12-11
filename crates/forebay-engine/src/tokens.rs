@@ -15,7 +15,8 @@ use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
 use forebay_io::{Read, Scheduler};
-use forebay_plan::tokens::{Source, TokenConfig, TokenPlan};
+use forebay_plan::packing::{Bin, DocConfig, DocPlan};
+use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 
 use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
 use crate::rows::Locs;
@@ -59,6 +60,9 @@ pub struct TokenLaneConfig {
     pub fim: Option<FimSpec>,
     /// Deliver the loss mask of the targets (the dataset's `loss_mask` column).
     pub loss_mask: bool,
+    /// Pack whole documents into each sample ([`forebay_plan::packing`]), padding with this id; `chunk` then counts
+    /// documents and `pool` chunks (`u64::MAX`: the whole epoch). `None`: windows of the stream.
+    pub packing: Option<i32>,
 }
 
 /// Which document boundaries a token batch carries, and where they come from: the dataset's document index (its
@@ -290,6 +294,7 @@ impl TokenLaneConfig {
             docs: DocSpec::default(),
             fim: None,
             loss_mask: false,
+            packing: None,
         }
     }
 
@@ -369,9 +374,90 @@ pub struct Opened {
     pub doc_starts: Vec<Vec<u64>>,
     /// Each row's loss mask location, when the lane delivers it.
     pub(crate) loss_locs: Option<Locs>,
+    /// The packing plan, when samples are packed documents.
+    pub docs_plan: Option<Arc<DocPlan>>,
+}
+
+/// What a sample position holds: a window of the stream, or packed documents.
+#[derive(Debug, Clone)]
+pub enum Item {
+    Window(Window),
+    Bin(Bin),
+}
+
+impl Item {
+    pub fn source(&self) -> u32 {
+        match self {
+            Item::Window(w) => w.source,
+            Item::Bin(b) => b.source,
+        }
+    }
+
+    pub fn index(&self) -> u64 {
+        match self {
+            Item::Window(w) => w.index,
+            Item::Bin(b) => b.index,
+        }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        match self {
+            Item::Window(w) => w.epoch,
+            Item::Bin(b) => b.epoch,
+        }
+    }
 }
 
 impl Opened {
+    /// The sample at global position `p`.
+    pub fn item(&self, p: u64) -> Item {
+        match &self.docs_plan {
+            Some(dp) => Item::Bin(dp.sample(p)),
+            None => Item::Window(self.plan.window(p)),
+        }
+    }
+
+    /// Each source's samples per epoch (its first epoch's bins, when packing).
+    pub fn per_epoch(&self) -> Vec<u64> {
+        match &self.docs_plan {
+            Some(dp) => dp.bins(),
+            None => self.plan.windows(),
+        }
+    }
+
+    /// The chunks an item reads (sorted).
+    pub fn chunks(&self, it: &Item) -> Vec<u64> {
+        match (it, &self.docs_plan) {
+            (Item::Window(w), _) => vec![w.chunk],
+            (Item::Bin(b), Some(dp)) => {
+                let mut c: Vec<u64> = b.docs.iter().map(|&d| dp.chunk_of(d)).collect();
+                c.dedup();
+                c
+            }
+            (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
+        }
+    }
+
+    /// Source `s`'s chunk `c`: its tokens `[first, end)`.
+    pub fn chunk_tokens(&self, s: u32, c: u64) -> (u64, u64) {
+        match &self.docs_plan {
+            Some(dp) => dp.chunk_tokens(s, c),
+            None => self.plan.chunk_tokens(s, c),
+        }
+    }
+
+    /// An item's (number in its epoch or source, first token): a window's number in the source, or a bin's in
+    /// its epoch.
+    pub fn place(&self, it: &Item) -> (u64, u64) {
+        match (it, &self.docs_plan) {
+            (Item::Window(w), _) => (w.token / self.plan.config().seq, w.token),
+            (Item::Bin(b), Some(dp)) => {
+                (b.bin, b.docs.first().map_or(0, |&d| dp.doc(b.source, d).0))
+            }
+            (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
+        }
+    }
+
     /// The dataset row holding token `token` of source `s`'s stream.
     pub fn row_of(&self, s: u32, token: u64) -> u64 {
         let (shard, _, _) = self.plan.spans(s, token, token + 1)[0];
@@ -437,10 +523,41 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
         seed: cfg.seed,
         ordered: cfg.ordered,
     }));
-    let doc_starts = if cfg.docs.any() || cfg.fim.is_some() {
+    let doc_starts = if cfg.docs.any() || cfg.fim.is_some() || cfg.packing.is_some() {
         doc_starts(cfg, &manifest, &rows_of, &locs, &transport, rt)?
     } else {
         vec![Vec::new(); rows_of.len()]
+    };
+    let docs_plan = match cfg.packing {
+        None => None,
+        Some(_) => {
+            if cfg.fim.is_some() {
+                return Err(Error::Other(
+                    "packing and FIM together: pack the documents, or rewrite them".into(),
+                ));
+            }
+            let bounds = rows_of
+                .iter()
+                .zip(&doc_starts)
+                .map(|(rows, starts)| {
+                    let total: u64 = rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).sum();
+                    std::iter::once(0)
+                        .chain(starts.iter().copied().filter(|&x| x > 0 && x < total))
+                        .chain(std::iter::once(total))
+                        .collect()
+                })
+                .collect();
+            Some(Arc::new(DocPlan::new(DocConfig {
+                bounds,
+                weights: cfg.weights.clone(),
+                capacity: cfg.seq + 1,
+                chunk: cfg.chunk.max(1),
+                pool: cfg.pool.max(1),
+                block: cfg.block.max(n_src as u64),
+                seed: cfg.seed,
+                ordered: cfg.ordered,
+            })))
+        }
     };
     let loss_locs = if cfg.loss_mask {
         if cfg.fim.is_some() {
@@ -448,8 +565,21 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
                 "a loss mask and FIM together: FIM moves the ids the mask covers".into(),
             ));
         }
-        let (_, l) = crate::tensor::manifest_locs(&manifest, &["loss_mask".to_string()], &cfg.uri)?;
-        Some(l)
+        let has = forebay_manifest::Manifest::open(&manifest)
+            .map(|m| m.blob("loss_mask").is_some())
+            .unwrap_or(false);
+        if has {
+            let (_, l) =
+                crate::tensor::manifest_locs(&manifest, &["loss_mask".to_string()], &cfg.uri)?;
+            Some(l)
+        } else if cfg.packing.is_some() {
+            // (packed documents: every target within a document counts)
+            None
+        } else {
+            return Err(Error::Other(
+                "loss_mask: the dataset has no loss masks (index files with .loss masks beside them)".into(),
+            ));
+        }
     } else {
         None
     };
@@ -461,6 +591,7 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
         rows_of,
         doc_starts,
         loss_locs,
+        docs_plan,
     })
 }
 
@@ -492,7 +623,7 @@ impl TokenPlanner {
 
     /// Windows of one natural epoch: every source's windows once.
     pub fn len(&self) -> u64 {
-        self.opened.plan.windows().iter().sum()
+        self.opened.per_epoch().iter().sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -540,6 +671,7 @@ impl TokenLane {
             rows_of,
             doc_starts,
             loss_locs,
+            docs_plan,
         } = open(&cfg, &rt)?;
         let ctx = match cfg.device {
             Device::Cpu => None,
@@ -593,6 +725,7 @@ impl TokenLane {
             rows_of: Arc::new(rows_of),
             doc_starts: Arc::new(doc_starts),
             loss_locs: Arc::new(loss_locs),
+            docs_plan,
             free_rx,
             tx,
             stop: stop.clone(),
@@ -724,7 +857,77 @@ impl Drop for TokenLane {
     }
 }
 
+/// Token ids (`tb` bytes each, little-endian) into `row` as int32.
+fn ids_into(row: &mut [i32], src: &[u8], tb: usize) {
+    if tb == 4 {
+        for (o, b) in row.iter_mut().zip(src.as_chunks::<4>().0) {
+            *o = i32::from_le_bytes(*b);
+        }
+    } else {
+        for (o, b) in row.iter_mut().zip(src.as_chunks::<2>().0) {
+            *o = u16::from_le_bytes(*b) as i32;
+        }
+    }
+}
+
+/// A batch's boundaries and loss mask, gathered sample by sample.
+struct Shaped<'a> {
+    docs: &'a DocSpec,
+    seq: usize,
+    cu: Vec<i32>,
+    max_seqlen: i32,
+    seg: Vec<i32>,
+    pos: Vec<i32>,
+    loss: Vec<f32>,
+}
+
+impl<'a> Shaped<'a> {
+    fn new(batch: usize, seq: usize, docs: &'a DocSpec, loss: bool) -> Self {
+        let n = |on: bool| if on { batch * seq } else { 0 };
+        Shaped {
+            docs,
+            seq,
+            cu: Vec::new(),
+            max_seqlen: 0,
+            seg: Vec::with_capacity(n(docs.segment_ids)),
+            pos: Vec::with_capacity(n(docs.position_ids)),
+            loss: Vec::with_capacity(n(loss)),
+        }
+    }
+
+    /// Sample `slot`'s segment starts (over its `seq + 1` ids, 0 first) and targets' loss mask.
+    fn push(&mut self, slot: usize, starts: Vec<usize>, mask: Vec<f32>) {
+        self.loss.extend(mask);
+        if !self.docs.any() {
+            return;
+        }
+        let seq = self.seq;
+        let starts: Vec<usize> = starts.into_iter().filter(|&x| x < seq).collect();
+        let base = (slot * seq) as i32;
+        for (k, &a) in starts.iter().enumerate() {
+            let b = starts.get(k + 1).copied().unwrap_or(seq);
+            if self.docs.cu_seqlens {
+                self.cu.push(base + a as i32);
+                self.max_seqlen = self.max_seqlen.max((b - a) as i32);
+            }
+            if self.docs.segment_ids {
+                self.seg.extend(std::iter::repeat_n(k as i32, b - a));
+            }
+            if self.docs.position_ids {
+                self.pos.extend(0..(b - a) as i32);
+            }
+        }
+    }
+
+    fn finish(&mut self, batch: usize) {
+        if self.docs.cu_seqlens {
+            self.cu.push((batch * self.seq) as i32);
+        }
+    }
+}
+
 struct Worker {
+    docs_plan: Option<Arc<DocPlan>>,
     doc_starts: Arc<Vec<Vec<u64>>>,
     loss_locs: Arc<Option<Locs>>,
     cfg: TokenLaneConfig,
@@ -744,18 +947,53 @@ type ChunkTask = tokio::task::JoinHandle<Result<Arc<Chunk>>>;
 const MAX_AHEAD: usize = 4096;
 
 impl Worker {
-    /// Step `t`'s windows for this rank: `(position, window)`.
-    fn step_windows(&self, t: u64) -> Vec<(u64, forebay_plan::tokens::Window)> {
+    /// Step `t`'s items for this rank: `(position, item)`.
+    fn step_items(&self, t: u64) -> Vec<(u64, Item)> {
         let b = self.cfg.batch as u64;
         let first = t * b * self.cfg.rank.size + self.cfg.rank.rank * b;
         (first..first + b)
-            .map(|p| (p, self.plan.window(p)))
+            .map(|p| {
+                let it = match &self.docs_plan {
+                    Some(dp) => Item::Bin(dp.sample(p)),
+                    None => Item::Window(self.plan.window(p)),
+                };
+                (p, it)
+            })
             .collect()
+    }
+
+    /// The chunks an item reads (sorted).
+    fn item_chunks(&self, it: &Item) -> Vec<u64> {
+        match (it, &self.docs_plan) {
+            (Item::Window(w), _) => vec![w.chunk],
+            (Item::Bin(b), Some(dp)) => {
+                let mut c: Vec<u64> = b.docs.iter().map(|&d| dp.chunk_of(d)).collect();
+                c.dedup();
+                c
+            }
+            (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
+        }
+    }
+
+    /// How long a chunk is kept: a window plan's pool end, or a packing plan's documents in the chunk (each read
+    /// by one bin).
+    fn keep(&self, it: &Item, s: u32, c: u64) -> u64 {
+        match (it, &self.docs_plan) {
+            (Item::Window(w), _) => w.pool_end,
+            (Item::Bin(_), Some(dp)) => {
+                let n = dp.config().bounds[s as usize].len() as u64 - 1;
+                dp.config().chunk.min(n - c * dp.config().chunk)
+            }
+            (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
+        }
     }
 
     /// Read source `s`'s chunk `c`: its token range, span by span across shards.
     fn read_chunk(&self, s: u32, c: u64) -> ChunkTask {
-        let (first, end) = self.plan.chunk_tokens(s, c);
+        let (first, end) = match &self.docs_plan {
+            Some(dp) => dp.chunk_tokens(s, c),
+            None => self.plan.chunk_tokens(s, c),
+        };
         let spans = self.plan.spans(s, first, end);
         let tb = self.cfg.token_bytes as u64;
         let reads: Vec<Read> = spans
@@ -787,20 +1025,28 @@ impl Worker {
         };
         let sched = self.sched.clone();
         tokio::spawn(async move {
-            let parts = futures::future::join_all(reads.into_iter().map(|r| sched.read(r))).await;
+            // (the ids and their mask read together)
+            let mask_reads: Vec<Read> = loss
+                .iter()
+                .filter_map(|l| l.as_ref().ok().cloned())
+                .collect();
+            let (parts, mask_parts) = futures::future::join(
+                futures::future::join_all(reads.into_iter().map(|r| sched.read(r))),
+                futures::future::join_all(mask_reads.into_iter().map(|r| sched.read(r))),
+            )
+            .await;
             let mut bytes = Vec::with_capacity(((end - first) * tb) as usize);
             for p in parts {
                 bytes.extend_from_slice(&p.map_err(|e| Error::Read(e.to_string()))?);
             }
             let mut mask = Vec::new();
+            let mut mask_parts = mask_parts.into_iter();
             for l in loss {
                 match l {
-                    Ok(r) => mask.extend_from_slice(
-                        &sched
-                            .read(r)
-                            .await
-                            .map_err(|e| Error::Read(e.to_string()))?,
-                    ),
+                    Ok(_) => {
+                        let m = mask_parts.next().expect("a read per masked span");
+                        mask.extend_from_slice(&m.map_err(|e| Error::Read(e.to_string()))?);
+                    }
                     Err(n) => mask.resize(mask.len() + n as usize, 1),
                 }
             }
@@ -813,52 +1059,58 @@ impl Worker {
     }
 
     async fn run(self) {
+        // (keyed by source, epoch and chunk: a chunk number is another pool's in the next epoch)
         let mut tasks: HashMap<(u32, u64, u64), ChunkTask> = HashMap::new();
         let mut chunks: HashMap<(u32, u64, u64), (Arc<Chunk>, u64)> = HashMap::new();
-        let mut ahead: VecDeque<(u64, Vec<(u64, forebay_plan::tokens::Window)>)> = VecDeque::new();
-        let (tb, t1) = (self.cfg.token_bytes, self.cfg.seq as usize + 1);
+        let mut ahead: VecDeque<(u64, Vec<(u64, Item)>)> = VecDeque::new();
+        let t1 = self.cfg.seq as usize + 1;
         let mut next_plan = self.cfg.start_step;
-        let mut step = self.cfg.start_step;
+        // Chunks read or held at most: a pool per source and two rounds of reads (the scheduler runs `io_limit` at
+        // once), so a new pool's chunks are read before its first step needs them.
+        let budget =
+            self.cfg.pool.min(1 << 12) as usize * self.rows_of.len() + 2 * self.cfg.io_limit;
         while !self.stop.load(Ordering::Relaxed) {
-            // Plan the steps ahead and start their chunks' reads: at least `lookahead` steps, and further while the
-            // chunks read or held stay within a pool per source and two rounds of reads (the scheduler runs
-            // `io_limit` at once), so a new pool's chunks are read before its first step needs them.
-            let budget = self.cfg.pool as usize * self.rows_of.len() + 2 * self.cfg.io_limit;
+            // Plan the steps ahead and start their chunks' reads: at least `lookahead` steps, and further within
+            // the budget.
             loop {
                 let more = ahead.len() <= self.cfg.lookahead
                     || (tasks.len() + chunks.len() < budget && ahead.len() < MAX_AHEAD);
                 if !more {
                     break;
                 }
-                let ws = self.step_windows(next_plan);
-                for (_, w) in &ws {
-                    let k = (w.source, w.epoch, w.chunk);
-                    if !tasks.contains_key(&k) && !chunks.contains_key(&k) {
-                        tasks.insert(k, self.read_chunk(w.source, w.chunk));
+                let items = self.step_items(next_plan);
+                for (_, it) in &items {
+                    for c in self.item_chunks(it) {
+                        let k = (it.source(), it.epoch(), c);
+                        if !tasks.contains_key(&k) && !chunks.contains_key(&k) {
+                            tasks.insert(k, self.read_chunk(it.source(), c));
+                        }
                     }
                 }
-                ahead.push_back((next_plan, ws));
+                ahead.push_back((next_plan, items));
                 next_plan += 1;
             }
-            let (t, ws) = ahead.pop_front().unwrap();
+            let (t, items) = ahead.pop_front().unwrap();
             // This step's chunks, waited for.
-            for (_, w) in &ws {
-                let k = (w.source, w.epoch, w.chunk);
-                if chunks.contains_key(&k) {
-                    continue;
-                }
-                let task = tasks.remove(&k).expect("planned");
-                match task.await {
-                    Ok(Ok(c)) => {
-                        chunks.insert(k, (c, w.pool_end));
+            for (_, it) in &items {
+                for c in self.item_chunks(it) {
+                    let k = (it.source(), it.epoch(), c);
+                    if chunks.contains_key(&k) {
+                        continue;
                     }
-                    Ok(Err(e)) => {
-                        let _ = self.tx.send(Err(e));
-                        return;
-                    }
-                    Err(e) => {
-                        let _ = self.tx.send(Err(Error::Other(e.to_string())));
-                        return;
+                    let task = tasks.remove(&k).expect("planned");
+                    match task.await {
+                        Ok(Ok(ch)) => {
+                            chunks.insert(k, (ch, self.keep(it, it.source(), c)));
+                        }
+                        Ok(Err(e)) => {
+                            let _ = self.tx.send(Err(e));
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = self.tx.send(Err(Error::Other(e.to_string())));
+                            return;
+                        }
                     }
                 }
             }
@@ -876,112 +1128,158 @@ impl Worker {
                 }
             };
             let dst = region.as_ptr() as *mut i32;
-            let (docs, fim) = (&self.cfg.docs, self.cfg.fim.as_ref());
-            let shaping = docs.any() || fim.is_some();
+            let docs = &self.cfg.docs;
             let seq = t1 - 1;
-            let (mut cu, mut max_seqlen) = (Vec::new(), 0i32);
-            let mut seg_ids = Vec::with_capacity(if docs.segment_ids { ws.len() * seq } else { 0 });
-            let mut pos_ids =
-                Vec::with_capacity(if docs.position_ids { ws.len() * seq } else { 0 });
-            let mut loss_mask = Vec::with_capacity(if self.cfg.loss_mask {
-                ws.len() * seq
-            } else {
-                0
-            });
-            for (slot, (p, w)) in ws.iter().enumerate() {
-                let (c, _) = &chunks[&(w.source, w.epoch, w.chunk)];
-                let at = ((w.token - c.first) as usize) * tb;
-                let src = &c.bytes[at..at + t1 * tb];
+            let mut out = Shaped::new(items.len(), seq, docs, self.cfg.loss_mask);
+            for (slot, (p, it)) in items.iter().enumerate() {
                 // SAFETY: the region holds batch * t1 int32, ours until sent; slot < batch.
                 let row = unsafe { std::slice::from_raw_parts_mut(dst.add(slot * t1), t1) };
-                if tb == 4 {
-                    for (o, b) in row.iter_mut().zip(src.as_chunks::<4>().0) {
-                        *o = i32::from_le_bytes(*b);
-                    }
-                } else {
-                    for (o, b) in row.iter_mut().zip(src.as_chunks::<2>().0) {
-                        *o = u16::from_le_bytes(*b) as i32;
-                    }
-                }
-                if self.cfg.loss_mask {
-                    let at = (w.token - c.first) as usize;
-                    loss_mask.extend(
-                        c.loss[at + 1..at + t1]
-                            .iter()
-                            .map(|&m| f32::from(u8::from(m != 0))),
-                    );
-                }
-                if !shaping {
-                    continue;
-                }
-                let ds = &self.doc_starts[w.source as usize];
-                let (lo, hi) = (
-                    ds.partition_point(|&x| x <= w.token),
-                    ds.partition_point(|&x| x < w.token + t1 as u64),
-                );
-                let rel: Vec<usize> = ds[lo..hi].iter().map(|&x| (x - w.token) as usize).collect();
-                let (seed, pos) = (self.cfg.seed, *p);
-                let starts = shape_window(row, &rel, docs.eos, fim, |k| {
-                    forebay_plan::philox::philox4x32_10(
-                        [pos as u32, (pos >> 32) as u32, k, 0x4649_4d00],
-                        [seed as u32, (seed >> 32) as u32 ^ 0x6669_6d21],
-                    )
-                });
-                // Boundaries of the inputs (the first seq ids).
-                let starts: Vec<usize> = starts.into_iter().filter(|&x| x < seq).collect();
-                let base = (slot * seq) as i32;
-                for (k, &a) in starts.iter().enumerate() {
-                    let b = starts.get(k + 1).copied().unwrap_or(seq);
-                    if docs.cu_seqlens {
-                        cu.push(base + a as i32);
-                        max_seqlen = max_seqlen.max((b - a) as i32);
-                    }
-                    for i in a..b {
-                        if docs.segment_ids {
-                            seg_ids.push(k as i32);
-                        }
-                        if docs.position_ids {
-                            pos_ids.push((i - a) as i32);
-                        }
-                    }
-                }
+                let (starts, mask) = match it {
+                    Item::Window(w) => self.window_into(row, *p, w, &chunks),
+                    Item::Bin(b) => self.bin_into(row, b, &mut chunks),
+                };
+                out.push(slot, starts, mask);
             }
-            if docs.cu_seqlens {
-                cu.push((ws.len() * seq) as i32);
+            out.finish(items.len());
+            // Window plans: chunks whose pool every later window has passed. (Packing plans drop a chunk once its
+            // documents are used, in bin_into.)
+            if self.docs_plan.is_none() {
+                let reached: HashMap<u32, u64> =
+                    items.iter().fold(HashMap::new(), |mut m, (_, it)| {
+                        let e = m.entry(it.source()).or_insert(0);
+                        *e = (*e).max(it.index());
+                        m
+                    });
+                chunks.retain(|(s, _, _), (_, end)| reached.get(s).is_none_or(|&i| i + 1 < *end));
             }
-            // Chunks whose pool every later window has passed.
-            let reached: HashMap<u32, u64> = ws.iter().fold(HashMap::new(), |mut m, (_, w)| {
-                let e = m.entry(w.source).or_insert(0);
-                *e = (*e).max(w.index);
-                m
-            });
-            chunks.retain(|(s, _, _), (_, end)| reached.get(s).is_none_or(|&i| i + 1 < *end));
+            let places: Vec<(u64, u64)> = items.iter().map(|(_, it)| self.place(it)).collect();
             let staged = Staged {
                 step: t,
                 region,
-                positions: ws.iter().map(|(p, _)| *p).collect(),
-                sources: ws.iter().map(|(_, w)| w.source).collect(),
-                windows: ws.iter().map(|(_, w)| w.token / self.cfg.seq).collect(),
-                epochs: ws.iter().map(|(_, w)| w.epoch).collect(),
-                rows: ws
+                positions: items.iter().map(|(p, _)| *p).collect(),
+                sources: items.iter().map(|(_, it)| it.source()).collect(),
+                windows: places.iter().map(|x| x.0).collect(),
+                epochs: items.iter().map(|(_, it)| it.epoch()).collect(),
+                rows: items
                     .iter()
-                    .map(|(_, w)| {
-                        let (shard, _, _) = self.plan.spans(w.source, w.token, w.token + 1)[0];
-                        self.rows_of[w.source as usize][shard as usize]
+                    .zip(&places)
+                    .map(|((_, it), &(_, token))| {
+                        let (shard, _, _) = self.plan.spans(it.source(), token, token + 1)[0];
+                        self.rows_of[it.source() as usize][shard as usize]
                     })
                     .collect(),
-                cu_seqlens: cu,
-                max_seqlen,
-                segment_ids: seg_ids,
-                position_ids: pos_ids,
-                loss_mask,
+                cu_seqlens: out.cu,
+                max_seqlen: out.max_seqlen,
+                segment_ids: out.seg,
+                position_ids: out.pos,
+                loss_mask: out.loss,
             };
             if self.tx.send(Ok(staged)).is_err() {
                 return;
             }
-            step = t + 1;
         }
-        let _ = step;
+    }
+
+    /// An item's (number, first token): a window's number in its source, or a bin's in its epoch.
+    fn place(&self, it: &Item) -> (u64, u64) {
+        match (it, &self.docs_plan) {
+            (Item::Window(w), _) => (w.token / self.cfg.seq, w.token),
+            (Item::Bin(b), Some(dp)) => {
+                (b.bin, b.docs.first().map_or(0, |&d| dp.doc(b.source, d).0))
+            }
+            (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
+        }
+    }
+
+    /// Copy window `w` into `row`, rewrite it (FIM) and find its segments. Returns the segment starts and, with
+    /// `loss_mask`, the targets' mask.
+    fn window_into(
+        &self,
+        row: &mut [i32],
+        pos: u64,
+        w: &Window,
+        chunks: &HashMap<(u32, u64, u64), (Arc<Chunk>, u64)>,
+    ) -> (Vec<usize>, Vec<f32>) {
+        let (tb, t1) = (self.cfg.token_bytes, row.len());
+        let (c, _) = &chunks[&(w.source, w.epoch, w.chunk)];
+        let at = (w.token - c.first) as usize;
+        ids_into(row, &c.bytes[at * tb..(at + t1) * tb], tb);
+        let mask = if self.cfg.loss_mask {
+            c.loss[at + 1..at + t1]
+                .iter()
+                .map(|&m| f32::from(u8::from(m != 0)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (docs, fim) = (&self.cfg.docs, self.cfg.fim.as_ref());
+        if !(docs.any() || fim.is_some()) {
+            return (Vec::new(), mask);
+        }
+        let ds = &self.doc_starts[w.source as usize];
+        let (lo, hi) = (
+            ds.partition_point(|&x| x <= w.token),
+            ds.partition_point(|&x| x < w.token + t1 as u64),
+        );
+        let rel: Vec<usize> = ds[lo..hi].iter().map(|&x| (x - w.token) as usize).collect();
+        let seed = self.cfg.seed;
+        let starts = shape_window(row, &rel, docs.eos, fim, |k| {
+            forebay_plan::philox::philox4x32_10(
+                [pos as u32, (pos >> 32) as u32, k, 0x4649_4d00],
+                [seed as u32, (seed >> 32) as u32 ^ 0x6669_6d21],
+            )
+        });
+        (starts, mask)
+    }
+
+    /// Pack bin `b`'s documents into `row` (each cut to the row, the rest padding), and drop the chunks whose
+    /// documents are all used. Returns the segment starts (each document, then the padding) and, with `loss_mask`,
+    /// the targets' mask: 0 for targets in another document or in the padding.
+    fn bin_into(
+        &self,
+        row: &mut [i32],
+        b: &Bin,
+        chunks: &mut HashMap<(u32, u64, u64), (Arc<Chunk>, u64)>,
+    ) -> (Vec<usize>, Vec<f32>) {
+        let dp = self.docs_plan.as_ref().expect("a packing plan");
+        let (tb, t1) = (self.cfg.token_bytes, row.len());
+        let mut starts = Vec::with_capacity(b.docs.len() + 1);
+        let mut mask = if self.cfg.loss_mask {
+            vec![0f32; t1 - 1]
+        } else {
+            Vec::new()
+        };
+        let mut at = 0usize;
+        for &d in &b.docs {
+            let (first, end) = dp.doc(b.source, d);
+            let n = ((end - first) as usize).min(t1 - at);
+            let k = (b.source, b.epoch, dp.chunk_of(d));
+            let (c, left) = chunks.get_mut(&k).expect("read");
+            if n > 0 {
+                let off = (first - c.first) as usize;
+                ids_into(&mut row[at..at + n], &c.bytes[off * tb..(off + n) * tb], tb);
+                if self.cfg.loss_mask {
+                    // Input at + i predicts the document's id i + 1 (none for its last id).
+                    for i in 0..n - 1 {
+                        mask[at + i] = c
+                            .loss
+                            .get(off + i + 1)
+                            .map_or(1.0, |&m| f32::from(u8::from(m != 0)));
+                    }
+                }
+                starts.push(at);
+                at += n;
+            }
+            *left -= 1;
+            if *left == 0 {
+                chunks.remove(&k);
+            }
+        }
+        row[at..].fill(self.cfg.packing.unwrap_or(0));
+        if at < t1 {
+            starts.push(at);
+        }
+        (starts, mask)
     }
 }
 

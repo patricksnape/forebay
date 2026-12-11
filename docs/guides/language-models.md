@@ -52,7 +52,13 @@ Megatron-LM, NeMo and any other reader of the format can read the shards too.
 With `prompt=`, each record is a prompt and its response. `tokenize` encodes the prompt with the tokenizer's
 special tokens and the response without them, and writes a loss mask beside each shard (`.loss`, one byte per
 id) that counts the response's ids and the `eos` that follows them. `.tokens(loss_mask=True)` delivers it as
-`batch["loss_mask"]`, float32 `(B, seq_len)`, aligned with the targets `tokens[:, 1:]`:
+`batch["loss_mask"]`, float32 `(B, seq_len)`, aligned with the targets `tokens[:, 1:]`.
+
+Fine-tuning examples are usually packed whole rather than cut into windows. With
+`packing=forebay.DocumentPacking(pad_id)`, each sample holds whole documents, packed best fit and longest
+first, and then padding. With `loss_mask=True`, a target in the padding or in the next document counts 0, so a
+packed sample trains as its documents would apart. With `documents=forebay.Documents(cu_seqlens=True)`, each
+document is a segment of its own, and the padding is one more:
 
 ```python
 --8<-- "snippets/tokens_sft.py"
@@ -60,13 +66,25 @@ id) that counts the response's ids and the `eos` that follows them. `.tokens(los
 
 ```text
 (4, 64) (4, 64) torch.float32
-targets that count: 0.29
+targets that count: 0.28, padding: 0.02
 counted ids: ['[EOS]', 'four', 'five']
 ```
 
 The loss is the cross-entropy of the targets, weighted by `loss_mask` and divided by its sum.
 
 datatrove's loss masks (`<file>.ds.loss`) are read the same way. A row without a mask counts every id.
+
+Packing needs the documents' bounds, so the dataset needs a document index: Megatron `.idx` files, datatrove
+`.ds.index` files, or shards from `forebay.index.tokenize`. A document longer than a sample fills one of its
+own and is cut to it. The plan's shuffle sets which documents are packed together:
+
+| `Plan(shuffle=)` | Packed together | Reads |
+|---|---|---|
+| `forebay.Shuffle.GLOBAL` | the whole epoch | one per document |
+| `forebay.Blocks(block, window)` | the documents of `window` blocks of `block` consecutive documents | one per block |
+| `forebay.Shuffle.NONE` | the whole epoch, in storage order | one per document |
+
+As with windows, `Blocks` makes the reads large, so it is the faster choice on a slow disk or an object store.
 
 ## Windows
 
