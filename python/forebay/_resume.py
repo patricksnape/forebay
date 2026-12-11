@@ -65,7 +65,8 @@ def _canon(v: Any) -> Any:
 def _dataset_identity(plan: Plan) -> str:
     """The dataset's rows, by key: equal for a moved copy, different for other rows or another order.
 
-    A manifest records the digest when it is written (`row_key_digest`); other sources hash their keys here."""
+    A manifest records the digest when it is written (`row_key_digest`); a manifest without row keys stands in its
+    data's identity (`data_identity`); other sources hash their keys here."""
     from forebay import row_keys
     from forebay.annotations import _fingerprint
     from forebay.tools import _manifest as M
@@ -80,6 +81,11 @@ def _dataset_identity(plan: Plan) -> str:
             recorded = None
         if recorded:
             return str(recorded)
+        # (a manifest whose rows have no keys: its data's identity, from the version's member index, rather than
+        # every row read to hash what would stand in for keys)
+        data = data_identity(plan)
+        if data is not None:
+            return f"data:{data}"
     try:
         keys = row_keys(plan.source)
     except Exception:  # noqa: BLE001 (a source without keys: its row count, at least)
