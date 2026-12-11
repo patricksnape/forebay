@@ -23,7 +23,7 @@ def test_a_penstock_is_a_zip_with_aligned_arrow_members(tmp_path):
     pa = pytest.importorskip("pyarrow")
     import pyarrow.ipc as ipc
 
-    _, off, length = index[1]
+    _, off, length, _ = index[1]
     buf = pa.memory_map(str(p)).read_buffer()  # a member decodes from its byte range, without a copy
     assert ipc.open_file(buf.slice(off, length)).read_all()["label"].to_pylist() == list(range(10000))
 
