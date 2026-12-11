@@ -96,6 +96,8 @@ jobs:
           pip install "pylance>=14" "pyarrow>=14"
           # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job)
           cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
+          # (the release's smoke test, kept in step with the API on every push)
+          python $GITHUB_WORKSPACE/ci/release/smoke.py
       # (the abi3 wheel serves every CPython from 3.12: the python-versions job tests it on the newer ones)
       - uses: actions/upload-artifact@v4
         with:

@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as d:
             f.write(bytes([i]) * 16)
         rows.append({"blob": p, "label": i % 4})
     forebay.index.table(os.path.join(d, "ds"), rows, files={"blob": forebay.index.File()})
-    base = forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), batch=8, seed=0, shuffle=forebay.Runs(4))).python(
+    base = forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8, seed=0, shuffle=forebay.Runs(4))).python(
         lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}).tuned(forebay.Tuning(python=forebay.tuning.Python(threads=2)))
     pipe = base.to_numpy(0)
     view = pipe.plan_view(steps=4)
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as d:
     if _forebay.HAS_CUDA and not _forebay.cuda_driver_present():
         # Without a driver a GPU lane fails with a clear error (not a crash or a panic).
         try:
-            next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), batch=8)).image(size=32).to_numpy(0)))
+            next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8)).image(size=32).to_numpy(0)))
         except RuntimeError as e:
             assert "no NVIDIA driver found" in str(e), e
         else:
@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as d:
         w.write({"id": [0, 1, 2], "image": [b"a" * 10, b"b" * 20, b""], "label": [1, 2, 3],
                  "caption": ["x", None, "z"], "kf": [[0.0, 1.5], None, []]})
     assert forebay.Dataset(uri).sql("SELECT COUNT(*) AS n FROM labels") == [{"n": 3}]
-    written_view = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=3, seed=0)).python(
+    written_view = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=3, seed=0)).python(
         lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}).to_numpy(0, tuning=forebay.Tuning(python=forebay.tuning.Python(threads=1))).plan_view(steps=1)
     assert len(written_view.sql("SELECT * FROM samples")) == 3
 print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

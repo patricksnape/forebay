@@ -54,7 +54,7 @@ fi
 PY=/opt/python/cp312-cp312/bin/python
 "$PY" -m pip install -q "maturin>=1.16,<2" numpy "triton==${TRITON_VERSION:-3.8.0}"
 (cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE CARGO_PROFILE_DEV_DEBUG=0 "$PY" -m maturin build \
-    --profile dev --auditwheel skip -o /tmp/forebay-first)
+    --profile dev -i "$PY" --auditwheel skip -o /tmp/forebay-first)
 "$PY" -m pip install -q /tmp/forebay-first/forebay-*.whl
 (cd / && "$PY" -m forebay.kernels.aot --baseline "$BASELINE")
 "$PY" -m pip uninstall -q -y forebay
