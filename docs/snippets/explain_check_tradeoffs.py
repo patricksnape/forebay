@@ -32,7 +32,7 @@ forebay.prime(
     src,
     "data/primed-tr",
     order=pipe,
-    transcode={"image": forebay.priming.Image(forebay.Codec.JPEG, short_side=80)},
+    transcode={"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=80)},
 )
 primed = (
     forebay.Pipeline(forebay.Plan(forebay.Dataset("data/primed-tr"), global_batch_size=32, seed=0))

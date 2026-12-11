@@ -78,7 +78,7 @@ def test_lossless_source_stays_lossless_without_nvcomp(tmp_path, monkeypatch):
 def test_a_failed_verify_leaves_the_last_version_current(tmp_path, monkeypatch):
     ds, _ = _ds(tmp_path, n=8)
     out = str(tmp_path / "out")
-    kw = {"transcode": {"image": forebay.priming.Image(forebay.Codec.PNG, short_side=40)}, "verify": 4}
+    kw = {"transcode": {"image": forebay.writer.Image(forebay.Codec.PNG, short_side=40)}, "verify": 4}
     forebay.prime(ds, out, **kw)
     before = M.versions(f"{out}/_forebay")
     real = priming._image_job
@@ -191,7 +191,7 @@ def test_report_separates_payload_and_stored_bytes(tmp_path):
 def test_dry_run_estimates_the_stored_size(tmp_path):
     ds, _ = _ds(tmp_path, n=16)
     for kw in ({"group_rows": 1}, {"group_rows": 8},
-               {"group_rows": 4, "transcode": {"image": forebay.priming.Image(forebay.Codec.PNG, short_side=40)}}):
+               {"group_rows": 4, "transcode": {"image": forebay.writer.Image(forebay.Codec.PNG, short_side=40)}}):
         est = forebay.prime(ds, str(tmp_path / "est"), dry_run=True, **kw)
         real = forebay.prime(ds, str(tmp_path / f"real{len(os.listdir(tmp_path))}"), **kw)
         assert abs(est.estimated_stored_bytes - real.stored_bytes) <= 0.05 * real.stored_bytes, (kw, est, real)

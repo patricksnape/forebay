@@ -132,6 +132,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.priming.Image` is now `forebay.writer.Image`: one type for writing and priming. Its default codec is
+  PNG (lossless), and its `workers` moved to `forebay.prime(workers=)`. A `Writer` encodes FBZC and resized images
+  with the same transcoder as `forebay.prime`.
 - Every stage's random draws come from one 64-bit draw key per sample, `batch["draw"]`, which folds the plan seed
   into the sample's use. The `seed` argument is gone from `forebay.augment`, `forebay.geometric`,
   `forebay.mixup`, `forebay.mosaic`, `forebay.randaugment` and `forebay.text` (`forebay.text.apply(text, ops,

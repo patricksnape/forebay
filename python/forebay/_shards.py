@@ -36,7 +36,8 @@ from forebay.tools import _manifest as M
 
 if TYPE_CHECKING:
     from forebay.gop import Video
-    from forebay.priming import Geometry, Image
+    from forebay.priming import Geometry
+    from forebay.writer import Image
 
 #: Unique blobs read (and transcoded) at a time; each batch's reads go in source order.
 READ_BLOBS = 4096
@@ -253,10 +254,17 @@ def _geometry_of(kind: str | None, resize: Sequence[int], short: int, out: Seque
     return Letterbox(rs, o) if kind == "letterbox" else Squash(rs, o)
 
 
+def default_workers(transcode: Mapping[str, Image | Video]) -> int:
+    """The transcode pool size when `workers` is not given: the largest video transcode's, else 8."""
+    from forebay.gop import Video
+
+    return max([v.workers for v in transcode.values() if isinstance(v, Video)] or [8])
+
+
 def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The transcodes as two tables: one row per column, and the per-video GOPs."""
     from forebay.gop import Video
-    from forebay.priming import Image
+    from forebay.writer import Image
 
     cols: dict[str, list[Any]] = {k: [] for k in (
         "column", "kind", "codec", "short_side", "max_side", "quality", "workers", "chunk_kb", "geometry", "resize",
@@ -272,7 +280,7 @@ def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], d
         if isinstance(v, Image):
             g, rs, sh, go = _geometry(v.geometry)
             add(column=c, kind="image", codec=v.codec.value, short_side=v.short_side or -1,
-                max_side=v.max_side or -1, quality=v.quality, workers=v.workers, chunk_kb=v.chunk_kb, geometry=g,
+                max_side=v.max_side or -1, quality=v.quality, chunk_kb=v.chunk_kb, geometry=g,
                 resize=rs, short=sh, geometry_out=go)
         else:
             assert isinstance(v, Video)
@@ -300,7 +308,7 @@ def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], d
 def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | Video]:
     """`encode_transcodes`' inverse."""
     from forebay.gop import Video
-    from forebay.priming import Image
+    from forebay.writer import Image
 
     col = {k: _table.tolist(v) for k, v in t.items()}
     per: dict[str, dict[int, float]] = {}
@@ -314,7 +322,7 @@ def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | 
     for i, c in enumerate(col["column"]):
         if col["kind"][i] == "image":
             out[c] = Image(Codec(col["codec"][i]), short_side=opt(col["short_side"][i]), max_side=opt(col["max_side"][i]),
-                           quality=int(col["quality"][i]), workers=int(col["workers"][i]),
+                           quality=int(col["quality"][i]),
                            chunk_kb=int(col["chunk_kb"][i]),
                            geometry=_geometry_of(col["geometry"][i], col["resize"][i], int(col["short"][i]),
                                                  col["geometry_out"][i]))
@@ -642,7 +650,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
     derived = _derived_of(spec) if spec.derived else {}
     out = _Produced()
     work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
-    nw = workers or max([v.workers for v in transcode.values()] or [1])
+    nw = workers or default_workers(transcode)
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
     ua = np.asarray(us, np.int64)
     # Read in storage order, so each READ_BLOBS chunk covers one region of the source: in the order given (a
@@ -983,7 +991,8 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     from forebay.gop import Video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.options import DType
-    from forebay.priming import Image, PrimeReport
+    from forebay.priming import PrimeReport
+    from forebay.writer import Image
     from forebay.tools.union import _read_manifest
 
     done = done_shards(spec)

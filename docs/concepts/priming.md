@@ -258,21 +258,20 @@ original row, use [`source_rows`][forebay.source_rows] to look up the source ind
 
 ### Image transcodes
 
-[`forebay.priming.Image`][forebay.priming.Image] scales each image so that the short side is at most `short_side` and the
+[`forebay.writer.Image`][forebay.writer.Image] scales each image so that the short side is at most `short_side` and the
 long side at most `max_side`, then encodes it. It never upscales. Images are scaled with area interpolation,
 and masks with nearest-neighbour.
 
 | Field | Meaning |
 |---|---|
-| `codec` | `forebay.Codec.JPEG` (lossy); `PNG` or `FBZC` (lossless; masks are PNG only); `RAW`, a lane's output tensor, which needs `geometry` |
+| `codec` | `forebay.Codec.PNG` (lossless, the default), `FBZC` (lossless; masks are PNG only) or `JPEG` (lossy); `RAW`, a lane's output tensor, which needs `geometry` |
 | `short_side`, `max_side` | size caps; `None` for no cap |
 | `quality` | JPEG quality (default 90) |
 | `chunk_kb` | FBZC bytes per independent zstd frame: smaller frames give the GPU decompressor more parallelism, larger ones compress slightly better |
 | `geometry` | perform a deterministic lane's resize at priming time (below) |
-| `workers` | transcode threads |
 
 A **geometry** says how a deterministic lane resizes. The primed dataset then stores each image at the size the lane
-would produce, and the lane copies pixels. Import these classes from `forebay.priming`.
+would produce, and the lane copies pixels. Import these classes from `forebay.priming`. The transcode threads are `forebay.prime(workers=)`.
 
 | Geometry | The lane's resize |
 |---|---|
@@ -407,4 +406,4 @@ builds the table from the manifest.
   encode is fine ([Checking a prime](#checking-a-prime)).
 
 Reference: [`forebay.prime`][forebay.prime], [`forebay.priming.prime_for`][forebay.priming.prime_for], [`forebay.priming.plan_prime`][forebay.priming.plan_prime],
-[`forebay.priming.Image`][forebay.priming.Image], [`forebay.gop.Video`][forebay.gop.Video], [`PrimeReport`][forebay.priming.PrimeReport].
+[`forebay.writer.Image`][forebay.writer.Image], [`forebay.gop.Video`][forebay.gop.Video], [`PrimeReport`][forebay.priming.PrimeReport].

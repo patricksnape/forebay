@@ -16,7 +16,6 @@
 
 ::: forebay.priming.Shard
 
-::: forebay.priming.Image
 
 ::: forebay.priming.Letterbox
 

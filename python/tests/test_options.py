@@ -48,7 +48,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.Distinct("video", policy="strict"), "forebay.RulePolicy.STRICT")
     _rejects(lambda: fb.kinds.Kind("jpeg"), "forebay.Codec.JPEG")
     _rejects(lambda: fb.kinds.Kind(fb.Codec.RAW, "vector_field"), "forebay.Role.VECTOR_FIELD")
-    _rejects(lambda: fb.priming.Image("png"), "forebay.Codec.PNG")
+    _rejects(lambda: fb.writer.Image("png"), "forebay.Codec.PNG")
     _rejects(lambda: fb.gop.Video(encoder="nvenc"), "forebay.options.Encoder.NVENC")
     _rejects(lambda: fb.gop.Video(gop="per-video"), "forebay.options.Gop.PER_VIDEO")
     _rejects(lambda: fb.Out("y", "float32", (1,)), "forebay.DType.FLOAT32")
@@ -60,7 +60,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
 
 def test_subsets_are_checked():
     with pytest.raises(ValueError, match="forebay.Codec.JPEG"):
-        fb.priming.Image(fb.Codec.H264)
+        fb.writer.Image(fb.Codec.H264)
     with pytest.raises(ValueError, match="forebay.SourceKind.MANIFEST"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
     with pytest.raises(ValueError, match="needs resize_on=forebay.ResizeOn.GPU"):
@@ -103,7 +103,7 @@ def test_structured_specs_not_strings_or_tuples():
     _rejects(lambda: PlanView({}, {}, source="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
              "forebay.options.Lane.VIDEO")
     _rejects(lambda: fb.gop.Video(preset="slow"), "forebay.options.X264Preset.SLOW")
-    _rejects(lambda: fb.priming.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
+    _rejects(lambda: fb.writer.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
     _rejects(lambda: fb.kernel.Kernel("m:f", {}, (), name="warp_{src}"), "forebay.kernel.Name")
     assert fb.kernel.Name("warp", "src").of({"src": "uint8"}) == "warp_u8"
     assert fb.kernel.Kernel("m:f", {}, (), name=fb.kernel.Name("warp", "src")).variant({"src": "float32"}) == "warp_f32"

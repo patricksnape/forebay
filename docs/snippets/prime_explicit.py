@@ -1,7 +1,7 @@
 import forebay
 
 src = forebay.Dataset("data/ds")
-spec = forebay.priming.Image(forebay.Codec.JPEG, short_side=128, quality=90)
+spec = forebay.writer.Image(forebay.Codec.JPEG, short_side=128, quality=90)
 
 # A dry run prints the cost report and writes nothing.
 print(

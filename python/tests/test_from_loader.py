@@ -117,3 +117,66 @@ def test_values_that_do_not_fit_name_the_sample(tmp_path: Path) -> None:
         forebay.index.from_loader(str(tmp_path / "ds"), Bad(), SCHEMA, check=0)
     with pytest.raises(ValueError, match="unknown"):
         forebay.index.from_loader(str(tmp_path / "e"), Scans(), {k: v for k, v in SCHEMA.items() if k != "raw"})
+
+
+class Frames:
+    """RGB images of 32 x 48 pixels, recording the size they are stored at (`height`, `width`)."""
+
+    def __init__(self, stored: tuple[int, int] = (32, 48)) -> None:
+        self.stored = stored
+
+    def __len__(self) -> int:
+        return 6
+
+    def __getitem__(self, i: int) -> dict:
+        rng = np.random.default_rng(i)
+        return {"image": rng.integers(0, 256, (32, 48, 3), dtype=np.uint8), "height": self.stored[0],
+                "width": self.stored[1]}
+
+
+def _schema(image: writer.Image) -> dict:
+    return {"image": image, "height": np.int64, "width": np.int64}
+
+
+def _pixels(ds: forebay.Dataset, **image: object) -> np.ndarray:
+    plan = forebay.Plan(ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).image(**image).to_numpy()))
+    return np.asarray(b["image"])
+
+
+def test_fbzc_images_round_trip_exactly(tmp_path: Path) -> None:
+    ix = forebay.index.from_loader(str(tmp_path / "ds"), Frames(), _schema(writer.Image(forebay.Codec.FBZC)))
+    got = _pixels(ix.dataset, format=forebay.ImageFormat.FBZC)
+    want = np.stack([Frames()[i]["image"] for i in range(6)]).transpose(0, 3, 1, 2)  # (the lane delivers NCHW)
+    assert got.shape == want.shape
+    np.testing.assert_array_equal(got, want)
+
+
+def test_fbzc_takes_only_8_bit_rgb(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="8-bit RGB"):
+        writer.write(str(tmp_path / "ds"), {"image": writer.Image(forebay.Codec.FBZC)},
+                     [{"image": [np.zeros((4, 4), np.uint16)]}])
+
+
+def test_images_are_resized_while_writing(tmp_path: Path) -> None:
+    from PIL import Image
+
+    ix = forebay.index.from_loader(str(tmp_path / "ds"), Frames(), _schema(writer.Image(short_side=16)))
+    plan = forebay.Plan(ix.dataset, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE)
+
+    def size(sample: dict) -> dict:
+        w, h = Image.open(io.BytesIO(bytes(sample["image"]))).size
+        return {"hw": np.asarray([h, w], np.int64)}
+
+    _, b = next(iter(forebay.Pipeline(plan).python(size, columns=["image"]).to_numpy()))
+    np.testing.assert_array_equal(np.asarray(b["hw"]), [[16, 24]] * 6)
+
+
+def test_a_writer_and_a_prime_transcode_make_the_same_pixels(tmp_path: Path) -> None:
+    spec = writer.Image(forebay.Codec.JPEG, short_side=16, quality=80)
+    direct = forebay.index.from_loader(str(tmp_path / "direct"), Frames((16, 24)), _schema(spec))
+    lossless = forebay.index.from_loader(str(tmp_path / "png"), Frames(), _schema(writer.Image()))
+    forebay.prime(lossless.dataset, str(tmp_path / "primed"), transcode={"image": spec}, workers=2)
+    got = _pixels(forebay.Dataset(str(tmp_path / "primed")))
+    assert got.shape[1:] == (3, 16, 24)
+    np.testing.assert_array_equal(_pixels(direct.dataset), got)

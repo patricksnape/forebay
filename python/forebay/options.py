@@ -686,7 +686,7 @@ class Coords(Option):
 
 
 class Codec(Option):
-    """How a column's bytes decode (`forebay.kinds.Kind.codec`, the codecs of `forebay.priming.Image`, `forebay.VideoDecoder`)."""
+    """How a column's bytes decode (`forebay.kinds.Kind.codec`, the codecs of `forebay.writer.Image`, `forebay.VideoDecoder`)."""
     OPAQUE = "opaque"
     """Unknown data: bytes for `.python()`."""
     AUTO = "auto"

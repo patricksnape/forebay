@@ -30,6 +30,7 @@ from forebay.tools import _manifest as M
 
 if TYPE_CHECKING:
     from forebay.kinds import Kind
+    from forebay.priming import Geometry
 
 
 @dataclass(frozen=True)
@@ -64,21 +65,70 @@ class Tensor:
 
 @dataclass(frozen=True)
 class Image:
-    """A column of images, stored encoded (read with `Pipeline.image`).
+    """A column of encoded images: how `Writer` encodes pixel arrays and how `forebay.prime` re-encodes an image column.
 
-    Each value is an array `(height, width)` or `(height, width, channels)` of uint8 or uint16.
+    A `Writer` value is an array `(height, width)` or `(height, width, channels)` of uint8 or uint16 (read with
+    `Pipeline.image`). `forebay.prime` takes the column's encoded images. Each image is scaled so that its short
+    side is at most `short_side` and its long side at most `max_side`, then encoded with `codec`. Images are
+    never scaled up. Images are scaled with area interpolation and masks with nearest neighbour.
+
+    ```python
+    forebay.writer.Image()                                            # lossless PNG
+    forebay.writer.Image(forebay.Codec.JPEG, short_side=320, quality=90)
+    forebay.writer.Image(forebay.Codec.FBZC)                          # lossless, decodable on the GPU
+    ```
 
     Args:
-        codec: `forebay.Codec.PNG` (lossless: 1 to 4 channels, 8 or 16 bits) or `forebay.Codec.JPEG` (8-bit RGB).
+        codec: `forebay.Codec.PNG` is lossless (a `Writer` takes 1 to 4 channels, 8 or 16 bits). `JPEG` is lossy
+            (8-bit RGB). `FBZC` is lossless, decodable on the GPU, and takes 8-bit RGB. Masks support only `PNG`.
+            `RAW` stores a deterministic lane's output tensor and needs `geometry`, which `prime_for` sets.
         quality: The JPEG quality.
+        chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
+            decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
+        short_side: The largest short side, in pixels. `None` sets no limit.
+        max_side: The largest long side, in pixels. `None` sets no limit.
+        geometry: A deterministic image lane's resize, done here instead of at load time: `forebay.priming.Letterbox`,
+            `ShortSide`, `Squash` or `Whole`. `forebay.priming.prime_for` sets it. Each image is stored at the size
+            the lane would resize it to, with dimensions of the same parity as the output so that the lane's
+            centring offsets are whole pixels, and the lane then copies pixels one to one.
+
+    Raises:
+        TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one of the four
+            geometries.
+        ValueError: `codec` is `RAW` without `geometry`.
     """
 
     codec: Codec = Codec.PNG
-    quality: int = 95
+    quality: int = 90
+    chunk_kb: int = 8
+    short_side: int | None = None
+    max_side: int | None = None
+    geometry: Geometry | None = None
 
     def __post_init__(self) -> None:
-        if self.codec not in (Codec.PNG, Codec.JPEG):
-            raise ValueError("writer.Image(codec=): forebay.Codec.PNG or forebay.Codec.JPEG")
+        from forebay.priming import GEOMETRIES
+
+        object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.writer.Image(codec=)",
+                                                       (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
+        if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
+            raise TypeError("forebay.writer.Image(geometry=): forebay.priming Letterbox, ShortSide, Squash or Whole "
+                            f"(got {self.geometry!r})")
+        if self.codec is Codec.RAW and not self.geometry:
+            raise ValueError("forebay.writer.Image(forebay.Codec.RAW) stores a deterministic lane's output: needs "
+                             "geometry (forebay.priming.prime_for sets it)")
+
+    @property
+    def lossless(self) -> bool:
+        """Whether the codec is lossless (anything but JPEG)."""
+        return self.codec is not Codec.JPEG
+
+    def label(self) -> str:
+        """Return a one-line description of the transcode (codec, quality, geometry, size limits)."""
+        s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
+            f" as the lane resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
+            f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
+        return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
+            f" long side <= {self.max_side}" if self.max_side else "")
 
 
 ColumnType = Any
@@ -116,8 +166,20 @@ def _image_bytes(name: str, t: Image, v: Any) -> bytes:
         raise ValueError(f"writer: column {name!r} takes images (height, width[, channels <= 4]) of uint8 or uint16 "
                          f"(Image), not {a.dtype} {a.shape}: a CHW tensor needs .permute(1, 2, 0)")
     h, w, c = a.shape
-    return bytes(_forebay.encode_image(np.ascontiguousarray(a).tobytes(), h, w, c, a.dtype.itemsize * 8,
-                                       jpeg=t.codec is Codec.JPEG, quality=int(t.quality)))
+    plain = t.short_side is None and t.max_side is None and t.geometry is None
+    if t.codec is Codec.JPEG and (a.dtype != np.uint8 or c != 3):
+        raise ValueError(f"writer: column {name!r} takes 8-bit RGB for JPEG (Image), not {a.dtype} {a.shape}")
+    if t.codec is Codec.FBZC and (a.dtype != np.uint8 or c != 3):
+        raise ValueError(f"writer: column {name!r} takes 8-bit RGB for FBZC (Image), not {a.dtype} {a.shape}")
+    direct = t.codec in (Codec.PNG, Codec.JPEG) and plain
+    png = bytes(_forebay.encode_image(np.ascontiguousarray(a).tobytes(), h, w, c, a.dtype.itemsize * 8,
+                                      jpeg=direct and t.codec is Codec.JPEG, quality=int(t.quality)))
+    if direct:
+        return png
+    # (FBZC, RAW and resizes go through the transcoder `forebay.prime` uses, from a lossless PNG)
+    from forebay.priming import _image_job
+
+    return _image_job(png, t, Role.IMAGE)[0]
 
 
 def _blob_value(name: str, t: Any, v: Any) -> bytes:
@@ -141,6 +203,9 @@ def _kind_of(t: Any) -> "Kind | None":
         fixed = tuple(dims) if len(dims) == len(t.shape) else None
         return Kind(Codec.RAW, dtype=dt, shape=fixed)
     if isinstance(t, Image):
+        if t.codec is Codec.RAW:
+            assert t.geometry is not None  # (checked in Image.__post_init__)
+            return Kind(Codec.RAW, Role.IMAGE, DType.UINT8, (3, *t.geometry.out))
         return Kind(t.codec, Role.IMAGE)
     return None
 
@@ -308,7 +373,7 @@ def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
     return vals
 
 
-__all__ = ["Blob", "ColumnType", "List", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
+__all__ = ["Blob", "ColumnType", "Image", "List", "Tensor", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:

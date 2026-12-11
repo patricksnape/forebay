@@ -4,9 +4,9 @@ The view is any forebay manifest: Lance, indexed files / shards / records, union
 
 ```python
 report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
-                 transcode={"img1": forebay.priming.Image(forebay.Codec.FBZC), "img2": forebay.priming.Image(forebay.Codec.FBZC)})
+                 transcode={"img1": forebay.writer.Image(forebay.Codec.FBZC), "img2": forebay.writer.Image(forebay.Codec.FBZC)})
 report = forebay.prime(src, "s3://bucket/imnet-primed", order=pipe, endpoint=E,
-                 transcode={"image": forebay.priming.Image(forebay.Codec.JPEG, short_side=320, quality=90)}, verify=64)
+                 transcode={"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=320, quality=90)}, verify=64)
 pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("sintel-primed/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)
 ```
 
@@ -19,9 +19,9 @@ new order) pointing at those blobs, their scalar columns and kinds, and `source_
 in the original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it).
 `OUT` may be local or `s3://` (`endpoint=`).
 
-Transcodes per column, run on a worker pool: `forebay.priming.Image(codec, short_side / max_side, quality)` (JPEG /
+Transcodes per column, run on a worker pool: `forebay.writer.Image(codec, short_side / max_side, quality)` (JPEG /
 PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
-`forebay.priming.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.gop.Video(gop, short_side, encoder)` (H.264 with a
+`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.gop.Video(gop, short_side, encoder)` (H.264 with a
 measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
 duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and
 compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
@@ -43,7 +43,7 @@ import numpy as np
 from forebay._typing import JSON, I64, NDArray
 from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, DType, Gop, ImageFormat, Interpolation, Reads,
                              Role, Shuffle, check_option)
-from forebay import _shards, _table
+from forebay import _shards, _table, writer
 from forebay.tools import _manifest as M
 from forebay._paths import location
 
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Letterbox:
-    """Geometry for `Image(geometry=)`: the lane's letterbox.
+    """Geometry for `forebay.writer.Image(geometry=)`: the lane's letterbox.
 
     The image is fitted inside `resize` (aspect kept) and centred on a black `out` canvas.
 
@@ -78,7 +78,7 @@ class Letterbox:
 
 @dataclass(frozen=True)
 class ShortSide:
-    """Geometry for `Image(geometry=)`: the short side resized to `short` (aspect kept), then the centre `out` crop.
+    """Geometry for `forebay.writer.Image(geometry=)`: the short side resized to `short` (aspect kept), then the centre `out` crop.
 
     Args:
         short: Length the short side is resized to.
@@ -96,7 +96,7 @@ class ShortSide:
 
 @dataclass(frozen=True)
 class Squash:
-    """Geometry for `Image(geometry=)`: resized to exactly `resize` (aspect not kept), then the centre `out` crop.
+    """Geometry for `forebay.writer.Image(geometry=)`: resized to exactly `resize` (aspect not kept), then the centre `out` crop.
 
     Args:
         resize: `(h, w)` the image is resized to.
@@ -112,7 +112,7 @@ class Squash:
 
 @dataclass(frozen=True)
 class Whole:
-    """Geometry for `Image(geometry=)`: the whole image resized to `out` (no crop).
+    """Geometry for `forebay.writer.Image(geometry=)`: the whole image resized to `out` (no crop).
 
     Args:
         out: `(h, w)` the image is resized to.
@@ -126,70 +126,6 @@ class Whole:
 
 GEOMETRIES = (Letterbox, ShortSide, Squash, Whole)
 Geometry: TypeAlias = Letterbox | ShortSide | Squash | Whole
-
-
-@dataclass(frozen=True)
-class Image:
-    """Re-encode an image column for [`forebay.prime`][forebay.prime], optionally scaling it down first.
-
-    Each image is scaled so that its short side is at most `short_side` and its long side at most `max_side`,
-    then encoded with `codec`. Images are never scaled up. Images are scaled with area interpolation and masks
-    with nearest neighbour.
-
-    ```python
-    forebay.priming.Image(forebay.Codec.JPEG, short_side=320, quality=90)
-    forebay.priming.Image(forebay.Codec.FBZC)    # lossless, decodable on the GPU
-    ```
-
-    Args:
-        codec: `forebay.Codec.JPEG` is lossy. `PNG` and `FBZC` are lossless, and masks support only `PNG`.
-            `RAW` stores a deterministic lane's output tensor and needs `geometry`, which `prime_for` sets.
-        short_side: The largest short side, in pixels. `None` sets no limit.
-        max_side: The largest long side, in pixels. `None` sets no limit.
-        quality: The JPEG quality.
-        workers: The transcode worker threads.
-        chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
-            decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
-        geometry: A deterministic image lane's resize, done here instead of at load time: `Letterbox`,
-            `ShortSide`, `Squash` or `Whole`. `forebay.priming.prime_for` sets it. Each image is stored at the size the
-            lane would resize it to, with dimensions of the same parity as the output so that the lane's
-            centring offsets are whole pixels, and the lane then copies pixels one to one.
-
-    Raises:
-        TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one of the four
-            geometries.
-        ValueError: `codec` is `RAW` without `geometry`.
-    """
-
-    codec: Codec = Codec.JPEG
-    short_side: int | None = None
-    max_side: int | None = None
-    quality: int = 90
-    workers: int = 8
-    chunk_kb: int = 8
-    geometry: Geometry | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.priming.Image(codec=)",
-                                                       (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
-        if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
-            raise TypeError("forebay.priming.Image(geometry=): forebay.prime Letterbox, ShortSide, Squash or Whole "
-                            f"(got {self.geometry!r})")
-        if self.codec is Codec.RAW and not self.geometry:
-            raise ValueError("Image(forebay.Codec.RAW) stores a deterministic lane's output: needs geometry (forebay.priming.prime_for sets it)")
-
-    @property
-    def lossless(self) -> bool:
-        """Whether the codec is lossless (anything but JPEG)."""
-        return self.codec is not Codec.JPEG
-
-    def label(self) -> str:
-        """Return a one-line description of the transcode (codec, quality, geometry, size limits)."""
-        s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
-            f" as the lane resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
-            f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
-        return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
-            f" long side <= {self.max_side}" if self.max_side else "")
 
 
 LaneChange: TypeAlias = dict[str, Any]
@@ -337,7 +273,7 @@ def _plan_order(pipe: "Pipeline", n: int) -> I64:
     return np.concatenate(parts)
 
 
-def _scale(h: int, w: int, spec: "Image") -> tuple[int, int]:
+def _scale(h: int, w: int, spec: "writer.Image") -> tuple[int, int]:
     s = 1.0
     if spec.short_side:
         s = min(s, spec.short_side / min(h, w))
@@ -354,7 +290,7 @@ def _parity(x: float, like: int) -> int:
     return max(n, 1)
 
 
-def _image_job(data: bytes, spec: Image, role: Role) -> tuple[bytes, dict[str, int]]:
+def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict[str, int]]:
     """Transcode one image (forebay_image::transcode, in Rust: decode, resize, encode; the GIL is released)."""
     from forebay import _forebay
 
@@ -381,7 +317,7 @@ def _image_job(data: bytes, spec: Image, role: Role) -> tuple[bytes, dict[str, i
 
 
 def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
-         columns: Sequence[str] | None = None, transcode: "Mapping[str, Image | Video] | None" = None,
+         columns: Sequence[str] | None = None, transcode: "Mapping[str, writer.Image | Video] | None" = None,
          group_rows: int = 64, file_mb: int | None = None, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
@@ -403,7 +339,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
 
     ```python
     report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
-                     transcode={"img1": forebay.priming.Image(forebay.Codec.FBZC), "img2": forebay.priming.Image(forebay.Codec.FBZC)})
+                     transcode={"img1": forebay.writer.Image(forebay.Codec.FBZC), "img2": forebay.writer.Image(forebay.Codec.FBZC)})
     ```
 
     Args:
@@ -413,7 +349,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             group rows by, such as `"scene"`; a permutation of the row indices; or a `Pipeline`, whose epoch-0
             order of first use is taken.
         columns: The blob columns to prime. `None` primes all of the source's.
-        transcode: A `forebay.priming.Image` or `forebay.gop.Video` transcode for each column that should be re-encoded.
+        transcode: A `forebay.writer.Image` or `forebay.gop.Video` transcode for each column that should be re-encoded.
             Other columns are copied byte for byte. A video column needs its `<column>_index` column, which is
             rebuilt.
         group_rows: The rows per row group, whose values of each column form one contiguous range. Match it to
@@ -432,7 +368,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             bytes for copied columns, pixels for lossless transcodes (against the source resized again by the
             priming transcoder) and PSNR for lossy ones, with a floor of 30 dB. It runs before the new version is
             published, and a failure publishes nothing. The result is in `PrimeReport.verify`. 0 skips the check.
-        workers: The size of the transcode pool. `None` uses the largest spec's `workers`.
+        workers: The size of the transcode pool. `None` uses the largest `forebay.gop.Video` transcode's `workers`, or 8
+            without one.
         passes: With 1, each shard reads its blobs from the source. With 2, a first pass reads the source in
             storage order and stages the transcoded blobs by destination shard (`forebay.priming.shard`), which
             suits sources with high latency. `None` chooses from the source's measured latency and bandwidth,
@@ -444,8 +381,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     Raises:
         VerifyFailed: `verify` found a mismatch; the output's previous version stays current.
         RuntimeError: A source object changed while the prime ran.
-        TypeError: A `transcode` value is not a `forebay.priming.Image` or `forebay.gop.Video`, or an option is a string.
-        ValueError: `order` is not a permutation or a known column, a `forebay.priming.Image` targets a column that is
+        TypeError: A `transcode` value is not a `forebay.writer.Image` or `forebay.gop.Video`, or an option is a string.
+        ValueError: `order` is not a permutation or a known column, a `forebay.writer.Image` targets a column that is
             not an image or mask, a video column has no media index, or `out` is a URL.
     """
     if file_mb is None:  # (a file is built in memory before it is written; on a store it is also held while it uploads)
@@ -468,15 +405,15 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             cols.insert(cols.index(c) + 1, ic)
     transcode = dict(transcode or {})
     for c, v in transcode.items():
-        check_option(v, (Image, Video), f"prime(transcode={{{c!r}: ...}})")
+        check_option(v, (writer.Image, Video), f"prime(transcode={{{c!r}: ...}})")
     ks = kinds_of(src_uri, endpoint)
     role = {c: (ks[c].role if c in ks else Role.IMAGE) for c in cols}
     for c, v in transcode.items():
         k = ks.get(c)
-        if isinstance(v, Image) and (role.get(c, Role.IMAGE) not in (Role.IMAGE, Role.MASK)
+        if isinstance(v, writer.Image) and (role.get(c, Role.IMAGE) not in (Role.IMAGE, Role.MASK)
                                      or (k is not None and k.codec in (Codec.RAW, Codec.NPY, Codec.UTF8, Codec.H264,
                                                                        Codec.HEVC))):
-            raise ValueError(f"transcode {c}: forebay.priming.Image on a {k.codec if k else '?'} {role.get(c)!r} column "
+            raise ValueError(f"transcode {c}: forebay.writer.Image on a {k.codec if k else '?'} {role.get(c)!r} column "
                              "(images and masks only; forebay.kinds.set_kinds if the kind is wrong)")
     perm = _plan_order(order, n_src) if isinstance(order, Pipeline) else _order(rows_tbl, order, n_src)
     if rows is not None:
@@ -522,14 +459,14 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
              else "encoder GOP" if v.gop is None else f"gop {v.gop:g} s")
         return f"h264 {g} ({v.encoder.value})" + (f" short side {v.short_side}" if v.short_side else "")
 
-    labels = {c: (v.label() if isinstance(v, Image) else vlabel(v)) for c, v in transcode.items()}
+    labels = {c: (v.label() if isinstance(v, writer.Image) else vlabel(v)) for c, v in transcode.items()}
     rep = PrimeReport(rows=n, columns=cols, unique_blobs=len(bt.len), blob_refs=n * len(cols), source_bytes=src_bytes,
                      unique_bytes=int(bt.len.sum()), out=out, gop=gop_reports or None, transcoded=labels)
     if dry_run:
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
         _estimate(rep, bt, n, cols, transcode, role, [_obj_uri(src_uri, o) for o in objs], group_rows, file_mb,
-                  endpoint)
+                  endpoint, workers)
         return rep
     remote = out.startswith("s3://")
     if out.startswith(("http://", "https://")):
@@ -631,7 +568,7 @@ class _Blobs:
 
 
 def _blob_table(perm: I64, cols: Sequence[str], loc: Mapping[str, tuple[NDArray, NDArray, NDArray]],
-                transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], videos: set[str]) -> _Blobs:
+                transcode: "Mapping[str, writer.Image | Video]", derived: Mapping[str, str], videos: set[str]) -> _Blobs:
     """The unique blobs of the primed rows `perm`, and each row's blob per column.
 
     Blobs are numbered in first-use order: rows in the new order, a row's columns together. A blob is its bytes'
@@ -656,9 +593,9 @@ def _blob_table(perm: I64, cols: Sequence[str], loc: Mapping[str, tuple[NDArray,
                   src_bytes=int(t["src_bytes"]))
 
 
-def _estimate(rep: PrimeReport, bt: "_Blobs", n: int, cols: Sequence[str], transcode: "Mapping[str, Image | Video]",
+def _estimate(rep: PrimeReport, bt: "_Blobs", n: int, cols: Sequence[str], transcode: "Mapping[str, writer.Image | Video]",
               role: Mapping[str, Role], uri_of: Sequence[str], group_rows: int, file_mb: int,
-              endpoint: str | None) -> None:
+              endpoint: str | None, workers: int | None) -> None:
     """Fill a dry run's `estimated_out_bytes` and `estimated_stored_bytes`.
 
     Copied columns are exact. A transcoded image column is scaled by the size ratio of up to `ESTIMATE_SAMPLE`
@@ -673,11 +610,11 @@ def _estimate(rep: PrimeReport, bt: "_Blobs", n: int, cols: Sequence[str], trans
         if not len(us):
             continue
         t = transcode.get(c)
-        if isinstance(t, Image) and src:
+        if isinstance(t, writer.Image) and src:
             pick = [int(us[int(i)]) for i in np.linspace(0, len(us) - 1, min(ESTIMATE_SAMPLE, len(us))).round()]
             pick = [u for u in dict.fromkeys(pick) if bt.len[u]]
             raw = [_read(uri_of[int(bt.obj[u])], int(bt.off[u]), int(bt.len[u]), endpoint) for u in pick]
-            with cf.ThreadPoolExecutor(t.workers) as pool:
+            with cf.ThreadPoolExecutor(workers or _shards.default_workers(transcode)) as pool:
                 got = list(pool.map(lambda b: len(_image_job(b, t, role.get(c, Role.IMAGE))[0]), raw))
             out += src * sum(got) / max(sum(len(b) for b in raw), 1)
         else:
@@ -723,7 +660,7 @@ def _pixels(data: bytes, mask: bool) -> NDArray:
     return np.frombuffer(b, ">u2" if size == 2 else np.uint8).reshape(h, w, c)
 
 
-def _verify_image(src: bytes, primed: bytes, t: "Image", role: Role) -> tuple[bool, list[float]]:
+def _verify_image(src: bytes, primed: bytes, t: "writer.Image", role: Role) -> tuple[bool, list[float]]:
     """(the primed image matches the source transcoded again, PSNRs of a lossy codec)."""
     from forebay import _forebay
 
@@ -745,7 +682,7 @@ def _verify_image(src: bytes, primed: bytes, t: "Image", role: Role) -> tuple[bo
 
 
 def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri: str, cols: Sequence[str],
-            transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], role: Mapping[str, Role], k: int,
+            transcode: "Mapping[str, writer.Image | Video]", derived: Mapping[str, str], role: Mapping[str, Role], k: int,
             endpoint: str | None) -> dict[str, dict[str, int | str | bool | float]]:
     """Compare k sampled rows of the primed dataset with the source, per column (see the module doc)."""
     from forebay.gop import Video
@@ -895,7 +832,7 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
 
 
 def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
-              store: PrimeStore = PrimeStore.COMPACT) -> "tuple[dict[str, Image | Video], dict[str, LaneChange], list[str]]":
+              store: PrimeStore = PrimeStore.COMPACT) -> "tuple[dict[str, writer.Image | Video], dict[str, LaneChange], list[str]]":
     """Plan what `forebay.priming.prime_for` would do for `pipe`.
 
     Deterministic image resizes (letterbox, squash, centre crops) are done by the primed dataset, at exactly
@@ -930,7 +867,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
     if codec is not None:
         codec = Codec.of_any(codec, "plan_prime(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     nvcomp = _nvcomp_path() is not None
-    specs: dict[str, Image | Video] = {}
+    specs: dict[str, writer.Image | Video] = {}
     lane: dict[str, LaneChange] = {}
     notes: list[str] = []
     lossy = _lossy_columns(pipe)
@@ -957,21 +894,21 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
                     "resizes by area averaging, so the stored tensors would not be the lane's. Use "
                     "interpolation=forebay.Interpolation.AREA on the sizing transform, or "
                     "store=forebay.options.PrimeStore.COMPACT")
-            specs[im.column] = Image(Codec.RAW, geometry=g)
+            specs[im.column] = writer.Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
             continue
-        spec: Image
+        spec: writer.Image
         if short_edge is not None:
-            spec = Image(col_codec, short_side=short_edge[0], max_side=short_edge[1], quality=95)
+            spec = writer.Image(col_codec, short_side=short_edge[0], max_side=short_edge[1], quality=95)
             why = " (short-edge resize: the largest short side and the long-side cap)"
         elif g:
-            spec, why = Image(col_codec, geometry=g, quality=95), ""
+            spec, why = writer.Image(col_codec, geometry=g, quality=95), ""
             if im.interpolation is not Interpolation.AREA:
                 why = (f" (area resize: pixels differ slightly from the lane's {im.interpolation.value}; "
                        "interpolation=forebay.Interpolation.AREA matches)")
         else:
-            spec = Image(col_codec, short_side=side, quality=95)
+            spec = writer.Image(col_codec, short_side=side, quality=95)
             why = f" (random crops: short side {side})"
         if codec is None and not nvcomp and col_codec is Codec.PNG:
             why += " (lossless source, no nvCOMP: PNG; codec=forebay.Codec.JPEG accepts lossy pixels)"
@@ -1135,7 +1072,7 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
     return cols or None
 
 
-def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candidates: Sequence[int] = (2, 4, 8, 16),
+def choose_frames(pipe: "Pipeline", specs: "Mapping[str, writer.Image | Video]", candidates: Sequence[int] = (2, 4, 8, 16),
                   sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
     """Choose the FBZC frame size for the GPU-decoded image columns, measured.
 
@@ -1167,7 +1104,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
         for kb in candidates:
             out = os.path.join(work, f"f{kb}")
             # Every column the pipeline reads (pairs, stereo, multi-camera: all FBZC columns at kb).
-            tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec is Codec.FBZC else sp)
+            tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, writer.Image) and sp.codec is Codec.FBZC else sp)
                   for c, sp in specs.items()}
             r = prime(pipe.plan.source, out, rows=rows, transcode=tr, tmpdir=tmpdir)
             p = _for_measuring(primed_pipeline(pipe, out, Codec.FBZC))
@@ -1322,7 +1259,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
             + ")" for c, r, b in table) + f" -> {codec.name}")
     specs, lane, notes = plan_prime(pipe, codec, store)
     notes = pre + notes
-    fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec is Codec.FBZC]
+    fz = [c for c, sp in specs.items() if isinstance(sp, writer.Image) and sp.codec is Codec.FBZC]
     if fz:
         if frames is None:
             kb, frame_table = choose_frames(pipe, specs, tmpdir=kw.get("tmpdir"))
@@ -1332,7 +1269,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
             kb = int(frames)
         for c in fz:
             sp = specs[c]
-            assert isinstance(sp, Image)
+            assert isinstance(sp, writer.Image)
             specs[c] = replace(sp, chunk_kb=kb)
     if kw.get("columns") is None:
         # Only the columns the pipeline reads: a column it skips would sit between every primed row's bytes.
@@ -1365,7 +1302,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     return rep
 
 
-def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, Image | Video]", store: PrimeStore,
+def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, writer.Image | Video]", store: PrimeStore,
                   k: int) -> list[str]:
     """Compare the training loader's output on the source with the primed pipeline's, for `k` sampled rows.
 
@@ -1430,14 +1367,14 @@ def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, Image
         d = np.concatenate([np.abs(a[ka][r].astype(np.int64) - b[kb][r].astype(np.int64)).ravel() for r in rows]) \
             if rows else np.zeros(1, np.int64)
         sp = specs.get(im.column)
-        exact = store is PrimeStore.OUTPUT or (isinstance(sp, Image) and sp.lossless
+        exact = store is PrimeStore.OUTPUT or (isinstance(sp, writer.Image) and sp.lossless
                                                and im.interpolation is Interpolation.AREA)
         v = rep.verify.setdefault(im.column, {"rows": 0, "mode": "loader", "ok": True})
         v.update(loader_rows=len(rows), loader_max_abs=int(d.max()), loader_mean_abs=float(d.mean()))
         ok = len(rows) == len(pick)
         if exact:
             ok &= int(d.max()) == 0
-        elif isinstance(sp, Image) and not sp.lossless:
+        elif isinstance(sp, writer.Image) and not sp.lossless:
             psnr = float(10 * np.log10(255.0 ** 2 / max(float(np.mean(d.astype(np.float64) ** 2)), 1e-12)))
             v["loader_psnr"] = psnr
             ok &= psnr > 30.0
@@ -1610,7 +1547,7 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
 
     Args:
         shard: From `shard` or `pending`.
-        workers: Transcode threads (default: the largest transcode's `workers`).
+        workers: Transcode threads (default: as `forebay.prime(workers=)`).
         tmpdir: Scratch directory for video encodes.
 
     Returns:
