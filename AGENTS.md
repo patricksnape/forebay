@@ -127,6 +127,13 @@ Run what CI runs; a red `main` blocks everyone.
 | docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
 | python-versions | the engine job's abi3 wheel and the Python suite on CPython 3.13 and 3.14 |
 | engine-cpu | the engine crates' and forebay-io's tests on macOS and Windows |
+| free-threaded | the extension built for CPython 3.14t and 3.15t, the Python suite with the GIL off |
+
+CI has no GPU, so the GPU tests run on a machine that has one. `tools/gpu_check.py` checks out a pull request's
+head commit, builds it, runs the suite with `FOREBAY_GPU_TESTS=1` and writes a report signed with your SSH key:
+`--comment` posts it on the pull request (the `gpu-report` workflow turns it into the `gpu (self-reported)`
+status), and maintainers set the `gpu` status with `--status`. [Building from
+source](https://forebay.readthedocs.io/en/latest/development/building/#gpu-tests-on-a-pull-request) has the details.
 
 The engine jobs build against `ci/release/build-deps.sh`; changing that script rebuilds the bundled libraries
 in CI. After pushing, check the run (`gh run list --branch main`), and fix a red run first.
