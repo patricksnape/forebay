@@ -22,6 +22,20 @@ fn offsets(size: u64, len: u64, n: usize) -> Vec<u64> {
         .collect()
 }
 
+/// One positional read (`pread`), on every platform.
+fn read_at(f: &std::fs::File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_exact_at(f, buf, at);
+    #[cfg(windows)]
+    {
+        let n = std::os::windows::fs::FileExt::seek_read(f, buf, at)?;
+        if n < buf.len() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -37,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buf = vec![0u8; len as usize];
     let (t, mut k) = (Instant::now(), 0usize);
     while t.elapsed() < Duration::from_secs(secs) {
-        std::os::unix::fs::FileExt::read_exact_at(&f, &mut buf, offs[k % offs.len()])?;
+        read_at(&f, &mut buf, offs[k % offs.len()])?;
         k += 1;
     }
     let report = |what: &str, k: usize, t: Instant| {
