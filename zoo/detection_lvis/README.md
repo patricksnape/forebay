@@ -32,8 +32,8 @@ Gaps found:
   ones); it is now absolute like Mixture(repeat=): an epoch holds sum(r), as in detectron2.
 - FIXED: PlanView.epoch_samples reported the row count for weighted / window plans (also used by
   tradeoffs' $/epoch); now the epoch's steps x batch.
-- FIXED (gap G): `.image(crop=forebay.Crop.SHORT_EDGE, short_edge=(640, ..., 800), max_size=1333,
-  size_divisibility=32)`: per image a drawn short side (detectron2 get_output_shape rounding),
+- FIXED (gap G): `.image().transform(forebay.ResizeShortestEdge((640, ..., 800), max_size=1333,
+  divisibility=32), forebay.HFlip())`: per image a drawn short side (detectron2 get_output_shape rounding),
   placed top-left on a per-batch canvas (the batch's largest, rounded up to 32; computed from the
   manifest sizes before reading, so the lane allocates the batch exactly), zeros elsewhere, flip
   keeps the image top-left; batch["image_size"] each (h, w). Window plans compute the canvas per

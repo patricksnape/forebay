@@ -228,11 +228,9 @@ def _profile(trainer, batches, steps):
         from torch.autograd import DeviceType
         from torch.profiler import ProfilerActivity, profile
 
-        try:
-            from forebay.kernels.signatures import KERNEL_NAMES as fb_names
-        except ImportError:
-            fb_names = ("image_crop_resize", "jpeg_ycc_to_rgb", "blob_", "patch_gather", "color_convert", "augment",
-                        "randaugment", "mixup", "geometric", "heatmap", "mosaic")
+        # (forebay's kernels, by name prefix in the profiler's kernel names)
+        fb_names = ("image_crop_resize", "jpeg_ycc_to_rgb", "blob_", "patch_gather", "color_convert", "augment",
+                    "randaugment", "mixup", "geometric", "heatmap", "mosaic")
         with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
             for _ in range(steps):
                 x, y = next(batches)

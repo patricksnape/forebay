@@ -164,12 +164,14 @@ def main():
     ap.add_argument("--io-limit", type=int, default=16)
     ap.add_argument("--out", type=int, default=4, help="max_batches_out")
     ap.add_argument("--json", action="store_true", help="also print one JSON record (RESULT {...})")
-    ap.add_argument("--tuning", default="", help="fb.Tuning fields: io_threads=4,local_staged_mb=8 (or a JSON path)")
+    ap.add_argument("--tuning", default="", help="a saved fb.Tuning (JSON path) to start from")
+    ap.add_argument("--knob", action="append", default=[], metavar="SECTION.FIELD=VALUE",
+                    help="one fb.Tuning knob (repeat), e.g. io.io_threads=4 or image.staging_mb=96")
     ap.add_argument("--lane", default="", help="extra tensor-lane kwargs: items_in_flight=8,window=8,arena_mb=512")
     ap.add_argument("--scratch", default=os.path.expanduser("~/.cache/claude-scratch"))
     ap.add_argument("--h2d", type=float, default=13.08)
     ap.add_argument("--host", type=float, default=8.4, help="page cache -> cold memory GB/s (roof)")
-    ap.add_argument("--shuffle", default="global")
+    ap.add_argument("--shuffle", default="global", choices=["global", "none"])
     ap.add_argument("--decompress", default="auto", help="sintel-fbzc: gpu (nvCOMP) / cpu / auto")
     ap.add_argument("--chunk-kb", type=int, default=8, help="sintel-fbzc: FBZC frame size of the primed dataset")
     a = ap.parse_args()
@@ -191,12 +193,13 @@ def main():
             return args, kw
 
         fb.Pipeline._tensor_args = patched
-    if a.tuning.endswith(".json"):
-        tun = fb.Tuning.load(a.tuning)
-    else:
-        conv = lambda v: (v == "true") if v in ("true", "false") else (float(v) if "." in v else int(v))  # noqa: E731
-        tun = fb.Tuning(**{k: conv(v) for k, v in (x.split("=") for x in a.tuning.split(",") if x)})
-    tt = dict(threads=a.threads, lookahead=a.lookahead, io_limit=a.io_limit, max_batches_out=a.out, tuning=tun)
+    a.shuffle = {"global": fb.Shuffle.GLOBAL, "none": fb.Shuffle.NONE}[a.shuffle]
+    tun = fb.Tuning.load(a.tuning) if a.tuning else fb.Tuning()
+    conv = lambda v: (v == "true") if v in ("true", "false") else (float(v) if "." in v else int(v))  # noqa: E731
+    for knob, v in [("loader.threads", a.threads), ("loader.lookahead", a.lookahead), ("io.io_limit", a.io_limit),
+                    ("loader.max_batches_out", a.out)] + [(k, conv(v)) for k, v in (x.split("=", 1) for x in a.knob)]:
+        tun = tun.with_knob(knob, v)
+    tt = dict(tuning=tun)
     if a.workload == "tensor":
         warm(files_of(os.path.join(a.data, "data")))
         it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle))
@@ -224,7 +227,8 @@ def main():
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload in ("sintel", "sintel-fbzc"):
         root, paths = sintel_view(a.data, a.scratch, False)
-        fmt = dict(staging_mb=96)
+        fmt: dict = {}
+        tt = dict(tuning=tun.with_knob("image.staging_mb", 96))
         if a.workload == "sintel-fbzc":
             primed = os.path.join(a.scratch, "roofline-sintel-fbzc" + ("" if a.chunk_kb == 8 else f"-{a.chunk_kb}k"))
             if not os.path.isdir(os.path.join(primed, "_forebay")):

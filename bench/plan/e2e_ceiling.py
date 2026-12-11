@@ -7,7 +7,7 @@ import torch
 import torchvision
 import forebay as fb
 
-uri, shuffle = sys.argv[1], sys.argv[2]
+uri, shuffle = sys.argv[1], {"global": fb.Shuffle.GLOBAL, "none": fb.Shuffle.NONE}[sys.argv[2]]
 arch = sys.argv[3] if len(sys.argv) > 3 else "resnet50"
 size = int(sys.argv[4]) if len(sys.argv) > 4 else 224
 steps = int(sys.argv[5]) if len(sys.argv) > 5 else 80

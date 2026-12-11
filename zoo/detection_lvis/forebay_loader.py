@@ -100,7 +100,7 @@ class Instances:
             out["polygons"].append(
                 [
                     [
-                        forebay.geometric.crop_points(p, crop[j], (oh, ow), "continuous", flip[j])
+                        forebay.geometric.crop_points(p, crop[j], (oh, ow), forebay.Coords.CONTINUOUS, flip[j])
                         for p in inst
                     ]
                     for inst in polys

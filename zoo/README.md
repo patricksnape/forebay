@@ -21,13 +21,13 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | flickr8k_clip | lance-deeplearning-recipes CLIP (Flickr8k) | list-of-strings text columns; forebay.text.Longest; GPU bilinear is not torchvision's (the loader resizes on the CPU) |
 | cinic10_lance | lance-deeplearning-recipes CINIC-10 | plain binary columns of legacy Lance files read in place; category codes follow sorted values (they followed row order, so a primed dataset recoded labels) |
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
-| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=forebay.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |
+| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; ResizeShortestEdge (per-batch canvas); instance masks (batch crop / flip, crop_points) |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
 | medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
 | video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
-| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop=forebay.Crop.COVER; partial batches (budget flush) |
+| sd_kohya | kohya sd-scripts buckets / repeats / captions | Resize(fit=forebay.Fit.COVER); partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
 | landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |

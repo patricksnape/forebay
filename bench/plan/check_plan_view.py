@@ -58,7 +58,7 @@ for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
 
 # Video: rows and buckets per step, resolved clip starts vs delivered ("start").
 K = f"{D}/k400/lance/val320g05"
-for align in ("random", "keyframe"):
+for align in (fb.Align.RANDOM, fb.Align.KEYFRAME):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(K), global_batch_size=8)).video(frames=16, stride=4, align=align).transform(fb.Resize((224, 224)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     view = pipe.plan_view(steps=12, resolve=True)
