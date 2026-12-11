@@ -46,6 +46,32 @@ This is the toy data on a workstation with an RTX 2060 SUPER.
 - **Decide what repeats look like.** `Plan(draws=)` chooses whether a row's repeats are augmented afresh,
   exact within an epoch, or exact in every epoch ([Which uses look the same](../concepts/model.md#which-uses-look-the-same)).
 
+## From a loss spike back to its samples
+
+A training log that records each step's loss is enough to go back to the samples behind a spike, on any machine,
+without replaying the run. The example stands a batch's brightness in for its loss:
+
+```python
+--8<-- "snippets/debug_spike.py"
+```
+
+```text
+step 6 loss 129.1 rebuilt: 129.1
+brightest sample: row 250 ['owl', '058.jpg'] flipped: True
+planned rows match: True bytes read: 386668
+```
+
+1. `batch_at(step)` rebuilds the batch exactly as training received it: the same rows, and the same crops, flips
+   and augmentation draws, since each comes from the seed and the sample. Feed it to the checkpoint saved just
+   before the spike to reproduce the loss.
+2. `batch["row"]` names each sample's dataset row, and `forebay.row_keys` maps a row to the file or URL it was
+   indexed from. The batch also carries each sample's draws (`crop`, `flip`), so a bad crop shows as one.
+3. `plan_view(steps=1, start=step)` shows what the plan read for that step, from the manifest alone: its rows, and
+   their bytes and requests. A spike from a slow or failing read shows in `batch["failures"]` and `explain()`.
+
+The toy data has no real losses; in a run, log the step next to the loss and keep the seed and the pipeline's
+arguments with the checkpoint.
+
 ## Positions and steps
 
 Two indices address what training receives. A sample's **position** is its absolute index in the plan's stream

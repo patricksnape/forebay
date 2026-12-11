@@ -83,3 +83,24 @@ for step, batch in train.epoch(0):
 The two arrays are now PyTorch tensors on `cuda:0`. The [complete training loop](../examples/train.md)
 uses them to train and evaluate a model. See [epochs and resume](../concepts/model.md) for step
 numbering and checkpoints, or [choosing an output](outputs.md) for other array libraries.
+
+## Validate on held-out data
+
+A validation pass differs from training in three ways: every row once, in a fixed order, a last batch that may be
+short, and a read that fails is an error, not a sample filled from another. Three arguments say so:
+
+```python
+--8<-- "snippets/first_validation.py"
+```
+
+```text
+batches: 5 last: 16
+every row once: True
+```
+
+`shuffle=forebay.Shuffle.NONE` reads the rows in storage order, `last=forebay.Last.PARTIAL` keeps the last 16 rows
+as a short batch instead of filling it from the next epoch, and `to_numpy(max_failures=0)` (or `to_torch`) raises at
+the first image that fails to decode. `val.epoch(0)` ends after the epoch, so the loop needs no step count. A
+trainer that runs the evaluation loop itself (Lightning, the Transformers `Trainer`) takes
+`forebay.Epochs(val, advance=False)`: every pass is the same epoch ([Trainers](../guides/trainers.md)).
+

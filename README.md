@@ -123,6 +123,54 @@ print(pipe.plan_view(steps=200).summary())   # rows, bytes and requests per step
 pipe.explain()                               # after iterating: what limited the loader, and what to change
 ```
 
+### Reproducible to the pixel
+
+The plan and every random draw come from the seed, so a step's batch is the same however you reach it: in an
+uninterrupted run, after a checkpoint restored in another process, or rebuilt on its own with `batch_at`. Crops,
+flips and pixels included:
+
+```python
+import numpy as np
+
+import forebay
+
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+
+
+def make() -> forebay.Pipeline:
+    ops = (forebay.RandomResizedCrop(64), forebay.HFlip())
+    return forebay.Pipeline(plan).image().transform(*ops).to_numpy()
+
+
+seen = {}  # an uninterrupted run: steps 0 to 2
+for step, batch in make():
+    seen[step] = batch["image"].copy()
+    if step == 2:
+        break
+
+stopped = make()  # a run stopped after step 1 and checkpointed
+for step, batch in stopped:
+    if step == 1:
+        break
+state = stopped.state_dict()
+
+resumed = make()  # a new process: restore, and take the next step
+resumed.load_state_dict(state)
+step, batch = next(iter(resumed))
+
+print("restored step", step, "same pixels:", np.array_equal(batch["image"], seen[2]))
+print("batch_at(2) same pixels:", np.array_equal(make().batch_at(2)["image"], seen[2]))
+```
+
+```text
+restored step 2 same pixels: True
+batch_at(2) same pixels: True
+```
+
+[Exact resume](https://forebay.readthedocs.io/en/latest/concepts/model/#exact-resume) and [Before you
+train](https://forebay.readthedocs.io/en/latest/guides/before-training/) show what this makes possible, from
+resuming on another number of GPUs to rebuilding the batch behind a loss spike.
+
 [Read your first batch](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/) walks through this in detail, and
 [Migrating from PyTorch](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/) maps a `DataLoader` onto a pipeline.
 
