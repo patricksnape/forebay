@@ -55,7 +55,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.Dataset("/d", kind="folder"), "forebay.SourceKind.FOLDER")
     _rejects(lambda: fb.writer.encode_blob(np.zeros(4, np.uint8), "none"), "forebay.BlobFilter.NONE")
     _rejects(lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"), "forebay.Coords.INDEX")
-    _rejects(lambda: fb.geometric.apply_reference({"position": np.arange(1)}, (), {"x": "mask"}, 0), "forebay.Role.MASK")
+    _rejects(lambda: fb.geometric.apply_reference({"draw": np.arange(1)}, (), {"x": "mask"}), "forebay.Role.MASK")
 
 
 def test_subsets_are_checked():

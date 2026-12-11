@@ -96,7 +96,7 @@ n = 40000
 random.seed(0)
 kc = [K.process_caption(cap) for _ in range(n)]
 ops = (forebay.text.CaptionDropout(0.05), forebay.text.TagShuffle(keep=1), forebay.text.TagDropout(0.1, keep=1))
-fc = [T.apply(cap, ops, 0, p) for p in range(n)]
+fc = [T.apply(cap, ops, d) for d in range(n)]
 tags = [t.strip() for t in cap.split(",")]
 
 

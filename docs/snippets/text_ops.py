@@ -14,16 +14,16 @@ forebay.index.table(
 )
 ds = forebay.Dataset("data/txt_ds")
 
-# The ops draw anew for each use, keyed by the plan seed and the sample's position. Here is one
-# caption at 4 positions.
+# The ops draw anew for each use, keyed by the use's draw key (batch["draw"]). Here is one
+# caption at 4 draw keys.
 ops = (
     forebay.text.Choice(),
     forebay.text.TagShuffle(keep=1),
     forebay.text.TagDropout(0.3, keep=1),
     forebay.text.CaptionDropout(0.25, replacement="<empty>"),
 )
-for position in range(4):
-    print(position, "->", apply(caption[0], ops, seed=0, position=position))
+for draw in range(4):
+    print(draw, "->", apply(caption[0], ops, draw))
 
 # A toy word-level tokenizer, so that the example needs no download. forebay.text.Tokenizer takes any
 # tokenizer.json.

@@ -44,7 +44,7 @@ def ds(tmp_path_factory):
 
 
 def _pipe(ds, **transform):
-    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=3))
+    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=5))
          .image().image(column="mask_png")
          .tensor("mask", fb.DType.UINT8, (S, S)).tensor("pts", fb.DType.FLOAT32, (4, 2))
          .tensor("box", fb.DType.FLOAT32, (1, 4)))

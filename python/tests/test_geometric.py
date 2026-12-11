@@ -19,7 +19,7 @@ def batch(B=16, H=120, W=200):
     pts = torch.tensor([[30.5, 40.5], [100.5, 60.5], [150.5, 20.5]])[None].repeat(B, 1, 1)
     boxes = torch.tensor([[20.0, 30.0, 60.0, 70.0]])[None].repeat(B, 1, 1)
     return {"image": img, "cx": coords[..., 0], "cy": coords[..., 1], "flow": flow, "mask": mask, "pts": pts,
-            "boxes": boxes, "position": list(range(100, 100 + B))}
+            "boxes": boxes, "draw": list(range(100, 100 + B))}
 
 
 TARGETS = {"image": fb.Role.IMAGE, "cx": fb.Role.DEPTH, "cy": fb.Role.DEPTH, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "pts": fb.Role.POINTS,
@@ -29,8 +29,8 @@ OPS = (RandomScaleCrop((64, 96), scale=(-0.2, 0.4)), HFlip(0.5), VFlip(0.5))
 
 def test_consistent_roles():
     b = batch()
-    out = apply(b, OPS, TARGETS, seed=7)
-    pr = params(OPS, 7, b["position"], 120, 200)
+    out = apply(b, OPS, TARGETS)
+    pr = params(OPS, b["draw"], 120, 200)
     assert out["image"].shape == (16, 3, 64, 96) and out["flow"].shape == (16, 64, 96, 2)
     assert out["image"].dtype == torch.uint8 and set(torch.unique(out["mask"]).tolist()) <= {0, 1}
     for i in range(16):
@@ -54,13 +54,14 @@ def test_consistent_roles():
         assert x1 <= x2 and y1 <= y2
 
 
-def test_deterministic_by_position():
+def test_deterministic_by_draw_key():
     b = batch()
-    a1, a2 = apply(b, OPS, TARGETS, seed=7), apply(b, OPS, TARGETS, seed=7)
+    a1, a2 = apply(b, OPS, TARGETS), apply(b, OPS, TARGETS)
     assert torch.equal(a1["image"], a2["image"]) and torch.equal(a1["flow"], a2["flow"])
-    # A sample's draw depends on its position only, not its slot in the batch.
+    # A sample's draw depends on its draw key only, not its slot in the batch.
     perm = list(range(15, -1, -1))
     b2 = {k: (v[perm] if torch.is_tensor(v) else [v[j] for j in perm]) for k, v in b.items()}
-    a3 = apply(b2, OPS, TARGETS, seed=7)
+    a3 = apply(b2, OPS, TARGETS)
     assert torch.equal(a3["image"], a1["image"][perm])
-    assert not torch.equal(apply(b, OPS, TARGETS, seed=8)["image"], a1["image"])
+    other = {**b, "draw": [d + 1 for d in b["draw"]]}
+    assert not torch.equal(apply(other, OPS, TARGETS)["image"], a1["image"])

@@ -1,5 +1,5 @@
 //! Augmentation draws (forebay.geometric.params / forebay.augment.params) in Rust: every per-sample
-//! random parameter of the built-in augment ops, keyed by (seed, stream position, op, k), so the
+//! random parameter of the built-in augment ops, keyed by (draw key, op, k), so the
 //! Python stage makes one call per batch instead of ~80 small numpy calls (3.7-10 ms of
 //! GIL-holding host time per batch). Same draws as the Python reference: splitmix64 keyed
 //! uniforms (bit-identical), numpy's rounding (half to even) and stable argsort; transcendental
@@ -15,7 +15,7 @@ pub fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// The keyed draws' op ids: every built-in op draws uniform(seed, position, op, k) with its own id
+/// The keyed draws' op ids: every built-in op draws uniform(draw, op, k) with its own id
 /// and k < 256 (the key packs op << 8 | k). One table for Rust and the Python references
 /// (forebay._forebay.DrawOp). ColorJitter's own-column draws use ColorJitter + 1000 x column.
 #[repr(u32)]
@@ -46,17 +46,17 @@ pub enum DrawOp {
     Mosaic = 56,
 }
 
-/// U[0, 1) keyed by (seed, position, op, k): forebay.geometric.uniform.
-pub fn uniform(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
+/// U[0, 1) keyed by (draw key, op, k): forebay.random.uniform.
+pub fn uniform(draw: u64, op: u32, k: u32) -> f64 {
     let key = (((op as u64) << 8) | k as u64).wrapping_mul(0x632B_E59B_D9B4_E019);
-    let x = mix(seed ^ mix(pos ^ key));
+    let x = mix(draw ^ mix(key));
     (x >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Box-Muller of keyed uniforms (k, k + 1) of `op`.
-pub fn normal(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
-    let u1 = uniform(seed, pos, op, k).max(1e-300);
-    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * uniform(seed, pos, op, k + 1)).cos()
+pub fn normal(draw: u64, op: u32, k: u32) -> f64 {
+    let u1 = uniform(draw, op, k).max(1e-300);
+    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * uniform(draw, op, k + 1)).cos()
 }
 
 /// A spec struct, defined once here and exposed to Python (forebay._forebay.<Name>, keyword-only
@@ -288,16 +288,12 @@ const OP_RA: u32 = DrawOp::RandAugment as u32;
 
 /// Per sample and layer: the op (None: not applied) and its argument (timm's level functions;
 /// forebay.randaugment.draws).
-pub fn randaugment_draws(
-    ra: &RaSpec,
-    seed: u64,
-    positions: &[u64],
-) -> Vec<Vec<(Option<RaOp>, f64)>> {
+pub fn randaugment_draws(ra: &RaSpec, draws: &[u64]) -> Vec<Vec<(Option<RaOp>, f64)>> {
     let nops = ra.ops.len() as u64;
-    positions
+    draws
         .iter()
-        .map(|&pos| {
-            let u = |k: u32| uniform(seed, pos, OP_RA, k);
+        .map(|&draw| {
+            let u = |k: u32| uniform(draw, OP_RA, k);
             (0..ra.n)
                 .map(|j| {
                     let k = 8 * j;
@@ -306,7 +302,7 @@ pub fn randaugment_draws(
                     let mag = if ra.mstd == f64::INFINITY {
                         u(k + 2) * ra.m
                     } else if ra.mstd > 0.0 {
-                        ra.m + ra.mstd * normal(seed, pos, OP_RA, k + 2)
+                        ra.m + ra.mstd * normal(draw, OP_RA, k + 2)
                     } else {
                         ra.m
                     };
@@ -517,16 +513,10 @@ pub fn crop_params(
     Ok(g)
 }
 
-/// The geometric draws of `ops` for samples at `positions` of an (h, w) input.
-pub fn geometric_params(
-    ops: &[GeoOp],
-    seed: u64,
-    positions: &[u64],
-    h: u32,
-    w: u32,
-) -> Result<GeoParams, String> {
-    let n = positions.len();
-    let u = |i: usize, op: u32, k: u32| uniform(seed, positions[i], op, k);
+/// The geometric draws of `ops` for samples with draw keys `draws` of an (h, w) input.
+pub fn geometric_params(ops: &[GeoOp], draws: &[u64], h: u32, w: u32) -> Result<GeoParams, String> {
+    let n = draws.len();
+    let u = |i: usize, op: u32, k: u32| uniform(draws[i], op, k);
     let (hf, wf) = (h as f64, w as f64);
     let mut g = GeoParams {
         sx: vec![1.0; n],
@@ -629,13 +619,13 @@ pub fn geometric_params(
         ];
         for i in 0..n {
             let on = u(i, OP_AFFINE, 0) < p;
-            let pos = positions[i];
+            let draw = draws[i];
             let (angle, tx, ty, sc) = if nrm {
                 (
-                    degrees.0 * normal(seed, pos, OP_AFFINE, 10),
-                    translate.0 * cw * normal(seed, pos, OP_AFFINE, 12),
-                    translate.1 * ch * normal(seed, pos, OP_AFFINE, 14),
-                    1.0 + scale.0 * normal(seed, pos, OP_AFFINE, 16),
+                    degrees.0 * normal(draw, OP_AFFINE, 10),
+                    translate.0 * cw * normal(draw, OP_AFFINE, 12),
+                    translate.1 * ch * normal(draw, OP_AFFINE, 14),
+                    1.0 + scale.0 * normal(draw, OP_AFFINE, 16),
                 )
             } else {
                 (
@@ -868,17 +858,10 @@ pub struct AugParams {
     pub occlude: Vec<Vec<[i64; 4]>>,
 }
 
-/// The photometric draws of `spec` for column `column` of samples at `positions`, output (ch, cw).
-pub fn augment_params(
-    spec: &AugSpec,
-    seed: u64,
-    positions: &[u64],
-    ch: u32,
-    cw: u32,
-    column: u32,
-) -> AugParams {
-    let n = positions.len();
-    let u = |i: usize, op: u32, k: u32| uniform(seed, positions[i], op, k);
+/// The photometric draws of `spec` for column `column` of samples with draw keys `draws`, output (ch, cw).
+pub fn augment_params(spec: &AugSpec, draws: &[u64], ch: u32, cw: u32, column: u32) -> AugParams {
+    let n = draws.len();
+    let u = |i: usize, op: u32, k: u32| uniform(draws[i], op, k);
     let mut a = AugParams {
         cj_factors: vec![[1.0; 4]; n],
         cj_order: vec![[CJ_NONE; 4]; n],
@@ -898,7 +881,7 @@ pub fn augment_params(
             let own = column > 0 && asym > 0.0 && u(i, OP_CJ, 15) < asym;
             let ucj = |k: u32| {
                 if own {
-                    uniform(seed, positions[i], OP_CJ + COLUMN_SALT * column, k)
+                    uniform(draws[i], OP_CJ + COLUMN_SALT * column, k)
                 } else {
                     u(i, OP_CJ, k)
                 }
@@ -1100,16 +1083,16 @@ const GAMMA_TRIES: u32 = 64;
 
 /// Gamma(a, 1) keyed at uniforms 10..203 of `op` (Marsaglia and Tsang; a < 1 through
 /// Gamma(a + 1) U^(1 / a)).
-fn gamma(seed: u64, pos: u64, a: f64, op: u32) -> f64 {
+fn gamma(draw: u64, a: f64, op: u32) -> f64 {
     const K0: u32 = 10;
-    let u = |k: u32| uniform(seed, pos, op, k);
+    let u = |k: u32| uniform(draw, op, k);
     let boost = a < 1.0;
     let d = if boost { a + 1.0 } else { a } - 1.0 / 3.0;
     let c = 1.0 / (9.0 * d).sqrt();
     let mut g = d;
     for t in 0..GAMMA_TRIES {
         let k = K0 + 3 * t;
-        let x = normal(seed, pos, op, k);
+        let x = normal(draw, op, k);
         let v = (1.0 + c * x).powi(3);
         if v <= 0.0 {
             continue;
@@ -1126,16 +1109,16 @@ fn gamma(seed: u64, pos: u64, a: f64, op: u32) -> f64 {
     }
 }
 
-/// Beta(a, a) keyed at position `pos`.
-fn beta(seed: u64, pos: u64, a: f64) -> f64 {
-    let x = gamma(seed, pos, a, OP_MIXUP);
-    let y = gamma(seed, pos, a, DrawOp::MixupBeta as u32);
+/// Beta(a, a) keyed by `draw`.
+fn beta(draw: u64, a: f64) -> f64 {
+    let x = gamma(draw, a, OP_MIXUP);
+    let y = gamma(draw, a, DrawOp::MixupBeta as u32);
     if x + y > 0.0 { x / (x + y) } else { 0.5 }
 }
 
-/// timm's (lambda, use CutMix) for one draw at `pos`.
-fn mixup_draw(sp: &MixupSpec, seed: u64, pos: u64) -> (f64, bool) {
-    let u = |k: u32| uniform(seed, pos, OP_MIXUP, k);
+/// timm's (lambda, use CutMix) for one draw keyed by `draw`.
+fn mixup_draw(sp: &MixupSpec, draw: u64) -> (f64, bool) {
+    let u = |k: u32| uniform(draw, OP_MIXUP, k);
     if u(0) >= sp.prob {
         return (1.0, false);
     }
@@ -1153,12 +1136,12 @@ fn mixup_draw(sp: &MixupSpec, seed: u64, pos: u64) -> (f64, bool) {
     } else {
         sp.mixup_alpha
     };
-    (beta(seed, pos, a), cut)
+    (beta(draw, a), cut)
 }
 
 /// timm's rand_bbox (or the cutmix_minmax box) for lambda `lam`.
-fn mixup_box(sp: &MixupSpec, seed: u64, pos: u64, h: i64, w: i64, lam: f64) -> [i64; 4] {
-    let u = |k: u32| uniform(seed, pos, OP_MIXUP, k);
+fn mixup_box(sp: &MixupSpec, draw: u64, h: i64, w: i64, lam: f64) -> [i64; 4] {
+    let u = |k: u32| uniform(draw, OP_MIXUP, k);
     let int_in = |lo: i64, hi: i64, k: u32| lo + (u(k) * (hi - lo) as f64).floor() as i64;
     if let Some((m0, m1)) = sp.cutmix_minmax {
         let ch = int_in((h as f64 * m0) as i64, (h as f64 * m1) as i64, 210);
@@ -1178,25 +1161,19 @@ fn mixup_box(sp: &MixupSpec, seed: u64, pos: u64, h: i64, w: i64, lam: f64) -> [
     ]
 }
 
-/// The Mixup draws of a batch at `positions` (images h x w): one draw per batch (keyed by its
-/// first position), pair or element.
-pub fn mixup_params(
-    sp: &MixupSpec,
-    seed: u64,
-    positions: &[u64],
-    h: u32,
-    w: u32,
-) -> Result<MixupParams, String> {
-    let b = positions.len();
+/// The Mixup draws of a batch with draw keys `draws` (images h x w): one draw per batch (keyed by its
+/// first draw key), pair or element.
+pub fn mixup_params(sp: &MixupSpec, draws: &[u64], h: u32, w: u32) -> Result<MixupParams, String> {
+    let b = draws.len();
     if !b.is_multiple_of(2) {
         return Err("Mixup: the (local) batch size must be even".into());
     }
     let (h, w) = (h as i64, w as i64);
-    let one = |pos: u64| {
-        let (mut lam, cut) = mixup_draw(sp, seed, pos);
+    let one = |draw: u64| {
+        let (mut lam, cut) = mixup_draw(sp, draw);
         let mut bx = [0i64; 4];
         if lam != 1.0 && cut {
-            bx = mixup_box(sp, seed, pos, h, w, lam);
+            bx = mixup_box(sp, draw, h, w, lam);
             if sp.correct_lam || sp.cutmix_minmax.is_some() {
                 lam = 1.0 - ((bx[1] - bx[0]) * (bx[3] - bx[2])) as f64 / (h * w) as f64;
             }
@@ -1208,13 +1185,13 @@ pub fn mixup_params(
         cutmix: vec![false; b],
         boxes: vec![[0; 4]; b],
     };
-    let draws = match sp.mode {
+    let n_draws = match sp.mode {
         MixupMode::Batch => b.min(1),
         MixupMode::Pair => b / 2,
         MixupMode::Elem => b,
     };
-    for i in 0..draws {
-        let (lam, cut, bx) = one(positions[i]);
+    for i in 0..n_draws {
+        let (lam, cut, bx) = one(draws[i]);
         let targets: Vec<usize> = match sp.mode {
             MixupMode::Batch => (0..b).collect(),
             MixupMode::Pair => vec![i, b - 1 - i],
@@ -1264,13 +1241,13 @@ pub struct MosaicParams {
 
 const OP_MOSAIC: u32 = DrawOp::Mosaic as u32;
 
-/// The Mosaic draws of a batch at `positions` (forebay.mosaic.params).
-pub fn mosaic_params(sp: &MosaicSpec, seed: u64, positions: &[u64]) -> MosaicParams {
-    let b = positions.len();
+/// The Mosaic draws of a batch with draw keys `draws` (forebay.mosaic.params).
+pub fn mosaic_params(sp: &MosaicSpec, draws: &[u64]) -> MosaicParams {
+    let b = draws.len();
     let s = sp.imgsz as f64;
     let mut p = MosaicParams::default();
-    for (i, &pos) in positions.iter().enumerate() {
-        let u = |k: u32| uniform(seed, pos, OP_MOSAIC, k);
+    for (i, &draw) in draws.iter().enumerate() {
+        let u = |k: u32| uniform(draw, OP_MOSAIC, k);
         let on = u(0) <= sp.p;
         let mut partners = [0usize; 3];
         for (j, q) in partners.iter_mut().enumerate() {
@@ -1436,10 +1413,22 @@ pub fn mosaic_boxes(
 mod tests {
     use super::*;
 
-    /// Values from forebay.geometric.uniform (Python): uniform(5, 7, 3, 1) and friends.
+    /// Values of the keyed uniform from the definition `(mix(draw ^ mix(((op << 8) | k) * 0x632BE59BD9B4E019)) >> 11) / 2^53`,
+    /// computed with plain Python integers; forebay.random.uniform returns the same values.
     #[test]
     fn uniform_matches_python() {
-        assert_eq!(uniform(5, 7, 3, 1), 0.030479903063019176);
+        assert_eq!(uniform(7, 3, 1), 0.6623042795728038);
+        assert_eq!(uniform(0, 1, 0), 0.5676123378002089);
+        assert_eq!(uniform(u64::MAX, 48, 2), 0.45747104891009926);
+    }
+
+    #[test]
+    fn uniform_depends_on_every_input() {
+        let base = uniform(7, 3, 1);
+        assert_ne!(base, uniform(8, 3, 1));
+        assert_ne!(base, uniform(7, 4, 1));
+        assert_ne!(base, uniform(7, 3, 2));
+        assert_eq!(base, uniform(7, 3, 1));
     }
 
     #[test]
@@ -1484,13 +1473,12 @@ pub struct MosaicTables {
 /// (flat xyxy) and classes.
 pub fn mosaic_tables(
     spec: &MosaicSpec,
-    seed: u64,
-    positions: &[u64],
+    draws: &[u64],
     sizes: &[(i64, i64)],
     boxes: &[Vec<f64>],
     cls: &[Vec<i64>],
 ) -> Result<MosaicTables, String> {
-    let b = positions.len();
+    let b = draws.len();
     let s = spec.imgsz as i64;
     if sizes.len() != b || boxes.len() != b || cls.len() != b {
         return Err(format!("mosaic: {b} sizes / boxes / classes expected"));
@@ -1509,7 +1497,7 @@ pub fn mosaic_tables(
             ));
         }
     }
-    let p = mosaic_params(spec, seed, positions);
+    let p = mosaic_params(spec, draws);
     let mut t = MosaicTables {
         prm: Vec::with_capacity(b * 6),
         rect: Vec::with_capacity(b * 28),

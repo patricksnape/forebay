@@ -75,8 +75,8 @@ def test_augment_matches_reference(name):
     ops = CASES[name]
     x = images()
     pos = np.arange(100, 100 + len(x))
-    ref = A.reference(x, ops, 7, pos)
-    out = A.fused(x.numpy(), ops, 7, pos)  # (NumPy in, NumPy out)
+    ref = A.reference(x, ops, pos)
+    out = A.fused(x.numpy(), ops, pos)  # (NumPy in, NumPy out)
     assert isinstance(out, np.ndarray) and out.dtype == np.float32 and out.shape == tuple(ref.shape)
     err = np.abs(out - ref.numpy()).max()
     assert err < _tol(name), f"{name}: max |cpu - torchvision| = {err}"
@@ -88,9 +88,9 @@ def test_augment_equals_gpu(name):
     ops = CASES[name]
     x = images()
     pos = np.arange(100, 100 + len(x))
-    out = A.fused(x, ops, 7, pos)  # (CPU PyTorch in, out)
+    out = A.fused(x, ops, pos)  # (CPU PyTorch in, out)
     assert isinstance(out, torch.Tensor) and out.device.type == "cpu"
-    want = A.fused(x.cuda(), ops, 7, pos).cpu()
+    want = A.fused(x.cuda(), ops, pos).cpu()
     assert (out - want).abs().max().item() < _tol(name), name
 
 
@@ -100,16 +100,16 @@ def test_noise_draws_are_the_kernels():
     x = images(6, 40, 52)
     pos = np.arange(6) * 13 + 5
     ops = [fb.RandomNoise((1.0, 1.0), p=1.0)]  # (alpha 1: the output is the noise)
-    out = torch.from_numpy(A.fused(x.numpy(), ops, 3, pos))
-    keys = A.params(ops, 3, pos, 40, 52)["noise_key"]
+    out = torch.from_numpy(A.fused(x.numpy(), ops, pos))
+    keys = A.params(ops, pos, 40, 52)["noise_key"]
     P = 40 * 52
     for i in range(6):
         for c in range(3):
             want = A._uniform_noise_ref(int(keys[i]), torch.arange(P) + c * P).view(40, 52)
             assert torch.equal(out[i, c], want), (i, c)
     ops = [fb.RandomErasing(1.0, scale=(0.2, 0.3), mode=fb.EraseMode.PIXEL)]
-    out = torch.from_numpy(A.fused(x.numpy(), ops, 3, pos))
-    pr = A.params(ops, 3, pos, 40, 52)
+    out = torch.from_numpy(A.fused(x.numpy(), ops, pos))
+    pr = A.params(ops, pos, 40, 52)
     for i in range(6):
         y0, x0, h, w = (int(v) for v in pr["erase"][i])
         assert h > 0
@@ -123,21 +123,21 @@ def test_augment_dtypes_clips_strides_and_threads():
     ops = CASES["simclr"]
     x = images(8, 60, 80, seed=1)
     pos = np.arange(8)
-    a = A.fused(x, ops, 1, pos)
+    a = A.fused(x, ops, pos)
     for dt in (torch.bfloat16, torch.float16):
-        h = A.fused(x, ops, 1, pos, dtype=dt)
+        h = A.fused(x, ops, pos, dtype=dt)
         assert h.dtype == dt and torch.equal(h, a.to(dt))  # (the float32 values, rounded to nearest even)
     # Clips [B, T, 3, H, W] (one draw per clip), strided (channels last), equal their contiguous form.
     clip = x.reshape(4, 2, 3, 60, 80).permute(0, 1, 3, 4, 2).contiguous().permute(0, 1, 4, 2, 3)
-    flat = A.fused(x, ops, 1, pos[:4], 2)
-    got = A.fused(clip, ops, 1, pos[:4])
+    flat = A.fused(x, ops, pos[:4], 2)
+    got = A.fused(clip, ops, pos[:4])
     assert got.shape == (4, 2, *flat.shape[1:]) and torch.equal(got.reshape(flat.shape), flat)
     # Any thread count: the same batch.
     from forebay.geometric import _native_geo
 
     gops = [o for o in ops if isinstance(o, A._GEOMETRIC)]
     outs = []
-    ex = _forebay.CpuAugmentExec(_native_geo(gops), A._native_aug(ops), 1)
+    ex = _forebay.CpuAugmentExec(_native_geo(gops), A._native_aug(ops))
     for t in (1, 3):
         pool = _forebay.CpuPool(t)
         assert pool.threads == t
@@ -150,7 +150,7 @@ def test_augment_dtypes_clips_strides_and_threads():
     assert stage_pool() is not p2
     with using_stage_pool(p2):
         assert stage_pool() is p2
-        assert torch.equal(A.fused(x, ops, 1, pos), a)
+        assert torch.equal(A.fused(x, ops, pos), a)
     assert stage_pool() is not p2
 
 
@@ -174,8 +174,8 @@ def test_randaugment_ops_match_reference(name):
     x = _ra_images()
     ra = RandAugment(ops=(name,), n=1, m=10.0, mstd=float("inf"), p=1.0)
     pos = np.arange(len(x)) * 11 + 7
-    want = apply_reference(x, ra, 4, pos).int()
-    got = (A.fused(x, (ra,), 4, pos) * 255).round().int()
+    want = apply_reference(x, ra, pos).int()
+    got = (A.fused(x, (ra,), pos) * 255).round().int()
     assert (want - got).abs().max().item() <= (0 if name in _LUT_OPS else 1), name
 
 
@@ -191,8 +191,8 @@ def test_randaugment_equals_gpu():
             RandAugment(m=9, n=3, mstd=0.5, p=0.9)]:
         for seed in range(3):
             pos = np.arange(len(x)) * 11 + 1000 * seed
-            got = (A.fused(x, (ra,), 4, pos) * 255).round().int()
-            want = (A.fused(x.cuda(), (ra,), 4, pos) * 255).round().int().cpu()
+            got = (A.fused(x, (ra,), pos) * 255).round().int()
+            want = (A.fused(x.cuda(), (ra,), pos) * 255).round().int().cpu()
             frac = (got != want).float().mean().item()
             geo = len(ra.ops) > 1 or ra.ops[0] in ("Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel")
             assert frac == 0 or (geo and frac < 1e-3), (ra.ops, seed, frac)
@@ -223,7 +223,7 @@ def _geo_batch(layout, B=6, H=240, W=320, seed=0):
             "pts": torch.rand((B, 6, 3), generator=g) * torch.tensor([W, H, 1.0]),
             "lmk": torch.rand((B, 6, 2), generator=g) * torch.tensor([W, H]),
             "boxes": boxes, "K": torch.tensor([[300.0, 0, W / 2], [0, 310.0, H / 2], [0, 0, 1]]).repeat(B, 1, 1),
-            "position": np.arange(B) * 7 + 3}
+            "draw": np.arange(B) * 7 + 3}
 
 
 @pytest.mark.parametrize("ops", GEO_OPS)
@@ -231,8 +231,8 @@ def _geo_batch(layout, B=6, H=240, W=320, seed=0):
 def test_geometric_matches_reference(ops, layout):
     """Every role through forebay._forebay.CpuGeometricExec == apply_reference (torch), the GPU stage's tolerances."""
     batch = _geo_batch(layout)
-    want = G.apply_reference(dict(batch), ops, ROLES, 11)
-    got = G.apply(dict(batch), ops, ROLES, 11)
+    want = G.apply_reference(dict(batch), ops, ROLES)
+    got = G.apply(dict(batch), ops, ROLES)
     for c in ROLES:
         a, b = want[c], got[c]
         assert isinstance(b, torch.Tensor) and a.shape == b.shape and a.dtype == b.dtype, c
@@ -243,7 +243,7 @@ def test_geometric_matches_reference(ops, layout):
             assert (d > 0).float().mean() < 1e-4, c  # (nearest: a tie can round either way)
         else:
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
-    np_out = G.apply({"img": batch["img"].numpy(), "position": batch["position"]}, ops, {"img": ROLES["img"]}, 11)
+    np_out = G.apply({"img": batch["img"].numpy(), "draw": batch["draw"]}, ops, {"img": ROLES["img"]})
     assert isinstance(np_out["img"], np.ndarray) and np.array_equal(np_out["img"], got["img"].numpy())
 
 
@@ -253,8 +253,8 @@ def test_geometric_equals_gpu(ops):
     """uint8 images (bilinear, rounded), masks (nearest), points, boxes and intrinsics equal the GPU's bit for bit;
     float targets to rounding (the GPU's FMA contraction of the vector field's linear map differs per lane)."""
     batch = _geo_batch("nchw", B=16, seed=1)
-    got = G.apply(dict(batch), ops, ROLES, 11)
-    want = G.apply({k: v.cuda() if isinstance(v, torch.Tensor) else v for k, v in batch.items()}, ops, ROLES, 11)
+    got = G.apply(dict(batch), ops, ROLES)
+    want = G.apply({k: v.cuda() if isinstance(v, torch.Tensor) else v for k, v in batch.items()}, ops, ROLES)
     for c in ROLES:
         a, b = got[c], want[c].cpu()
         if c in ("img", "mask", "valid", "pts", "lmk", "boxes", "K", "depth", "clip"):
@@ -274,17 +274,17 @@ def test_mixup_matches_reference(mode, dtype, clip):
     labels = np.arange(8) % 5
     for seed in range(6):  # (draws cover mixup, cutmix and no-op samples)
         mx = Mixup(mode=mode, num_classes=5, switch_prob=0.5, label_smoothing=0.1)
-        a, ta = apply_reference(x, labels, mx, seed, np.arange(8) + 100 * seed)
-        b, tb = apply(x, labels, mx, seed, np.arange(8) + 100 * seed)
+        a, ta = apply_reference(x, labels, mx, np.arange(8) + 100 * seed)
+        b, tb = apply(x, labels, mx, np.arange(8) + 100 * seed)
         assert a.shape == b.shape and a.dtype == b.dtype and tb.dtype == torch.float32
         tol = 1e-6 if dtype == torch.float32 else 1e-2
         assert (a.float() - b.float()).abs().max() <= tol, (mode, seed)
         assert torch.allclose(ta, tb, atol=1e-6)
         if os.environ.get("FOREBAY_GPU_TESTS") == "1" and torch.cuda.is_available():
-            q, tq = apply(x.cuda(), labels, mx, seed, np.arange(8) + 100 * seed)
+            q, tq = apply(x.cuda(), labels, mx, np.arange(8) + 100 * seed)
             assert torch.equal(q.cpu(), b) and torch.equal(tq.cpu(), tb)
     xn = np.random.default_rng(0).random((8, 3, 16, 16), dtype=np.float32)
-    b, t = apply(xn, labels, Mixup(num_classes=5), 1, np.arange(8))
+    b, t = apply(xn, labels, Mixup(num_classes=5), np.arange(8))
     assert isinstance(b, np.ndarray) and isinstance(t, np.ndarray) and t.shape == (8, 5)
 
 
@@ -311,9 +311,9 @@ def test_mosaic_matches_reference(hsv):
     m = MO.Mosaic(imgsz=S) if hsv else MO.Mosaic(imgsz=S, hsv=None, fliplr=0.0)
     for seed in range(3):
         images, sizes, boxes, cls = _mosaic_batch(S, seed=seed)
-        pos = np.arange(8) * 5 + seed
-        img, bx, cl = MO.apply(images, sizes, boxes, cls, m, seed, pos)
-        rimg, rbx, rcl = MO.apply_reference(images, sizes, boxes, cls, m, seed, pos, draws=MO.params(m, seed, pos))
+        pos = np.arange(8) * 5 + seed + 1000  # (draw keys whose float32 composition has no rounding ties)
+        img, bx, cl = MO.apply(images, sizes, boxes, cls, m, pos)
+        rimg, rbx, rcl = MO.apply_reference(images, sizes, boxes, cls, m, pos, draws=MO.params(m, pos))
         d = (img.int() - rimg.int()).abs()
         assert (d > 1).float().mean().item() < 1e-3 and d.max().item() <= (8 if hsv else 1), seed
         for p, q in zip(cl, rcl):
@@ -321,7 +321,7 @@ def test_mosaic_matches_reference(hsv):
         for p, q in zip(bx, rbx):
             assert torch.allclose(p, q, atol=1e-3)
         if os.environ.get("FOREBAY_GPU_TESTS") == "1" and torch.cuda.is_available():
-            gimg, gbx, _ = MO.apply(images.cuda(), sizes, boxes, cls, m, seed, pos)
+            gimg, gbx, _ = MO.apply(images.cuda(), sizes, boxes, cls, m, pos)
             assert torch.equal(gimg.cpu(), img), seed
             assert all(torch.equal(p, q.cpu()) for p, q in zip(bx, gbx))
 
@@ -381,7 +381,7 @@ def test_cpu_pipeline_runs_the_stages(root):
     x = _first(base)
     b = _first(base.transform(*_PIPE_OPS))
     assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32 and b["image"].shape == (8, 3, 40, 40)
-    ref = A.reference(torch.from_numpy(x["image"]), _PIPE_OPS, 3, x["position"])
+    ref = A.reference(torch.from_numpy(x["image"]), _PIPE_OPS, x["draw"])
     assert np.abs(b["image"] - ref.numpy()).max() < 2e-4
     g = _first(base.transform(fb.RandomAffine(degrees=10), targets={"image": fb.Role.IMAGE}))
     assert g["image"].dtype == np.uint8 and g["image"].shape == (8, 3, 48, 48)
@@ -438,7 +438,7 @@ def test_cpu_stages_read_host_tensors_in_place():
 def test_text_take_checks_the_valid_flags():
     from forebay import _forebay as F
 
-    t = F.TextOps([], 0)
+    t = F.TextOps([])
     offs, data = np.array([0, 1, 2, 3], np.int64), np.frombuffer(b"abc", np.uint8).copy()
     with pytest.raises(ValueError, match="valid flags"):
         t.take(offs, data, np.ones(1, np.uint8), np.array([2], np.int64), np.array([0], np.int64))

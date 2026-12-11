@@ -22,7 +22,7 @@ normalises / erases.
 Semantics are torchvision.transforms.v2.functional's on float images (adjust_brightness,
 adjust_contrast, adjust_saturation, adjust_hue, rgb_to_grayscale, adjust_gamma, gaussian_blur,
 normalize, erase; RandomErasing's 10-attempt box draw), with forebay's draws: every random number
-is a pure function of (plan seed, the sample's stream position, op), like forebay.geometric, so
+is a pure function of (the sample's draw key, op), like forebay.geometric, so
 batches are the same for any rank layout, thread count or resume. `reference()` runs the same
 draws through torchvision op by op (the correctness oracle: allclose to the fused path).
 
@@ -45,7 +45,8 @@ import numpy.typing as npt
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
-from forebay.geometric import Geometric, HFlip, Params, RandomAffine, RandomScaleCrop, VFlip, batch_draws, uniform
+from forebay.geometric import Geometric, HFlip, Params, RandomAffine, RandomScaleCrop, VFlip
+from forebay.random import batch_draws, uniform
 from forebay.geometric import params_reference as _geometric_params_reference
 
 if TYPE_CHECKING:
@@ -161,8 +162,8 @@ class RandomNoise:
 
     With `Dist.UNIFORM`, the image is blended with uniform noise of 256 levels, `(1 - alpha) x + alpha n`, which is
     STAR's and RwSa's "noise fusion". With `Dist.NORMAL`, `alpha x N(0, 1)` is added. The result is clamped to
-    `[0, 1]`. The noise is applied after any blur and before `Normalize`. It is keyed by the plan's seed and the
-    sample's position, so a resumed run repeats it.
+    `[0, 1]`. The noise is applied after any blur and before `Normalize`. It is keyed by the sample's draw key, so a
+    resumed run repeats it.
 
     Args:
         alpha: `(lo, hi)`, from which each sample's strength is drawn uniformly. STAR and RwSa use `(0, 0.5)`.
@@ -209,7 +210,7 @@ class RandomErasing:
 
     timm's `create_transform` default is
     `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL)`. The noise is keyed by the
-    plan's seed and the sample's position, so a resumed run repeats it.
+    sample's draw key, so a resumed run repeats it.
 
     Args:
         p: The probability of erasing a box in a sample.
@@ -363,7 +364,7 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
                                                       bgr=bool(nm.bgr)))
 
 
-def params(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, H: int, W: int,
+def params(ops: Sequence[AugOp], draw_keys: Sequence[int] | NDArray, H: int, W: int,
            column: int = 0) -> Params:
     """Make every draw, per sample, in Rust (`forebay_plan::augment`).
 
@@ -371,8 +372,7 @@ def params(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, 
 
     Args:
         ops: Augment ops, in the order `Pipeline.transform` requires.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         H: Input height in pixels.
         W: Input width in pixels.
         column: Which augmented column (`ColorJitter(asymmetric=)` gives columns > 0 their own
@@ -392,7 +392,7 @@ def params(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
     gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
     d = _from_native(_forebay.augment_draws(_native_geo(gops) if gops else [], _native_aug(ops),
-                                           int(seed) & 0xFFFFFFFFFFFFFFFF, pos, int(H), int(W), int(column)))
+                                           pos, int(H), int(W), int(column)))
     keys = ("sx", "sy", "fx", "fy", "sh", "sw", "y0", "x0", "ch", "cw", "crop", "affine_inv", "inv", "fwd", "fill",
             "affine")
     g: Params | None
@@ -405,7 +405,7 @@ def params(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, 
     return dict(geometric=g, ch=int(ch), cw=int(cw), **d)
 
 
-def params_reference(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, H: int, W: int,
+def params_reference(ops: Sequence[AugOp], draw_keys: Sequence[int] | NDArray, H: int, W: int,
                      column: int = 0) -> Params:
     """Make `params` in Python (numpy).
 
@@ -416,8 +416,7 @@ def params_reference(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] |
 
     Args:
         ops: Augment ops, in the order `Pipeline.transform` requires.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         H: Input height in pixels.
         W: Input width in pixels.
         column: Which augmented column (`ColorJitter(asymmetric=)` gives columns > 0 their own
@@ -433,9 +432,9 @@ def params_reference(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] |
     _check(ops)
     pos = np.asarray(draw_keys, np.int64)
     n = len(pos)
-    u: Callable[[int, int], F64] = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
+    u: Callable[[int, int], F64] = lambda op, k: uniform(pos, op, k)  # noqa: E731
     geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
-    g = _geometric_params_reference(geo, seed, pos, H, W) if geo else None
+    g = _geometric_params_reference(geo, pos, H, W) if geo else None
     ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
     out: Params = dict(geometric=g, ch=int(ch), cw=int(cw))
     cj = _one(ops, ColorJitter)
@@ -446,7 +445,7 @@ def params_reference(ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] |
         own = (u(_OP_CJ, 15) < cj.asymmetric) if column > 0 and cj.asymmetric > 0 else np.zeros(n, bool)
 
         def ucj(k: int) -> F64:
-            return np.where(own, uniform(seed, pos, _OP_CJ + _COLUMN_SALT * column, k), u(_OP_CJ, k))
+            return np.where(own, uniform(pos, _OP_CJ + _COLUMN_SALT * column, k), u(_OP_CJ, k))
 
         on = ucj(0) < cj.p
         for k, x in enumerate((cj.brightness, cj.contrast, cj.saturation)):
@@ -649,7 +648,7 @@ def _resample_float(x: torch.Tensor, g: Params | None, T: int, dev: torch.device
     return y
 
 
-def reference(x: torch.Tensor, ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, frames: int = 1,
+def reference(x: torch.Tensor, ops: Sequence[AugOp], draw_keys: Sequence[int] | NDArray, frames: int = 1,
               column: int = 0, occlude: bool = True) -> torch.Tensor:
     """Augment a batch with `torchvision.transforms.v2.functional`, per sample, with the same draws.
 
@@ -658,8 +657,7 @@ def reference(x: torch.Tensor, ops: Sequence[AugOp], seed: int, draw_keys: Seque
     Args:
         x: `uint8 [N, 3, H, W]`, `N = len(draw_keys) x frames`.
         ops: Augment ops, in the order `Pipeline.transform` requires.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         frames: Frames per sample (a clip's frames share its draws).
         column: As in [`params`][forebay.augment.params].
         occlude: Apply `Occlude`, if any.
@@ -675,8 +673,8 @@ def reference(x: torch.Tensor, ops: Sequence[AugOp], seed: int, draw_keys: Seque
     if ra is not None:  # uint8, op by op (PIL semantics), before the float photometric ops
         from forebay.randaugment import apply_reference as ra_apply
 
-        x = ra_apply(x, ra, seed, draw_keys, frames)
-    pr = params(ops, seed, draw_keys, H, W, column)
+        x = ra_apply(x, ra, draw_keys, frames)
+    pr = params(ops, draw_keys, H, W, column)
     y = _resample_float(x, pr["geometric"], frames, x.device)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
     bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
@@ -739,13 +737,13 @@ def reference(x: torch.Tensor, ops: Sequence[AugOp], seed: int, draw_keys: Seque
 # ---------------------------------------------------------------------------------------------
 # The Rust executor.
 
-_EXECS: dict[tuple[tuple[AugOp, ...], int, str, int], _forebay.AugmentExec] = {}
+_EXECS: dict[tuple[tuple[AugOp, ...], str, int], _forebay.AugmentExec] = {}
 
 
-def _exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None, device: int) -> _forebay.AugmentExec | None:
+def _exec(ops: Sequence[AugOp], dtype: DTypeArg | None, device: int) -> _forebay.AugmentExec | None:
     """Return the Rust executor of `ops`, or None when the extension has no CUDA.
 
-    Cached per ops, seed, output dtype and device.
+    Cached per ops, output dtype and device.
     """
     from forebay import _forebay
 
@@ -754,7 +752,7 @@ def _exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None, device: int) 
     from forebay.arrays import dtype_name
 
     dt = dtype_name(dtype)
-    key = (tuple(ops), int(seed), dt, int(device))
+    key = (tuple(ops), dt, int(device))
 
     def make() -> _forebay.AugmentExec:
         from forebay.geometric import _native_geo
@@ -764,19 +762,19 @@ def _exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None, device: int) 
         ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
         ra = _one(ops, RandAugment)
-        return _forebay.AugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF,
+        return _forebay.AugmentExec(_native_geo(gops), _native_aug(ops),
                                     device=int(device), out_dtype=dt, ra=None if ra is None else _native_ra(ra))
 
     return once(_EXECS, key, make)
 
 
-_CPU_EXECS: dict[tuple[tuple[AugOp, ...], int, str], _forebay.CpuAugmentExec] = {}
+_CPU_EXECS: dict[tuple[tuple[AugOp, ...], str], _forebay.CpuAugmentExec] = {}
 
 
-def _cpu_exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None) -> _forebay.CpuAugmentExec | None:
+def _cpu_exec(ops: Sequence[AugOp], dtype: DTypeArg | None) -> _forebay.CpuAugmentExec | None:
     """Return the CPU executor of `ops` (forebay_cpu), or None when the extension has none.
 
-    Cached per ops, seed and output dtype.
+    Cached per ops and output dtype.
     """
     from forebay import _forebay
 
@@ -785,7 +783,7 @@ def _cpu_exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None) -> _foreb
     from forebay.arrays import dtype_name
 
     dt = dtype_name(dtype)
-    key = (tuple(ops), int(seed), dt)
+    key = (tuple(ops), dt)
 
     def make() -> _forebay.CpuAugmentExec:
         from forebay.geometric import _native_geo
@@ -793,13 +791,13 @@ def _cpu_exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None) -> _foreb
 
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
         ra = _one(ops, RandAugment)
-        return _forebay.CpuAugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF,
+        return _forebay.CpuAugmentExec(_native_geo(gops), _native_aug(ops),
                                        out_dtype=dt, ra=None if ra is None else _native_ra(ra))
 
     return once(_CPU_EXECS, key, make)
 
 
-def fused(x: Array, ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, frames: int = 1,
+def fused(x: Array, ops: Sequence[AugOp], draw_keys: Sequence[int] | NDArray, frames: int = 1,
           dtype: DTypeArg | None = None, column: int = 0, occlude: bool = True) -> Array:
     """Augment a batch in one fused pass: the geometric resample, then the photometric ops.
 
@@ -812,8 +810,7 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | 
         x: `uint8 [N, 3, H, W]`, where `N = len(draw_keys) x frames`, or clips `[B, T, 3, H, W]`. Any DLPack array,
             on a CUDA device or in host memory.
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
-        seed: The plan's seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         frames: The frames per sample. A clip's frames share its draws.
         dtype: The output dtype, `bfloat16` or `float16`. `None` means float32.
         column: As in [`params`][forebay.augment.params].
@@ -827,19 +824,19 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | 
 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
     dev = cuda_device(x)
-    ex = _exec(ops, seed, dtype, dev) if dev is not None else None
+    ex = _exec(ops, dtype, dev) if dev is not None else None
     if ex is None and is_host(x):
-        cx = _cpu_exec(ops, seed, dtype)
+        cx = _cpu_exec(ops, dtype)
         if cx is not None:
             return wrap_like(cx.run(host_input(x), int(frames), pos, int(column), bool(occlude),
                                      pool=stage_pool()), x)
     if ex is None:
         if x.ndim == 5:  # clips: one draw per clip
             B, T = x.shape[:2]
-            y = reference(x.reshape(B * T, *x.shape[2:]), ops, seed, draw_keys, T, column, occlude)
+            y = reference(x.reshape(B * T, *x.shape[2:]), ops, draw_keys, T, column, occlude)
             out = y.reshape(B, T, *y.shape[1:])
         else:
-            out = reference(x, ops, seed, draw_keys, frames, column, occlude)
+            out = reference(x, ops, draw_keys, frames, column, occlude)
         return out if dtype is None else out.to(dtype)
     return wrap_like(ex.run(x, int(frames), pos, int(column), bool(occlude)), x)
 
@@ -853,7 +850,6 @@ class Augment:
     Args:
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
         columns: The image columns to augment.
-        seed: The plan's seed.
         source: The dataset or pack whose kinds describe the other columns.
         targets: `{column: role}` for the other spatial targets. `None` uses the dataset's kinds.
         dtype: The output dtype of the augmented columns. `None` means float32.
@@ -864,14 +860,14 @@ class Augment:
             stage is called: none of `columns` is in the batch.
     """
 
-    def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], seed: int, source: Dataset | Pack | None,
+    def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], source: Dataset | Pack | None,
                  targets: Mapping[str, Role | str] | None = None, dtype: DTypeArg | None = None) -> None:
         _check(ops)
-        self.ops, self.columns, self.seed, self.source, self.dtype = tuple(ops), tuple(columns), seed, source, dtype
+        self.ops, self.columns, self.source, self.dtype = tuple(ops), tuple(columns), source, dtype
         self.targets = targets
         self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
         # (one for the stage's life: it resolves the batch's spatial targets, from the dataset's kinds, once)
-        self._geometric = Geometric(self._geo, targets, seed, source)
+        self._geometric = Geometric(self._geo, targets, source)
 
     def _others(self, batch: Batch) -> dict[str, Role]:
         if self.targets is None and self.source is None:
@@ -899,7 +895,7 @@ class Augment:
         oc = _one(self.ops, Occlude)
         for k, c in enumerate(cols):
             # (clips [B, T, 3, H, W]: one draw per clip)
-            out[c] = fused(batch[c], self.ops, self.seed, pos, 1, self.dtype, column=k,
+            out[c] = fused(batch[c], self.ops, pos, 1, self.dtype, column=k,
                            occlude=oc is not None and (oc.columns is None or c in oc.columns))
         others = self._others(batch) if self._geo else {}
         if others:
@@ -909,6 +905,6 @@ class Augment:
 
             tg = dict(others)
             size = _spatial(batch[cols[0]], Role.IMAGE)  # the augmented column's input size
-            g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size)
+            g = apply(dict(batch), self._geo, tg, pos, size=size)
             out.update({k: g[k] for k in others})
         return out

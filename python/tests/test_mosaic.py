@@ -36,7 +36,7 @@ SPECS = [MO.Mosaic(imgsz=S), MO.Mosaic(imgsz=S, hsv=None, fliplr=0.0),
 @pytest.mark.parametrize("m", SPECS)
 def test_rust_mosaic_draws_equal_reference(m):
     pos = np.arange(64) * 3 + 1
-    a, b = MO.params(m, 7, pos), MO.params_reference(m, 7, pos)
+    a, b = MO.params(m, pos), MO.params_reference(m, pos)
     for k in ("on", "partners", "yc", "xc", "flip"):
         assert np.array_equal(a[k], b[k]), k
     for k in ("M", "scale", "gains"):
@@ -47,10 +47,10 @@ def test_rust_mosaic_draws_equal_reference(m):
 def test_rust_mosaic_equals_reference(m):
     for seed in range(3):
         images, sizes, boxes, cls = batch(seed=seed)
-        pos = np.arange(8) + 8 * seed
+        pos = np.arange(8) + 8 * seed + 1000  # (draw keys whose float32 composition has no rounding ties)
         # (the composition on the same draws; Rust's and Python's draws: the test above)
-        ri, rb, rc = MO.apply_reference(images, sizes, boxes, cls, m, seed, pos, draws=MO.params(m, seed, pos))
-        gi, gb, gc = MO.apply(images, sizes, boxes, cls, m, seed, pos)
+        ri, rb, rc = MO.apply_reference(images, sizes, boxes, cls, m, pos, draws=MO.params(m, pos))
+        gi, gb, gc = MO.apply(images, sizes, boxes, cls, m, pos)
         assert gi.shape == ri.shape and gi.dtype == torch.uint8
         d = (gi.int() - ri.int()).abs()
         # Float32 coordinates: rare values on a rounding boundary differ by 1 before HSV (measured

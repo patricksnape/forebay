@@ -1,7 +1,7 @@
 //! Row source for per-sample user code (Pipeline.python): the planner's rows per step (classic or
 //! window plans, weights, rules, ranks, resume) and the rows' blob bytes, read with forebay's IO
 //! (coalesced ranged reads; a window plan's step reads come from its resident window). Decoding and
-//! transforms are the caller's (Python threads); every use carries a deterministic seed.
+//! transforms are the caller's (Python threads); every use carries its draw key.
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,9 +10,7 @@ use forebay_core::arena::Arena;
 use forebay_io::{
     Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport,
 };
-use forebay_plan::{
-    Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle, WindowPlan,
-};
+use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle, WindowPlan};
 
 use crate::{Error, Result};
 
@@ -75,8 +73,9 @@ pub struct RowUse {
     pub position: u64,
     pub epoch: u32,
     pub copy: u32,
-    /// Deterministic per-use seed (same for any thread count, rank layout or resume).
-    pub seed: u64,
+    /// The use's draw key (forebay_plan::draw_key): what a batch carries as `draw` for it, the same
+    /// for any thread count, rank layout or resume.
+    pub draw: u64,
 }
 
 /// (object, offset, len) per column, per row.
@@ -466,7 +465,6 @@ impl RowSource {
         if let Some(dc) = &self.disk {
             dc.advance(s + 1);
         }
-        let seed_of = |keys: &ItemKeys| keys.seed64(Op::User(9), 0);
         match &self.window {
             Some((wp, _)) => {
                 let bt = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
@@ -474,21 +472,18 @@ impl RowSource {
                 bt.uses
                     .iter()
                     .enumerate()
-                    .map(|(i, u)| {
-                        let keys = ItemKeys {
-                            seed: cfg.seed,
-                            unit: u.unit,
-                            copy: u.copy,
-                            epoch: bt.epoch,
-                            aug_epoch: bt.epoch,
-                        };
-                        RowUse {
-                            row: u.unit,
-                            position: pos0 + i as u64,
-                            epoch: bt.epoch,
-                            copy: u.copy,
-                            seed: seed_of(&keys),
-                        }
+                    .map(|(i, u)| RowUse {
+                        row: u.unit,
+                        position: pos0 + i as u64,
+                        epoch: bt.epoch,
+                        copy: u.copy,
+                        draw: forebay_plan::draw_key(
+                            cfg.draws,
+                            cfg.seed,
+                            u.unit,
+                            bt.epoch,
+                            pos0 + i as u64,
+                        ),
                     })
                     .collect()
             }
@@ -500,7 +495,7 @@ impl RowSource {
                         position: it.position,
                         epoch: it.epoch,
                         copy: it.copy,
-                        seed: seed_of(&it.keys),
+                        draw: it.draw,
                     }
                 })
                 .collect(),

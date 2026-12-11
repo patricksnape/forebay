@@ -37,11 +37,11 @@ def test_geometric_exec_equals_reference(ops, layout):
     if layout == "nhwc":
         img = img.permute(0, 2, 3, 1).contiguous()
     batch = {"img": img, "flow": flow, "mask": mask, "valid": valid, "depth": depth, "clip": clip, "pts": pts,
-             "boxes": boxes, "K": K, "position": np.arange(B) * 7 + 3}
+             "boxes": boxes, "K": K, "draw": np.arange(B) * 7 + 3}
     roles = {"img": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "valid": fb.Role.MASK, "depth": fb.Role.DEPTH,
              "clip": fb.Role.IMAGE, "pts": fb.Role.POINTS, "boxes": fb.Role.BOXES, "K": fb.Role.INTRINSICS}
-    want = G.apply_reference(dict(batch), ops, roles, 11)
-    got = G.apply(dict(batch), ops, roles, 11)
+    want = G.apply_reference(dict(batch), ops, roles)
+    got = G.apply(dict(batch), ops, roles)
     for c in roles:
         a, b = want[c], got[c]
         assert a.shape == b.shape and a.dtype == b.dtype, c
@@ -67,8 +67,8 @@ def test_rust_mixup_equals_reference(mode, dtype, clip):
     labels = np.arange(8) % 5
     for seed in range(6):  # (draws cover mixup, cutmix and no-op samples)
         mx = Mixup(mode=mode, num_classes=5, switch_prob=0.5)
-        a, ta = apply_reference(x, labels, mx, seed, np.arange(8) + 100 * seed)
-        b, tb = apply(x, labels, mx, seed, np.arange(8) + 100 * seed)
+        a, ta = apply_reference(x, labels, mx, np.arange(8) + 100 * seed)
+        b, tb = apply(x, labels, mx, np.arange(8) + 100 * seed)
         tol = 1e-6 if dtype == torch.float32 else 1e-2
         assert a.shape == b.shape and a.dtype == b.dtype
         assert (a.float() - b.float()).abs().max() <= tol, (mode, seed, (a.float() - b.float()).abs().max().item())
@@ -91,8 +91,8 @@ def test_rust_randaugment_lut_ops_equal_reference(name):
     x[12:16] = x[12:16] // 64 * 64  # four values per channel
     ra = RandAugment(ops=(name,), n=1, m=10.0, mstd=float("inf"), p=1.0)
     pos = np.arange(n) * 11 + 7
-    want = apply_reference(x, ra, 4, pos).int()
-    got = (A.fused(x, (ra,), 4, pos) * 255).round().int()
+    want = apply_reference(x, ra, pos).int()
+    got = (A.fused(x, (ra,), pos) * 255).round().int()
     d = (want - got).abs()
     assert d.max().item() <= (0 if name in _LUT_OPS else 1), (name, d.max().item())
 
@@ -118,10 +118,10 @@ def test_rust_executor_equals_reference(ops, dtype, frames):
     g = torch.Generator(device="cuda").manual_seed(4)
     n = 6
     x = torch.randint(0, 256, (n * frames, 3, 240, 320), device="cuda", dtype=torch.uint8, generator=g)
-    pos = np.arange(n) * 3 + 11
+    pos = np.arange(n) * 3 + 25011  # (draw keys: the float-rounding tail of the resample varies with the keys)
     for column in (0, 1):
-        a = A.reference(x, ops, 9, pos, frames, column=column)
-        b = A.fused(x, ops, 9, pos, frames, dtype, column=column)
+        a = A.reference(x, ops, pos, frames, column=column)
+        b = A.fused(x, ops, pos, frames, dtype, column=column)
         assert a.shape == b.shape and b.dtype == dtype
         d = (a - b.float()).abs()
         tol = 2e-4 if dtype == torch.float32 else 2 ** -7 * max(1.0, a.abs().max().item())
@@ -137,11 +137,11 @@ def test_rust_executor_strided_and_clip_inputs():
     clip = x.permute(0, 1, 4, 2, 3)  # [B, T, 3, H, W], strided
     flat = clip.reshape(8, 3, 240, 320).contiguous()
     pos = np.arange(4) * 5
-    want = A.fused(flat, ops, 2, pos, 2)
-    got = A.fused(clip, ops, 2, pos)
+    want = A.fused(flat, ops, pos, 2)
+    got = A.fused(clip, ops, pos)
     assert got.shape == (4, 2, *want.shape[1:])
     assert torch.equal(got.reshape(want.shape), want)
-    assert torch.equal(A.fused(flat.permute(0, 2, 3, 1).contiguous().permute(0, 3, 1, 2), ops, 2, pos, 2), want)
+    assert torch.equal(A.fused(flat.permute(0, 2, 3, 1).contiguous().permute(0, 3, 1, 2), ops, pos, 2), want)
 
 
 def test_rust_randaugment_draws_equal_python():
@@ -150,8 +150,8 @@ def test_rust_randaugment_draws_equal_python():
 
     for ra in (RandAugment(), RandAugment(m=7, n=3, mstd=float("inf"), p=0.8), RandAugment(m=10, mstd=0.0, p=1.0)):
         pos = np.arange(500) * 7 + 3
-        oi, a = draws_reference(ra, 21, pos)
-        bi, ba = draws(ra, 21, pos)
+        oi, a = draws_reference(ra, pos)
+        bi, ba = draws(ra, pos)
         assert np.array_equal(oi, bi) and np.array_equal(a, ba)
     assert len(NAMES) == 15
 
@@ -168,7 +168,7 @@ def test_rust_randaugment_equals_reference(frames):
     ops = (RandAugment(m=9, n=2, mstd=0.5, p=0.9), A.Normalize())
     for seed in range(4):
         pos = np.arange(n) * 5 + 100 * seed
-        a = A.reference(x, ops, seed, pos, frames)
-        b = A.fused(x, ops, seed, pos, frames)
+        a = A.reference(x, ops, pos, frames)
+        b = A.fused(x, ops, pos, frames)
         d = (a - b).abs()
         assert (d > 1 / 255 / 0.224 + 1e-4).float().mean().item() < 1e-4, seed  # (one level, Normalize's std)

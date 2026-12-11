@@ -11,17 +11,16 @@ use rayon::prelude::*;
 use crate::simd::multiversion;
 use crate::{Planes, Result, WarpElem};
 
-/// A stage's geometric ops and seed.
+/// A stage's geometric ops.
 #[derive(Clone, Debug)]
 pub struct Geometric {
     pub ops: Vec<GeoOp>,
-    pub seed: u64,
     /// HFlip's point pairs (empty: no swaps).
     pub pairs: Vec<(u32, u32)>,
 }
 
 impl Geometric {
-    pub fn new(ops: Vec<GeoOp>, seed: u64) -> Self {
+    pub fn new(ops: Vec<GeoOp>) -> Self {
         let pairs = ops
             .iter()
             .flat_map(|o| match o {
@@ -29,12 +28,12 @@ impl Geometric {
                 _ => Vec::new(),
             })
             .collect();
-        Geometric { ops, seed, pairs }
+        Geometric { ops, pairs }
     }
 
-    /// The draws of samples at `positions` for an h x w input.
-    pub fn params(&self, positions: &[u64], h: u32, w: u32) -> Result<GeoParams> {
-        geometric_params(&self.ops, self.seed, positions, h, w)
+    /// The draws of samples with draw keys `draws` for an h x w input.
+    pub fn params(&self, draws: &[u64], h: u32, w: u32) -> Result<GeoParams> {
+        geometric_params(&self.ops, draws, h, w)
     }
 
     /// The output size (ch, cw) for an h x w input.
@@ -344,7 +343,7 @@ mod tests {
 
     #[test]
     fn identity_maps_copy_every_dtype_layout() {
-        let g = Geometric::new(vec![GeoOp::VFlip { p: 0.0 }], 3);
+        let g = Geometric::new(vec![GeoOp::VFlip { p: 0.0 }]);
         let (n, h, w) = (2usize, 7usize, 11usize);
         let p = g.params(&[0, 1], h as u32, w as u32).unwrap();
         let x: Vec<u8> = (0..n * 3 * h * w).map(|i| (i % 256) as u8).collect();
@@ -378,13 +377,10 @@ mod tests {
 
     #[test]
     fn hflip_maps_points_and_swaps_pairs() {
-        let g = Geometric::new(
-            vec![GeoOp::HFlip {
-                p: 1.0,
-                pairs: vec![(0, 1)],
-            }],
-            3,
-        );
+        let g = Geometric::new(vec![GeoOp::HFlip {
+            p: 1.0,
+            pairs: vec![(0, 1)],
+        }]);
         let p = g.params(&[5], 10, 20).unwrap();
         let maps = forebay_plan::augment::point_maps(&p, Role::Points);
         let (perm, flip) = forebay_plan::augment::point_perm(&g.pairs, 2, &p).unwrap();

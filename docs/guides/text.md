@@ -14,16 +14,16 @@ image lane: the captions are the same on any rank layout, thread count or resume
 ```text
 0 -> animal, whiskers, fur
 1 -> a cat sat on a mat
-2 -> a cat sat on a mat
-3 -> <empty>
+2 -> <empty>
+3 -> animal, whiskers, mat0, fur
 ['caption', 'caption_tokens'] (4, 10) int64
-['animal, whiskers, fur', 'a cat sat on a mat', 'a cat sat on a mat', '<empty>']
-[ 7 10  9 10  8  0  0  0  0  0]
+['animal, fur, whiskers, cat, mat2', 'a cat sat on a mat', 'animal, cat, fur, mat2, whiskers', '<empty>']
+[ 7 10  8 10  9 10  3 10  1  0]
 same captions on a second run: True
 ```
 
-The first four lines call [`forebay.text.apply`](#the-ops) directly on one caption at four stream
-positions, and the rest is the pipeline. The page claims only that the example's random draws repeat, not
+The first four lines call [`forebay.text.apply`](#the-ops) directly on one caption with four draw
+keys, and the rest is the pipeline. The page claims only that the example's random draws repeat, not
 what they are.
 
 ## Where the strings come from
@@ -46,7 +46,7 @@ quality score or a class, in a separate column or in [annotations](annotations.m
 
 ## The ops
 
-Ops run in order. Each use draws from the plan seed, the sample's stream position and the op's index, as
+Ops run in order. Each use draws from the sample's draw key (`batch["draw"]`, which holds the plan seed) and the op's index, as
 the [augmentations](augment.md) do. The draws are therefore deterministic, resumable, and independent of
 threads and ranks. The tag ops follow the semantics of kohya's sd-scripts.
 

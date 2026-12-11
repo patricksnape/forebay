@@ -58,7 +58,7 @@ same = sum(int((tok(all_caps[i:i + 256]).numpy() == ftok(all_caps[i:i + 256])).a
            for i in range(0, len(all_caps), 256))
 r.check("forebay.text.Tokenizer.clip() tokens == open_clip's (every caption)", same == len(all_caps), equal=same,
         of=len(all_caps))
-# Choice: uniform over each sample's captions, deterministic per (seed, position).
+# Choice: uniform over each sample's captions, deterministic per draw key.
 caps = column_strings(forebay.Dataset(root), "captions")
 pc = forebay_loader.pipeline(root, B, True, None, column="captions", ops=(forebay.text.Choice("\n"),))
 it = iter(pc.to_torch("cuda:0"))

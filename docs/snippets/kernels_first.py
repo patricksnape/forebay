@@ -7,11 +7,11 @@ from forebay.kernels.rand import uniform
 
 
 @triton.jit
-def jitter_gain(x, out, seed, draws, per_sample, BLOCK: tl.constexpr):
+def jitter_gain(x, out, draws, per_sample, BLOCK: tl.constexpr):
     s = tl.program_id(0)  # one program row per sample
     i = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)  # a block of that sample's elements
     # U[0.5, 1.5), keyed like the built-in ops
-    gain = 0.5 + uniform(seed, tl.load(draws + s), 300, 0)
+    gain = 0.5 + uniform(tl.load(draws + s), 300, 0)
     off = s.to(tl.int64) * per_sample + i
     v = tl.load(x + off, mask=i < per_sample, other=0).to(tl.float32) / 255.0
     tl.store(out + off, v * gain.to(tl.float32), mask=i < per_sample)
@@ -24,8 +24,7 @@ kern = forebay.Kernel(
         "x": forebay.In("image"),  # a batch column, as a pointer
         # a new column, shaped like "image"
         "out": forebay.Out("bright", forebay.DType.FLOAT32, K.like("image")),
-        # the plan seed and each sample's position
-        "seed": K.SEED,
+        # each sample's draw key (the plan seed and the sample's use)
         "draws": K.DRAWS,
         "per_sample": per_sample,  # an int32 per batch
     },
@@ -47,7 +46,7 @@ for step, batch in pipe:
     print(y.dtype, tuple(y.shape), "from", x.dtype)
     gain = (y / (x.float() / 255 + 1e-6))[:, 1, 5, 5]  # recover each sample's gain from one pixel
     # the same draw, in NumPy
-    expected = 0.5 + forebay.geometric.uniform(0, batch["position"], 300, 0)
+    expected = 0.5 + forebay.random.uniform(batch["draw"], 300, 0)
     print("gain", [round(g, 3) for g in gain.tolist()][:4])
     print(
         "matches the keyed draw:", max(abs(g - e) for g, e in zip(gain.tolist(), expected)) < 1e-3

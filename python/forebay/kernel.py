@@ -49,9 +49,10 @@ Shapes, numbers and grids must follow from the inputs' shapes: per-batch Python 
 ## Several kernels, randomness and prebuilt kernels
 
 Several kernels in one stage run in order and may read earlier outputs (`forebay.In` of an `forebay.Out`
-column; `keep=False` outputs are scratch). `SEED` and `DRAWS` give the plan seed and the
-samples' draw keys: with `forebay.kernels.rand.uniform(seed, draw, op, k)` a kernel's
-randomness is keyed exactly like the built-in ops' (deterministic, resumable).
+column; `keep=False` outputs are scratch). `DRAWS` gives the samples'
+draw keys, which already hold the plan seed: with `forebay.kernels.rand.uniform(draw, op, k)` a kernel's
+randomness is keyed exactly like the built-in ops' (deterministic, resumable). `SEED` gives the plan seed itself,
+for a kernel that needs it apart from the draws.
 
 For clusters without a compiler: declare `variants`, build a kernel directory offline with
 `forebay.kernels.bundle`, ship it, and use `forebay.kernels.cache(dir, compile=False)`: kernels then
@@ -72,7 +73,7 @@ import numpy.typing as npt
 
 from forebay._once import locked
 from forebay._typing import Array, Batch, NDArray
-from forebay.geometric import batch_draws
+from forebay.random import batch_draws
 from forebay.options import DType, DTypeArg, dtype_of
 
 if TYPE_CHECKING:
@@ -373,8 +374,8 @@ class _Special:
 
 
 SEED, DRAWS = _Special("SEED"), _Special("DRAWS")
-"""`SEED`: the plan seed (`int64`). `DRAWS`: the samples' draw keys (`int64` pointer, one per sample): their stream
-positions, unless `Plan(draws=)` keys them by row."""
+"""`SEED`: the plan seed (`int64`). `DRAWS`: the samples' draw keys (`int64` pointer, one per sample): the plan
+seed and the sample's use folded into one key (`batch["draw"]`), as `forebay.random` describes."""
 
 
 #: What a kernel argument can be bound to.
@@ -770,7 +771,7 @@ class KernelStage:
         ex = self._ready.get((names, dev))
         if ex is None:
             ex = self._ready[(names, dev)] = self._prepare(names, dev)
-        pos = np.asarray(batch_draws(batch) if "draw" in batch or "position" in batch else np.zeros(0),
+        pos = np.asarray(batch_draws(batch) if "draw" in batch else np.zeros(0),
                          np.int64).reshape(-1)
         outs = ex.run(xs, pos)
         out = dict(batch)

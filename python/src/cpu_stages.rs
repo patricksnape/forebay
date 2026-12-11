@@ -271,11 +271,10 @@ pub struct CpuAugmentExec {
 #[pymethods]
 impl CpuAugmentExec {
     #[new]
-    #[pyo3(signature = (geo, aug, seed, *, out_dtype="float32", ra=None))]
+    #[pyo3(signature = (geo, aug, *, out_dtype="float32", ra=None))]
     fn new(
         geo: Vec<GeoOp>,
         aug: forebay_plan::augment::AugSpec,
-        seed: u64,
         out_dtype: &str,
         ra: Option<forebay_plan::augment::RaSpec>,
     ) -> PyResult<Self> {
@@ -286,7 +285,7 @@ impl CpuAugmentExec {
             )));
         }
         Ok(CpuAugmentExec {
-            spec: forebay_cpu::augment::AugmentSpec { geo, aug, seed, ra },
+            spec: forebay_cpu::augment::AugmentSpec { geo, aug, ra },
             out,
             regions: Regions::new(),
         })
@@ -297,23 +296,23 @@ impl CpuAugmentExec {
         self.spec.out_size(h, w)
     }
 
-    /// Augment `x` (a host array: uint8 [positions x frames, 3, H, W] or clips [positions, T, 3,
+    /// Augment `x` (a host array: uint8 [draws x frames, 3, H, W] or clips [draws, T, 3,
     /// H, W], any non-negative strides) for column `column`; `occlude`: fill Occlude's boxes (when
     /// the stage has one) last. Returns the output HostTensor ([images, 3, ch, cw], clips [B, T,
     /// 3, ch, cw]) of the executor's dtype. The work runs on `pool`.
-    #[pyo3(signature = (x, frames, positions, column, occlude, *, pool))]
+    #[pyo3(signature = (x, frames, draws, column, occlude, *, pool))]
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
         frames: u32,
-        positions: Values<i64>,
+        draws: Values<i64>,
         column: u32,
         occlude: bool,
         pool: &Bound<'_, CpuPool>,
     ) -> PyResult<HostTensor> {
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let pool = pool.get();
         let a = HostArray::import(x, "augment")?;
         if a.dtype() != DType::U8 {
@@ -324,7 +323,7 @@ impl CpuAugmentExec {
         }
         let (dims, strides, t, video) = images_of(&a, "augment")?;
         let frames = if video { t } else { frames.max(1) as usize };
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let (ch, cw) = self.spec.out_size(dims[2] as u32, dims[3] as u32);
         let sh = a.shape();
         let shape: Vec<i64> = if video {
@@ -339,7 +338,7 @@ impl CpuAugmentExec {
                 let out = ob.elems::<$t>();
                 py.detach(|| {
                     pool.0
-                        .install(|| self.spec.run(x, frames, &pos, column, occlude, out))
+                        .install(|| self.spec.run(x, frames, &keys, column, occlude, out))
                 })
                 .map_err(value_err)?;
                 Ok(tensor)
@@ -369,12 +368,12 @@ impl CpuGeometricExec {
     fn run_targets(
         &self,
         targets: &[(Role, HostArray)],
-        positions: &[u64],
+        draws: &[u64],
         size: Option<(u32, u32)>,
         params: Option<forebay_plan::augment::GeoParams>,
     ) -> Result<Vec<HostTensor>, String> {
         use forebay_cpu::geometric as cg;
-        let n = positions.len() as i64;
+        let n = draws.len() as i64;
         let dense_role = |r: Role| {
             matches!(
                 r,
@@ -409,7 +408,7 @@ impl CpuGeometricExec {
                 let (h, w) = hw.ok_or(
                     "geometric: no image / mask / depth / vector_field target and no size",
                 )?;
-                self.geo.params(positions, h as u32, w as u32)?
+                self.geo.params(draws, h as u32, w as u32)?
             }
         };
         let (ch, cw) = (g.ch as i64, g.cw as i64);
@@ -507,9 +506,9 @@ impl CpuGeometricExec {
 #[pymethods]
 impl CpuGeometricExec {
     #[new]
-    fn new(geo: Vec<GeoOp>, seed: u64) -> PyResult<Self> {
+    fn new(geo: Vec<GeoOp>) -> PyResult<Self> {
         Ok(CpuGeometricExec {
-            geo: forebay_cpu::geometric::Geometric::new(geo, seed),
+            geo: forebay_cpu::geometric::Geometric::new(geo),
             regions: Regions::new(),
         })
     }
@@ -519,36 +518,36 @@ impl CpuGeometricExec {
         self.geo.out_size(h, w).map_err(value_err)
     }
 
-    /// Transform `targets` ([(Role, array)]: host arrays) of a batch at `positions` (an int64
+    /// Transform `targets` ([(Role, array)]: host arrays) of a batch with draw keys `draws` (an int64
     /// array); `size`: the input (H, W) when no image-like target gives it. Returns one
     /// HostTensor per target, in order: dense targets in their input's layout with H, W replaced (clips [B, T, ...] share
     /// their sample's draw), points / boxes float32, intrinsics in their dtype. The work runs on
     /// `pool`. `crops`, `flips` and `out` apply a decoder's crops instead of the executor's draws,
     /// as `GeometricExec.run` takes them.
-    #[pyo3(signature = (targets, positions, size=None, *, pool, crops=None, flips=None, out=None))]
+    #[pyo3(signature = (targets, draws, size=None, *, pool, crops=None, flips=None, out=None))]
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
         targets: Vec<(Role, Bound<'_, PyAny>)>,
-        positions: Values<i64>,
+        draws: Values<i64>,
         size: Option<(u32, u32)>,
         pool: &Bound<'_, CpuPool>,
         crops: Option<Bound<'_, PyAny>>,
         flips: Option<Bound<'_, PyAny>>,
         out: Option<(u32, u32)>,
     ) -> PyResult<Vec<HostTensor>> {
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let params = crate::engine::crop_maps(crops.as_ref(), flips.as_ref(), out)?;
         let pool = pool.get();
         let arrays = targets
             .iter()
             .map(|(r, a)| Ok((*r, HostArray::import(a, "geometric")?)))
             .collect::<PyResult<Vec<_>>>()?;
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         py.detach(|| {
             pool.0
-                .install(|| self.run_targets(&arrays, &pos, size, params))
+                .install(|| self.run_targets(&arrays, &keys, size, params))
         })
         .map_err(value_err)
     }
@@ -572,17 +571,15 @@ fn row_major<T: Copy + Default>(a: &HostArray) -> std::borrow::Cow<'_, [T]> {
 #[pyclass(module = "forebay._forebay")]
 pub struct CpuMixupExec {
     spec: forebay_plan::augment::MixupSpec,
-    seed: u64,
     regions: Regions,
 }
 
 #[pymethods]
 impl CpuMixupExec {
     #[new]
-    fn new(spec: forebay_plan::augment::MixupSpec, seed: u64) -> PyResult<Self> {
+    fn new(spec: forebay_plan::augment::MixupSpec) -> PyResult<Self> {
         Ok(CpuMixupExec {
             spec,
-            seed,
             regions: Regions::new(),
         })
     }
@@ -590,17 +587,17 @@ impl CpuMixupExec {
     /// Mix `x` (a host array: float32 / bfloat16 / float16 [B, (T,) C, H, W]) with partner
     /// B - 1 - i and make the soft targets of `labels` ([B] class ids): (mixed images, targets
     /// float32 [B, num_classes]) as HostTensors. The work runs on `pool`.
-    #[pyo3(signature = (x, labels, positions, *, pool))]
+    #[pyo3(signature = (x, labels, draws, *, pool))]
     fn run(
         &self,
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
         labels: Values<i64>,
-        positions: Values<i64>,
+        draws: Values<i64>,
         pool: &Bound<'_, CpuPool>,
     ) -> PyResult<(HostTensor, HostTensor)> {
         let Values(labels) = labels;
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let pool = pool.get();
         let a = HostArray::import(x, "mixup")?;
         let sh = a.shape();
@@ -611,12 +608,12 @@ impl CpuMixupExec {
                 dt.name()
             )));
         }
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        if pos.len() != sh[0] {
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
+        if keys.len() != sh[0] {
             return Err(value_err(format!(
-                "mixup: {} images for {} positions",
+                "mixup: {} images for {} draw keys",
                 sh[0],
-                pos.len()
+                keys.len()
             )));
         }
         let hw = (sh[sh.len() - 2], sh[sh.len() - 1]);
@@ -631,9 +628,7 @@ impl CpuMixupExec {
                 let xs = row_major::<$t>(&a);
                 py.detach(|| {
                     pool.0.install(|| {
-                        forebay_cpu::mixup::run(
-                            &self.spec, self.seed, &pos, &xs, hw, &labels, out, targets,
-                        )
+                        forebay_cpu::mixup::run(&self.spec, &keys, &xs, hw, &labels, out, targets)
                     })
                 })
                 .map_err(value_err)?;
@@ -744,17 +739,15 @@ type MosaicOut<'py> = (HostTensor, crate::augment::PackedBoxes<'py>);
 #[pyclass(module = "forebay._forebay")]
 pub struct CpuMosaicExec {
     spec: forebay_plan::augment::MosaicSpec,
-    seed: u64,
     regions: Regions,
 }
 
 #[pymethods]
 impl CpuMosaicExec {
     #[new]
-    fn new(spec: forebay_plan::augment::MosaicSpec, seed: u64) -> PyResult<Self> {
+    fn new(spec: forebay_plan::augment::MosaicSpec) -> PyResult<Self> {
         Ok(CpuMosaicExec {
             spec,
-            seed,
             regions: Regions::new(),
         })
     }
@@ -762,19 +755,19 @@ impl CpuMosaicExec {
     /// The mosaics of `images` (a host array: uint8 [B, 3, s, s]), with per image content
     /// `sizes` (h, w), xyxy `boxes` (flat) and `cls`: the images HostTensor and the output boxes and classes
     /// packed (crate::augment::packed_boxes). The work runs on `pool`.
-    #[pyo3(signature = (images, positions, sizes, boxes, cls, *, pool))]
+    #[pyo3(signature = (images, draws, sizes, boxes, cls, *, pool))]
     #[allow(clippy::too_many_arguments)]
     fn run<'py>(
         &self,
         py: Python<'py>,
         images: &Bound<'py, PyAny>,
-        positions: Values<i64>,
+        draws: Values<i64>,
         sizes: Values<i64>,
         boxes: Vec<Values<f64>>,
         cls: Vec<Values<i64>>,
         pool: &Bound<'py, CpuPool>,
     ) -> PyResult<MosaicOut<'py>> {
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let sizes: Vec<(i64, i64)> = sizes
             .0
             .as_chunks::<2>()
@@ -794,7 +787,7 @@ impl CpuMosaicExec {
                 a.dtype().name()
             )));
         }
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let (t, mut ob) = self
             .regions
             .alloc(sh.iter().map(|&d| d as i64).collect(), DType::U8)?;
@@ -802,9 +795,8 @@ impl CpuMosaicExec {
         let img = row_major::<u8>(&a);
         let tables = py
             .detach(|| {
-                let tb = forebay_plan::augment::mosaic_tables(
-                    &self.spec, self.seed, &pos, &sizes, &boxes, &cls,
-                )?;
+                let tb =
+                    forebay_plan::augment::mosaic_tables(&self.spec, &keys, &sizes, &boxes, &cls)?;
                 let fill = self.spec.fill as f32;
                 pool.0.install(|| {
                     forebay_cpu::mosaic::compose(&img, &tb, s, fill, self.spec.hsv.is_some(), out)

@@ -101,10 +101,13 @@ def test_draws_per_row_keep_a_row_s_augmentation_in_every_epoch(ds):
     assert len(imgs) == 3 and all(np.array_equal(imgs[0], x) for x in imgs)
 
 
-def test_draws_per_use_is_the_default_and_keys_on_the_position(ds):
+def test_draws_per_use_is_the_default_and_keys_on_the_use(ds):
     pipe = _pipe(ds, weights=forebay.Weight("w"))
     step, b = next(iter(pipe))
-    assert np.array_equal(np.asarray(b["draw"]), np.asarray(b["position"]))
+    draws = np.asarray(b["draw"])
+    assert draws.dtype == np.int64 and len(set(draws.tolist())) == len(draws)  # (one key per use)
+    for i in range(3):  # (the plan's view of a use gives the key the run delivers)
+        assert int(pipe.item_at(int(b["position"][i]))["draw"]) == int(draws[i])
     us = _uses(pipe, 3, epochs=1)[0]
     assert len(us) >= 2 and not np.array_equal(us[0][0], us[1][0])  # (repeats augmented afresh)
 
@@ -223,3 +226,14 @@ def test_a_steps_start_is_its_own(tmp_path):
     it.close()
     with pytest.raises(TypeError, match="range"):
         pipe.positions_of(0, epochs=2)
+
+
+def test_draw_keys_differ_by_seed(ds):
+    """A draw key folds in the plan seed: the same uses under two seeds get different keys."""
+    def keys(seed):
+        p = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=seed, shuffle=forebay.Shuffle.NONE)
+        b = forebay.Pipeline(p).image().transform(forebay.Resize(16), forebay.CenterCrop(16)).to_numpy().batch_at(0)
+        return np.asarray(b["position"]), np.asarray(b["draw"])
+
+    (p0, d0), (p1, d1) = keys(0), keys(1)
+    assert np.array_equal(p0, p1) and not np.any(d0 == d1) and len(set(d0.tolist())) == len(d0)

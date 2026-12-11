@@ -2,6 +2,7 @@
 last batch: every item exactly once). Batches carry their items' epoch. CPU lanes always; the GPU lane with
 FOREBAY_GPU_TESTS=1."""
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -174,18 +175,18 @@ def test_plan_view_shows_partial_batches(root):
     assert np.bincount(d.samples["step"]).tolist() == [8] * 14
 
 
-def test_python_rng_is_per_use_whatever_the_threads(root):
-    """`sample["rng"]` (each worker thread's generator, set from the sample's seed) draws the same per use for any
-    thread count, and differently per use."""
+def test_python_draw_is_per_use_whatever_the_threads(root):
+    """`sample["draw"]` is the same per use for any thread count, and differs per use."""
     def draws(threads):
         p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5))
-             .python(lambda s: {"u": s["rng"].random(4)})
+             .python(lambda s: {"u": fb.random.uniform(s["draw"], 300, 0), "d": s["draw"]})
              .tuned(fb.Tuning(python=fb.tuning.Python(threads=threads))))
         out = {}
         it = iter(p)
         for step, b in it:
-            for pos, u in zip(b["position"], b["u"]):
-                out[int(pos)] = tuple(np.asarray(u).tolist())
+            assert np.array_equal(b["draw"], b["d"])  # (the batch carries the keys too)
+            for pos, d, u in zip(b["position"], b["d"], b["u"]):
+                out[int(pos)] = (int(d), float(u))
             if step == 3:
                 break
         it.close()
@@ -193,3 +194,23 @@ def test_python_rng_is_per_use_whatever_the_threads(root):
 
     one, many = draws(1), draws(4)
     assert one == many and len(set(one.values())) == len(one)
+
+
+def test_python_draw_is_the_key_a_lane_gives_the_use(root):
+    """A `.python` sample's `draw` is the `batch["draw"]` the image lane gives the same use of the same plan, and
+    another plan seed gives other keys."""
+    def keys(pipe_of):
+        out = {}
+        it = iter(pipe_of(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5)))
+        for step, b in it:
+            out.update(zip(b["position"].tolist(), b["draw"].tolist()))
+            if step == 3:
+                break
+        it.close()
+        return out
+
+    py = keys(lambda plan: fb.Pipeline(plan).python(lambda s: {"d": s["draw"]}))
+    lane = keys(lambda plan: fb.Pipeline(plan).image().transform(fb.Resize(32), fb.CenterCrop(32)))
+    assert py == lane and len(set(py.values())) == len(py)
+    other = keys(lambda plan: fb.Pipeline(replace(plan, seed=6)).image().transform(fb.Resize(32), fb.CenterCrop(32)))
+    assert other.keys() == lane.keys() and all(other[p] != lane[p] for p in lane)

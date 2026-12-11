@@ -14,7 +14,7 @@ flexible:
 
 A kernel stage has two parts: a `@triton.jit` function, and a [`forebay.Kernel`][forebay.kernel.Kernel]
 declaration that binds each of the function's parameters by name. This kernel scales every image by a
-random gain per sample. The gain is drawn from the plan seed and the sample's stream position, so it is
+random gain per sample. The gain is drawn from the sample's draw key, which holds the plan seed and the sample's use, so it is
 deterministic like the built-in ops:
 
 ```python
@@ -22,9 +22,9 @@ deterministic like the built-in ops:
 ```
 
 ```text
-['bright', 'crop', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
+['bright', 'crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
 torch.float32 (8, 3, 64, 64) from torch.uint8
-gain [1.128, 0.586, 1.005, 0.84]
+gain [0.605, 1.469, 1.308, 0.907]
 matches the keyed draw: True
 ```
 
@@ -39,10 +39,10 @@ Two practical points:
 
 - Triton needs the `@triton.jit` function to be defined in a Python file. A function that is `exec`ed or
   typed into a bare REPL does not work.
-- forebay's draws are exposed to your kernel. `uniform(seed, draw, op, k)` is the generator that every
-  built-in op uses, keyed by the sample's draw key (`batch["draw"]`: its stream position, unless
-  `Plan(draws=)` keys it by row), and `forebay.geometric.uniform(seed, draw_keys, op, k)` reproduces the draw in NumPy, as
-  the last line above shows. The built-in ops use op ids below 256, so use ids from 256 up for your own.
+- forebay's draws are exposed to your kernel. `uniform(draw, op, k)` is the generator that every
+  built-in op uses, keyed by the sample's draw key (`batch["draw"]`: the plan seed and the sample's use folded into
+  one 64-bit key; with `Plan(draws=)`, the key of its row), and [`forebay.random.uniform(draw_keys, op, k)`][forebay.random.uniform]
+  reproduces the draw in NumPy, as the last line above shows. The built-in ops use op ids below 256, so use ids from 256 up for your own.
 
 ## The declaration
 
@@ -58,7 +58,7 @@ unknown name raises `ValueError`.
 | a `float` | a `float32` |
 | a NumPy array | a pointer to a constant table, uploaded once |
 | `forebay.kernel.SEED` | the plan seed (`int64`) |
-| `forebay.kernel.DRAWS` | a pointer to the samples' draw keys (`int64`, one per sample): what built-in ops draw their random parameters from |
+| `forebay.kernel.DRAWS` | a pointer to the samples' draw keys (`int64`, one per sample), which already hold the plan seed: what built-in ops draw their random parameters from |
 
 Shapes, numbers and the grid are **expressions over the inputs' shapes**, evaluated in Rust for each
 batch. The building blocks are [`dim`][forebay.kernel.dim]`("image", 0)`,
@@ -147,8 +147,9 @@ own ranged and coalesced IO, and calls `fn(sample)` on a pool of threads.
 `sample` is a dict that holds:
 
 - the `row`, `position`, `epoch` and `copy`;
-- a `seed`, and a NumPy `rng` seeded from it, which is deterministic per use and the same for any thread
-  count, rank layout or resume;
+- a `draw`, the use's draw key (the `batch["draw"]` that a lane gives the same use), which is the same for any
+  thread count, rank layout or resume. Draw from it with `forebay.random.uniform(draw, op, k)` and
+  `forebay.random.normal(draw, op, k)`;
 - the blob columns, as zero-copy read-only views (call `bytes(x)` to keep one);
 - the attributes requested with `.fields(...)`;
 - `read(rows, columns)`, for reading extra rows such as mosaic partners, pairs or negatives.

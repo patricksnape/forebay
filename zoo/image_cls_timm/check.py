@@ -64,13 +64,13 @@ it.close()
 it = iter(aug_p.to_torch("cuda:0"))
 _, ab = next(it)
 it.close()
-pos = ab["position"]
-ops, args = R.draws(L.RA, aug_p.plan.seed, pos)
+draws = ab["draw"]
+ops, args = R.draws(L.RA, draws)
 mean = torch.tensor(L.MEAN, device="cuda")[:, None, None]
 std = torch.tensor(L.STD, device="cuda")[:, None, None]
-pr = A.params([L.RA, forebay.Normalize(L.MEAN, L.STD), L.ERASE], aug_p.plan.seed, pos, 224, 224)
+pr = A.params([L.RA, forebay.Normalize(L.MEAN, L.STD), L.ERASE], draws, 224, 224)
 worst, off = 0.0, []
-for i in range(len(pos)):
+for i in range(len(draws)):
     im = Image.fromarray(rb["image"][i].permute(1, 2, 0).cpu().numpy())
     for j in range(ops.shape[1]):
         if ops[i, j] < 0:
@@ -95,7 +95,7 @@ r.check("pixels == timm PIL ops on the same crops (outside erased boxes)", np.me
 
 # 3. RandomErasing.
 te = reference.record_erasing(20000)
-pe = A.params([L.ERASE], 0, np.arange(20000), 224, 224)["erase"]
+pe = A.params([L.ERASE], np.arange(20000), 224, 224)["erase"]
 fa = (pe[:, 2] * pe[:, 3]) / (224 * 224)
 r.check("erasing rate (0.25)", abs((fa > 0).mean() - (te > 0).mean()) < 0.015, forebay=float((fa > 0).mean()),
         timm=float((te > 0).mean()))
@@ -105,7 +105,7 @@ r.check("erased area share (KS)", d < crit, ks=d, critical=crit)
 # 4. Mixup.
 tm = reference.record_mixup(20000)
 mx = forebay.Mixup(num_classes=1000)
-fm = [MX.params(mx, 0, np.arange(8 * s, 8 * s + 8), 224, 224) for s in range(20000)]
+fm = [MX.params(mx, np.arange(8 * s, 8 * s + 8), 224, 224) for s in range(20000)]
 tcut = np.mean([c for _, c in tm])
 fcut = np.mean([p["cutmix"][0] for p in fm])
 r.check("CutMix share (switch_prob 0.5)", abs(tcut - fcut) < 0.015, forebay=float(fcut), timm=float(tcut))

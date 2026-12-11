@@ -22,7 +22,7 @@ r = Report("flow_raft")
 n = 20000
 ra, re_, rc, rsz = reference.draws(n, 436, 1024)
 ops = L.GEO + (L.JITTER, L.ERASER)
-p0, p1 = A.params(ops, 0, np.arange(n), 436, 1024, 0), A.params(ops, 0, np.arange(n), 436, 1024, 1)
+p0, p1 = A.params(ops, np.arange(n), 436, 1024, 0), A.params(ops, np.arange(n), 436, 1024, 1)
 fa = (p0["cj_factors"] != p1["cj_factors"]).any(1) | (p0["cj_order"] != p1["cj_order"]).any(1)
 sd = lambda q: float(np.sqrt(q * (1 - q) / n))  # noqa: E731
 r.check("asymmetric share", abs(fa.mean() - ra.mean()) < 4 * sd(0.2), forebay=float(fa.mean()), raft=float(ra.mean()))
@@ -45,15 +45,15 @@ raw = L.pipeline(uri, batch=8, photometric=False)
 it = iter(raw.to_torch("cuda:0"))
 _, rb = next(it)
 it.close()
-pos = b["position"]
-q0, q1 = A.params(ops, pipe.plan.seed, pos, 436, 1024, 0), A.params(ops, pipe.plan.seed, pos, 436, 1024, 1)
+draws = b["draw"]
+q0, q1 = A.params(ops, draws, 436, 1024, 0), A.params(ops, draws, 436, 1024, 1)
 same_ok, fill_ok, img1_ok = True, True, True
-for j in range(len(pos)):
+for j in range(len(draws)):
     sym = (q0["cj_factors"][j] == q1["cj_factors"][j]).all() and (q0["cj_order"][j] == q1["cj_order"][j]).all()
     # Identical jitter <=> identical photometric map: compare against the oracle per column.
-    ref1 = A.reference(rb["img1"][j:j + 1], (L.JITTER,), pipe.plan.seed, pos[j:j + 1], column=0)
-    ref2 = A.reference(rb["img2"][j:j + 1], (L.JITTER,), pipe.plan.seed, pos[j:j + 1], column=1)
-    ref2_as1 = A.reference(rb["img2"][j:j + 1], (L.JITTER,), pipe.plan.seed, pos[j:j + 1], column=0)
+    ref1 = A.reference(rb["img1"][j:j + 1], (L.JITTER,), draws[j:j + 1], column=0)
+    ref2 = A.reference(rb["img2"][j:j + 1], (L.JITTER,), draws[j:j + 1], column=1)
+    ref2_as1 = A.reference(rb["img2"][j:j + 1], (L.JITTER,), draws[j:j + 1], column=0)
     same_ok &= bool(torch.allclose(ref2, ref2_as1)) == bool(sym)
     for y0, x0, h, w in q1["occlude"][j]:
         if h > 0:

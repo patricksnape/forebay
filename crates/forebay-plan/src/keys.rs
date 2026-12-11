@@ -1,6 +1,7 @@
 //! Random draws keyed by what they are for, never by where they run: (seed, unit, copy, epoch, op).
 //! Nothing depends on the rank, the world size or the step, so augmentations are identical whatever
 //! the mesh, and any draw can be recomputed after a resume.
+use crate::augment::mix;
 use crate::philox::{key, philox4x32_10, unit_f64};
 
 /// Largest unit id (counter layout: 40 bits of unit, 24 bits of copy).
@@ -52,8 +53,9 @@ pub enum Draws {
 
 impl Draws {
     /// The item keys and the draw key of a use: `copy` of `unit` in `epoch`, at stream `position`.
-    /// The draw key is what the position-keyed draws (lane crops, batch stages) take: the position
-    /// itself per use, otherwise a key of the unit (and the augmentation epoch) shared by its uses.
+    /// The draw key is what the stage draws (augmentations, mixup, mosaic, text, user stages) take: a
+    /// mix of the seed and the position per use, otherwise of the unit (and the augmentation epoch)
+    /// shared by its uses.
     pub fn keys(
         self,
         seed: u64,
@@ -87,20 +89,25 @@ impl Draws {
                 aug_epoch: aug_epoch_offset,
             },
         };
-        (keys, draw_key(self, unit, aug_epoch, position))
+        (keys, draw_key(self, seed, unit, aug_epoch, position))
     }
 }
 
 /// The draw key of a use of `unit` in augmentation epoch `aug_epoch` at stream `position` (see
-/// [`Draws::keys`]). Distinct units (and epochs, per epoch) never share a key.
-pub fn draw_key(draws: Draws, unit: u64, aug_epoch: u32, position: u64) -> u64 {
-    let x = match draws {
-        Draws::PerUse => return position,
-        Draws::PerEpoch => unit | (aug_epoch as u64 & 0x3F_FFFF) << 40 | 1 << 62,
-        Draws::PerRow => unit | 2 << 62,
+/// [`Draws::keys`]): `mix(seed ^ mix(base))`, where `base` is the position per use and otherwise a
+/// finalised key of the unit (and the epoch). Under one seed, distinct units (and epochs, per epoch)
+/// never share a key.
+pub fn draw_key(draws: Draws, seed: u64, unit: u64, aug_epoch: u32, position: u64) -> u64 {
+    let base = match draws {
+        Draws::PerUse => position,
+        Draws::PerEpoch => finalise(unit | (aug_epoch as u64 & 0x3F_FFFF) << 40 | 1 << 62),
+        Draws::PerRow => finalise(unit | 2 << 62),
     };
-    // (the SplitMix64 finalizer: a bijection, so distinct inputs stay distinct)
-    let mut z = x;
+    mix(seed ^ mix(base))
+}
+
+/// The SplitMix64 finaliser: a bijection, so distinct inputs stay distinct.
+fn finalise(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
@@ -197,5 +204,55 @@ mod tests {
         };
         assert_eq!(fresh.bits(Op::Clip, 0), k().bits(Op::Clip, 0));
         assert_ne!(fresh.bits(Op::Aug(0), 0), k().bits(Op::Aug(0), 0));
+    }
+
+    #[test]
+    fn draw_key_is_the_folded_mix() {
+        assert_eq!(draw_key(Draws::PerUse, 5, 11, 0, 42), mix(5 ^ mix(42)));
+        assert_eq!(draw_key(Draws::PerUse, 0, 11, 0, 0), mix(mix(0)));
+        let base = finalise(11 | 2 << 62);
+        assert_eq!(draw_key(Draws::PerRow, 5, 11, 3, 42), mix(5 ^ mix(base)));
+    }
+
+    #[test]
+    fn draw_keys_differ_by_seed_and_position() {
+        for draws in [Draws::PerUse, Draws::PerEpoch, Draws::PerRow] {
+            let a = draw_key(draws, 1, 10, 0, 100);
+            assert_ne!(a, draw_key(draws, 2, 10, 0, 100), "{draws:?} seed");
+            if draws != Draws::PerUse {
+                assert_ne!(a, draw_key(draws, 1, 11, 0, 100), "{draws:?} unit");
+            }
+        }
+        let keys: std::collections::HashSet<u64> = (0..1000)
+            .map(|p| draw_key(Draws::PerUse, 1, 10, 0, p))
+            .collect();
+        assert_eq!(keys.len(), 1000);
+        assert_ne!(
+            draw_key(Draws::PerUse, 1, 10, 0, 100),
+            draw_key(Draws::PerUse, 1, 10, 0, 101)
+        );
+    }
+
+    #[test]
+    fn draw_keys_are_shared_where_the_mode_says() {
+        // PerEpoch: shared across positions and copies within an epoch, fresh in the next.
+        let e = |ep, pos| draw_key(Draws::PerEpoch, 1, 10, ep, pos);
+        assert_eq!(e(0, 5), e(0, 900));
+        assert_ne!(e(0, 5), e(1, 5));
+        // PerRow: shared across positions and epochs.
+        let r = |ep, pos| draw_key(Draws::PerRow, 1, 10, ep, pos);
+        assert_eq!(r(0, 5), r(7, 900));
+        // PerUse: the position decides.
+        let u = |ep, pos| draw_key(Draws::PerUse, 1, 10, ep, pos);
+        assert_eq!(u(0, 5), u(3, 5));
+        assert_ne!(u(0, 5), u(0, 6));
+    }
+
+    #[test]
+    fn keys_return_the_folded_draw_key() {
+        for draws in [Draws::PerUse, Draws::PerEpoch, Draws::PerRow] {
+            let (_, d) = draws.keys(9, 10, 1, 4, 2, 77);
+            assert_eq!(d, draw_key(draws, 9, 10, 6, 77));
+        }
     }
 }

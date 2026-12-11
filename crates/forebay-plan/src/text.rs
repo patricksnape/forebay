@@ -1,4 +1,4 @@
-//! Text ops (forebay.text): per-use caption ops whose draws are keyed by (seed, position, op), like the
+//! Text ops (forebay.text): per-use caption ops whose draws are keyed by (draw key, op), like the
 //! geometric and colour augmentations, so a caption is the same for any rank layout, thread count or resume.
 //! kohya sd-scripts semantics for the tag ops (`shuffle_caption`, `keep_tokens`, `caption_tag_dropout_rate`,
 //! `caption_dropout_rate`).
@@ -22,10 +22,10 @@ pub enum TextOp {
     CaptionDropout { p: f64, replacement: String },
 }
 
-/// U[0, 1) for draw `k` of text op `op` (its index in the op list) of the use at `pos`. The op sits above any
+/// U[0, 1) for draw `k` of text op `op` (its index in the op list) of the use with draw key `draw`. The op sits above any
 /// draw index (a tag op draws once per tag), clear of the augmentations' op codes.
-fn uniform(seed: u64, pos: u64, op: usize, k: usize) -> f64 {
-    crate::augment::uniform(seed, pos, (0x100 + op as u32) << 24, k as u32)
+fn uniform(draw: u64, op: usize, k: usize) -> f64 {
+    crate::augment::uniform(draw, (0x100 + op as u32) << 24, k as u32)
 }
 
 /// The non-blank alternatives of `text` (the whole text when there are none).
@@ -43,10 +43,10 @@ fn tags<'a>(text: &'a str, sep: &str) -> Vec<&'a str> {
 }
 
 /// Apply `ops`, in order, to one use's `text`.
-pub fn apply(text: &str, ops: &[TextOp], seed: u64, pos: u64) -> String {
+pub fn apply(text: &str, ops: &[TextOp], draw: u64) -> String {
     let mut text = text.to_string();
     for (i, o) in ops.iter().enumerate() {
-        let u = |k: usize| uniform(seed, pos, i, k);
+        let u = |k: usize| uniform(draw, i, k);
         text = match o {
             TextOp::Choice { sep } => {
                 let alts = alternatives(&text, sep);
@@ -103,16 +103,15 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_per_position_and_seed() {
+    fn deterministic_per_draw_key() {
         let ops = [TextOp::TagShuffle {
             sep: s(","),
             keep: 1,
         }];
         let t = "a, b, c, d, e, f, g, h";
-        assert_eq!(apply(t, &ops, 1, 5), apply(t, &ops, 1, 5));
-        let all: std::collections::HashSet<String> =
-            (0..50).map(|p| apply(t, &ops, 1, p)).collect();
-        assert!(all.len() > 10, "positions draw differently");
+        assert_eq!(apply(t, &ops, 5), apply(t, &ops, 5));
+        let all: std::collections::HashSet<String> = (0..50).map(|p| apply(t, &ops, p)).collect();
+        assert!(all.len() > 10, "draw keys draw differently");
         for out in &all {
             assert!(out.starts_with("a, "), "{out}");
             let mut v: Vec<&str> = out.split(", ").collect();
@@ -125,15 +124,15 @@ mod tests {
     fn choice_longest_and_dropouts() {
         let t = "one\n\nthree words here\n  \ntwo words";
         let picks: std::collections::HashSet<String> = (0..60)
-            .map(|p| apply(t, &[TextOp::Choice { sep: s("\n") }], 3, p))
+            .map(|p| apply(t, &[TextOp::Choice { sep: s("\n") }], p))
             .collect();
         assert_eq!(picks.len(), 3, "{picks:?}");
         assert_eq!(
-            apply(t, &[TextOp::Longest { sep: s("\n") }], 3, 0),
+            apply(t, &[TextOp::Longest { sep: s("\n") }], 0),
             "three words here"
         );
         assert_eq!(
-            apply("ab\ncd", &[TextOp::Longest { sep: s("\n") }], 3, 0),
+            apply("ab\ncd", &[TextOp::Longest { sep: s("\n") }], 0),
             "ab"
         );
         let drop_all = [TextOp::TagDropout {
@@ -141,17 +140,17 @@ mod tests {
             sep: s(","),
             keep: 2,
         }];
-        assert_eq!(apply("a,b , c,d", &drop_all, 0, 0), "a, b");
+        assert_eq!(apply("a,b , c,d", &drop_all, 0), "a, b");
         let never = [TextOp::CaptionDropout {
             p: 0.0,
             replacement: s(""),
         }];
-        assert_eq!(apply("x", &never, 0, 0), "x");
+        assert_eq!(apply("x", &never, 0), "x");
         let always = [TextOp::CaptionDropout {
             p: 1.0,
             replacement: s("-"),
         }];
-        assert_eq!(apply("x", &always, 0, 0), "-");
+        assert_eq!(apply("x", &always, 0), "-");
         assert_eq!(
             apply(
                 "",
@@ -159,11 +158,10 @@ mod tests {
                     sep: s(","),
                     keep: 0
                 }],
-                0,
                 0
             ),
             ""
         );
-        assert_eq!(apply("", &[TextOp::Choice { sep: s("\n") }], 0, 0), "");
+        assert_eq!(apply("", &[TextOp::Choice { sep: s("\n") }], 0), "");
     }
 }

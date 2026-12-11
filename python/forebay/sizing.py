@@ -249,7 +249,7 @@ def short_edge_sizes(seed: int, draw_keys: ArrayLike, widths: Iterable[float], h
                      choices: Sequence[int], max_size: int) -> I64:
     """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
 
-    The lane's first draw for the item (splitmix64 keyed by seed and position) picks the short side from
+    The lane's first draw for the item (splitmix64 keyed by the seed and the draw key) picks the short side from
     `choices`, then detectron2's `get_output_shape` gives the size.
 
     Args:

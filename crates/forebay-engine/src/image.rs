@@ -4544,6 +4544,7 @@ impl ImageLane {
                                     aug.seed,
                                     forebay_plan::draw_key(
                                         draws_mode,
+                                        aug.seed,
                                         x.unit,
                                         b.epoch,
                                         pos0 + i as u64,
@@ -4607,6 +4608,7 @@ impl ImageLane {
                                         pool_base + off,
                                         forebay_plan::draw_key(
                                             draws_mode,
+                                            aug.seed,
                                             b.uses[i].unit,
                                             b.epoch,
                                             pos0 + i as u64,
@@ -4652,7 +4654,13 @@ impl ImageLane {
                             .iter()
                             .enumerate()
                             .map(|(i, x)| {
-                                forebay_plan::draw_key(draws_mode, x.unit, b.epoch, pos0 + i as u64)
+                                forebay_plan::draw_key(
+                                    draws_mode,
+                                    aug.seed,
+                                    x.unit,
+                                    b.epoch,
+                                    pos0 + i as u64,
+                                )
                             })
                             .collect(),
                         rows: b.uses.iter().map(|x| x.unit).collect(),
@@ -4685,6 +4693,7 @@ impl ImageLane {
                             jpeg: buf.filter(|_| !injected_fail(bt.rows[slot])),
                             draw: forebay_plan::draw_key(
                                 draws_mode,
+                                aug.seed,
                                 b.uses[slot].unit,
                                 b.epoch,
                                 pos0 + slot as u64,
@@ -5877,7 +5886,7 @@ impl ImageLane {
 
     /// The batch's metadata around its images.
     fn batch_of(&self, b: &Batch, images: BatchTensor) -> ImageBatch {
-        // Items: the crop and flip each image drew, replayed from its size and position (the decode threads drew the
+        // Items: the crop and flip each image drew, replayed from its size and draw key (the decode threads drew the
         // same: the draws depend only on them) for the batch's output size, so the batch carries them.
         // Each item's size is the one its decode read from the header (the manifest's when it was not read).
         let idx = &self.planner.model.idx;
@@ -5895,7 +5904,7 @@ impl ImageLane {
             if b.units.is_empty() && shape.len() >= 2 && sizes.iter().any(Option::is_some) {
                 let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
                 let known: Vec<(u32, u32)> = sizes.iter().map(|s| s.unwrap_or((0, 0))).collect();
-                self.item_crops(out, &known, &b.positions)
+                self.item_crops(out, &known, &b.draws)
                     .into_iter()
                     .zip(&sizes)
                     .map(|(c, s)| {

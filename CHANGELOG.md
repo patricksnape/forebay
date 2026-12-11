@@ -118,6 +118,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Every stage's random draws come from one 64-bit draw key per sample, `batch["draw"]`, which folds the plan seed
+  into the sample's use. The `seed` argument is gone from `forebay.augment`, `forebay.geometric`,
+  `forebay.mixup`, `forebay.mosaic`, `forebay.randaugment` and `forebay.text` (`forebay.text.apply(text, ops,
+  draw)`), from the stage classes and from `forebay.kernels.rand.uniform(draw, op, k)`, which a Triton kernel calls
+  and `forebay.random.uniform(draws, op, k)` reproduces in NumPy (`forebay.random` replaces
+  `forebay.geometric.uniform`). A `.python` sample carries its `draw` instead of `seed` and `rng`, and
+  `Pipeline.python` batches carry `draw`. Draws, and so augmented pixels, differ from earlier releases for the same
+  plan.
 - The image lane's GPU decoded pool (`forebay.tuning.Image(gpu_pool_mb=)`) evicts by next use when the dataset
   has its images' sizes, as the audio and patch pools do: on ImageNet-500/100 with four uses per row, 256 MB of
   pool hit 31 % of the uses (13 % before) and 1 GB hit 74 % (64 % before). `plan_view` models the same placement.
@@ -295,6 +303,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Removed
 
+- `SampleKey.SEED` and `SampleKey.RNG` of `forebay.keys`: a `.python` sample has no `seed` or `rng` key (it has `draw`).
 - `len(pipe)`: the step loop has no end; `pipe.steps_per_epoch(e)` counts an epoch's steps, and
   `len(forebay.Epochs(pipe))` is a trainer's length.
 - `index.files(label="parent")`: pass `path=forebay.index.PARENT` (the same labels), or

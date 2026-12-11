@@ -33,7 +33,7 @@ def ks(a, b):
 
 
 star = R.draws(N, S)
-g = forebay.geometric.params(list(L.GEO), 0, np.arange(N), S, S)
+g = forebay.geometric.params(list(L.GEO), np.arange(N), S, S)
 lin = np.linalg.inv(g["affine_inv"])[:, :2, :2]
 f_rot = np.arctan2(lin[:, 1, 0], lin[:, 0, 0])
 f_scale = np.sqrt(np.abs(np.linalg.det(lin)))
@@ -60,10 +60,10 @@ it.close()
 it = iter(raw.to_torch("cuda:0"))
 _, rb = next(it)
 it.close()
-pos = ab["position"]
-pr = forebay.geometric.params(list(L.GEO), aug.plan.seed, pos, S, S)
+draws = ab["draw"]
+pr = forebay.geometric.params(list(L.GEO), draws, S, S)
 pix, lmk_err = [], 0.0
-for i in range(len(pos)):
+for i in range(len(draws)):
     F = pr["fwd"][i]  # output <- input, continuous coordinates (pixel centres at +0.5)
     T, Ti = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1.0]]), np.array([[1, 0, -0.5], [0, 1, -0.5], [0, 0, 1.0]])
     M = (Ti @ F @ T)[:2].astype(np.float64)  # cv2: integer pixel centres

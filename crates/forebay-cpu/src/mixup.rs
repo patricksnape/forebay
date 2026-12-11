@@ -24,15 +24,14 @@ struct Mix<'a, T> {
 #[allow(clippy::too_many_arguments)]
 pub fn run<T: FloatElem>(
     spec: &MixupSpec,
-    seed: u64,
-    positions: &[u64],
+    draws: &[u64],
     x: &[T],
     (h, w): (usize, usize),
     labels: &[i64],
     out: &mut [T],
     targets: &mut [f32],
 ) -> Result<()> {
-    let b = positions.len();
+    let b = draws.len();
     let c = spec.num_classes as usize;
     if labels.len() != b || targets.len() != b * c || out.len() != x.len() || b == 0 {
         return Err(format!(
@@ -43,7 +42,7 @@ pub fn run<T: FloatElem>(
             out.len()
         ));
     }
-    let p = mixup_params(spec, seed, positions, h as u32, w as u32)?;
+    let p = mixup_params(spec, draws, h as u32, w as u32)?;
     let lam: Vec<f32> = p.lam.iter().map(|&v| v as f32).collect();
     // Soft targets, in torch's float32 operation order (no fused multiply-add).
     let s = spec.label_smoothing;

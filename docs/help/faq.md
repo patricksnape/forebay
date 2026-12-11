@@ -244,9 +244,9 @@ not.
 - **Where does the time go?** `with forebay.trace("run.json"):` records per-item decode, the lanes'
   waits and your step as a Chrome trace, which you open in ui.perfetto.dev. Under Nsight Systems the same spans appear as NVTX
   ranges ([Explain and check](../concepts/explain.md#trace-and-debug)).
-- **What did my augmentation do to a sample?** `forebay.augment.params(ops, seed, positions, H, W)` returns
+- **What did my augmentation do to a sample?** `forebay.augment.params(ops, draw_keys, H, W)` returns
   the draws, such as the crop
-  box and jitter factors, for any positions ([Augmentation](../guides/augment.md#determinism)).
+  box and jitter factors, for any draw keys ([Augmentation](../guides/augment.md#determinism)).
 
 ## Still stuck
 

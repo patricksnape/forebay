@@ -9,9 +9,9 @@ with `threads`.
 
 A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
-- "seed" and "rng" (a numpy Generator set from it): deterministic per use, the same for any
-  thread count, rank layout or resume; draw augmentations from it during the call (each worker thread
-  has one generator, set again for every sample it runs);
+- "draw": the use's draw key (an int, the `batch["draw"]` a lane gives that use): the same for any thread count,
+  rank layout or resume. Draw random numbers from it with `forebay.random.uniform(draw, op, k)` and
+  `forebay.random.normal`;
 - one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=forebay.Blobs.VIEW,
   default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
   read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
@@ -43,14 +43,10 @@ if TYPE_CHECKING:
     from forebay import Pipeline, _DeviceArg, _forebay, _Lane
     from forebay.plan_view import PlanView
 
-#: The PCG64 state of a sample's generator is (seed, seed ^ _SEED_MIX), with the fixed odd increment _PCG_INC.
-_SEED_MIX = 0x9E3779B97F4A7C15
-_PCG_INC = 0xDA3E39CB94B95BDB5851F42D4C957F2D
-
-#: What fn receives: a dict of the keys above (row, position, epoch, copy, seed, rng, read, blob columns,
+#: What fn receives: a dict of the keys above (row, position, epoch, copy, draw, read, blob columns,
 #: fields): values of many types (Any: user code reads them by key).
 Sample: TypeAlias = dict[str, Any]
-#: One planned use: (row, position, epoch, copy, seed).
+#: One planned use: (row, position, epoch, copy, draw key).
 _Use: TypeAlias = tuple[int, int, int, int, int]
 #: A step's reads: (step, its uses, per use the blobs of the read columns; None: unreadable).
 #: A step read: (step, its uses, their blobs, whether the batch is empty: its one use is padding, run only to give
@@ -247,19 +243,8 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     th = threading.Thread(target=reader, name="forebay-python-read", daemon=True)
     th.start()
 
-    local = threading.local()
-
     def call(sample: Sample) -> _Result:
         t = time.perf_counter()
-        # This thread's generator, set from the sample's seed: setting a bit generator's state costs about a
-        # tenth of making a seeded Generator.
-        g = getattr(local, "rng", None)
-        if g is None:
-            g = local.rng = np.random.Generator(np.random.PCG64(0))
-        seed = int(sample[SampleKey.SEED.value])
-        g.bit_generator.state = {"bit_generator": "PCG64", "has_uint32": 0, "uinteger": 0,
-                                 "state": {"state": (seed << 64) | (seed ^ _SEED_MIX), "inc": _PCG_INC}}
-        sample[SampleKey.RNG.value] = g
         try:
             return spec.fn(sample), None
         except Exception as e:  # noqa: BLE001 (user code)
@@ -286,9 +271,9 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             raise item
         s, uses, blobs, empty = item
         futs = []
-        for (row, position, epoch, copy, seed), b in zip(uses, blobs):
+        for (row, position, epoch, copy, draw), b in zip(uses, blobs):
             smp = {Meta.ROW.value: row, Meta.POSITION.value: position, Meta.EPOCH.value: epoch,
-                   SampleKey.COPY.value: copy, SampleKey.SEED.value: seed, SampleKey.READ.value: read}
+                   Meta.DRAW.value: draw, SampleKey.COPY.value: copy, SampleKey.READ.value: read}
             smp.update(zip(cols, b))
             if fields:
                 for k, (v, _) in fields.items():
@@ -327,8 +312,9 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             add_time("collate_s", t)
             if isinstance(batch, dict):
                 rows, positions, epochs = np.asarray([u[:3] for u in delivered], np.int64).reshape(-1, 3).T.copy()
+                draws = np.asarray([u[4] for u in delivered], np.int64)
                 for name, v in ((Meta.ROW, rows), (Meta.POSITION, positions), (Meta.EPOCH, epochs),
-                                (Meta.FAILURES, len(fails))):
+                                (Meta.DRAW, draws), (Meta.FAILURES, len(fails))):
                     batch.setdefault(name.value, v)
             pipe._state["step"] = s + 1
             yield s, batch
@@ -339,7 +325,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
 
 
 def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
-    """Return the `PlanView` of a python-stage pipeline: each use's row, epoch, copy, seed and bytes.
+    """Return the `PlanView` of a python-stage pipeline: each use's row, epoch, copy, draw key and bytes.
 
     Args:
         pipe: A pipeline with a `.python(...)` stage.
@@ -351,13 +337,13 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     src = row_source(pipe)
     s0 = pipe._start_step if start is None else start
     per = src.steps(s0, steps)
-    sm: dict[str, list[int]] = {k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "seed", "bytes")}
+    sm: dict[str, list[int]] = {k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes")}
     st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
     for i, uses in enumerate(per):
         rows = [u[0] for u in uses]
         by = src.row_bytes(rows)
         for j, (u, b) in enumerate(zip(uses, by)):
-            for k, v in zip(("step", "slot", "position", "epoch", "row", "copy", "seed", "bytes"),
+            for k, v in zip(("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes"),
                             (s0 + i, j, u[1], u[2], u[0], u[3], u[4], b)):
                 sm[k].append(v)
         st["step"].append(s0 + i)
@@ -365,6 +351,6 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
         st["bytes"].append(sum(by))
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
-    columns: dict[str, Sequence[Any] | NDArray] = {**sm, "seed": np.asarray(sm["seed"], dtype=np.uint64)}
+    columns: dict[str, Sequence[Any] | NDArray] = {**sm, "draw": np.asarray(sm["draw"], dtype=np.int64)}
     return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch_size,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

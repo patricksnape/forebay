@@ -95,7 +95,6 @@ fn main() {
         let sp = AugmentSpec {
             geo: crop224(),
             aug,
-            seed: 3,
             ra: None,
         };
         let x = Planes::contiguous(&x256, [B, 3, 256, 256]).unwrap();

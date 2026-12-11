@@ -14,8 +14,8 @@ pipe = (forebay.Pipeline(plan).image(column="img1", ...).image(column="img2", ..
                    columns=["img1", "img2"], targets={"flow": forebay.Role.VECTOR_FIELD}))
 ```
 
-Draws are a pure function of (plan seed, the sample's global stream position, op): the same for any
-rank layout, thread count or resume. RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor
+Draws are a pure function of (the sample's draw key, op), and the draw key holds the plan seed and the
+sample's use (`forebay.random`): the same for any rank layout, thread count or resume. RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor
 (scale 2^U(lo, hi) with p `p`, per-axis stretch 2^U(-s, s) with p `stretch_p`, scaled size at
 least crop + margin, random crop; flips after the resize, before the crop). Layouts: image lanes
 give `[B, C, H, W]`; raw tensors `[B, H, W, C]` (C = 2 for flow); masks / depth may be `[B, H, W]`.
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -33,6 +33,7 @@ from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay.options import Coords, Dist, Role
+from forebay.random import batch_draws, normal, uniform
 
 if TYPE_CHECKING:
     import torch
@@ -266,70 +267,6 @@ def _affine_inverse(angle: F64, tx: F64, ty: F64, scale: F64, shx: F64, shy: F64
     return m
 
 
-_M = np.uint64(0xFFFFFFFFFFFFFFFF)
-_G, _C1, _C2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)
-_S30, _S27, _S31, _S11 = np.uint64(30), np.uint64(27), np.uint64(31), np.uint64(11)
-
-
-def _mix(x: npt.NDArray[np.uint64]) -> npt.NDArray[np.uint64]:
-    """splitmix64's finaliser on a uint64 array (array arithmetic wraps mod 2^64 silently)."""
-    x = x + _G
-    x = (x ^ (x >> _S30)) * _C1
-    x = (x ^ (x >> _S27)) * _C2
-    return x ^ (x >> _S31)
-
-
-def _mix_int(x: int) -> int:
-    """_mix on a Python int (mod 2^64)."""
-    x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
-    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-    return x ^ (x >> 31)
-
-
-
-def batch_draws(batch: Batch) -> Any:
-    """Return each sample's draw key: `batch["draw"]`, the key every built-in stage draws its random parameters from.
-
-    A pipeline's batches carry it. It is the sample's stream position (`batch["position"]`) unless `Plan(draws=)`
-    keys it by row, so a batch made by hand with positions alone draws as a pipeline's would per use.
-
-    Args:
-        batch: The batch."""
-    return batch["draw"] if "draw" in batch else batch["position"]
-
-@overload
-def uniform(seed: int, draw_keys: int | np.integer[Any], op: int, k: int) -> float: ...
-@overload
-def uniform(seed: int, draw_keys: Sequence[int] | NDArray, op: int, k: int) -> F64: ...
-def uniform(seed: int, draw_keys: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: int) -> float | F64:
-    """Draw `U[0, 1)` per position, keyed by `(seed, position, op, k)` (splitmix64).
-
-    Called ~80 times per batch by the augment stages: constants are prebuilt and no errstate
-    context is entered, which took it from 59 to a few us per call.
-
-    Args:
-        seed: Plan seed.
-        draw_keys: The draw key(s) of the sample(s) (`batch["draw"]`: the stream position, unless `Plan(draws=)` keys it by row).
-        op: Draw op id (`DrawOp`).
-        k: Index of the draw within the op.
-
-    Returns:
-        A float for an integer key, else a float64 array shaped like `draw_keys`.
-    """
-    key = (op << 8 | k) * 0x632BE59BD9B4E019 & 0xFFFFFFFFFFFFFFFF
-    sd = seed & 0xFFFFFFFFFFFFFFFF
-    if isinstance(draw_keys, (int, np.integer)) or not np.ndim(draw_keys):
-        pos0 = int(cast("int", draw_keys))  # (an int, or a 0-d array)
-        return (_mix_int(sd ^ _mix_int(pos0 ^ key)) >> 11) / float(1 << 53)
-    if len(draw_keys) <= 16:  # (a batch: Python ints beat numpy's per-ufunc cost on a few values)
-        return np.array([(_mix_int(sd ^ _mix_int(int(q) ^ key)) >> 11) / float(1 << 53) for q in draw_keys],
-                        np.float64)
-    p = np.asarray(draw_keys, np.uint64).reshape(-1)
-    x = _mix(np.uint64(sd) ^ _mix(p ^ np.uint64(key)))
-    return (x >> _S11).astype(np.float64) / float(1 << 53)
-
-
 def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
     """The geometric ops as forebay_plan::augment's spec ([forebay._forebay.GeoOp], defined in Rust)."""
     from forebay._forebay import GeoOp
@@ -369,15 +306,14 @@ def _from_native(d: Mapping[str, _DrawValue]) -> Params:
     return {k: (np.frombuffer(v[0], v[1]).reshape(v[2]).copy() if isinstance(v, tuple) and isinstance(v[0], bytes) else v) for k, v in d.items()}
 
 
-def params(ops: Sequence[GeometricOp], seed: int, draw_keys: Sequence[int] | NDArray, H: int, W: int) -> Params:
+def params(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: int, W: int) -> Params:
     """Make the geometric draws in Rust (`forebay_plan::augment`).
 
     One call per batch with the GIL released; `params_reference` is the same draws in Python.
 
     Args:
         ops: Geometric ops, in order.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         H: Input height in pixels.
         W: Input width in pixels.
 
@@ -387,14 +323,12 @@ def params(ops: Sequence[GeometricOp], seed: int, draw_keys: Sequence[int] | NDA
     from forebay import _forebay
 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
-    d = _from_native(_forebay.augment_draws(_native_geo(ops), None, int(seed) & 0xFFFFFFFFFFFFFFFF,
-                                           pos, int(H), int(W)))
+    d = _from_native(_forebay.augment_draws(_native_geo(ops), None, pos, int(H), int(W)))
     d["ch"], d["cw"] = int(d["ch"]), int(d["cw"])
     return d
 
 
-def params_reference(ops: Sequence[GeometricOp], seed: int, draw_keys: Sequence[int] | NDArray, H: int,
-                     W: int) -> Params:
+def params_reference(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: int, W: int) -> Params:
     """Make the geometric draws in Python, as a reference for `params` to be tested against.
 
     For each sample, the result holds the resize factors `sx` and `sy`, the flips `fx` and `fy` (each +1 or -1),
@@ -409,8 +343,7 @@ def params_reference(ops: Sequence[GeometricOp], seed: int, draw_keys: Sequence[
 
     Args:
         ops: The geometric ops, in the order they apply.
-        seed: The plan's seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         H: The input height, in pixels.
         W: The input width, in pixels.
 
@@ -421,7 +354,7 @@ def params_reference(ops: Sequence[GeometricOp], seed: int, draw_keys: Sequence[
         ValueError: The crop is larger than the scaled input.
     """
     n = len(draw_keys)
-    u: Callable[[_D, int], F64] = lambda op, k: uniform(seed, draw_keys, int(op), k)  # noqa: E731 (op: a DrawOp)
+    u: Callable[[_D, int], F64] = lambda op, k: uniform(draw_keys, int(op), k)  # noqa: E731 (op: a DrawOp)
     sx = np.ones(n)
     sy = np.ones(n)
     fx = np.ones(n)
@@ -466,8 +399,8 @@ def params_reference(ops: Sequence[GeometricOp], seed: int, draw_keys: Sequence[
         on = u(_D.Affine, 0) < aff.p
         tr = aff.translate or (0.0, 0.0)
         if aff.dist is Dist.NORMAL:
-            def z(k: int) -> F64:  # Box-Muller of two keyed uniforms
-                return np.sqrt(-2 * np.log(np.maximum(u(_D.Affine, k), 1e-300))) * np.cos(2 * np.pi * u(_D.Affine, k + 1))
+            def z(k: int) -> F64:
+                return normal(draw_keys, int(_D.Affine), k)
 
             angle = _sigma(aff.degrees, "degrees") * z(10)
             tx, ty = tr[0] * cw * z(12), tr[1] * ch * z(14)
@@ -576,36 +509,36 @@ def _input_size(batch: Batch, targets: Mapping[str, Role], size: tuple[int, int]
     return H, W
 
 
-_EXECS: dict[tuple[tuple[GeometricOp, ...], int, int], _forebay.GeometricExec] = {}
+_EXECS: dict[tuple[tuple[GeometricOp, ...], int], _forebay.GeometricExec] = {}
 
 
-def _exec(ops: Sequence[GeometricOp], seed: int, device: int) -> _forebay.GeometricExec | None:
-    """The Rust executor of `ops` (cached per ops, seed and device), or None without CUDA."""
+def _exec(ops: Sequence[GeometricOp], device: int) -> _forebay.GeometricExec | None:
+    """The Rust executor of `ops` (cached per ops and device), or None without CUDA."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "GeometricExec"):
         return None
-    key = (tuple(ops), int(seed), int(device))
+    key = (tuple(ops), int(device))
+
     def make() -> _forebay.GeometricExec:
         from forebay.kernels import ensure_compiled
 
         ensure_compiled(device)
-        return _forebay.GeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
+        return _forebay.GeometricExec(_native_geo(ops), device=int(device))
 
     return once(_EXECS, key, make)
 
 
-_CPU_EXECS: dict[tuple[tuple[GeometricOp, ...], int], _forebay.CpuGeometricExec] = {}
+_CPU_EXECS: dict[tuple[GeometricOp, ...], _forebay.CpuGeometricExec] = {}
 
 
-def _cpu_exec(ops: Sequence[GeometricOp], seed: int) -> _forebay.CpuGeometricExec | None:
-    """The CPU executor of `ops` (forebay_cpu; cached per ops and seed), or None when the extension has none."""
+def _cpu_exec(ops: Sequence[GeometricOp]) -> _forebay.CpuGeometricExec | None:
+    """The CPU executor of `ops` (forebay_cpu; cached per ops), or None when the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuGeometricExec"):
         return None
-    key = (tuple(ops), int(seed))
-    return once(_CPU_EXECS, key, lambda: _forebay.CpuGeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF))
+    return once(_CPU_EXECS, tuple(ops), lambda: _forebay.CpuGeometricExec(_native_geo(ops)))
 
 
 def _role(role: Role) -> _forebay.Role:
@@ -616,11 +549,11 @@ def _role(role: Role) -> _forebay.Role:
     return native
 
 
-def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str], seed: int,
+def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str],
           draw_keys: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
     """Apply geometric ops to a batch, transforming every target column by its role with one draw per sample.
 
-    The draws are the same ones the augment stage makes for the same ops, seed and draw_keys. On CUDA, the work runs
+    The draws are the same ones the augment stage makes for the same ops and draw_keys. On CUDA, the work runs
     in Rust through `forebay._forebay.GeometricExec`, which makes the draws, uploads them once and launches one kernel
     per target. For host arrays, such as NumPy or CPU PyTorch, `forebay._forebay.CpuGeometricExec` makes the same
     draws and does the kernels' arithmetic on the CPU. [`apply_reference`][forebay.geometric.apply_reference] is a
@@ -630,8 +563,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
         batch: Column names mapped to arrays or tensors. It needs `batch["draw"]` (or `batch["position"]`) unless `draw_keys` is given.
         ops: The geometric ops, in the order they apply.
         targets: Each column's [`forebay.Role`][forebay.Role]. Columns not listed are copied unchanged.
-        seed: The plan's seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row). `None` reads `batch["draw"]`.
+        draw_keys: Each sample's draw key. `None` reads `batch["draw"]`.
         size: The input `(H, W)`, needed when no image-like target gives it, as with only points or boxes.
 
     Returns:
@@ -648,9 +580,9 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     _input_size(batch, targets, size)
     live = [c for c, r in targets.items() if c in batch and r is not Role.NONE]
     dev = cuda_device(batch[live[0]]) if live else None
-    ex = _exec(ops, seed, dev) if dev is not None else None
+    ex = _exec(ops, dev) if dev is not None else None
     if ex is None and live and all(is_host(batch[c]) for c in live):
-        cx = _cpu_exec(ops, seed)
+        cx = _cpu_exec(ops)
         if cx is not None:
             houts = cx.run([(_role(targets[c]), host_input(batch[c])) for c in live], pos,
                            None if size is None else (int(size[0]), int(size[1])), pool=stage_pool())
@@ -658,7 +590,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
             out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, houts)})
             return out
     if ex is None:
-        return apply_reference(batch, ops, targets, seed, pos, size)
+        return apply_reference(batch, ops, targets, pos, size)
     outs = ex.run([(_role(targets[c]), batch[c]) for c in live], pos,
                   None if size is None else (int(size[0]), int(size[1])))
     out = dict(batch)
@@ -666,7 +598,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     return out
 
 
-def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str], seed: int,
+def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str],
                     draw_keys: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
     """Apply geometric ops with PyTorch, on the CPU, as a reference for the native path to be tested against.
 
@@ -677,8 +609,7 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
         batch: Column names mapped to arrays or tensors. It needs `batch["draw"]` (or `batch["position"]`) unless `draw_keys` is given.
         ops: The geometric ops, in the order they apply.
         targets: Each column's [`forebay.Role`][forebay.Role].
-        seed: The plan's seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row). `None` reads `batch["draw"]`.
+        draw_keys: Each sample's draw key. `None` reads `batch["draw"]`.
         size: The input `(H, W)`, needed when no image-like target gives it, as with only points or boxes.
 
     Returns:
@@ -695,7 +626,7 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
     pos = np.asarray(batch_draws(batch) if draw_keys is None else draw_keys, np.int64)
     H, W = _input_size(batch, targets, size)
     spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
-    pr = params(ops, seed, pos, H, W)
+    pr = params(ops, pos, H, W)
     dev = batch[spatial[0]].device if spatial else next(batch[c] for c in targets if c in batch).device
     grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
     out = dict(batch)
@@ -706,7 +637,7 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
         if role in _DENSE and x.ndim == 5:
             # Video clips: one draw per clip, every frame through the same grid.
             B, T = x.shape[:2]
-            g = apply_reference({"position": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role}, seed,
+            g = apply_reference({"draw": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role},
                                 np.repeat(pos, T))
             out[c] = g[c].reshape(B, T, *g[c].shape[1:])
             continue
@@ -882,16 +813,15 @@ class Geometric:
         ops: Geometric ops, in order.
         targets: `{column: role}`; `None`: the dataset's kinds (a plain `image` column is an
             image).
-        seed: Plan seed.
         source: Dataset or pack the column kinds are read from when `targets` is `None`.
 
     Raises:
         ValueError: (on call) no targets given and no dataset to read the column kinds from.
     """
 
-    def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None, seed: int,
+    def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None,
                  source: Dataset | Pack | None, images: Sequence[str] = ()) -> None:
-        self.ops, self.targets, self.seed, self.source = tuple(ops), targets, seed, source
+        self.ops, self.targets, self.source = tuple(ops), targets, source
         self.images = tuple(images)
 
     def _targets(self, batch: Batch) -> dict[str, Role]:
@@ -922,7 +852,7 @@ class Geometric:
         Returns:
             A new batch with the transformed columns.
         """
-        return apply(batch, self.ops, self._targets(batch), self.seed)
+        return apply(batch, self.ops, self._targets(batch))
 
 
 class FollowCrops:
@@ -994,12 +924,12 @@ class FollowCrops:
         for dev, cols in groups.items():
             roles = [(_role(self.targets[c]), batch[c]) for c in cols]
             if dev is not None:
-                ex = _exec((), 0, dev)
+                ex = _exec((), dev)
                 if ex is None:
                     raise RuntimeError("transform: this forebay build has no CUDA geometric executor")
                 outs: Sequence[DLPack] = ex.run(roles, pos, **kw)
             else:
-                cx = _cpu_exec((), 0)
+                cx = _cpu_exec(())
                 if cx is None:
                     raise RuntimeError("transform: this forebay build has no CPU geometric executor")
                 outs = cx.run([(r, host_input(a)) for r, a in roles], pos, pool=stage_pool(), **kw)

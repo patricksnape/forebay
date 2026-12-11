@@ -123,7 +123,6 @@ pub struct GeometricExec {
     kx: KernelExec,
     ctx: Arc<CudaContext>,
     ops: Vec<GeoOp>,
-    seed: u64,
     /// HFlip's point pairs (empty: no swaps).
     pairs: Vec<(u32, u32)>,
 }
@@ -161,7 +160,7 @@ impl GeometricExec {
         self.kx.stream()
     }
 
-    pub fn new(ctx: Arc<CudaContext>, ops: Vec<GeoOp>, seed: u64) -> Result<Self> {
+    pub fn new(ctx: Arc<CudaContext>, ops: Vec<GeoOp>) -> Result<Self> {
         ctx.bind_to_thread()?;
         let pairs = ops
             .iter()
@@ -171,16 +170,16 @@ impl GeometricExec {
             })
             .collect();
         Ok(GeometricExec {
-            kx: KernelExec::new(ctx.clone(), seed)?,
+            kx: // (built-in kernels draw from the draw keys alone and bind no seed)
+            KernelExec::new(ctx.clone(), 0)?,
             ctx,
             ops,
-            seed,
             pairs,
         })
     }
 
     /// Transform `targets` (role, imported array, on this executor's GPU) of a batch of
-    /// `positions`, one draw per sample; `size`: the input (H, W) when no dense target gives it.
+    /// `draws`, one draw per sample; `size`: the input (H, W) when no dense target gives it.
     /// Returns one output per target, in order, ready on this executor's stream: dense targets in
     /// their input's layout with H, W replaced (clips [B, T, ...] share their sample's draw),
     /// points / boxes float32, intrinsics in their dtype. Inputs are released once the work read
@@ -191,15 +190,15 @@ impl GeometricExec {
     pub fn run(
         &mut self,
         targets: Vec<(Role, Imported)>,
-        positions: &[u64],
+        draws: &[u64],
         size: Option<(u32, u32)>,
         params: Option<GeoParams>,
     ) -> Result<Vec<DeviceTensor>> {
         let _span = crate::trace::span(c"geometric.run");
         self.ctx.bind_to_thread()?;
-        let (spec, tables) = self.batch_spec(&targets, positions, size, params)?;
+        let (spec, tables) = self.batch_spec(&targets, draws, size, params)?;
         let imports = targets.into_iter().map(|(_, i)| i).collect();
-        self.kx.run(&spec, imports, &tables.slices(), positions)
+        self.kx.run(&spec, imports, &tables.slices(), draws)
     }
 
     /// One batch's launches: one kernel per target over the batch's draws (as tables), dense
@@ -207,11 +206,11 @@ impl GeometricExec {
     fn batch_spec(
         &self,
         targets: &[(Role, Imported)],
-        positions: &[u64],
+        draws: &[u64],
         size: Option<(u32, u32)>,
         params: Option<GeoParams>,
     ) -> Result<(KernelSpec, Tables)> {
-        let n = positions.len() as i64;
+        let n = draws.len() as i64;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
         let is_dense = |r: Role| {
             matches!(
@@ -257,8 +256,7 @@ impl GeometricExec {
                             .into(),
                     )
                 })?;
-                geometric_params(&self.ops, self.seed, positions, h as u32, w as u32)
-                    .map_err(Error::Other)?
+                geometric_params(&self.ops, draws, h as u32, w as u32).map_err(Error::Other)?
             }
         };
         let (h, w) = hw.unwrap_or((0, 0));
@@ -462,7 +460,7 @@ impl GeometricExec {
 
     /// The output size (ch, cw) for an h x w input.
     pub fn out_size(&self, h: u32, w: u32) -> Result<(u32, u32)> {
-        let g = geometric_params(&self.ops, self.seed, &[0], h, w).map_err(Error::Other)?;
+        let g = geometric_params(&self.ops, &[0], h, w).map_err(Error::Other)?;
         Ok((g.ch, g.cw))
     }
 }

@@ -34,7 +34,7 @@ raw = take(base().to_torch("cuda:0"), 8)
 aug = take(base().transform(*SIMCLR).to_torch("cuda:0"), 8)
 worst = 0.0
 for r, a in zip(raw, aug):
-    ref = A.reference(r["image"], SIMCLR, 4, np.asarray(r["position"]))
+    ref = A.reference(r["image"], SIMCLR, np.asarray(r["draw"]))
     worst = max(worst, (a["image"] - ref).abs().max().item())
     assert a["image"].shape == (32, 3, 160, 160) and a["image"].dtype == torch.float32
 print(f"images: augment == torchvision reference on 8 batches (max |diff| {worst:.1e})")
@@ -54,11 +54,11 @@ r = take(sp().to_torch("cuda:0"), 2)
 a = take(sp().transform(*geo, fb.ColorJitter(0.3, 0.3, 0.3), columns=("img1", "img2"),
                     targets={"img1": fb.Role.IMAGE, "img2": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD}).to_torch("cuda:0"), 2)
 for x, y in zip(r, a):
-    pos = np.asarray(x["position"])
+    pos = np.asarray(x["draw"])
     for c in ("img1", "img2"):
-        ref = A.reference(x[c], geo + (fb.ColorJitter(0.3, 0.3, 0.3),), 2, pos)
+        ref = A.reference(x[c], geo + (fb.ColorJitter(0.3, 0.3, 0.3),), pos)
         assert (y[c] - ref).abs().max().item() < 2e-4, c
-    g = fb.geometric.apply(x, geo, {"flow": "vector_field"}, 2, pos)
+    g = fb.geometric.apply(x, geo, {"flow": "vector_field"}, pos)
     assert torch.equal(y["flow"], g["flow"]), "flow differs from forebay.geometric with the same draws"
 print("sintel: both images same geometry (== reference), flow == geometric on the same draws")
 
@@ -72,7 +72,7 @@ vops = (fb.RandomScaleCrop((112, 112), scale=(0.0, 0.3)), fb.HFlip(0.5), fb.Colo
 va = take(vp().transform(*vops).to_torch("cuda:0"), 2)
 for x, y in zip(vr, va):
     B, T = x["video"].shape[:2]
-    ref = A.reference(x["video"].reshape(B * T, 3, 128, 128), vops, 3, np.asarray(x["position"]), frames=T)
+    ref = A.reference(x["video"].reshape(B * T, 3, 128, 128), vops, np.asarray(x["draw"]), frames=T)
     assert (y["video"].reshape(B * T, 3, 112, 112) - ref).abs().max().item() < 2e-4
 print("video: augment == reference, one draw per clip")
 print("ok")

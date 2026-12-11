@@ -1,4 +1,4 @@
-"""forebay.text ops: uniform / deterministic draws keyed by (seed, position, op), kohya semantics."""
+"""forebay.text ops: uniform / deterministic draws keyed by (draw key, op), kohya semantics."""
 import numpy as np
 
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, apply
@@ -6,28 +6,28 @@ from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, apply
 
 def test_choice_uniform_and_keyed():
     t = "\n".join("abcde")
-    picks = ["abcde".index(apply(t, [Choice()], 0, p)) for p in range(20000)]
+    picks = ["abcde".index(apply(t, [Choice()], p)) for p in range(20000)]
     h = np.bincount(picks, minlength=5) / len(picks)
     assert np.abs(h - 0.2).max() < 0.012
-    assert [apply(t, [Choice()], 0, p) for p in range(50)] == [apply(t, [Choice()], 0, p) for p in range(50)]
-    assert [apply(t, [Choice()], 0, p) for p in range(50)] != [apply(t, [Choice()], 1, p) for p in range(50)]
+    assert [apply(t, [Choice()], p) for p in range(50)] == [apply(t, [Choice()], p) for p in range(50)]
+    assert [apply(t, [Choice()], p) for p in range(50)] != [apply(t, [Choice()], p) for p in range(50, 100)]
 
 
 def test_tag_shuffle_keeps_head_and_tags():
     for p in range(200):
-        out = apply("a, b, c, d, e", [TagShuffle(keep=2)], 3, p).split(", ")
+        out = apply("a, b, c, d, e", [TagShuffle(keep=2)], p).split(", ")
         assert out[:2] == ["a", "b"] and sorted(out) == list("abcde")
 
 
 def test_tag_dropout_rate_and_keep():
-    outs = [apply("a, b, c, d, e", [TagDropout(0.3, keep=1)], 0, p).split(", ") for p in range(5000)]
+    outs = [apply("a, b, c, d, e", [TagDropout(0.3, keep=1)], p).split(", ") for p in range(5000)]
     assert all(o[0] == "a" for o in outs)
     kept = np.mean([len(o) - 1 for o in outs]) / 4
     assert abs(kept - 0.7) < 0.02
 
 
 def test_caption_dropout():
-    d = np.mean([apply("x", [CaptionDropout(0.1, "<empty>")], 0, p) == "<empty>" for p in range(20000)])
+    d = np.mean([apply("x", [CaptionDropout(0.1, "<empty>")], p) == "<empty>" for p in range(20000)])
     assert abs(d - 0.1) < 0.01
 
 
@@ -41,7 +41,7 @@ def test_tokenize_workers_equal_serial():
     from forebay.text import Text
 
     texts = [f"caption {i} " * (i % 7) for i in range(64)]
-    t = Text("txt", (), 0, None, _toy_tokenizer, None, workers=2)
+    t = Text("txt", (), None, _toy_tokenizer, None, workers=2)
     try:
         assert np.array_equal(t._tokenize(texts), _toy_tokenizer(texts))
         assert pickle.loads(pickle.dumps(t))._pool is None  # (a copy starts its own pool)
@@ -70,7 +70,7 @@ def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
         "from forebay.text import Text\n"
         "from slowtok import SlowTok\n"
         "print('body', flush=True)\n"
-        "t = Text('txt', (), 0, None, SlowTok(), None, workers=4)\n"
+        "t = Text('txt', (), None, SlowTok(), None, workers=4)\n"
         "texts = [f't{i}' * (i % 5 + 1) for i in range(64)]\n"
         "for _ in range(3):\n"
         "    assert np.array_equal(t._tokenize(texts), np.char.str_len(texts))\n"
@@ -86,11 +86,11 @@ def test_longest_and_list_columns():
     import forebay
     from forebay.text import StringColumn, apply
 
-    assert apply("a dog\na big dog\nbig dogs", [forebay.text.Longest()], 0, 0) == "a big dog"
-    assert apply("abc\nxyz", [forebay.text.Longest()], 0, 0) == "abc"
+    assert apply("a dog\na big dog\nbig dogs", [forebay.text.Longest()], 0) == "a big dog"
+    assert apply("abc\nxyz", [forebay.text.Longest()], 0) == "abc"
     col = StringColumn.from_list([["a cat", "a black cat", None], None, ["x"]])
     assert col.take([0, 2]) == ["a cat\na black cat", "x"]
-    assert apply(col.take([0])[0], [forebay.text.Longest()], 0, 0) == "a black cat"
+    assert apply(col.take([0])[0], [forebay.text.Longest()], 0) == "a black cat"
 
 
 def test_column_rows_with_ops_match_apply():
@@ -102,7 +102,7 @@ def test_column_rows_with_ops_match_apply():
     vals = [None if i % 7 == 3 else f"cap {i}, tag a, tag b, tag c\nalt {i}, x, y" for i in range(40)]
     col = StringColumn.from_list(vals)
     rows = np.array([5, 3, 39, 0, 5, 12], np.int64)
-    pos = np.array([100, 7, 8, 9, 101, 0], np.int64)
-    got = col.take_ops(rows, pos, _ops(ops, 11))
-    want = [apply(t, ops, 11, int(p)) for t, p in zip(col.take(rows), pos)]
+    draws = np.array([100, 7, -8, 2**63 - 9, 101, 0], np.int64)
+    got = col.take_ops(rows, draws, _ops(ops))
+    want = [apply(t, ops, int(d)) for t, d in zip(col.take(rows), draws)]
     assert got == want

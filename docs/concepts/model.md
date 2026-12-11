@@ -30,7 +30,8 @@ shuffle ([Shuffling and IO cost](shuffle.md)), the sampling spec ([Sampling and 
 and the data-parallel rank. The items of step `s` depend on those arguments and `s`, and nothing else.
 The machine, the number of threads and what was read before do not matter, and there is no shuffle
 buffer with hidden state. The random draws of pipeline stages (crops, flips, augmentation parameters)
-are seeded from the plan's seed and the item's position in the stream, so they follow the same rule.
+are keyed by the sample's draw key, `batch["draw"]`, which folds the plan's seed and the item's use in the
+stream into one 64-bit key, so they follow the same rule.
 
 [`Pipeline.plan_view`][forebay.Pipeline.plan_view] plans steps without a GPU and without reading
 anything, so the properties are easy to check:
@@ -114,7 +115,7 @@ late in training, or to reproduce the exact batch behind a loss spike from the s
 `Pipeline.steps(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
 CPU and GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples
 after it in its batch; `item_at` finds the sample by its position. A `.map` or `.python` function that draws its
-own random numbers is outside the rule unless it draws them from the batch's `position`.
+own random numbers is outside the rule unless it draws them from the sample's draw key (`forebay.random.uniform(draw, op, k)`).
 
 ### Which uses look the same
 
@@ -129,8 +130,8 @@ A row can be used several times: weights above 1 repeat it within an epoch, and 
 
 `PER_EPOCH` oversamples a rare class without adding augmentation noise to its repeats. `PER_ROW` gives each row
 a fixed augmentation, as an augmented copy of the dataset made once would, without storing one. Every random
-draw keys on the sample's draw key, `batch["draw"]`: its position per use, otherwise a key of its row shared by
-the uses that draw the same. That covers the lanes' crops and flips, video clip starts and every built-in stage;
+draw keys on the sample's draw key, `batch["draw"]`: the plan seed folded with its position per use, otherwise with
+a key of its row shared by the uses that draw the same. That covers the lanes' crops and flips, video clip starts and every built-in stage;
 a user kernel takes the keys as `forebay.kernel.DRAWS`. Ops that combine samples, such as mixup, CutMix and
 mosaic, still pair each sample with others in its batch, so their outputs differ between repeats. Exact repeats
 also let the video decoded pool keep the clips needed soonest

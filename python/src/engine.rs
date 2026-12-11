@@ -3203,8 +3203,8 @@ impl Blob {
     }
 }
 
-/// (row, position, epoch, copy, seed) of one use.
-type RowUseT = (u64, u64, u32, u32, u64);
+/// (row, position, epoch, copy, draw key) of one use.
+type RowUseT = (u64, u64, u32, u32, i64);
 
 /// The planner's rows per step and their blob bytes, for per-sample Python code (Pipeline.python).
 #[pyclass(module = "forebay._forebay")]
@@ -3289,7 +3289,7 @@ impl RowSource {
         py.detach(|| self.src.epochs_of(&positions))
     }
 
-    /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, seed).
+    /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, draw key).
     fn steps(&self, py: Python<'_>, start: u64, count: u64) -> Vec<Vec<RowUseT>> {
         py.detach(|| {
             (start..start + count)
@@ -3297,7 +3297,7 @@ impl RowSource {
                     self.src
                         .step(s)
                         .into_iter()
-                        .map(|u| (u.row, u.position, u.epoch, u.copy, u.seed))
+                        .map(|u| (u.row, u.position, u.epoch, u.copy, u.draw as i64))
                         .collect()
                 })
                 .collect()
@@ -4123,12 +4123,13 @@ fn nvtx_pop() {
     forebay_cuda::nvtx::pop()
 }
 
-/// Each sample's draw key (forebay_plan::draw_key) from its unit, epoch and position under
-/// `draws`: int64 arrays in, an int64 array (as bytes) out.
+/// Each sample's draw key (forebay_plan::draw_key) from the plan `seed`, its unit, epoch and position
+/// under `draws`: int64 arrays in, an int64 array (as bytes) out.
 #[pyfunction]
 fn draw_keys<'py>(
     py: Python<'py>,
     draws: &str,
+    seed: u64,
     units: Values<i64>,
     epochs: Values<i64>,
     positions: Values<i64>,
@@ -4140,7 +4141,7 @@ fn draw_keys<'py>(
         .zip(&epochs.0)
         .zip(&positions.0)
         .flat_map(|((&u, &e), &p)| {
-            (forebay_plan::draw_key(d, u as u64, e as u32, p as u64) as i64).to_le_bytes()
+            (forebay_plan::draw_key(d, seed, u as u64, e as u32, p as u64) as i64).to_le_bytes()
         })
         .collect();
     Ok(PyBytes::new(py, &out))
@@ -4203,12 +4204,11 @@ pub struct AugmentExec {
 #[pymethods]
 impl AugmentExec {
     #[new]
-    #[pyo3(signature = (geo, aug, seed, *, device=0, out_dtype="float32", ra=None))]
+    #[pyo3(signature = (geo, aug, *, device=0, out_dtype="float32", ra=None))]
     fn new(
         py: Python<'_>,
         geo: Vec<forebay_plan::augment::GeoOp>,
         aug: forebay_plan::augment::AugSpec,
-        seed: u64,
         device: usize,
         out_dtype: &str,
         ra: Option<forebay_plan::augment::RaSpec>,
@@ -4217,7 +4217,6 @@ impl AugmentExec {
         let spec = forebay_engine::augment_exec::AugmentSpec {
             geo,
             aug,
-            seed,
             out: parse_dtype(out_dtype)?,
             ra,
         };
@@ -4238,7 +4237,7 @@ impl AugmentExec {
         locked(py, &self.inner, |e| e.out_size(h, w))
     }
 
-    /// Augment `x` (any DLPack array: uint8 [positions x frames, 3, H, W], contiguous, on this
+    /// Augment `x` (any DLPack array: uint8 [draws x frames, 3, H, W], contiguous, on this
     /// executor's GPU) for column `column`; `occlude`: fill Occlude's boxes (when the stage has
     /// one) last. Returns the output (a forebay tensor: wrap it with the array library's
     /// from_dlpack, zero-copy; it waits for the work on the consumer's stream).
@@ -4247,15 +4246,17 @@ impl AugmentExec {
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
         frames: u32,
-        positions: Values<i64>,
+        draws: Values<i64>,
         column: u32,
         occlude: bool,
     ) -> PyResult<GpuTensor> {
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let x = import_array(x, locked(py, &self.inner, |e| e.stream()))?;
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        let t =
-            locked(py, &self.inner, |e| e.run(x, frames, &pos, column, occlude)).map_err(err)?;
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
+        let t = locked(py, &self.inner, |e| {
+            e.run(x, frames, &keys, column, occlude)
+        })
+        .map_err(err)?;
         Ok(t.into())
     }
 }
@@ -4264,7 +4265,7 @@ impl AugmentExec {
 // The geometric targets run from Rust (forebay_engine::geometric_exec).
 
 /// An array argument read through the buffer protocol: a NumPy array's values with no Python
-/// object per value, as the per-batch executors take positions, labels and crops. A list or tuple
+/// object per value, as the per-batch executors take draw keys, labels and crops. A list or tuple
 /// also works (read item by item).
 pub(crate) struct Values<T>(pub Vec<T>);
 
@@ -4336,11 +4337,10 @@ pub struct GeometricExec {
 #[pymethods]
 impl GeometricExec {
     #[new]
-    #[pyo3(signature = (geo, seed, *, device=0))]
+    #[pyo3(signature = (geo, *, device=0))]
     fn new(
         py: Python<'_>,
         geo: Vec<forebay_plan::augment::GeoOp>,
-        seed: u64,
         device: usize,
     ) -> PyResult<Self> {
         crate::cuda::require_driver()?;
@@ -4348,7 +4348,7 @@ impl GeometricExec {
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
                     .map_err(forebay_engine::Error::from)?;
-                forebay_engine::geometric_exec::GeometricExec::new(ctx, geo, seed)
+                forebay_engine::geometric_exec::GeometricExec::new(ctx, geo)
             })
             .map_err(err)?;
         Ok(GeometricExec {
@@ -4357,34 +4357,34 @@ impl GeometricExec {
     }
 
     /// Transform `targets` ([(Role, array)]: any DLPack arrays on this executor's GPU) of a batch
-    /// at `positions` (an int64 array); `size`: the input (H, W) when no image-like target gives
+    /// with draw keys `draws` (an int64 array); `size`: the input (H, W) when no image-like target gives
     /// it. Returns one forebay tensor per target, in order.
     ///
     /// `crops` (float32 `(x, y, w, h)` per sample), `flips` (uint8, one per sample) and
     /// `out` (H, W): apply a decoder's crops instead of the executor's draws
     /// ([`crop_maps`]).
-    #[pyo3(signature = (targets, positions, size=None, *, crops=None, flips=None, out=None))]
+    #[pyo3(signature = (targets, draws, size=None, *, crops=None, flips=None, out=None))]
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
         targets: Vec<(forebay_plan::augment::Role, Bound<'_, PyAny>)>,
-        positions: Values<i64>,
+        draws: Values<i64>,
         size: Option<(u32, u32)>,
         crops: Option<Bound<'_, PyAny>>,
         flips: Option<Bound<'_, PyAny>>,
         out: Option<(u32, u32)>,
     ) -> PyResult<Vec<GpuTensor>> {
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let params = crop_maps(crops.as_ref(), flips.as_ref(), out)?;
         let stream = locked(py, &self.inner, |e| e.stream());
         let tg = targets
             .iter()
             .map(|(r, a)| Ok((*r, import_array(a, stream)?)))
             .collect::<PyResult<Vec<_>>>()?;
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let outs = py
-            .detach(|| self.inner.lock().unwrap().run(tg, &pos, size, params))
+            .detach(|| self.inner.lock().unwrap().run(tg, &keys, size, params))
             .map_err(err)?;
         Ok(outs.into_iter().map(GpuTensor::from).collect())
     }
@@ -4430,22 +4430,22 @@ impl KernelExec {
     }
 
     /// Run the launches on `inputs` (DLPack arrays: on this executor's GPU, or host arrays) for the
-    /// batch's `positions`: the returned outputs as forebay tensors.
+    /// batch's `draws`: the returned outputs as forebay tensors.
     fn run(
         &self,
         py: Python<'_>,
         inputs: Vec<Bound<'_, PyAny>>,
-        positions: Values<i64>,
+        draws: Values<i64>,
     ) -> PyResult<Vec<GpuTensor>> {
-        let Values(positions) = positions;
+        let Values(draws) = draws;
         let stream = locked(py, &self.inner, |e| e.stream());
         let imports = inputs
             .iter()
             .map(|x| import_array(x, stream))
             .collect::<PyResult<Vec<_>>>()?;
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let out =
-            locked(py, &self.inner, |e| e.run(&self.spec, imports, &[], &pos)).map_err(err)?;
+            locked(py, &self.inner, |e| e.run(&self.spec, imports, &[], &keys)).map_err(err)?;
         Ok(out.into_iter().map(GpuTensor::from).collect())
     }
 }

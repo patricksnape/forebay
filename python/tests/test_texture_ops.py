@@ -40,7 +40,7 @@ def test_fused_equals_reference(name):
     ops = CASES[name]
     x = images()
     pos = np.arange(40, 40 + len(x))
-    out, ref = A.fused(x, ops, 3, pos), A.reference(x, ops, 3, pos)
+    out, ref = A.fused(x, ops, pos), A.reference(x, ops, pos)
     assert out.shape == ref.shape
     err = (out - ref).abs().max().item()
     assert err < 2e-4, f"{name}: max |fused - reference| = {err}"
@@ -49,8 +49,8 @@ def test_fused_equals_reference(name):
 def test_video_clips_share_draws():
     x = images(n=8).view(4, 2, 3, 67, 91)
     ops = CASES["rwsa_texture"][1:]
-    out = A.fused(x, ops, 5, np.arange(4))
-    ref = A.reference(x.reshape(8, 3, 67, 91), ops, 5, np.arange(4), frames=2)
+    out = A.fused(x, ops, np.arange(4))
+    ref = A.reference(x.reshape(8, 3, 67, 91), ops, np.arange(4), frames=2)
     assert (out.reshape(8, *out.shape[2:]) - ref).abs().max() < 2e-4
 
 
@@ -68,7 +68,7 @@ def test_draws_native_equal_python():
     for name in ("box_blur", "noise_uniform", "gamma_ranges", "occlude_rwsa", "occlude_px_jitter", "rwsa_texture"):
         ops = CASES[name]
         pos = np.arange(1000)
-        a, b = A.params(ops, 11, pos, 256, 256), A.params_reference(ops, 11, pos, 256, 256)
+        a, b = A.params(ops, pos, 256, 256), A.params_reference(ops, pos, 256, 256)
         for k in ("gamma", "blur_on", "ksize", "noise_alpha", "noise_key", "occlude"):
             assert np.allclose(np.asarray(a[k]), np.asarray(b[k])), (name, k)
 
@@ -76,7 +76,7 @@ def test_draws_native_equal_python():
 def test_distributions():
     pos = np.arange(20000)
     pr = A.params([fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2), fb.BoxBlur((0.0, 12.8), 0.3),
-                   fb.RandomNoise((0.0, 0.5), 0.2), RWSA], 1, pos, 256, 256)
+                   fb.RandomNoise((0.0, 0.5), 0.2), RWSA], pos, 256, 256)
     g = pr["gamma"][pr["gamma"] != 1.0]
     assert abs(len(g) / len(pos) - 0.2) < 0.01 and abs((g < 1).mean() - 0.5) < 0.03
     assert g.min() >= 0.25 and g.max() <= 4.0
@@ -95,6 +95,6 @@ def test_distributions():
 def test_bgr_reverses_channels():
     x = images(n=2)
     pos = np.arange(2)
-    a = A.fused(x, [fb.Normalize()], 0, pos)
-    b = A.fused(x, [fb.Normalize(bgr=True)], 0, pos)
+    a = A.fused(x, [fb.Normalize()], pos)
+    b = A.fused(x, [fb.Normalize(bgr=True)], pos)
     assert torch.equal(a.flip(1), b)

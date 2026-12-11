@@ -12,7 +12,7 @@ for step, b in pipe:  # b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's ou
     ...
 ```
 
-Ops run in order, each use drawing from (plan seed, the sample's stream position, op), like
+Ops run in order, each use drawing from (the sample's draw key, op), like
 `forebay.geometric` / `forebay.augment`: the same captions for any rank layout, thread count or
 resume. kohya sd-scripts semantics for the tag ops (`shuffle_caption`, `keep_tokens`,
 `caption_tag_dropout_rate`, `caption_dropout_rate`).
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
-from forebay.geometric import batch_draws
+from forebay.random import batch_draws
 from forebay._typing import Array, Batch, NDArray
 
 if TYPE_CHECKING:
@@ -125,20 +125,19 @@ def _native(ops: Iterable[TextOp]) -> list[_forebay.TextOp]:
     return spec
 
 
-def _ops(ops: Iterable[TextOp], seed: int) -> _forebay.TextOps:
+def _ops(ops: Iterable[TextOp]) -> _forebay.TextOps:
     from forebay import _forebay
 
-    return _forebay.TextOps(_native(ops), int(seed) & 0xFFFFFFFFFFFFFFFF)
+    return _forebay.TextOps(_native(ops))
 
 
-def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
-    """Apply `ops` to one use's text, drawing keyed by seed, position and op index (in Rust: forebay_plan::text).
+def apply(text: str, ops: Iterable[TextOp], draw: int) -> str:
+    """Apply `ops` to one use's text, drawing keyed by the use's draw key and the op index (in Rust: forebay_plan::text).
 
     Args:
         text: The text.
         ops: The ops, run in order.
-        seed: The plan seed.
-        position: The sample's stream position.
+        draw: The use's draw key, an int64 as in `batch["draw"]`.
 
     Returns:
         The transformed text.
@@ -146,7 +145,7 @@ def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
     Raises:
         TypeError: An op is not a text op.
     """
-    return _ops(ops, seed).apply(text, int(position))
+    return _ops(ops).apply(text, int(draw))
 
 
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "forebay", "text")
@@ -272,7 +271,7 @@ class StringColumn:
         Args:
             rows: int64 row indices.
             draw_keys: int64 draw keys (`batch["draw"]`), one per row.
-            ops: The ops and seed.
+            ops: The ops.
         """
         return ops.take(self._offs, self._data, self._valid, np.ascontiguousarray(rows, np.int64),
                         np.ascontiguousarray(draw_keys, np.int64))
@@ -417,7 +416,6 @@ class Text:
     Args:
         column: The string column.
         ops: The text ops, run in order.
-        seed: The plan seed.
         source: The dataset or pack the column is read from.
         tokenizer: A callable from a list of texts to an array or tensor, or an `forebay.text.Tokenizer`. `None`: no
             tokens.
@@ -428,13 +426,13 @@ class Text:
         TypeError: An op is not a text op.
     """
 
-    def __init__(self, column: str, ops: Iterable[TextOp], seed: int, source: Dataset | Pack,
+    def __init__(self, column: str, ops: Iterable[TextOp], source: Dataset | Pack,
                  tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None,
                  workers: int = 0) -> None:
         for o in ops:
             if not isinstance(o, _OPS):
                 raise TypeError(f"text: unknown op {o!r}")
-        self.column, self.ops, self.seed, self.source = column, tuple(ops), seed, source
+        self.column, self.ops, self.source = column, tuple(ops), source
         self.tokenizer, self.out = tokenizer, out or f"{column}_tokens"
         #: GIL-free host work (forebay.text.Tokenizer runs in Rust): the pipeline maps it a batch ahead.
         self.host_work = isinstance(tokenizer, Tokenizer)
@@ -500,7 +498,7 @@ class Text:
         """Apply the ops (and tokenizer) to a batch.
 
         Args:
-            batch: A batch with `row` and `position` (the plan's columns).
+            batch: A batch with `row` and `draw` (the plan's columns).
 
         Returns:
             A copy of the batch with `batch[column]` the list of texts and, with a tokenizer, `batch[out]` the
@@ -511,7 +509,7 @@ class Text:
         rows = np.asarray(batch["row"], np.int64).reshape(-1)
         pos = np.asarray(batch_draws(batch), np.int64).reshape(-1)
         if self._native is None:
-            self._native = _ops(self.ops, self.seed)
+            self._native = _ops(self.ops)
         texts = self._strings.take_ops(rows, pos, self._native)
         out = dict(batch)
         out[self.column] = texts

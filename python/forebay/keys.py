@@ -137,10 +137,6 @@ class SampleKey(StrEnum):
     """Which use of its row in the epoch the sample is."""
     READ = "read"
     """`read(rows, columns)`: reads other rows' columns."""
-    SEED = "seed"
-    """The sample's seed."""
-    RNG = "rng"
-    """A NumPy generator set from the sample's seed."""
 
 
 def length_of(column: str) -> str:

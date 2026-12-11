@@ -178,7 +178,7 @@ Correctness is checked against torchvision itself. `forebay.augment.reference` r
 ```
 
 ```text
-max |fused - torchvision| = 4.291534423828125e-05 on values up to 2.640000104904175
+max |fused - torchvision| = 5.042552947998047e-05 on values up to 2.327763319015503
 ValueError: augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude; pass them in that order
 ```
 
@@ -322,8 +322,8 @@ take on the training loop's thread.
 
 ## Determinism
 
-Every random number is a pure function of the plan seed, the sample's global stream position, the op, and
-a counter `k`, computed with splitmix64. It is made when the batch is built, and never comes from a global
+Every random number is a pure function of the sample's draw key (`batch["draw"]`: the plan seed and the sample's
+use folded into one 64-bit key), the op, and a counter `k`, computed with splitmix64. It is made when the batch is built, and never comes from a global
 RNG or a worker's RNG. A sample's augmentation therefore does not depend on its slot in the batch, the
 thread count, the number of ranks, or whether the run was resumed:
 
@@ -339,14 +339,15 @@ another seed differs: True
 ```
 
 Two stages depend on the batch's composition rather than on one sample. `Mosaic` takes its partners from
-the local batch. `Mixup` in `BATCH` mode draws once per local batch, keyed by the batch's first position, as
+the local batch. `Mixup` in `BATCH` mode draws once per local batch, keyed by the draw key of the batch's first sample, as
 timm's per-process random state does. Both are reproducible for the same plan, rank layout and batches, but
 they change when you change the number of ranks. Per-sample ops do not change.
 
-`forebay.augment.params(ops, seed, positions, H, W)` returns the draws themselves for any positions: the
+`forebay.augment.params(ops, draw_keys, H, W)` returns the draws themselves for any draw keys: the
 crop box, the jitter factors, the erase box and so on. `params_reference` makes the same draws in NumPy. Use
 them to log or test what a sample received. Custom kernels draw from the same generator through
-`forebay.kernels.rand.uniform` ([Custom kernels](kernels.md)).
+`forebay.kernels.rand.uniform`, and your own Python code through `forebay.random.uniform`
+([Custom kernels](kernels.md)).
 
 ## On the CPU
 
@@ -367,7 +368,7 @@ Two settings size a CPU pipeline's work, and both default to all cores:
 The lanes decode the next batches while the stages run on this one, so the two pools run side by side.
 `pipe.explain()` prints both.
 
-The CPU stages make the same draws as the GPU stages, from the same function of seed, position and op.
+The CPU stages make the same draws as the GPU stages, from the same function of draw key and op.
 They also follow the same arithmetic step by step, including where the GPU kernels fuse a multiply and an
 add. Against the GPU stage on the same batch, the results are:
 

@@ -35,36 +35,35 @@ fn bools<'py>(py: Python<'py>, v: &[bool]) -> Arr<'py> {
 /// The geometric draws of `geo` and, with `aug`, the photometric draws of column `column`:
 /// {name: (bytes, dtype, shape)} plus ch, cw, fill, affine.
 #[pyfunction]
-#[pyo3(signature = (geo, aug, seed, positions, h, w, column=0))]
+#[pyo3(signature = (geo, aug, draws, h, w, column=0))]
 #[allow(clippy::too_many_arguments)]
 fn augment_draws<'py>(
     py: Python<'py>,
     geo: Vec<GeoOp>,
     aug: Option<AugSpec>,
-    seed: u64,
-    positions: Values<i64>,
+    draws: Values<i64>,
     h: u32,
     w: u32,
     column: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let Values(positions) = positions;
+    let Values(draws) = draws;
     let (ops, spec) = (geo, aug);
-    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+    let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
     let (g, a) = py
         .detach(|| {
             let g = if ops.is_empty() {
                 None
             } else {
-                Some(geometric_params(&ops, seed, &pos, h, w)?)
+                Some(geometric_params(&ops, &keys, h, w)?)
             };
             let (ch, cw) = g.as_ref().map_or((h, w), |g| (g.ch, g.cw));
             let a = spec
                 .as_ref()
-                .map(|s| augment_params(s, seed, &pos, ch, cw, column));
+                .map(|s| augment_params(s, &keys, ch, cw, column));
             Ok::<_, String>((g, a))
         })
         .map_err(PyValueError::new_err)?;
-    let n = pos.len();
+    let n = keys.len();
     let out = PyDict::new(py);
     let m3 = |v: &[[[f64; 3]; 3]]| {
         f64s(
@@ -138,21 +137,20 @@ fn augment_draws<'py>(
 fn randaugment_draws<'py>(
     py: Python<'py>,
     spec: RaSpec,
-    seed: u64,
-    positions: Values<i64>,
+    draws: Values<i64>,
 ) -> (Arr<'py>, Arr<'py>) {
-    let Values(positions) = positions;
+    let Values(draws) = draws;
     let (ops, n) = (&spec.ops, spec.n);
-    let pos: Vec<u64> = positions.iter().map(|&q| q as u64).collect();
-    let d = plan::randaugment_draws(&spec, seed, &pos);
+    let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
+    let d = plan::randaugment_draws(&spec, &keys);
     let idx = d
         .iter()
         .flatten()
         .map(|(o, _)| o.map_or(-1, |o| ops.iter().position(|&x| x == o).unwrap() as i64));
     let args = d.iter().flatten().map(|(_, a)| *a);
     (
-        i64s(py, idx, vec![pos.len(), n as usize]),
-        f64s(py, args, vec![pos.len(), n as usize]),
+        i64s(py, idx, vec![keys.len(), n as usize]),
+        f64s(py, args, vec![keys.len(), n as usize]),
     )
 }
 
@@ -162,15 +160,14 @@ fn randaugment_draws<'py>(
 fn mixup_draws<'py>(
     py: Python<'py>,
     spec: plan::MixupSpec,
-    seed: u64,
-    positions: Values<i64>,
+    draws: Values<i64>,
     h: u32,
     w: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let Values(positions) = positions;
-    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-    let p = plan::mixup_params(&spec, seed, &pos, h, w).map_err(PyValueError::new_err)?;
-    let n = pos.len();
+    let Values(draws) = draws;
+    let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
+    let p = plan::mixup_params(&spec, &keys, h, w).map_err(PyValueError::new_err)?;
+    let n = keys.len();
     let out = PyDict::new(py);
     out.set_item("lam", f64s(py, p.lam.iter().copied(), vec![n]))?;
     out.set_item("cutmix", bools(py, &p.cutmix))?;
@@ -219,13 +216,12 @@ type MosaicTables<'py> = (Bound<'py, PyDict>, PackedBoxes<'py>);
 fn mosaic_tables<'py>(
     py: Python<'py>,
     spec: plan::MosaicSpec,
-    seed: u64,
-    positions: Values<i64>,
+    draws: Values<i64>,
     sizes: Values<i64>,
     boxes: Vec<Values<f64>>,
     cls: Vec<Values<i64>>,
 ) -> PyResult<MosaicTables<'py>> {
-    let Values(positions) = positions;
+    let Values(draws) = draws;
     let sizes: Vec<(i64, i64)> = sizes
         .0
         .as_chunks::<2>()
@@ -235,11 +231,11 @@ fn mosaic_tables<'py>(
         .collect();
     let boxes: Vec<Vec<f64>> = boxes.into_iter().map(|b| b.0).collect();
     let cls: Vec<Vec<i64>> = cls.into_iter().map(|c| c.0).collect();
-    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+    let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
     let t = py
-        .detach(|| plan::mosaic_tables(&spec, seed, &pos, &sizes, &boxes, &cls))
+        .detach(|| plan::mosaic_tables(&spec, &keys, &sizes, &boxes, &cls))
         .map_err(PyValueError::new_err)?;
-    let n = pos.len();
+    let n = keys.len();
     let out = PyDict::new(py);
     out.set_item("prm", f64s(py, t.prm.iter().copied(), vec![n, 6]))?;
     out.set_item("rect", i32s(py, t.rect.iter().copied(), vec![n, 28]))?;
@@ -255,13 +251,12 @@ fn mosaic_tables<'py>(
 fn mosaic_draws<'py>(
     py: Python<'py>,
     spec: plan::MosaicSpec,
-    seed: u64,
-    positions: Values<i64>,
+    draws: Values<i64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let Values(positions) = positions;
-    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-    let p = plan::mosaic_params(&spec, seed, &pos);
-    let n = pos.len();
+    let Values(draws) = draws;
+    let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
+    let p = plan::mosaic_params(&spec, &keys);
+    let n = keys.len();
     let out = PyDict::new(py);
     out.set_item("on", bools(py, &p.on))?;
     out.set_item(

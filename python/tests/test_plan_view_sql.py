@@ -1,4 +1,4 @@
-"""The plan view's SQL tables hold every column, uint64 ones (per-sample seeds) included. CPU only."""
+"""The plan view's SQL tables hold every column, the 64-bit draw keys included. CPU only."""
 import numpy as np
 import pytest
 
@@ -15,7 +15,7 @@ def test_python_lane_plan_view_sql(tmp_path):
         rows.append({"blob": str(p), "label": i % 2})
     fb.index.table(str(tmp_path / "ds"), rows, files={"blob": fb.index.File()})
     view = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0)).python(lambda s: s).plan_view(steps=4)
-    got = view.sql("SELECT seed FROM samples")
-    seeds = np.asarray(view.samples["seed"], np.uint64)
-    assert seeds.max() > np.iinfo(np.int64).max  # (the case: seeds use all 64 bits)
-    assert np.array_equal(np.asarray([r["seed"] for r in got], np.uint64), seeds)
+    got = view.sql("SELECT draw FROM samples")
+    draws = np.asarray(view.samples["draw"], np.int64)
+    assert draws.min() < 0  # (the case: draw keys use all 64 bits)
+    assert np.array_equal(np.asarray([r["draw"] for r in got], np.int64), draws)

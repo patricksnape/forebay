@@ -78,12 +78,12 @@ cannot match one for one, so compare distributions over about 10k samples:
   images (`RandomResizedCrop.get_params`), with a two-sample KS test.
 - **Op choices and magnitudes** (RandAugment, ColorJitter): record the reference's decisions and compare
   frequencies (total variation) and magnitudes (KS). forebay's own draws for any batch come from
-  `forebay.augment.params(ops, plan.seed, batch["position"], H, W)`, a dict by name: `cj_factors` (brightness,
+  `forebay.augment.params(ops, batch["draw"], H, W)`, a dict by name: `cj_factors` (brightness,
   contrast, saturation, hue factors per sample) and `cj_order` (the order applied, 4 = skipped), and the same for
   the other ops (`geometric`, `erase`, `gamma`, `sigma`, ...). The uint8 crops behind those draws come from the same
   plan without the `.transform` stage.
 - **Pixels of a random op**: apply the reference library's op to forebay's crop with forebay's draws and compare.
-  `forebay.augment.reference(x, ops, seed, positions)` applies them with torchvision v2's functional ops and matches forebay to
+  `forebay.augment.reference(x, ops, batch["draw"])` applies them with torchvision v2's functional ops and matches forebay to
   about 1e-4 levels; against v1 on PIL images expect about one level (PIL rounds each step).
 - **Rates**: flip, erasing, Mixup or CutMix shares within three binomial standard deviations.
 

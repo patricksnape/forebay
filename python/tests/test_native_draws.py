@@ -40,21 +40,20 @@ def _cases():
     for g in geo_sets:
         for a in aug_sets:
             for _ in range(3):
-                seed = int(rng.integers(0, 2**63))
-                pos = rng.integers(0, 2**40, int(rng.integers(1, 40)))
-                yield g, a, seed, pos
+                pos = rng.integers(-(2**63), 2**63 - 1, int(rng.integers(1, 40)), endpoint=True)  # (draw keys: 64 bits)
+                yield g, a, pos
 
 
 @pytest.mark.parametrize("case", list(_cases()))
 def test_native_equals_python(case):
-    g, a, seed, pos = case
+    g, a, pos = case
     H, W = 436, 1024
     ops = tuple(g) + tuple(a)
     if not ops:
         return
     for column in (0, 1):
-        want = A.params_reference(ops, seed, pos, H, W, column)
-        got = A.params(ops, seed, pos, H, W, column)
+        want = A.params_reference(ops, pos, H, W, column)
+        got = A.params(ops, pos, H, W, column)
         assert want.keys() == got.keys()
         for k in want:
             if k == "geometric":

@@ -1,7 +1,7 @@
 //! Declarative Triton launches run from Rust (forebay_plan::kernel::KernelSpec; forebay.Kernel):
 //! per batch the inputs (DLPack imports: GPU arrays made contiguous when needed, host arrays
 //! uploaded), the spec's expressions evaluated over their shapes, the outputs allocated, one packed
-//! upload (host inputs, tables, positions) and the launches in order on the executor's stream;
+//! upload (host inputs, tables, draws) and the launches in order on the executor's stream;
 //! inputs are released once the work read them. User kernels and built-in stages share it: a
 //! built-in executor computes its per-batch draws as host tables and hands them over.
 use std::sync::Arc;
@@ -70,7 +70,7 @@ impl KernelExec {
     }
 
     /// Run `spec`'s launches on `inputs` (GPU arrays on this executor's device or host arrays),
-    /// with host `tables` and the batch's `positions`; returns the returned outputs, ready on this
+    /// with host `tables` and the batch's `draws`; returns the returned outputs, ready on this
     /// executor's stream. Built-in executors build a spec per batch (their launches depend on the
     /// draws); declared kernels pass the same one every batch.
     pub fn run(
@@ -78,7 +78,7 @@ impl KernelExec {
         spec: &KernelSpec,
         inputs: Vec<Imported>,
         tables: &[&[u8]],
-        positions: &[u64],
+        draws: &[u64],
     ) -> Result<Vec<DeviceTensor>> {
         let _span = crate::trace::span(c"kernel.run");
         self.ctx.bind_to_thread()?;
@@ -100,7 +100,7 @@ impl KernelExec {
             }
         }
         let shapes: Vec<Vec<i64>> = views.iter().map(|v| v.shape.clone()).collect();
-        let samples = positions.len() as i64;
+        let samples = draws.len() as i64;
         let ev = |e: &[forebay_plan::kernel::ExprOp]| eval(e, &shapes, samples).map_err(bad);
         // Which inputs are passed as pointers (the others only lend their shapes).
         let mut as_ptr = vec![false; inputs.len()];
@@ -120,7 +120,7 @@ impl KernelExec {
                 }
             }
         }
-        // One packed upload: host inputs, tables, positions.
+        // One packed upload: host inputs, tables, draws.
         let mut pk = Pack::default();
         let mut host_off = vec![None; inputs.len()];
         for (i, v) in views.iter().enumerate() {
@@ -135,7 +135,7 @@ impl KernelExec {
             }
         }
         let table_off: Vec<usize> = tables.iter().map(|t| pk.put(t)).collect();
-        let pos: Vec<i64> = positions.iter().map(|&p| p as i64).collect();
+        let pos: Vec<i64> = draws.iter().map(|&p| p as i64).collect();
         let pos_off = want_pos.then(|| pk.put(&pos));
         let stream = self.es.raw();
         let dp = self.upload.upload(&pk, stream)?;

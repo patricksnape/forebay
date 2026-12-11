@@ -127,9 +127,9 @@ forebay: {'img': ((32, 32, 32, 3), 'torch.uint8', 'cuda'), 'label': ((32,), 'tor
 Differences to know:
 
 - The function receives bytes that you did not open. `sample["image"]` is a read-only view of forebay's
-  read buffer, and `bytes(x)` keeps a copy. `sample["rng"]` is a NumPy generator set from the sample's seed, and it is
-  deterministic for any thread count, rank layout or resume. Draw from it during the call instead of the global
-  RNG; there is no `worker_init_fn`.
+  read buffer, and `bytes(x)` keeps a copy. `sample["draw"]` is the sample's draw key, and it is
+  the same for any thread count, rank layout or resume. Draw from it with `forebay.random.uniform(draw, op, k)`
+  during the call instead of the global RNG; there is no `worker_init_fn`.
 - The function runs in threads, not processes, so pure-Python work serialises on the GIL. Libraries that
   release the GIL, such as PIL decoding, OpenCV and NumPy, scale with the thread count set in
   `forebay.tuning.Python`. `explain()` says when the function's threads are the limit. The built-in lanes
@@ -257,7 +257,7 @@ knobs and explains what a saved [`forebay.Tuning`](../concepts/tuning.md) adds.
 
 The batches do not depend on any of these settings. torch seeds each worker's RNG from a base seed and
 the worker id, so a random transform's draws depend on `num_workers`, and a resumed or reshuffled loader
-repeats nothing. In forebay, every draw is a function of the seed, the sample's stream position and the
+repeats nothing. In forebay, every draw is a function of the sample's draw key (the seed and the sample's use) and the
 op:
 
 ```python
@@ -288,7 +288,7 @@ pipe.load_state_dict(torch.load("ckpt.pt")["data"])
 
 `state_dict()` is a plain dict. It holds the next step, the position in this rank's stream, the
 data-parallel layout, and a fingerprint of the plan that `load_state_dict` checks. The augmentation draws
-are keyed to the stream position, so the resumed run sees the same batches as the uninterrupted one
+are keyed to the samples' draw keys, so the resumed run sees the same batches as the uninterrupted one
 ([Exact resume](../concepts/model.md#exact-resume)). Save the state when you checkpoint, not when you
 iterate, because every iteration starts at the resume point.
 

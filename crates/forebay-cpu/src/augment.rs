@@ -31,7 +31,6 @@ const HUE: i32 = 3;
 pub struct AugmentSpec {
     pub geo: Vec<GeoOp>,
     pub aug: AugSpec,
-    pub seed: u64,
     /// RandAugment, run first on the uint8 input.
     pub ra: Option<RaSpec>,
 }
@@ -49,28 +48,28 @@ impl AugmentSpec {
             .unwrap_or((h, w))
     }
 
-    /// Augment `x` (uint8 [positions x `frames`, 3, H, W]; a clip's frames share its sample's
+    /// Augment `x` (uint8 [draws x `frames`, 3, H, W]; a clip's frames share its sample's
     /// draws) for column `column` into `out` (contiguous [images, 3, ch, cw] of `O`); with
     /// `occlude`, Occlude's boxes are filled last. Runs on the calling thread's rayon pool.
     pub fn run<O: FloatElem>(
         &self,
         x: Planes<'_, u8>,
         frames: usize,
-        positions: &[u64],
+        draws: &[u64],
         column: u32,
         occlude: bool,
         out: &mut [O],
     ) -> Result<()> {
         let [n_img, c, _, _] = x.dims;
         let t = frames.max(1);
-        if c != 3 || n_img != positions.len() * t {
+        if c != 3 || n_img != draws.len() * t {
             return Err(format!(
                 "augment: uint8 [{}, 3, H, W] expected, got {:?}",
-                positions.len() * t,
+                draws.len() * t,
                 x.dims
             ));
         }
-        let b = Batch::new(self, x, t, positions, column, occlude)?;
+        let b = Batch::new(self, x, t, draws, column, occlude)?;
         let plane = b.ch * b.cw;
         if out.len() != n_img * 3 * plane {
             return Err(format!(
@@ -139,7 +138,7 @@ impl<'a> Batch<'a> {
         sp: &AugmentSpec,
         x: Planes<'a, u8>,
         t: usize,
-        positions: &[u64],
+        draws: &[u64],
         column: u32,
         occlude: bool,
     ) -> Result<Self> {
@@ -147,14 +146,12 @@ impl<'a> Batch<'a> {
         let g = if sp.geo.is_empty() {
             None
         } else {
-            Some(geometric_params(
-                &sp.geo, sp.seed, positions, h as u32, w as u32,
-            )?)
+            Some(geometric_params(&sp.geo, draws, h as u32, w as u32)?)
         };
         let (ch, cw) = g.as_ref().map_or((h as u32, w as u32), |g| (g.ch, g.cw));
-        let a = augment_params(&sp.aug, sp.seed, positions, ch, cw, column);
+        let a = augment_params(&sp.aug, draws, ch, cw, column);
         let geo = g.as_ref().map_or_else(Vec::new, |g| {
-            (0..positions.len())
+            (0..draws.len())
                 .map(|i| {
                     let (inv, ai) = (&g.inv[i], &g.affine_inv[i]);
                     let mut row = [0f32; 15];
@@ -189,7 +186,7 @@ impl<'a> Batch<'a> {
             ord: if sp.aug.jitter.is_some() {
                 a.cj_order.clone()
             } else {
-                vec![[4; 4]; positions.len()]
+                vec![[4; 4]; draws.len()]
             },
             gray: a.gray.clone(),
             gamma: f32s(&a.gamma),
@@ -216,7 +213,7 @@ impl<'a> Batch<'a> {
             ra: sp
                 .ra
                 .as_ref()
-                .map(|ra| (randaugment_draws(ra, sp.seed, positions), ra.fill)),
+                .map(|ra| (randaugment_draws(ra, draws), ra.fill)),
             unit: std::array::from_fn(|v| v as f32 / 255.0),
         })
     }
@@ -843,7 +840,6 @@ mod tests {
         AugmentSpec {
             geo: vec![],
             aug,
-            seed: 1,
             ra: None,
         }
     }

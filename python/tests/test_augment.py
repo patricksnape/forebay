@@ -48,8 +48,8 @@ def test_fused_matches_torchvision(name):
     ops = CASES[name]
     x = images()
     pos = np.arange(100, 100 + len(x))
-    ref = A.reference(x, ops, 7, pos)
-    out = A.fused(x, ops, 7, pos)
+    ref = A.reference(x, ops, pos)
+    out = A.fused(x, ops, pos)
     assert out.shape == ref.shape and out.dtype == torch.float32
     err = (out - ref).abs().max().item()
     # Float rounding only (measured: 0 .. 1e-6 per op, 1e-5 for the resample, 7e-5 for whole chains).
@@ -59,9 +59,9 @@ def test_fused_matches_torchvision(name):
 
 def test_draws_vary_and_are_keyed():
     ops = [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), fb.RandomGrayscale(0.3), fb.RandomErasing(0.5)]
-    p1 = A.params(ops, 3, np.arange(64), 32, 32)
-    p2 = A.params(ops, 3, np.arange(32, 96), 32, 32)
-    assert np.array_equal(p1["cj_factors"][32:], p2["cj_factors"][:32])  # keyed by position
+    p1 = A.params(ops, np.arange(64), 32, 32)
+    p2 = A.params(ops, np.arange(32, 96), 32, 32)
+    assert np.array_equal(p1["cj_factors"][32:], p2["cj_factors"][:32])  # keyed by draw key
     assert np.array_equal(p1["erase"][32:], p2["erase"][:32])
     assert len({tuple(o) for o in p1["cj_order"]}) > 5  # random orders
     assert 0 < p1["gray"].mean() < 1 and 0 < (p1["erase"][:, 2] > 0).mean() < 1
@@ -71,9 +71,9 @@ def test_deterministic_and_dtype():
     ops = CASES["simclr"]
     x = images(16, 80, 100, seed=1)
     pos = np.arange(16)
-    a, b = A.fused(x, ops, 1, pos), A.fused(x, ops, 1, pos)
+    a, b = A.fused(x, ops, pos), A.fused(x, ops, pos)
     assert torch.equal(a, b)
-    h = A.fused(x, ops, 1, pos, dtype=torch.bfloat16)
+    h = A.fused(x, ops, pos, dtype=torch.bfloat16)
     assert h.dtype == torch.bfloat16 and (h.float() - a).abs().max().item() < 0.05
 
 
@@ -82,11 +82,11 @@ def test_video_one_draw_per_clip():
     B, T = 4, 3
     x = images(B * T, 60, 80, seed=2)
     pos = np.arange(B) * 11
-    out = A.fused(x, ops, 5, pos, frames=T)
-    ref = A.reference(x, ops, 5, pos, frames=T)
+    out = A.fused(x, ops, pos, frames=T)
+    ref = A.reference(x, ops, pos, frames=T)
     assert (out - ref).abs().max().item() < 2e-4  # (normalised: rounding / std)
-    stage = A.Augment(ops, ("video",), 5, None)
-    got = stage({"video": x.reshape(B, T, 3, 60, 80), "position": pos})["video"]
+    stage = A.Augment(ops, ("video",), None)
+    got = stage({"video": x.reshape(B, T, 3, 60, 80), "draw": pos})["video"]
     assert torch.equal(got.reshape(B * T, *got.shape[2:]), out)
 
 
@@ -98,30 +98,30 @@ def test_a_clip_s_frames_are_cropped_and_transformed_alike():
     B, T = 6, 4
     one = images(B, 60, 80, seed=7)
     clips = one[:, None].expand(B, T, 3, 60, 80).contiguous()
-    out = A.Augment(ops, ("video",), 3, None)({"video": clips, "draw": np.arange(B) * 13})["video"]
+    out = A.Augment(ops, ("video",), None)({"video": clips, "draw": np.arange(B) * 13})["video"]
     assert all(torch.equal(out[b, t], out[b, 0]) for b in range(B) for t in range(T))
     # (and the draws differ between clips: the same frame in two clips is transformed differently)
     same = one[:1].expand(2, 3, 60, 80)[:, None].expand(2, T, 3, 60, 80).contiguous()
-    two = A.Augment(ops, ("video",), 3, None)({"video": same, "draw": np.array([1, 2])})["video"]
+    two = A.Augment(ops, ("video",), None)({"video": same, "draw": np.array([1, 2])})["video"]
     assert not torch.equal(two[0, 0], two[1, 0])
 
 
 def test_order_checked():
     with pytest.raises(ValueError):
-        A.params([fb.Normalize(), fb.ColorJitter(0.1)], 0, np.arange(2), 8, 8)
+        A.params([fb.Normalize(), fb.ColorJitter(0.1)], np.arange(2), 8, 8)
 
 
 def test_asymmetric_jitter_and_occlude():
     ops = [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, asymmetric=0.3), fb.Occlude(p=1.0, count=(1, 2), size=(10, 20))]
     pos = np.arange(4000)
-    p0, p1 = A.params(ops, 2, pos, 64, 96, 0), A.params(ops, 2, pos, 64, 96, 1)
+    p0, p1 = A.params(ops, pos, 64, 96, 0), A.params(ops, pos, 64, 96, 1)
     differ = (p0["cj_factors"] != p1["cj_factors"]).any(1)
     assert abs(differ.mean() - 0.3) < 0.03
     assert (p0["occlude"] == p1["occlude"]).all()  # boxes are per sample, columns choose to use them
     x = images(8, 64, 96)
     pos = np.arange(8)
-    out = A.fused(x, ops, 2, pos, column=1)
-    ref = A.reference(x, ops, 2, pos, column=1)
+    out = A.fused(x, ops, pos, column=1)
+    ref = A.reference(x, ops, pos, column=1)
     assert (out - ref).abs().max().item() < 1e-5
     b = p1["occlude"][0][0]
     y0, x0, h, w = (int(v) for v in b)
@@ -135,8 +135,8 @@ def test_affine_fused_equals_reference():
            fb.ColorJitter(0.3, 0.3, 0.3, 0.05)]
     x = images(8, 67, 91)
     pos = np.arange(8)
-    out = A.fused(x, ops, 4, pos)
-    ref = A.reference(x, ops, 4, pos)
+    out = A.fused(x, ops, pos)
+    ref = A.reference(x, ops, pos)
     assert out.shape == (8, 3, 48, 64)
     # (bilinear weights in float32 vs float64 grids: a pixel at an exact fill boundary may differ)
     d = (out - ref).abs()
@@ -149,12 +149,12 @@ def test_affine_alone_equals_torchvision():
     op = fb.RandomAffine(degrees=25, translate=(0.1, 0.05), scale=(0.9, 1.1), shear=(-8, 8, -4, 4), fill=(0, 0, 0))
     x = images(6, 64, 80)
     pos = np.arange(6)
-    g = fb.geometric.params([op], 9, pos, 64, 80)
-    out = A.reference(x, [op], 9, pos)
+    g = fb.geometric.params([op], pos, 64, 80)
+    out = A.reference(x, [op], pos)
     m = g["affine_inv"]
     for i in range(6):
         # Recover torchvision's parameters from the same draws.
-        u = lambda k: fb.geometric.uniform(9, pos, 5, k)[i]  # noqa: E731
+        u = lambda k: fb.random.uniform(pos, 5, k)[i]  # noqa: E731
         angle = -25 + 50 * u(1)
         tx, ty = round((2 * u(2) - 1) * 0.1 * 80), round((2 * u(3) - 1) * 0.05 * 64)
         sc = 0.9 + 0.2 * u(4)
@@ -175,8 +175,8 @@ def test_affine_points_follow_the_image():
     img = torch.zeros(4, 3, H, W, dtype=torch.uint8, device="cuda")
     pts = torch.tensor([[[30.5, 40.5]]] * 4, device="cuda")
     img[:, :, 38:43, 28:33] = 255  # a 5x5 dot centred on the point
-    b = fb.geometric.apply({"image": img, "pts": pts, "position": np.arange(4)}, op,
-                           {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS}, 2)
+    b = fb.geometric.apply({"image": img, "pts": pts, "draw": np.arange(4) + 40}, op,  # (keys whose crops keep the dot)
+                           {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS})
     for i in range(4):
         w = b["image"][i, 0].float()
         yy, xx = torch.meshgrid(torch.arange(60, device="cuda") + 0.5, torch.arange(70, device="cuda") + 0.5,
@@ -195,8 +195,8 @@ def test_randaugment_fused_equals_reference_and_pil():
     x0 = x.clone()
     ra = fb.RandAugment(m=9, mstd=0.5, p=0.8, n=3)
     pos = np.arange(32)
-    a = R.apply_reference(x, ra, 5, pos)
-    b = (A.fused(x, (ra,), 5, pos) * 255).round()
+    a = R.apply_reference(x, ra, pos)
+    b = (A.fused(x, (ra,), pos) * 255).round()
     assert (x == x0).all()  # the input is never written
     assert ((a.int() - b.int()).abs() > 1).float().mean().item() < 1e-4
     # Each op against PIL itself (timm's op functions are thin wrappers over these).
@@ -213,7 +213,7 @@ def test_randaugment_fused_equals_reference_and_pil():
         assert np.abs(got - np.asarray(ref).astype(int)).max() <= 1, name
     # In the augment stage: RandAugment, then the float ops; fused == reference.
     ops = [ra, fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))]
-    out, ref = A.fused(x, ops, 5, pos), A.reference(x, ops, 5, pos)
+    out, ref = A.fused(x, ops, pos), A.reference(x, ops, pos)
     assert ((out - ref).abs() > 1 / 255 / 0.25 + 1e-4).float().mean().item() < 1e-4
 
 
@@ -223,9 +223,9 @@ def test_random_erasing_modes(mode):
            fb.RandomErasing(p=1.0, scale=(0.1, 1 / 3), ratio=(0.3, 1 / 0.3), mode=mode, value=0.7)]
     x = images(16, 64, 80)
     pos = np.arange(16)
-    out, ref = A.fused(x, ops, 3, pos), A.reference(x, ops, 3, pos)
+    out, ref = A.fused(x, ops, pos), A.reference(x, ops, pos)
     assert (out - ref).abs().max().item() < 1e-4
-    pr = A.params(ops, 3, pos, 64, 80)
+    pr = A.params(ops, pos, 64, 80)
     vals = []
     for s in range(16):
         i, j, h, w = (int(v) for v in pr["erase"][s])
@@ -246,12 +246,12 @@ def test_flip_pairs_normal_affine_and_video_points():
     ops = [fb.HFlip(1.0, pairs=((0, 1),))]
     pts = torch.tensor([[[10.5, 20.0], [50.5, 20.0]]] * 3, device="cuda")
     img = torch.zeros(3, 3, 40, 61, dtype=torch.uint8, device="cuda")
-    out = fb.geometric.apply({"image": img, "pts": pts, "position": np.arange(3)}, ops,
-                             {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS}, 0)
+    out = fb.geometric.apply({"image": img, "pts": pts, "draw": np.arange(3)}, ops,
+                             {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS})
     assert (out["pts"][:, 0, 0] < out["pts"][:, 1, 0]).all()
     # Normal draws: angle std = degrees, scale std = scale.
     op = fb.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist=fb.Dist.NORMAL)
-    g = fb.geometric.params([op], 1, np.arange(20000), 64, 64)
+    g = fb.geometric.params([op], np.arange(20000), 64, 64)
     lin = np.linalg.inv(g["affine_inv"])[:, :2, :2]
     sc = np.sqrt(np.abs(np.linalg.det(lin)))
     ang = np.degrees(np.arctan2(lin[:, 1, 0], lin[:, 0, 0]))
@@ -260,10 +260,10 @@ def test_flip_pairs_normal_affine_and_video_points():
     # Video clips [B, T, 3, H, W] with points [B, T, N, 2] through augment: one draw per clip.
     v = torch.randint(0, 255, (2, 4, 3, 32, 48), dtype=torch.uint8, device="cuda")
     p = torch.rand(2, 4, 5, 2, device="cuda") * 30
-    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), 0, None, targets={"pts": fb.Role.POINTS})
-    b = st({"video": v, "pts": p, "position": np.arange(2)})
+    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), None, targets={"pts": fb.Role.POINTS})
+    b = st({"video": v, "pts": p, "draw": np.arange(2)})
     assert b["video"].shape == (2, 4, 3, 32, 48) and b["pts"].shape == (2, 4, 5, 2)
-    f = fb.geometric.params([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], 0, np.arange(2), 32, 48)["fwd"]
+    f = fb.geometric.params([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], np.arange(2), 32, 48)["fwd"]
     q = torch.einsum("bij,btnj->btni", torch.as_tensor(f[:, :2, :2], device="cuda", dtype=torch.float32), p) \
         + torch.as_tensor(f[:, :2, 2], device="cuda", dtype=torch.float32)[:, None, None]
     assert torch.allclose(b["pts"], q, atol=1e-3)
@@ -282,8 +282,8 @@ def test_intrinsics_follow_the_image():
     pts_cv = proj(K)  # OpenCV pixel coordinates
     ops = [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)), fb.HFlip(0.5), fb.RandomAffine(degrees=20, scale=(0.9, 1.1))]
     img = torch.zeros(3, 3, 60, 80, dtype=torch.uint8, device="cuda")
-    b = fb.geometric.apply({"image": img, "K": K, "pts": pts_cv + 0.5, "position": np.arange(3)}, ops,
-                           {"image": fb.Role.IMAGE, "K": fb.Role.INTRINSICS, "pts": fb.Role.POINTS}, 1)
+    b = fb.geometric.apply({"image": img, "K": K, "pts": pts_cv + 0.5, "draw": np.arange(3)}, ops,
+                           {"image": fb.Role.IMAGE, "K": fb.Role.INTRINSICS, "pts": fb.Role.POINTS})
     assert torch.allclose(proj(b["K"]) + 0.5, b["pts"], atol=1e-3)  # points in continuous coords
     crop = torch.tensor([[10.0, 5.0, 40.0, 30.0]] * 3)
     K2 = fb.geometric.crop_intrinsics(K.cpu(), crop, (60, 80))

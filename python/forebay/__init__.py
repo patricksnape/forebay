@@ -212,25 +212,16 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, _options.AttrKin
     return out
 
 
-def _draws_of(draws: Draws, units: Any, epochs: Any, positions: Any) -> I64:
-    """Return each sample's draw key (`batch["draw"]`): the key its random draws take.
+def _draws_of(draws: Draws, seed: int, units: Any, epochs: Any, positions: Any) -> I64:
+    """Return each sample's draw key (`batch["draw"]`): see [`forebay.random.draw_keys`][forebay.random.draw_keys]."""
+    from forebay.random import draw_keys
 
-    The lane's crop and flip and the stages' parameters draw from it. Per use it is the position; per epoch or per
-    row a key of its unit (the clip or video unit, else the row), shared by the uses that draw the same. One unit,
-    epoch and position per sample."""
-    import numpy as np
-
-    pos = np.asarray(positions, np.int64).reshape(-1)
-    if draws is Draws.PER_USE:
-        return pos
-    units = np.asarray(units, np.int64).reshape(-1)
-    epochs = np.asarray(epochs, np.int64).reshape(-1)
-    return np.frombuffer(_forebay.draw_keys(draws.value, units, epochs, pos), np.int64)
+    return draw_keys(seed, positions, draws, units, epochs)
 
 
-def _draw_keys(draws: Draws, b: Batch) -> I64:
+def _draw_keys(draws: Draws, seed: int, b: Batch) -> I64:
     """`_draws_of` for a batch: its units (else rows), epochs and positions."""
-    return _draws_of(draws, b["unit"] if "unit" in b else b["row"], b["epoch"], b["position"])
+    return _draws_of(draws, seed, b["unit"] if "unit" in b else b["row"], b["epoch"], b["position"])
 
 
 class PipelineStats(TypedDict, total=False):
@@ -2118,8 +2109,9 @@ class Pipeline:
         `forebay.tuning.Python(threads=, lookahead=)`. The results of a batch are collated in plan order, then
         moved to `device` if one is given. See `forebay.python_stage` for the stage on its own.
 
-        The `sample` passed to `fn` carries its row, position, epoch, copy number and seed, a random generator
-        that is deterministic for that use of the row, the bytes of each requested column, the row's attributes
+        The `sample` passed to `fn` carries its row, position, epoch, copy number and draw key (`sample["draw"]`, the
+        `batch["draw"]` that a lane gives that use: draw from it with `forebay.random.uniform(draw, op, k)`), the
+        bytes of each requested column, the row's attributes
         through `.fields(...)`, and `read(rows, columns)` for reading other rows.
 
         Args:
@@ -2672,8 +2664,8 @@ class Pipeline:
         `RandAugment` works on uint8 images, so a timm-style chain is `RandomResizedCrop`, `HFlip`, `RandAugment`
         and the rest: the crop and flip run in the decoder, and `RandAugment` on its uint8 output.
 
-        The random draws are keyed by the plan's seed and the sample's position in the stream, so a resumed run
-        repeats them exactly. The geometric ops move the batch's other spatial targets, such as masks or boxes,
+        The random draws are keyed by the sample's draw key, `batch["draw"]`, which holds the plan's seed and the
+        sample's use, so a resumed run repeats them exactly. The geometric ops move the batch's other spatial targets, such as masks or boxes,
         with the same draws. The stage runs as a map stage, overlapped with training.
 
         The sizing transforms move the targets too. Right after decoding, each sample's crop box and flip
@@ -2748,10 +2740,10 @@ class Pipeline:
         if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
             # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
             geo = cast("tuple[_GeometricOp, ...]", rest)
-            return replace(p, _maps=p._maps + (Geometric(geo, targets, self.plan.seed, self.plan.source, cols),))
+            return replace(p, _maps=p._maps + (Geometric(geo, targets, self.plan.source, cols),))
         if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
             aug = cast("tuple[_AugmentOp, ...]", rest)  # (fuse() leaves no sizing transform in the rest)
-            p = replace(p, _maps=p._maps + (Augment(aug, cols, self.plan.seed, self.plan.source, targets, dtype),))
+            p = replace(p, _maps=p._maps + (Augment(aug, cols, self.plan.source, targets, dtype),))
         return p
 
     def offsets(self, values: ArrayLike, deltas: Sequence[int], groups: ArrayLike | None = None, key: str = "unit",
@@ -2781,7 +2773,7 @@ class Pipeline:
 
         Works on `batch["image"]` (resized with the long side `m.imgsz`, top-left:
         `.transform(forebay.ResizeShortestEdge(s, max_size=s, divisibility=s))`) with per-image boxes /
-        classes; partners from the batch, draws keyed by the plan seed and position. Runs as a `.map` stage.
+        classes; partners from the batch, draws keyed by the samples' draw keys. Runs as a `.map` stage.
 
         Args:
             m: The mosaic settings.
@@ -2791,13 +2783,13 @@ class Pipeline:
         m = frozen(m)
         from forebay.mosaic import MosaicStage
 
-        return replace(self, _maps=self._maps + (MosaicStage(m, self.plan.seed),))
+        return replace(self, _maps=self._maps + (MosaicStage(m),))
 
     def kernel(self, *kernels: Kernel) -> Pipeline:
         """Run your own Triton kernels (`forebay.kernel.Kernel` declarations) as a stage.
 
         Compiled for this GPU once (cached on disk), launched from Rust per batch on the batch's columns,
-        their outputs added to the batch; seed and positions from the plan. Runs as a `.map` stage.
+        their outputs added to the batch; the plan seed and the samples' draw keys bind to `forebay.kernel.SEED` and `DRAWS`. Runs as a `.map` stage.
 
         Args:
             *kernels: The kernel declarations.
@@ -2829,8 +2821,8 @@ class Pipeline:
     def mixup(self, mx: Mixup) -> Pipeline:
         """Apply timm Mixup / CutMix (`forebay.mixup.Mixup`) on `batch[mx.column]` after `.augment`.
 
-        Gives mixed images and `batch[mx.out]` soft targets `[B, num_classes]`; draws keyed by the plan seed
-        and the local batch's first position (deterministic, resumable). Runs as a `.map` stage.
+        Gives mixed images and `batch[mx.out]` soft targets `[B, num_classes]`; draws keyed by the draw key of the
+        local batch's first sample (deterministic, resumable). Runs as a `.map` stage.
 
         Args:
             mx: The mixup settings.
@@ -2840,15 +2832,15 @@ class Pipeline:
         mx = frozen(mx)
         from forebay.mixup import MixupStage
 
-        return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
+        return replace(self, _maps=self._maps + (MixupStage(mx),))
 
     def text(self, column: str, *ops: _text.Choice | _text.Longest | _text.TagShuffle | _text.TagDropout | _text.CaptionDropout,
              tokenizer: Callable[[Sequence[str]], Array] | _text.Tokenizer | None = None, out: str | None = None) -> Pipeline:
         """Add a string column to each batch, after applying text ops and, optionally, a tokenizer.
 
         `batch[column]` is a list of strings. The ops come from `forebay.text`: `Choice`, `Longest`, `TagShuffle`,
-        `TagDropout` and `CaptionDropout`. Their draws are keyed by the plan's seed and the sample's position in
-        the stream, so a resumed run repeats them exactly.
+        `TagDropout` and `CaptionDropout`. Their draws are keyed by the sample's draw key, so a resumed
+        run repeats them exactly.
 
         The stage runs as a map stage on the thread that iterates the pipeline. A Python tokenizer can then limit
         throughput: open_clip's takes about 20 ms per 256 captions. To tokenize batches in parallel, give the stage
@@ -2867,7 +2859,7 @@ class Pipeline:
             A pipeline with the text stage."""
         from forebay.text import Text
 
-        return replace(self, _maps=self._maps + (Text(column, ops, self.plan.seed, self.plan.source, tokenizer, out),))
+        return replace(self, _maps=self._maps + (Text(column, ops, self.plan.source, tokenizer, out),))
 
     def _text_outputs(self) -> list[str]:
         """The `out` names of this pipeline's tokenizing `.text` stages (their keys in `Tuning.text`)."""
@@ -3728,7 +3720,7 @@ class Pipeline:
                 b[Meta.EPOCH.value] = np.asarray(get().epochs_of(np.asarray(b[Meta.POSITION], np.int64).tolist()),
                                                  np.int64)
             if Meta.DRAW not in b and Meta.POSITION in b:
-                b[Meta.DRAW.value] = _draw_keys(p.draws, b)
+                b[Meta.DRAW.value] = _draw_keys(p.draws, p.seed, b)
             if order is not None and b.get("epoch") is not None and len(b["epoch"]):
                 e = int(b["epoch"][-1])
                 if e != seen_epoch[0]:
@@ -5154,7 +5146,7 @@ class Pipeline:
             drawn = np.frombuffer(crop_b, np.float32).reshape(-1, 4)
             # (the draw keys, one per position: a clip's frames share their clip's)
             epochs = np.frombuffer(epoch_b, np.int64)
-            draws = _draws_of(self.plan.draws, units if im.clips else rows, epochs, positions)
+            draws = _draws_of(self.plan.draws, self.plan.seed, units if im.clips else rows, epochs, positions)
             if im.clips:
                 t = im.clips.frames
                 img = lib.bytes_as(img, "uint8", (t, *img.shape[1:]))  # (any library's arrays, forebay's tensors)

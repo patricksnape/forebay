@@ -29,9 +29,9 @@ it = iter(raw.to_torch("cuda:0"))
 _, b = next(it)
 it.close()
 m = forebay.Mosaic(imgsz=L.S)
-pos = b["position"]
-img, boxes, cls = MO.apply(b["image"], np.asarray(b["image_size"]), b["boxes"], b["cls"], m, raw.plan.seed, pos)
-pr = MO.params(m, raw.plan.seed, pos)
+draws = b["draw"]
+img, boxes, cls = MO.apply(b["image"], np.asarray(b["image_size"]), b["boxes"], b["cls"], m, draws)
+pr = MO.params(m, draws)
 sizes = np.asarray(b["image_size"])
 
 
@@ -55,9 +55,9 @@ def label(j):
                                    bbox_format="xyxy", normalized=False)}
 
 
-labels = [label(j) for j in range(len(pos))]
+labels = [label(j) for j in range(len(draws))]
 pix, box_ok, n_ok = [], True, True
-for i in range(len(pos)):
+for i in range(len(draws)):
     ds = FakeDS(labels)
     mos = UA.Mosaic(ds, imgsz=L.S, p=1.0)
     mos.get_indexes = lambda i=i: [int(x) for x in pr["partners"][i]]
@@ -99,7 +99,7 @@ r.check("mosaic + perspective + HSV + flip vs ultralytics (same draws), mean abs
         mean=float(np.mean(pix)), worst=float(max(pix)))
 r.check("kept boxes: same count per image as ultralytics", bool(n_ok))
 r.check("boxes and classes == ultralytics (same draws)", bool(box_ok))
-P = MO.params(m, 0, np.arange(20000))
+P = MO.params(m, np.arange(20000))
 c = np.concatenate([P["xc"], P["yc"]])
 r.check("centre ~ U[s/2, 3s/2)", abs(c.mean() - L.S) < 4 and c.min() >= L.S // 2 and c.max() < 3 * L.S // 2,
         mean=float(c.mean()))

@@ -7,7 +7,7 @@ the origin, rotation U(-degrees, degrees) with scale U(1 - scale, 1 + scale), sh
 s x U(0.5 - t, 0.5 + t)) with cv2.warpAffine semantics (bilinear, border 114). Boxes follow (their
 corners through M, clipped to the image) and are kept by ultralytics' box_candidates (w, h > 2 px,
 area > 10% of the scaled original, aspect < 100). Partners come from the batch (ultralytics: a
-buffer of recently loaded images); draws keyed by (seed, position): deterministic, resumable.
+buffer of recently loaded images); draws keyed by the sample's draw key: deterministic, resumable.
 
 Input: the lane's images resized with the long side `s`, top-left on the canvas
 (`.transform(forebay.ResizeShortestEdge(s, max_size=s, divisibility=s))`:
@@ -26,7 +26,8 @@ import numpy.typing as npt
 
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
-from forebay.geometric import Params, batch_draws, uniform
+from forebay.geometric import Params
+from forebay.random import batch_draws, uniform
 from forebay.options import DType
 
 from forebay._forebay import DrawOp as _D  # noqa: E402
@@ -89,15 +90,14 @@ def _native(m: Mosaic) -> _forebay.MosaicSpec:
                         hsv=hsv, fliplr=float(m.fliplr))
 
 
-def params(m: Mosaic, seed: int, draw_keys: Sequence[int] | NDArray) -> Params:
+def params(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
     """Make the Mosaic draws, per output, in Rust.
 
     Made by `forebay_plan::augment::mosaic_params`; `params_reference` is the same draws in Python.
 
     Args:
         m: The Mosaic spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
 
     Returns:
         Per output: `on` (applied), the 3 `partners` slots (0..B-1, not itself), centre `(yc,
@@ -108,23 +108,22 @@ def params(m: Mosaic, seed: int, draw_keys: Sequence[int] | NDArray) -> Params:
     from forebay.geometric import _from_native
 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
-    return _from_native(_forebay.mosaic_draws(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos))
+    return _from_native(_forebay.mosaic_draws(_native(m), pos))
 
 
-def params_reference(m: Mosaic, seed: int, draw_keys: Sequence[int] | NDArray) -> Params:
+def params_reference(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
     """Make `params` in Python (numpy).
 
     Args:
         m: The Mosaic spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
 
     Returns:
         The draws, as `params`.
     """
     pos = np.asarray(draw_keys, np.int64)
     B = len(pos)
-    u: Callable[[int], F64] = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
+    u: Callable[[int], F64] = lambda k: uniform(pos, _OP, k)  # noqa: E731
     s = m.imgsz
     on = u(0) <= m.p
     partners = np.stack([np.minimum((u(1 + j) * (B - 1)).astype(np.int64), B - 2) for j in range(3)], 1)
@@ -371,20 +370,19 @@ def declarations() -> list[K.Kernel]:
 _STAGES: dict[Mosaic, KernelStage] = {}
 
 
-_CPU_EXECS: dict[tuple[Mosaic, int], _forebay.CpuMosaicExec] = {}
+_CPU_EXECS: dict[Mosaic, _forebay.CpuMosaicExec] = {}
 
 
-def _cpu_exec(m: Mosaic, seed: int) -> _forebay.CpuMosaicExec | None:
-    """The CPU executor of `m` (forebay_cpu; cached per spec and seed), or None when the extension has none."""
+def _cpu_exec(m: Mosaic) -> _forebay.CpuMosaicExec | None:
+    """The CPU executor of `m` (forebay_cpu; cached per spec), or None when the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuMosaicExec"):
         return None
-    key = (m, int(seed))
-    return once(_CPU_EXECS, key, lambda: _forebay.CpuMosaicExec(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF))
+    return once(_CPU_EXECS, m, lambda: _forebay.CpuMosaicExec(_native(m)))
 
 
-def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic, seed: int,
+def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic,
           draw_keys: Sequence[int] | NDArray) -> tuple[Array, list[Array], list[Array]]:
     """Build the mosaics of a batch.
 
@@ -400,8 +398,7 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
         boxes: Per image, xyxy boxes `[n, 4]`.
         cls: Per image, class ids `[n]`.
         m: The Mosaic spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
 
     Returns:
         `(images uint8 [B, 3, s, s], boxes: list of [n, 4] float32, cls: list of [n] int64)`.
@@ -419,18 +416,18 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     pos = host(draw_keys, np.int64)
     hw = host(sizes, np.int64)
     dev = cuda_device(images)
-    cx = _cpu_exec(m, seed) if dev is None and is_host(images) else None
+    cx = _cpu_exec(m) if dev is None and is_host(images) else None
     if cx is not None:
         img, packed = cx.run(host_input(images), pos, hw, [host(b, np.float64) for b in boxes],
                              [host(c, np.int64) for c in cls], pool=stage_pool())
         return (wrap_like(img, images), *_per_image(packed, images))
     if dev is None:
-        return apply_reference(images, sizes, boxes, cls, m, seed, draw_keys)
+        return apply_reference(images, sizes, boxes, cls, m, draw_keys)
     s = int(m.imgsz)
     if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
         raise ValueError(f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
                          f"{list(images.shape)}")
-    t, packed = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, hw,
+    t, packed = _forebay.mosaic_tables(_native(m), pos, hw,
                                        [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls])
     from forebay.geometric import _from_native
 
@@ -465,7 +462,7 @@ def _per_image(packed: tuple[bytearray, bytearray, list[int]], like: Array) -> t
 
 
 def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[npt.ArrayLike], cls: Sequence[npt.ArrayLike],
-                    m: Mosaic, seed: int, draw_keys: Sequence[int] | NDArray, draws: Params | None = None
+                    m: Mosaic, draw_keys: Sequence[int] | NDArray, draws: Params | None = None
                     ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
     """Build the mosaics in torch (canvases, grid_sample, the HSV tables).
 
@@ -475,8 +472,7 @@ def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[
         boxes: Per image, xyxy boxes `[n, 4]`.
         cls: Per image, class ids `[n]`.
         m: The Mosaic spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         draws: Draws to use instead of `params_reference`'s, e.g. `params()`'s, to test the
             composition alone: the two agree to 1e-12, and float32 coordinates can turn that
             into a rounding flip the HSV step amplifies.
@@ -486,7 +482,7 @@ def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[
     """
     import torch
 
-    pr = params_reference(m, seed, draw_keys) if draws is None else draws
+    pr = params_reference(m, draw_keys) if draws is None else draws
     B = images.shape[0]
     s = m.imgsz
     dev = images.device
@@ -546,11 +542,10 @@ class MosaicStage:
 
     Args:
         m: The Mosaic spec.
-        seed: Plan seed.
     """
 
-    def __init__(self, m: Mosaic, seed: int) -> None:
-        self.m, self.seed = m, seed
+    def __init__(self, m: Mosaic) -> None:
+        self.m = m
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: none (it replaces the image, boxes and class columns)."""
@@ -568,6 +563,6 @@ class MosaicStage:
         """
         out = dict(batch)
         img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
-                            batch[self.m.cls], self.m, self.seed, batch_draws(batch))
+                            batch[self.m.cls], self.m, batch_draws(batch))
         out["image"], out[self.m.boxes], out[self.m.cls] = img, bx, cl
         return out

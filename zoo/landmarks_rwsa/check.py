@@ -68,7 +68,7 @@ for _ in range(N):
     rw["gray"].append(random.random() < 0.2)
 
 pos = np.arange(N)
-g = forebay.geometric.params(list(L.GEO), 0, pos, S, S)
+g = forebay.geometric.params(list(L.GEO), pos, S, S)
 lin = np.linalg.inv(g["affine_inv"])[:, :2, :2]
 r.check("flip rate (0.5)", abs((g["fx"] < 0).mean() - np.mean(rw["flip"])) < 0.015, forebay=float((g["fx"] < 0).mean()),
         rwsa=float(np.mean(rw["flip"])))
@@ -76,7 +76,7 @@ d, c = ks(np.arctan2(lin[:, 1, 0], lin[:, 0, 0]), np.array(rw["rot"]))
 r.check("rotation N(0, 18 deg) (KS)", d < c, ks=d, critical=c)
 d, c = ks(np.sqrt(np.abs(np.linalg.det(lin))), np.array(rw["scale"]))
 r.check("scale N(1, 0.1) (KS)", d < c, ks=d, critical=c)
-a = forebay.augment.params(list(L.GEO + L.TEXTURE), 0, pos, S, S)
+a = forebay.augment.params(list(L.GEO + L.TEXTURE), pos, S, S)
 bx = a["occlude"][:, 0]
 on = bx[:, 2] > 0
 r.check("occlusion rate (0.4)", abs(on.mean() - np.mean(rw["occ"])) < 0.015, forebay=float(on.mean()),
@@ -121,7 +121,7 @@ r.check("unaugmented face == RwSa's crop (mean abs, uint8 levels)", np.mean(pix)
 r.check("unaugmented landmarks == RwSa's (px)", lmk < 1e-2, max_px=lmk)
 
 T, Ti = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1.0]]), np.array([[1, 0, -0.5], [0, 1, -0.5], [0, 0, 1.0]])
-pr = forebay.geometric.params(list(L.GEO), geo.plan.seed, gb["position"], S, S)
+pr = forebay.geometric.params(list(L.GEO), gb["draw"], S, S)
 perm = np.arange(98)
 for p, q in R.FLIP_WFLW:
     perm[p], perm[q] = q, perm[p]

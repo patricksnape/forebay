@@ -41,7 +41,8 @@ for step, batch in pipe:
 # --- .python: per-sample Python on forebay's plan and IO. There is no image lane, so you decode.
 def decode(sample: dict[str, Any]) -> dict[str, Any]:
     img = Image.open(io.BytesIO(bytes(sample["image"]))).convert("RGB").resize((32, 32))
-    return {"img": np.asarray(img), "gain": sample["rng"].uniform(0.5, 1.5)}  # rng: seeded per use
+    gain = 0.5 + forebay.random.uniform(sample["draw"], 300, 0)  # keyed by the use's draw key
+    return {"img": np.asarray(img), "gain": gain}
 
 
 py = (

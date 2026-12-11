@@ -1,6 +1,6 @@
 """timm Mixup / CutMix as a pipeline stage ([`Pipeline.mixup`][forebay.Pipeline.mixup]), deterministic.
 
-Draws are keyed by the plan seed and the local batch's first stream position (one draw per rank
+Draws are keyed by the draw key of the local batch's first sample (one draw per rank
 and step in batch mode, as timm's per-process random state gives each rank its own), so resume
 and plan views reproduce it.
 
@@ -10,7 +10,7 @@ pipe.transform(forebay.RandAugment(), forebay.Normalize(MEAN, STD), forebay.Rand
 # batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
 ```
 
-Draws: forebay's keyed uniforms (seed, position, op, k), as every built-in op; Beta(a, a) from two
+Draws: forebay's keyed uniforms (draw key, op, k), as every built-in op; Beta(a, a) from two
 Marsaglia-Tsang gammas.
 
 Semantics of `timm.data.mixup.Mixup`: modes `forebay.MixupMode.BATCH` (one lambda, the batch mixed with
@@ -31,8 +31,9 @@ import numpy as np
 
 from forebay._once import once
 from forebay._typing import Array, Batch, NDArray
-from forebay.geometric import Params, batch_draws
+from forebay.geometric import Params
 from forebay.options import DType, MixupMode
+from forebay.random import batch_draws, uniform
 
 if TYPE_CHECKING:
     import torch
@@ -94,13 +95,11 @@ _OP, _OP_BETA = int(_D.Mixup), int(_D.MixupBeta)  # (the draw op ids are defined
 _GAMMA_TRIES = 64
 
 
-def _u(seed: int, pos: int, op: int, k: int) -> float:
-    from forebay.geometric import uniform
-
-    return float(uniform(seed, int(pos), op, k))
+def _u(draw: int, op: int, k: int) -> float:
+    return float(uniform(int(draw), op, k))
 
 
-def _gamma(seed: int, pos: int, a: float, op: int) -> float:
+def _gamma(pos: int, a: float, op: int) -> float:
     """Gamma(a, 1) keyed at uniforms 10..203 of `op` (Marsaglia and Tsang; a < 1 boosted)."""
     boost = a < 1.0
     d = (a + 1.0 if boost else a) - 1.0 / 3.0
@@ -108,40 +107,40 @@ def _gamma(seed: int, pos: int, a: float, op: int) -> float:
     g = d
     for t in range(_GAMMA_TRIES):
         k = 10 + 3 * t
-        u1 = max(_u(seed, pos, op, k), 1e-300)
-        x = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * _u(seed, pos, op, k + 1))
+        u1 = max(_u(pos, op, k), 1e-300)
+        x = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * _u(pos, op, k + 1))
         v = (1.0 + c * x) ** 3
         if v <= 0.0:
             continue
-        if math.log(max(_u(seed, pos, op, k + 2), 1e-300)) < 0.5 * x * x + d - d * v + d * math.log(v):
+        if math.log(max(_u(pos, op, k + 2), 1e-300)) < 0.5 * x * x + d - d * v + d * math.log(v):
             g = d * v
             break
     if boost:
-        g *= max(_u(seed, pos, op, 10 + 3 * _GAMMA_TRIES), 1e-300) ** (1.0 / a)
+        g *= max(_u(pos, op, 10 + 3 * _GAMMA_TRIES), 1e-300) ** (1.0 / a)
     return g
 
 
-def _beta(seed: int, pos: int, a: float) -> float:
-    x, y = _gamma(seed, pos, a, _OP), _gamma(seed, pos, a, _OP_BETA)
+def _beta(pos: int, a: float) -> float:
+    x, y = _gamma(pos, a, _OP), _gamma(pos, a, _OP_BETA)
     return x / (x + y) if x + y > 0 else 0.5
 
 
-def _draw(mx: Mixup, seed: int, pos: int) -> tuple[float, bool]:
+def _draw(mx: Mixup, pos: int) -> tuple[float, bool]:
     """(lam, use_cutmix) as timm's _params_per_batch / one element of _params_per_elem."""
-    if _u(seed, pos, _OP, 0) >= mx.prob:
+    if _u(pos, _OP, 0) >= mx.prob:
         return 1.0, False
     if mx.mixup_alpha > 0 and (mx.cutmix_alpha > 0 or mx.cutmix_minmax is not None):
-        cut = _u(seed, pos, _OP, 1) < mx.switch_prob
+        cut = _u(pos, _OP, 1) < mx.switch_prob
     else:
         cut = mx.mixup_alpha <= 0
     a = (mx.cutmix_alpha or 1.0) if cut else mx.mixup_alpha
-    return _beta(seed, pos, a), bool(cut)
+    return _beta(pos, a), bool(cut)
 
 
-def _box(mx: Mixup, seed: int, pos: int, h: int, w: int, lam: float) -> tuple[int, int, int, int]:
+def _box(mx: Mixup, pos: int, h: int, w: int, lam: float) -> tuple[int, int, int, int]:
     """Return timm's rand_bbox (or the cutmix_minmax box)."""
     def int_in(lo: int, hi: int, k: int) -> int:
-        return lo + math.floor(_u(seed, pos, _OP, k) * (hi - lo))
+        return lo + math.floor(_u(pos, _OP, k) * (hi - lo))
     mm = mx.cutmix_minmax
     if mm is not None:
         ch, cw = int_in(int(h * mm[0]), int(h * mm[1]), 210), int_in(int(w * mm[0]), int(w * mm[1]), 211)
@@ -165,15 +164,14 @@ def _native(mx: Mixup) -> _forebay.MixupSpec:
                        label_smoothing=float(mx.label_smoothing), num_classes=int(mx.num_classes))
 
 
-def params(mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
+def params(mx: Mixup, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
     """Make the Mixup / CutMix draws, per element, in Rust.
 
     Made by `forebay_plan::augment::mixup_params`; `params_reference` is the same draws in Python.
 
     Args:
         mx: The Mixup spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         h: Image height in pixels.
         w: Image width in pixels.
 
@@ -185,20 +183,19 @@ def params(mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray, h: int, w: 
     from forebay.geometric import _from_native
 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
-    d = _from_native(_forebay.mixup_draws(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, int(h), int(w)))
+    d = _from_native(_forebay.mixup_draws(_native(mx), pos, int(h), int(w)))
     d["partner"] = np.arange(len(pos))[::-1].copy()
     return d
 
 
-def params_reference(mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
+def params_reference(mx: Mixup, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
     """Make `params` in Python: timm's decisions on the keyed draws.
 
-    One draw per batch (keyed by its first position), per pair or per element, by `mx.mode`.
+    One draw per batch (keyed by its first draw key), per pair or per element, by `mx.mode`.
 
     Args:
         mx: The Mixup spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
         h: Image height in pixels.
         w: Image width in pixels.
 
@@ -212,14 +209,13 @@ def params_reference(mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray, h
     B = len(pos)
     if B % 2:
         raise ValueError("Mixup: the (local) batch size must be even")
-    seed = int(seed) & 0xFFFFFFFFFFFFFFFF
     lam, cut, box = np.ones(B), np.zeros(B, bool), np.zeros((B, 4), np.int64)
 
     def one(p: int) -> tuple[float, bool, tuple[int, int, int, int]]:
-        li, ci = _draw(mx, seed, p)
+        li, ci = _draw(mx, p)
         b = (0, 0, 0, 0)
         if li != 1.0 and ci:
-            b = _box(mx, seed, p, h, w, li)
+            b = _box(mx, p, h, w, li)
             if mx.correct_lam or mx.cutmix_minmax is not None:
                 li = 1.0 - (b[1] - b[0]) * (b[3] - b[2]) / float(h * w)
         return li, ci and li != 1.0, b
@@ -281,20 +277,19 @@ def declarations() -> list[K.Kernel]:
 _STAGES: dict[Mixup, KernelStage] = {}
 
 
-_CPU_EXECS: dict[tuple[Mixup, int], _forebay.CpuMixupExec] = {}
+_CPU_EXECS: dict[Mixup, _forebay.CpuMixupExec] = {}
 
 
-def _cpu_exec(mx: Mixup, seed: int) -> _forebay.CpuMixupExec | None:
-    """The CPU executor of `mx` (forebay_cpu; cached per spec and seed), or None when the extension has none."""
+def _cpu_exec(mx: Mixup) -> _forebay.CpuMixupExec | None:
+    """The CPU executor of `mx` (forebay_cpu; cached per spec), or None when the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuMixupExec"):
         return None
-    key = (mx, int(seed))
-    return once(_CPU_EXECS, key, lambda: _forebay.CpuMixupExec(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF))
+    return once(_CPU_EXECS, mx, lambda: _forebay.CpuMixupExec(_native(mx)))
 
 
-def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray) -> tuple[Array, Array]:
+def apply(x: Array, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray) -> tuple[Array, Array]:
     """Mix a batch and make its soft targets.
 
     On CUDA, the draws are made in Rust (`forebay_plan::augment`) and the two kernels are launched from Rust through
@@ -306,8 +301,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int
         x: Float images, `[B, C, H, W]` or `[B, T, C, H, W]`, as float32, bfloat16 or float16.
         labels: `[B]` integer class labels.
         mx: The `Mixup` spec.
-        seed: The plan's seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
 
     Returns:
         `(mixed images, soft targets)`, where the soft targets are float32 `[B, num_classes]`.
@@ -320,7 +314,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int
     from forebay.host import stage_pool
 
     dev = cuda_device(x)
-    cx = _cpu_exec(mx, seed) if dev is None and is_host(x) else None
+    cx = _cpu_exec(mx) if dev is None and is_host(x) else None
     if cx is not None:
         pos = np.asarray(draw_keys, np.int64).reshape(-1)
         lab = np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels).astype(np.int64).reshape(-1)
@@ -329,7 +323,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int
         xo, t = cx.run(host_input(x), lab, pos, pool=stage_pool())
         return wrap_like(xo, x), wrap_like(t, x)
     if dev is None:
-        return apply_reference(x, labels, mx, seed, draw_keys)
+        return apply_reference(x, labels, mx, draw_keys)
     if dtype_name(x.dtype) not in ("float32", "bfloat16", "float16") or x.ndim not in (4, 5):
         raise ValueError(f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
                          f"{list(x.shape)}")
@@ -342,7 +336,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int
         raise ValueError(f"mixup: device labels are int64 / int32, got {dtype_name(labels.dtype)}")
     if int(np.prod(labels.shape)) != len(pos):
         raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(labels.shape)}")
-    d = params(mx, seed, pos, x.shape[-2], x.shape[-1])
+    d = params(mx, pos, x.shape[-2], x.shape[-1])
     from forebay.kernel import KernelStage
 
     st = once(_STAGES, mx, lambda: KernelStage(kernels(mx)))
@@ -351,7 +345,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int
     return out[mx.column], out[mx.out]
 
 
-def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray
+def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
                     ) -> tuple[torch.Tensor, torch.Tensor]:
     """Apply Mixup / CutMix in torch (one slice per CutMix sample), on `params_reference`'s draws.
 
@@ -359,15 +353,14 @@ def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, draw_k
         x: Float images `[B, ...]`.
         labels: `[B]` integer class labels.
         mx: The Mixup spec.
-        seed: Plan seed.
-        draw_keys: Each sample's draw key (`batch["draw"]`: its stream position, unless `Plan(draws=)` keys it by row).
+        draw_keys: Each sample's draw key (`batch["draw"]`).
 
     Returns:
         `(mixed images, soft targets [B, num_classes] float32)`.
     """
     import torch
 
-    pr = params_reference(mx, seed, draw_keys, x.shape[-2], x.shape[-1])
+    pr = params_reference(mx, draw_keys, x.shape[-2], x.shape[-1])
     B = x.shape[0]
     src = x.flip(0)  # partner B - 1 - i
     lam = torch.as_tensor(pr["lam"], device=x.device, dtype=torch.float32)
@@ -388,11 +381,10 @@ class MixupStage:
 
     Args:
         mx: The Mixup spec.
-        seed: Plan seed.
     """
 
-    def __init__(self, mx: Mixup, seed: int) -> None:
-        self.mx, self.seed = mx, seed
+    def __init__(self, mx: Mixup) -> None:
+        self.mx = mx
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the mixed targets."""
@@ -408,6 +400,6 @@ class MixupStage:
             A new batch with the mixed images and the soft targets.
         """
         out = dict(batch)
-        x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, self.seed, batch_draws(batch))
+        x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, batch_draws(batch))
         out[self.mx.column], out[self.mx.out] = x, t
         return out

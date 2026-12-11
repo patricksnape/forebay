@@ -23,7 +23,7 @@ def decode(buf, rng, size=64):
 
 
 def fn(sample):
-    return {"image": decode(sample["image"], sample["rng"]), "label": sample["label"]}
+    return {"image": decode(sample["image"], np.random.default_rng(sample["draw"] % (1 << 64))), "label": sample["label"]}
 
 
 def pipe(threads=8, **plan):
@@ -73,7 +73,7 @@ print(f"window + weights ok; epoch 0 = {len(p)} steps ({a0}, {b0}); {w.stats()['
 
 
 def mosaic(sample):
-    rng = sample["rng"]
+    rng = np.random.default_rng(sample["draw"] % (1 << 64))
     extra = sample["read"](rng.integers(0, 50000, 3), ["image"])
     tiles = [decode(sample["image"], rng, 32)] + [decode(e["image"], rng, 32) for e in extra]
     return np.vstack([np.hstack(tiles[:2]), np.hstack(tiles[2:])])

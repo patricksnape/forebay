@@ -42,7 +42,7 @@ def test_point_lands_on_its_pixel(name, role, native):
         img = torch.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 3.0 ** 2))[None, None]
         h = 0.0 if role is fb.Role.POINTS_INDEX else 0.5
         pts = torch.tensor([[[x + h, y + h]]], device="cuda")
-        out = apply({"img": img, "pts": pts, "position": np.arange(1)}, OPS[name], {"img": fb.Role.IMAGE, "pts": role}, 0)
+        out = apply({"img": img, "pts": pts, "draw": np.arange(1)}, OPS[name], {"img": fb.Role.IMAGE, "pts": role})
         o = out["img"][0, 0]
         if o.sum() < 0.5 or o[0].max() > 1e-3 or o[-1].max() > 1e-3 or o[:, 0].max() > 1e-3 or o[:, -1].max() > 1e-3:
             continue  # (cut by the output's border: no clean centroid)

@@ -50,7 +50,6 @@ fn dtype_suffix(d: DType) -> Result<&'static str> {
 pub struct AugmentSpec {
     pub geo: Vec<GeoOp>,
     pub aug: AugSpec,
-    pub seed: u64,
     /// Output element type: float32, bfloat16 or float16.
     pub out: DType,
     /// RandAugment, run first on the uint8 input (forebay.randaugment.apply_fused).
@@ -99,7 +98,8 @@ impl AugmentExec {
             triton::load(&ctx, n)?;
         }
         Ok(AugmentExec {
-            kx: KernelExec::new(ctx.clone(), spec.seed)?,
+            kx: // (built-in kernels draw from the draw keys alone and bind no seed)
+            KernelExec::new(ctx.clone(), 0)?,
             ctx,
             spec,
             out,
@@ -119,7 +119,7 @@ impl AugmentExec {
             .unwrap_or((h, w))
     }
 
-    /// Augment `x` (uint8 [positions x `frames`, 3, h, w] or clips [positions, T, 3, h, w], any
+    /// Augment `x` (uint8 [draws x `frames`, 3, h, w] or clips [draws, T, 3, h, w], any
     /// strides, on this executor's GPU), column `column`; with `occlude`, Occlude's boxes are filled
     /// last (a clip's frames share its boxes). Returns the output [images, 3, ch, cw] (clips: [B, T,
     /// 3, ch, cw]) of the stage's dtype, ready on this executor's stream (consumers wait at export);
@@ -128,7 +128,7 @@ impl AugmentExec {
         &mut self,
         x: Imported,
         frames: u32,
-        positions: &[u64],
+        draws: &[u64],
         column: u32,
         occlude: bool,
     ) -> Result<DeviceTensor> {
@@ -142,7 +142,7 @@ impl AugmentExec {
         } else {
             frames.max(1)
         };
-        let n_img = positions.len() as i64 * frames as i64;
+        let n_img = draws.len() as i64 * frames as i64;
         let ok = xv.memory == Memory::Cuda(self.ctx.ordinal() as i32)
             && xv.dtype == DType::U8
             && if video {
@@ -167,8 +167,8 @@ impl AugmentExec {
         } else {
             vec![n_img, 3, ch as i64, cw as i64]
         };
-        let (spec, tables) = self.batch_spec(frames, h, w, positions, column, occlude, &shape)?;
-        let mut out = self.kx.run(&spec, vec![x], &tables.slices(), positions)?;
+        let (spec, tables) = self.batch_spec(frames, h, w, draws, column, occlude, &shape)?;
+        let mut out = self.kx.run(&spec, vec![x], &tables.slices(), draws)?;
         Ok(out.remove(0))
     }
 
@@ -180,21 +180,21 @@ impl AugmentExec {
         frames: u32,
         h: u32,
         w: u32,
-        positions: &[u64],
+        draws: &[u64],
         column: u32,
         occlude: bool,
         shape: &[i64],
     ) -> Result<(KernelSpec, Tables)> {
-        let n = positions.len();
+        let n = draws.len();
         let n_img = (n as u32) * frames.max(1);
         let sp = &self.spec;
         let g = if sp.geo.is_empty() {
             None
         } else {
-            Some(geometric_params(&sp.geo, sp.seed, positions, h, w).map_err(Error::Other)?)
+            Some(geometric_params(&sp.geo, draws, h, w).map_err(Error::Other)?)
         };
         let (ch, cw) = g.as_ref().map_or((h, w), |g| (g.ch, g.cw));
-        let a = augment_params(&sp.aug, sp.seed, positions, ch, cw, column);
+        let a = augment_params(&sp.aug, draws, ch, cw, column);
         // Flags (forebay.augment.fused's).
         let bit = |f: AugFlag| f as i32;
         let mut flags = 0i32;
@@ -316,7 +316,7 @@ impl AugmentExec {
         // RandAugment, layer by layer (ping-pong in scratch; the input is never written).
         let mut src = b_in(0);
         if let Some(ra) = &sp.ra {
-            let d = randaugment_draws(ra, sp.seed, positions);
+            let d = randaugment_draws(ra, draws);
             let t = frames.max(1) as usize;
             let t_fill = tb.put(&ra.fill);
             let bytes = n_img as i64 * 3 * (h * w) as i64;
