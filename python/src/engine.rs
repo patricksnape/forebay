@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyCapsule, PyDict};
 use std::sync::Mutex;
 
-fn err<E: std::fmt::Display>(e: E) -> PyErr {
+pub(crate) fn err<E: std::fmt::Display>(e: E) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
 
@@ -845,7 +845,10 @@ fn le_buffer<'py, const N: usize>(
 }
 
 /// [`le_buffer`] of int64 values.
-fn i64_buffer<'py>(py: Python<'py>, v: impl Iterator<Item = i64>) -> Bound<'py, PyByteArray> {
+pub(crate) fn i64_buffer<'py>(
+    py: Python<'py>,
+    v: impl Iterator<Item = i64>,
+) -> Bound<'py, PyByteArray> {
     le_buffer(py, v.map(i64::to_le_bytes))
 }
 
@@ -896,7 +899,7 @@ fn field_columns(
 /// Run `f` on a lane under its lock, with the GIL released while waiting for the lock. `next` holds the lock for a
 /// whole batch, and a batch can call back into Python (a `Plan(order=)` epoch), so waiting for the lock with the
 /// GIL held deadlocks: every lane method takes the lock through this.
-fn locked<L: Send, R: Send>(
+pub(crate) fn locked<L: Send, R: Send>(
     py: Python<'_>,
     lane: &Mutex<L>,
     f: impl FnOnce(&mut L) -> R + Send,
@@ -2830,7 +2833,9 @@ fn kwarg<'py, T: FromPyObjectOwned<'py>>(
 }
 
 /// forebay_engine::Tuning from forebay.Tuning.as_kw() (a dict; missing / None keys: defaults).
-fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_engine::Tuning> {
+pub(crate) fn tuning_of(
+    d: Option<&Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<forebay_engine::Tuning> {
     Ok(forebay_engine::Tuning {
         io_threads: kwarg(d, "io_threads", None)?,
         part_size: kwarg(d, "part_size", None)?,

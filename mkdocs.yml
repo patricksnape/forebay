@@ -114,6 +114,7 @@ nav:
       - Audio: guides/audio.md
       - Tensor columns: guides/tensors.md
       - Text: guides/text.md
+      - Language models: guides/language-models.md
       - Annotations: guides/annotations.md
       - Transforms: guides/augment.md
       - Custom kernels and .map: guides/kernels.md

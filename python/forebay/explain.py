@@ -200,10 +200,12 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
         r = _explain_patches(pipe, st)
     elif pipe._tensors:
         r = _explain_tensor(pipe, st)
+    elif pipe._tokens is not None:
+        r = _explain_tokens(pipe, st)
     elif getattr(pipe, "_python", None) is not None:
         r = _explain_python(pipe, st)
     else:
-        raise NotImplementedError("explain() covers video, image, audio, patch and tensor pipelines")
+        raise NotImplementedError("explain() covers video, image, audio, patch, tensor and token pipelines")
     _map_note(st, r)
     _cpu_note(pipe, r)
     _apply_ceiling(pipe, st, r)
@@ -994,6 +996,40 @@ def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool]])
     import math
 
     return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1].value, 4) for t in tensors)
+
+
+def _explain_tokens(pipe: Pipeline, st: _Stats) -> Report:
+    from forebay.options import Blocks
+
+    tk = pipe._tokens
+    assert tk is not None
+    wall = max(st["last"] - st["t0"], 1e-9)
+    waited = sum(st["waits"])
+    loader_bound = waited / wall > 0.10
+    rate = st["samples"] / wall
+    view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+    s = view.summary()
+    window_bytes = float(s["bytes_per_sample"][50])
+    io = st["lanes"][0].io_stats() if st["lanes"] else ""
+    r = Report()
+    r.summary += [
+        f"delivered: {st['samples']} windows in {wall:.1f} s = {rate:.0f}/s = {rate * tk.seq_len / 1e6:.2f}M tokens/s; "
+        f"the training loop waited {100 * waited / wall:.0f}% of the time",
+        f"reads: {s['gets_per_sample']:.2f} per window ({s['mb_per_get'] * 1e3:.0f} KB each); IO: "
+        f"{io.split(', retries')[0]}",
+        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+    ]
+    if loader_bound and s["mb_per_get"] < SMALL_GET_MB:
+        block = max(1, int((1 << 20) // max(window_bytes, 1.0)))
+        sh = pipe.plan.shuffle
+        pool = sh.window or 64 if isinstance(sh, Blocks) else 64
+        r.findings.append(Finding(
+            f"Reads are small ({s['mb_per_get'] * 1e3:.0f} KB each)",
+            "each window is read on its own; disks and object stores deliver far more in reads of 1 MiB or more",
+            f"Plan(shuffle=forebay.Blocks({block}, {pool})): {block} consecutive windows per read, shuffled within "
+            f"{block * pool} windows",
+            gain=2.0))
+    return r
 
 
 def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:

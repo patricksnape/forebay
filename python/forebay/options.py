@@ -804,6 +804,8 @@ class Lane(Option):
     """The tensor lane (`Pipeline.tensor`)."""
     PATCHES = "patch"
     """The patch lane (`Pipeline.patches`)."""
+    TOKENS = "tokens"
+    """The token lane (`Pipeline.tokens`)."""
     ROWS = "rows"
     """The Python stage over rows (`Pipeline.python`)."""
 

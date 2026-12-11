@@ -1,0 +1,380 @@
+//! The token lane and its planner (LLM pretraining windows).
+use std::sync::Mutex;
+
+use forebay_engine::tokens::{TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner};
+use forebay_engine::{Device, Rank};
+use pyo3::prelude::*;
+use pyo3::types::{PyByteArray, PyDict};
+
+use crate::engine::{LaneTensor, Values, err, i64_buffer, locked, tuning_of};
+
+/// TokenLane's configuration from the Python arguments (also its planner's).
+#[allow(clippy::too_many_arguments)]
+fn token_cfg(
+    uri: &str,
+    batch: usize,
+    seq: u64,
+    sources: Vec<u32>,
+    weights: Vec<f64>,
+    token_bytes: usize,
+    chunk: u64,
+    pool: u64,
+    block: u64,
+    seed: u64,
+    ordered: bool,
+    start_step: u64,
+    dp_size: u64,
+    dp_rank: u64,
+    device: Option<usize>,
+    max_batches_out: usize,
+    io_limit: usize,
+    endpoint: Option<String>,
+    region: &str,
+    manifest: Option<String>,
+    column: &str,
+    tuning: Option<&Bound<'_, PyDict>>,
+) -> PyResult<TokenLaneConfig> {
+    let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
+    cfg.weights = weights;
+    cfg.token_bytes = token_bytes;
+    cfg.chunk = chunk;
+    cfg.pool = pool;
+    cfg.block = block;
+    cfg.seed = seed;
+    cfg.ordered = ordered;
+    cfg.start_step = start_step;
+    cfg.rank = Rank {
+        size: dp_size,
+        rank: dp_rank,
+    };
+    cfg.device = device.map_or(Device::Cpu, Device::Cuda);
+    cfg.max_batches_out = max_batches_out;
+    cfg.io_limit = io_limit;
+    cfg.endpoint = endpoint;
+    cfg.region = region.into();
+    cfg.manifest = manifest.map(Into::into);
+    cfg.column = column.into();
+    cfg.tuning = tuning_of(tuning)?;
+    if cfg.seq == 0 || cfg.batch == 0 || cfg.pool == 0 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "seq_len, batch and pool must be positive",
+        ));
+    }
+    Ok(cfg)
+}
+
+/// (step, tokens int32 [B, seq + 1], positions, sources, windows, epochs, rows): the int64 buffers per sample.
+type NextTokens<'py> = (
+    u64,
+    LaneTensor,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+);
+
+/// Token lane: windows of token shards as int32 [B, seq + 1] batches.
+#[pyclass(module = "forebay._forebay")]
+pub struct TokenLane {
+    lane: Mutex<Lane>,
+}
+
+#[pymethods]
+impl TokenLane {
+    #[new]
+    #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
+        start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
+        region="us-east-1", manifest=None, column="tokens", tuning=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        seq: u64,
+        sources: Values<u32>,
+        weights: Vec<f64>,
+        token_bytes: usize,
+        chunk: u64,
+        pool: u64,
+        block: u64,
+        seed: u64,
+        ordered: bool,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        device: Option<usize>,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+        manifest: Option<String>,
+        column: &str,
+        tuning: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        if device.is_some() {
+            crate::cuda::require_driver()?;
+        }
+        let cfg = token_cfg(
+            uri,
+            batch,
+            seq,
+            sources.0,
+            weights,
+            token_bytes,
+            chunk,
+            pool,
+            block,
+            seed,
+            ordered,
+            start_step,
+            dp_size,
+            dp_rank,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+            manifest,
+            column,
+            tuning.as_ref(),
+        )?;
+        let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
+        Ok(TokenLane {
+            lane: Mutex::new(lane),
+        })
+    }
+
+    /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
+    fn io_stats(&self, py: Python<'_>) -> String {
+        locked(py, &self.lane, |l| l.io_stats())
+    }
+
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTokens<'py>> {
+        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
+        let buf = |v: &[u64]| i64_buffer(py, v.iter().map(|&x| x as i64));
+        Ok((
+            b.step,
+            LaneTensor::from(b.tokens),
+            buf(&b.positions),
+            i64_buffer(py, b.sources.iter().map(|&x| x as i64)),
+            buf(&b.windows),
+            buf(&b.epochs),
+            buf(&b.rows),
+        ))
+    }
+
+    fn close(&self, py: Python<'_>) {
+        locked(py, &self.lane, |l| l.close())
+    }
+}
+
+/// What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`).
+#[pyclass(module = "forebay._forebay")]
+pub struct TokenPlanner {
+    planner: Planner,
+}
+
+#[pymethods]
+impl TokenPlanner {
+    #[new]
+    #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
+        start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
+        region="us-east-1", manifest=None, column="tokens", tuning=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        seq: u64,
+        sources: Values<u32>,
+        weights: Vec<f64>,
+        token_bytes: usize,
+        chunk: u64,
+        pool: u64,
+        block: u64,
+        seed: u64,
+        ordered: bool,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        device: Option<usize>,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+        manifest: Option<String>,
+        column: &str,
+        tuning: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let cfg = token_cfg(
+            uri,
+            batch,
+            seq,
+            sources.0,
+            weights,
+            token_bytes,
+            chunk,
+            pool,
+            block,
+            seed,
+            ordered,
+            start_step,
+            dp_size,
+            dp_rank,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+            manifest,
+            column,
+            tuning.as_ref(),
+        )?;
+        let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
+        Ok(TokenPlanner { planner })
+    }
+
+    /// Windows of one epoch: every source's windows once.
+    #[getter]
+    fn len(&self) -> u64 {
+        self.planner.len()
+    }
+
+    fn epoch_first_step(&self, e: u64) -> u64 {
+        self.planner.epoch_first_step(e)
+    }
+
+    /// Real samples of step `step` on this rank: every step is full.
+    fn valid(&self, step: u64) -> u64 {
+        let _ = step;
+        self.planner.batch
+    }
+
+    /// The global epoch of each position (`position * epochs / windows`, the epoch `epoch_first_step` counts).
+    fn epochs_of(&self, positions: Vec<u64>) -> Vec<u64> {
+        let n = self.planner.len().max(1);
+        positions.into_iter().map(|p| p / n).collect()
+    }
+
+    /// Each source's windows per epoch, and its positions per mixture block.
+    fn sources<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item("windows", self.planner.opened.plan.windows())?;
+        d.set_item("per_block", self.planner.opened.plan.shares().to_vec())?;
+        Ok(d)
+    }
+
+    /// The windows at `positions`: a dict of per-sample lists (source, window: the index in the source's stream,
+    /// epoch: the source's epoch, token: the first token in the source's stream, chunk, row).
+    fn windows<'py>(&self, py: Python<'py>, positions: Vec<u64>) -> PyResult<Bound<'py, PyDict>> {
+        let o = &self.planner.opened;
+        let ws: Vec<_> = py.detach(|| positions.iter().map(|&p| o.plan.window(p)).collect());
+        let d = PyDict::new(py);
+        d.set_item("source", ws.iter().map(|w| w.source).collect::<Vec<_>>())?;
+        d.set_item("window", ws.iter().map(|w| w.index).collect::<Vec<_>>())?;
+        d.set_item("epoch", ws.iter().map(|w| w.epoch).collect::<Vec<_>>())?;
+        d.set_item("token", ws.iter().map(|w| w.token).collect::<Vec<_>>())?;
+        d.set_item("chunk", ws.iter().map(|w| w.chunk).collect::<Vec<_>>())?;
+        d.set_item(
+            "row",
+            ws.iter()
+                .map(|w| o.row_of(w.source, w.token))
+                .collect::<Vec<_>>(),
+        )?;
+        Ok(d)
+    }
+
+    /// (samples, steps) of this rank's steps [start, start + steps) as dicts of column lists. samples: step, slot,
+    /// position, epoch (global), source, window (its stream index), source_epoch, row, token, chunk, bytes (the
+    /// window's). steps: step, samples, reads and gets (chunks first read for the step: one GET each), bytes and
+    /// fetched (theirs).
+    #[pyo3(signature = (steps, start=None, shuffle=None))]
+    fn tables<'py>(
+        &self,
+        py: Python<'py>,
+        steps: u64,
+        start: Option<u64>,
+        shuffle: Option<&str>,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        if shuffle.is_some() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "a token plan's tables are of its own shuffle",
+            ));
+        }
+        let pl = &self.planner;
+        let o = &pl.opened;
+        let start = start.unwrap_or(0);
+        let n = pl.len().max(1);
+        let tb = pl.token_bytes;
+        let window_bytes = (o.plan.config().seq + 1) * tb;
+        let mut a: [Vec<u64>; 11] = Default::default();
+        let mut b: [Vec<u64>; 6] = Default::default();
+        let mut seen = std::collections::HashSet::new();
+        py.detach(|| {
+            for t in start..start + steps {
+                let mut reads = 0u64;
+                let mut bytes = 0u64;
+                for (slot, p) in pl.positions(t).enumerate() {
+                    let w = o.plan.window(p);
+                    if seen.insert((w.source, w.epoch, w.chunk)) {
+                        let (lo, hi) = o.plan.chunk_tokens(w.source, w.chunk);
+                        reads += 1;
+                        bytes += (hi - lo) * tb;
+                    }
+                    for (c, v) in a.iter_mut().zip([
+                        t,
+                        slot as u64,
+                        p,
+                        p / n,
+                        w.source as u64,
+                        w.index,
+                        w.epoch,
+                        o.row_of(w.source, w.token),
+                        w.token,
+                        w.chunk,
+                        window_bytes,
+                    ]) {
+                        c.push(v);
+                    }
+                }
+                for (c, v) in b.iter_mut().zip([t, pl.batch, reads, bytes, reads, bytes]) {
+                    c.push(v);
+                }
+            }
+        });
+        let da = PyDict::new(py);
+        for (k, v) in [
+            "step",
+            "slot",
+            "position",
+            "epoch",
+            "source",
+            "window",
+            "source_epoch",
+            "row",
+            "token",
+            "chunk",
+            "bytes",
+        ]
+        .into_iter()
+        .zip(a)
+        {
+            da.set_item(k, v)?;
+        }
+        let db = PyDict::new(py);
+        for (k, v) in ["step", "samples", "reads", "bytes", "gets", "fetched"]
+            .into_iter()
+            .zip(b)
+        {
+            db.set_item(k, v)?;
+        }
+        Ok((da, db))
+    }
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<TokenLane>()?;
+    m.add_class::<TokenPlanner>()?;
+    Ok(())
+}

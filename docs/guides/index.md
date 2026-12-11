@@ -10,6 +10,8 @@ working example, and then covers the variations and the limits.
 - [Tensor columns](tensors.md) covers fixed-size vectors, padded sequences and tensors attached to video clips.
 - [Audio](audio.md): how `Pipeline.audio` resamples and forms fixed or budgeted batches.
 - [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
+- [Language models](language-models.md): how `Pipeline.tokens` reads tokenized corpora (Megatron, NumPy, datatrove)
+  as shuffled, blended windows for pretraining.
 - [Annotations](annotations.md): attributes you sample over, kept beside the dataset, which feed `where=`, weights and rules.
 - [Transforms](augment.md): fused GPU augmentations on whole batches.
 - [Custom kernels and .map](kernels.md): your own Triton or CUDA kernels and Python stages.

@@ -92,5 +92,9 @@
 
 ::: forebay.index.lines
 
+::: forebay.index.tokens
+
+::: forebay.index.TokenFormat
+
 ::: forebay.tools.union.union
 

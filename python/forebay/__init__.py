@@ -70,7 +70,7 @@ _LaneKw: TypeAlias = dict[str, Any]
 _Handoff: TypeAlias = "tuple[object, dict[str, Any] | str | None, torch.cuda.Event | None]"
 #: A lane planner (_planner): what the plan view and epoch bounds read.
 _Planner: TypeAlias = (_forebay.RowSource | _forebay.PatchPlanner | _forebay.TensorPlanner | _forebay.VideoPlanner
-                       | _forebay.AudioPlanner | _forebay.ImagePlanner)
+                       | _forebay.AudioPlanner | _forebay.ImagePlanner | _forebay.TokenPlanner)
 #: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with several devices
 #: (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
 _Step: TypeAlias = tuple[int, Any]
@@ -1308,6 +1308,14 @@ class _Video:
 
 
 @dataclass(frozen=True)
+class _Tokens:
+    """`.tokens()`: the blob column of token ids and the window length."""
+
+    column: str
+    seq_len: int
+
+
+@dataclass(frozen=True)
 class _Patches:
     size: tuple[int, int, int] = (96, 96, 96)
     samples: int = 4
@@ -1376,6 +1384,7 @@ class Pipeline:
     _tensors: tuple[tuple[str, DType, list[int], bool], ...] = ()
     _patches: _Patches | None = None
     _python: _Python | None = None
+    _tokens: _Tokens | None = None
     #: Further image lanes (.image(column=...) on other blob columns), combined per step.
     _more_images: tuple[_Image, ...] = ()
     _manifest: str | None = None
@@ -1430,6 +1439,8 @@ class Pipeline:
                  for m in ms if m is not None]
         lanes += ["audio()"] * (self._audio is not None) + [f"tensor({t[0]!r})" for t in self._tensors]
         lanes += ["patches()"] * (self._patches is not None) + ["python()"] * (self._python is not None)
+        if self._tokens is not None:
+            lanes.append(f"tokens({self._tokens.seq_len})")
         stages = [type(f).__name__ for f in self._maps]
         out = {"numpy": "to_numpy()", "torch": "to_torch", "jax": "to_jax", "dlpack": "to_dlpack"}[self._library]
         if self._library != "numpy":
@@ -1789,10 +1800,12 @@ class Pipeline:
         kinds = [k for k, on in (("image", self._image is not None or bool(self._more_images)),
                                  ("tensor", bool(self._tensors)), ("video", self._video is not None),
                                  ("audio", self._audio is not None), ("patches", self._patches is not None),
-                                 ("python", self._python is not None)) if on]
-        if self._fields and kinds == ["patches"]:
-            raise ValueError("forebay: Pipeline.fields: the patch lane does not deliver dataset fields; read them "
-                             "from forebay.attributes by batch['row'] in a .map")
+                                 ("python", self._python is not None), ("tokens", self._tokens is not None)) if on]
+        if self._tokens is not None:
+            self._check_token_plan()
+        if self._fields and kinds in (["patches"], ["tokens"]):
+            raise ValueError(f"forebay: Pipeline.fields: the {kinds[0]} lane does not deliver dataset fields; read "
+                             "them from forebay.attributes by batch['row'] in a .map")
         if len(kinds) <= 1 or set(kinds) == {"image", "tensor"}:
             return
         hint = ""
@@ -2068,6 +2081,42 @@ class Pipeline:
                      "failures": failures, "_valid": valid}
             self._state["step"] = step + 1
             yield step, batch
+
+    def tokens(self, seq_len: int, column: str = "tokens") -> Pipeline:
+        """Deliver windows of a tokenized corpus for language-model training.
+
+        The dataset is token shards indexed with [`forebay.index.tokens`][forebay.index.tokens]:
+        one stream of ids per source, in row order. Sample `j` of a source is its tokens
+        `[j * seq_len, j * seq_len + seq_len + 1)`, so `batch["tokens"]` is `int32 (B, seq_len + 1)`: the inputs
+        are `tokens[:, :-1]` and the next-token targets `tokens[:, 1:]`. A window can cross a document boundary.
+
+        The plan sets the order. `forebay.Shuffle.GLOBAL` permutes every source's windows each epoch, one read per
+        window. `forebay.Blocks(block, window)` reads `block` consecutive windows at once (about 1 MiB of tokens is
+        a good block on SSDs and object stores) and permutes the windows of `window` blocks together: far fewer and
+        larger reads, the shuffle of a pool of `block * window` windows. `forebay.Shuffle.NONE` reads each source
+        front to back.
+
+        `Plan(weights=forebay.Mixture(attr, proportion={...}))` blends sources by a row attribute, such as a
+        `corpus` field from `forebay.index.tokens(path=)`: every 4096 samples hold each source's share, and each
+        source cycles through its own epochs. Sources not named share the rest by their token counts. An epoch
+        (`pipe.epoch(e)`, `steps_per_epoch`) is as many samples as all the sources' windows.
+
+        Besides `tokens`, a batch holds per sample its `position`, `epoch`, `row` (the shard holding its first
+        token), `source` (the source's code), `window` (its window in the source: its first token is
+        `window * seq_len` of the source's stream) and `source_epoch` (its pass over its source).
+
+        Args:
+            seq_len: Tokens per training sequence: each window holds `seq_len + 1` ids.
+            column: The blob column of token ids.
+
+        Returns:
+            A pipeline that delivers token windows.
+
+        Raises:
+            ValueError: `seq_len` is not positive."""
+        if int(seq_len) < 1:
+            raise ValueError("Pipeline.tokens(seq_len=): a positive number of tokens")
+        return replace(self, _tokens=_Tokens(column, int(seq_len)))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
@@ -3187,7 +3236,8 @@ class Pipeline:
         if isinstance(epochs, int):
             raise TypeError(f"positions_of(epochs={epochs}): pass the epochs, such as [{epochs}] or range({epochs})")
         es = [int(e) for e in epochs]
-        direct = self._planner().row_positions(row, es)
+        pl = self._planner()
+        direct = None if isinstance(pl, _forebay.TokenPlanner) else pl.row_positions(row, es)
         if direct is not None:
             return [int(p) for _, p in direct]
         out: list[int] = []
@@ -3245,7 +3295,7 @@ class Pipeline:
         over the position's epoch and the next."""
         import numpy as np
 
-        if self._planner().row_positions(0, []) is not None:  # (a plan that is a function of the position)
+        if self._positional():
             return position // self.plan.global_batch_size
         e = int(self._planner().epochs_of([position])[0])
         a, _ = self.epoch_bounds(e)
@@ -3287,7 +3337,7 @@ class Pipeline:
 
         p = self.plan
         size, rank = p.world_size, p.rank
-        if self._planner().row_positions(0, []) is not None:
+        if self._positional():
             i = position % p.global_batch_size
             if i // p.local_batch_size != rank:
                 raise ValueError(f"item_at({position}): rank {i // p.local_batch_size} of {size} delivers it, not "
@@ -3721,6 +3771,9 @@ class Pipeline:
         if self._tensors:
             yield from self._timed(self._pipelined(lambda p: p._iter_tensors(lanes)), lanes, n_of)
             return
+        if self._tokens is not None:
+            yield from self._timed(self._pipelined(lambda p: p._iter_tokens(lanes)), lanes, n_of)
+            return
         if self._patches is not None:
             yield from self._timed(self._pipelined(lambda p: p._iter_patches(lanes)), lanes, n_of)
             return
@@ -3870,6 +3923,126 @@ class Pipeline:
                     batch[name + "_len"] = lib.host(np.frombuffer(len_b, np.int64))
             self._state["step"] = step + 1
             yield step, batch
+
+    def _positional(self) -> bool:
+        """Whether the plan is a function of the position: position `p` is in step `p // global_batch_size`."""
+        pl = self._planner()
+        return isinstance(pl, _forebay.TokenPlanner) or pl.row_positions(0, []) is not None
+
+    def _check_token_plan(self) -> None:
+        """Raise on plan settings a token pipeline does not take.
+
+        Raises:
+            ValueError: The plan has units, a window, a rule, `where`, an order, an epoch size, `Runs`, or a `last`
+                other than `Last.WRAP`."""
+        p = self.plan
+        off = [n for n, on in (("units", p.units is not None), ("window", p.window is not None),
+                               ("rule", p.rule is not None), ("where", p.where is not None),
+                               ("order", p.order is not None), ("epoch_size", p.epoch_size is not None),
+                               ("last", p.last is not Last.WRAP), ("draws", p.draws is not Draws.PER_USE),
+                               ("shuffle=Runs", isinstance(p.shuffle, Runs))) if on]
+        if off:
+            raise ValueError(f"forebay: Pipeline.tokens plans windows of token streams: Plan({', '.join(off)}) does "
+                             "not apply (order them with shuffle=Shuffle.GLOBAL, Blocks or Shuffle.NONE)")
+        if p.weights is not None and not (isinstance(p.weights, Mixture) and p.weights.proportion is not None):
+            raise ValueError("forebay: Pipeline.tokens blends sources with Plan(weights=forebay.Mixture(attr, "
+                             "proportion={...}))")
+
+    def _token_sources(self) -> tuple[NDArray, list[float]]:
+        """Each row's source code (0 .. k) and each source's weight, from `Plan(weights=Mixture(...))`."""
+        cached = self._state.get("_token_sources")
+        if cached is not None:
+            return cast("tuple[NDArray, list[float]]", cached)
+        from forebay.spec import _code_of, _groups
+
+        p = self.plan
+        n = len(cast(Dataset, p.source))
+        if p.weights is None:
+            out: tuple[NDArray, list[float]] = (np.zeros(n, np.uint32), [1.0])
+        else:
+            mix = cast(Mixture, p.weights)
+            assert mix.proportion is not None
+            attrs = self.attributes()
+            g, _, _ = _groups(attrs, mix.attr)
+            if g is None:
+                raise ValueError("Mixture over tags is ambiguous: mix over a category")
+            uniq, codes = np.unique(np.asarray(g), return_inverse=True)
+            codes = codes.astype(np.uint32)
+            named = {int(np.searchsorted(uniq, _code_of(attrs, mix.attr, k))): float(v)
+                     for k, v in mix.proportion.items()}
+            if any(not v >= 0 for v in named.values()):
+                raise ValueError("Mixture(proportion=): shares must be non-negative")
+            # Natural shares: each source's windows (a planner with even weights reads only the manifest).
+            args, kw = self._token_args((codes, [1.0] * len(uniq)))
+            kw.pop("device", None)
+            windows = np.asarray(_forebay.TokenPlanner(*args, **kw).sources()["windows"], float)
+            total_named = sum(named.values())
+            scale = 1.0 / total_named if total_named > 1 else 1.0
+            rest = [i for i in range(len(uniq)) if i not in named]
+            left = max(0.0, 1.0 - total_named * scale)
+            if not rest and left > 0:
+                scale = 1.0 / total_named
+            weights = [named.get(i, 0.0) * scale for i in range(len(uniq))]
+            natural = float(windows[rest].sum()) if rest else 0.0
+            for i in rest:
+                weights[i] = left * float(windows[i]) / natural if natural else 0.0
+            keep = [w > 0 for w in weights]
+            if not all(keep):
+                raise ValueError(f"Mixture(proportion=): every source needs a positive share (zero for "
+                                 f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them instead")
+            out = (codes, weights)
+        self._state["_token_sources"] = out
+        return out
+
+    def _token_args(self, sources: tuple[NDArray, list[float]] | None = None
+                    ) -> tuple[tuple[str, int, int, NDArray, list[float]], _LaneKw]:
+        """TokenLane / TokenPlanner arguments of this pipeline."""
+        from forebay.kinds import kinds as kinds_of
+
+        tk, p = self._tokens, self.plan
+        assert tk is not None
+        codes, weights = self._token_sources() if sources is None else sources
+        kind = kinds_of(p.source).get(tk.column)
+        if kind is None or kind.dtype not in (DType.UINT16, DType.UINT32, DType.INT32):
+            raise ValueError(f"forebay: Pipeline.tokens: column {tk.column!r} is not token ids (index the corpus with "
+                             "forebay.index.tokens)")
+        sh = p.shuffle
+        if isinstance(sh, Blocks):
+            chunk, pool, ordered = int(sh.block), int(sh.window or 64), False
+        elif sh is Shuffle.NONE:
+            chunk, pool, ordered = 0, 1, True
+        else:
+            chunk, pool, ordered = 1, 1, False
+        kw: _LaneKw = dict(token_bytes=2 if kind.dtype is DType.UINT16 else 4, chunk=chunk, pool=pool, seed=p.seed,
+                           ordered=ordered, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
+                           device=self._device, max_batches_out=self._max_batches_out,
+                           io_limit=max(self._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
+                           manifest=self._manifest, column=tk.column)
+        if self._tuning is not None:
+            kw["tuning"] = self._tuning.as_kw()
+        return (p.source.uri, p.local_batch_size, tk.seq_len, codes, weights), kw
+
+    def _iter_tokens(self, lanes: list[_Lane]) -> _Gen:
+        lib = self._lib
+        args, kw = self._token_args()
+        lane = _forebay.TokenLane(*args, **kw)
+        lanes.append(lane)
+        per_epoch = max(1, self._token_epoch_windows())
+        while True:
+            step, tokens, pos_b, src_b, win_b, ep_b, row_b = lane.next()
+            positions = np.frombuffer(pos_b, np.int64)
+            batch = {"tokens": lib.wrap(tokens), "position": positions, "epoch": positions // per_epoch,
+                     "row": np.frombuffer(row_b, np.int64), "source": np.frombuffer(src_b, np.int64),
+                     "window": np.frombuffer(win_b, np.int64), "source_epoch": np.frombuffer(ep_b, np.int64),
+                     "failures": 0, "_valid": len(positions)}
+            self._state["step"] = step + 1
+            yield step, batch
+
+    def _token_epoch_windows(self) -> int:
+        """Windows of one epoch: every source's windows once."""
+        if "_planner" not in self._state:
+            self._state["_planner"] = self._planner()
+        return int(self._state["_planner"].len)
 
     def _iter_multi_video(self, lanes: list[_Lane]) -> _Gen:
         """Several video columns (cameras) over one plan, advanced in lockstep.
@@ -4410,6 +4583,10 @@ class Pipeline:
         if self._tensors:
             tensor_args, tensor_kw = self._tensor_args()
             return _forebay.TensorPlanner(*tensor_args, **tensor_kw)
+        if self._tokens is not None:
+            token_args, token_kw = self._token_args()
+            token_kw.pop("device", None)
+            return _forebay.TokenPlanner(*token_args, **token_kw)
         if self._video is not None:
             video_args, video_kw = self._video_args()
             return _forebay.VideoPlanner(*video_args, **video_kw)
@@ -4417,7 +4594,7 @@ class Pipeline:
             audio_args, audio_kw = self._audio_args()
             return _forebay.AudioPlanner(*audio_args, **audio_kw)
         if self._image is None:
-            raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...) or .patches(...)")
+            raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...), .tokens(...) or .patches(...)")
         image_args, image_kw = self._image_args(gpu=False)
         image_kw.update(self._image_pool_kw())
         return _forebay.ImagePlanner(*image_args, **image_kw)
@@ -4643,6 +4820,15 @@ class Pipeline:
             samples, steps_t = tensor_planner.tables(steps, start=start, shuffle=wire)
             return PlanView(samples, steps_t, kind=_options.Lane.TENSOR, shuffle=shuf,
                             epoch_samples=self._epoch_uses(tensor_planner), **common)
+        if self._tokens is not None:
+            if shuffle is not None:
+                raise ValueError("plan_view(shuffle=) on a token pipeline: set the plan's shuffle instead")
+            token_args, token_kw = self._token_args()
+            token_kw.pop("device", None)
+            token_planner = _forebay.TokenPlanner(*token_args, **token_kw)
+            samples, steps_t = token_planner.tables(steps, start=start)
+            return PlanView(samples, steps_t, kind=_options.Lane.TOKENS, shuffle=shuf,
+                            epoch_samples=int(token_planner.len), **common)
         if self._video is not None:
             video_args, video_kw = self._video_args()
             video_planner = _forebay.VideoPlanner(*video_args, **video_kw)
@@ -4657,7 +4843,7 @@ class Pipeline:
             return PlanView(samples, steps_t, kind=_options.Lane.AUDIO, shuffle=shuf,
                             epoch_samples=self._epoch_uses(audio_planner), **common)
         if self._image is None:
-            raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
+            raise ValueError("plan_view needs .image(...), .audio(...), .video(...), .tensor(...) or .tokens(...)")
         image_args, image_kw = self._image_args(gpu=False)
         image_kw.update(self._image_pool_kw())
         image_planner = _forebay.ImagePlanner(*image_args, **image_kw)

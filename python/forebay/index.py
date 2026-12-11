@@ -16,9 +16,10 @@ fb.index.shards("s3://bucket/wds")                                   # WebDatase
 fb.index.tfrecord("data/ds", "data/*.tfrecord", features={"image": fb.index.Bytes("image"),
                                                            "label": fb.index.Int("label")})
 fb.index.lines("data/caps", "data/*.jsonl", fields=["caption"])     # JSONL or text, one row per line
+fb.index.tokens("data/web", "data/web/*.bin")                       # tokenized corpora (Megatron, .npy, datatrove)
 ```
 
-Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `index_records`).
+Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `index_records`, `index_tokens`).
 """
 from __future__ import annotations
 
@@ -31,5 +32,7 @@ from forebay.tools.index_records import Bytes, Float, FloatList, Int, Str
 from forebay.tools.index_records import index_lines as lines
 from forebay.tools.index_records import index_tfrecord as tfrecord
 from forebay.tools.index_shards import index as shards
+from forebay.tools.index_tokens import TokenFormat
+from forebay.tools.index_tokens import index_tokens as tokens
 
-__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "Bytes", "Str", "Int", "Float", "FloatList"]
+__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "tokens", "TokenFormat", "Bytes", "Str", "Int", "Float", "FloatList"]

@@ -38,6 +38,8 @@ pub struct TokenConfig {
     /// Sample positions per mixture block.
     pub block: u64,
     pub seed: u64,
+    /// Storage order: no chunk or window permutation (every epoch reads each source front to back).
+    pub ordered: bool,
 }
 
 /// Where a window is: its source, its source-stream index and epoch, and its tokens in the source's stream.
@@ -180,7 +182,11 @@ impl TokenPlan {
             [self.cfg.seed as u32 ^ 0x746f_6b6e, key(s, epoch)],
         );
         // The short last chunk's place in this epoch's order, and how many windows it lacks.
-        let short_at = chunks.invert(sp.chunks - 1);
+        let short_at = if self.cfg.ordered {
+            sp.chunks - 1
+        } else {
+            chunks.invert(sp.chunks - 1)
+        };
         let short = k - sp.last;
         let pool_windows = cpool * k;
         // (windows of the pools before pool q: every pool holds pool x chunk, but the one holding the short chunk)
@@ -196,14 +202,19 @@ impl TokenPlan {
         let first = q * cpool;
         let n_chunks = cpool.min(sp.chunks - first);
         let size = n_chunks * k - if short_at / cpool == q { short } else { 0 };
-        let within = Feistel::new(
-            size,
-            [
-                self.cfg.seed as u32 ^ 0x706f_6f6c,
-                key(s, epoch) ^ (q as u32).rotate_left(16),
-            ],
-        )
-        .apply(r - before(q));
+        let rel = r - before(q);
+        let within = if self.cfg.ordered {
+            rel
+        } else {
+            Feistel::new(
+                size,
+                [
+                    self.cfg.seed as u32 ^ 0x706f_6f6c,
+                    key(s, epoch) ^ (q as u32).rotate_left(16),
+                ],
+            )
+            .apply(rel)
+        };
         // Its chunk within the pool (the short chunk, at `short_at - first`, holds `last` windows).
         let jq = short_at.checked_sub(first).filter(|&j| j < n_chunks);
         let start_of = |j: u64| j * k - jq.filter(|&s| s < j).map_or(0, |_| short);
@@ -214,7 +225,11 @@ impl TokenPlan {
         while j + 1 < n_chunks && within >= start_of(j + 1) {
             j += 1;
         }
-        let chunk = chunks.apply(first + j);
+        let chunk = if self.cfg.ordered {
+            first + j
+        } else {
+            chunks.apply(first + j)
+        };
         let w = chunk * k + (within - start_of(j));
         let end = if q + 1 < pools {
             before(q + 1)
@@ -333,6 +348,7 @@ mod tests {
             pool: 3,
             block: 100,
             seed: 7,
+            ordered: false,
         }
     }
 
@@ -427,5 +443,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ordered_reads_each_source_front_to_back() {
+        let p = TokenPlan::new(TokenConfig {
+            ordered: true,
+            ..cfg(vec![vec![403]], vec![1.0])
+        });
+        let got: Vec<u64> = (0..100).map(|i| p.window_of(0, i).token / 8).collect();
+        let want: Vec<u64> = (0..100).map(|i| i % 50).collect();
+        assert_eq!(got, want);
     }
 }

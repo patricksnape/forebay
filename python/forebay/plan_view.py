@@ -166,6 +166,21 @@ class PlanView:
     | `samples`, `reads`, `bytes`, `fetched` | as for images |
     | `gets` | one GET request per `part_size` segment of each tensor, because the lane streams tensors one at a time |
 
+    **Tokens** (`Lane.TOKENS`)
+
+    | samples | meaning |
+    |---|---|
+    | `source`, `source_epoch` | the window's source, and its pass over that source |
+    | `window` | the window's index in its source's stream (all epochs) |
+    | `token`, `row` | its first token in the source's stream, and the row (shard) that holds it |
+    | `chunk`, `bytes` | the chunk it is read with, and its bytes |
+
+    | steps | meaning |
+    |---|---|
+    | `samples` | the batch |
+    | `reads`, `gets` | the chunks first read for the step, one GET each |
+    | `bytes`, `fetched` | the bytes of those chunks |
+
     **Video** (`Lane.VIDEO`)
 
     | samples | meaning |

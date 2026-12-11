@@ -1,0 +1,218 @@
+"""Index tokenized corpora where they are: Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` and raw token arrays.
+
+Each file is a stream of token ids; the files of a dataset, in path order, are one stream (a file's end is a
+document's end). Indexing reads only headers and sizes, and writes a manifest whose rows are pieces of the files
+(at most `piece_mb` each), with a `tokens` blob column of the ids, its kind (`Codec.RAW`, the ids' dtype), and the
+fields of `path=`. `Pipeline.tokens` reads the dataset.
+
+```python
+import forebay
+
+forebay.index.tokens("data/web", "data/web/*.bin")                                   # Megatron, read in place
+forebay.index.tokens("data/mix", "data/mix/**/*.npy",
+                     path=forebay.index.Template("{corpus}/**"))                     # a `corpus` field per file
+forebay.index.tokens("data/fw", "data/fw/*.ds", dtype=forebay.DType.UINT16)          # datatrove
+```
+
+Also a command: `python -m forebay.tools.index_tokens DATASET PATTERN [--dtype uint16]`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import enum
+import os
+import struct
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+
+from forebay.options import DType
+from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
+from forebay.tools._template import Template, canonical, common_dir, glob_root
+from forebay._paths import location
+
+
+class TokenFormat(enum.Enum):
+    """How a token file stores its ids (`forebay.index.tokens(format=)`)."""
+
+    MEGATRON = "megatron"
+    """Megatron-LM / NeMo `.bin` with its `.idx`: the dtype comes from the index."""
+    NUMPY = "numpy"
+    """A one-dimensional `.npy` array: the dtype comes from its header."""
+    DATATROVE = "datatrove"
+    """datatrove's `.ds` (with `.ds.index`): headerless ids, `dtype=` required."""
+    RAW = "raw"
+    """Headerless ids (OLMo / Dolma `.npy`-named arrays, nanoGPT `.bin`): `dtype=` required."""
+
+
+#: Megatron's index dtype codes (megatron.core.datasets.indexed_dataset.DType).
+_MEGATRON_DTYPES = {1: DType.UINT8, 3: DType.INT16, 4: DType.INT32, 8: DType.UINT16}
+_MEGATRON_MAGIC = b"MMIDIDX\x00\x00"
+_TOKEN_DTYPES = (DType.UINT16, DType.UINT32, DType.INT32)
+_ITEMSIZE = {DType.UINT16: 2, DType.UINT32: 4, DType.INT32: 4}
+
+
+def _format_of(path: str) -> TokenFormat:
+    if path.endswith(".bin"):
+        return TokenFormat.MEGATRON
+    if path.endswith(".npy"):
+        return TokenFormat.NUMPY
+    if path.endswith(".ds"):
+        return TokenFormat.DATATROVE
+    raise ValueError(f"{path}: give format= (a .bin is Megatron, .npy NumPy, .ds datatrove)")
+
+
+def _megatron_dtype(bin_uri: str, endpoint: str | None) -> DType:
+    idx = bin_uri[: -len(".bin")] + ".idx"
+    with M.open_ranged(idx, endpoint, block=64) as f:
+        head = f.read(len(_MEGATRON_MAGIC) + 9)
+    if head[: len(_MEGATRON_MAGIC)] != _MEGATRON_MAGIC:
+        raise ValueError(f"{idx}: not a Megatron index (no MMIDIDX header)")
+    (version,) = struct.unpack("<Q", head[len(_MEGATRON_MAGIC): len(_MEGATRON_MAGIC) + 8])
+    if version != 1:
+        raise ValueError(f"{idx}: Megatron index version {version} (forebay reads version 1)")
+    code = head[-1]
+    if code not in _MEGATRON_DTYPES:
+        raise ValueError(f"{idx}: dtype code {code} is not a token dtype (uint16, int32)")
+    return _MEGATRON_DTYPES[code]
+
+
+def _npy_header(uri: str, endpoint: str | None) -> tuple[DType, int]:
+    """(dtype, header bytes) of a one-dimensional little-endian `.npy`."""
+    with M.open_ranged(uri, endpoint, block=4096) as f:
+        head = f.read(4096)
+    if head[:6] != b"\x93NUMPY":
+        raise ValueError(f"{uri}: no .npy header (a headerless array is format=TokenFormat.RAW with dtype=)")
+    major = head[6]
+    if major == 1:
+        (n,), start = struct.unpack("<H", head[8:10]), 10
+    else:
+        (n,), start = struct.unpack("<I", head[8:12]), 12
+    hdr: dict[str, Any] = ast.literal_eval(head[start: start + n].decode("latin1"))
+    if hdr.get("fortran_order") or len(hdr.get("shape", ())) != 1:
+        raise ValueError(f"{uri}: a one-dimensional array of token ids, not shape {hdr.get('shape')}")
+    dt = np.dtype(hdr["descr"])
+    if dt.byteorder == ">":
+        raise ValueError(f"{uri}: big-endian ids")
+    return DType(dt.name), start + n
+
+
+def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenFormat | None = None,
+                 dtype: DType | None = None, path: Template | None = None, piece_mb: int = 1024,
+                 out: str | None = None, endpoint: str | None = None) -> Indexed:
+    """Index token files in place, one stream in path order, and write the dataset's manifest.
+
+    Args:
+        dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
+        files: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
+        format: How the files store ids. `None`: by extension (`.bin` Megatron, `.npy` NumPy, `.ds` datatrove).
+        dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for datatrove and raw files,
+            checked against the header otherwise.
+        path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,
+            for `forebay.Mixture` and `where`.
+        piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
+        out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
+        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+
+    Returns:
+        An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
+        `.manifest_path`.
+
+    Raises:
+        ValueError: No files match, a header is not one `format` reads, the dtype is missing or differs between
+            files, or a file is not a whole number of ids."""
+    dataset_uri = location(dataset_uri)
+    if not 1 <= piece_mb < 4096:
+        raise ValueError("index.tokens(piece_mb=): between 1 and 4095")
+    if dtype is not None and dtype not in _TOKEN_DTYPES:
+        raise ValueError(f"index.tokens(dtype=): one of {[d.name for d in _TOKEN_DTYPES]}")
+    if isinstance(files, str):
+        glob = any(c in files for c in "*?[")
+        pattern = files if "://" in files else location(files)
+        listed = M.list_files(pattern, endpoint) if glob else list(zip([pattern], M.sizes([pattern], endpoint)))
+        root = (canonical(glob_root(files if "://" in files else pattern.replace(os.sep, "/"))) if glob
+                else common_dir([canonical(pattern)]))
+    else:
+        uris = [u if "://" in u else location(u) for u in files]
+        listed = list(zip(uris, M.sizes(uris, endpoint)))
+        root = common_dir([canonical(u) for u in uris])
+    if not listed:
+        raise ValueError(f"index.tokens: no files from {files!r}")
+    M.check_same_store(dataset_uri, [u for u, _ in listed])
+    found: DType | None = None
+    objects: list[str] = []
+    blob: tuple[list[int], list[int], list[int]] = ([], [], [])
+    ids: list[str] = []
+    file_col: list[str] = []
+    first_token: list[int] = []
+    owner: list[int] = []
+    for i, (uri, size) in enumerate(listed):
+        fmt = format or _format_of(uri)
+        start = 0
+        if fmt is TokenFormat.MEGATRON:
+            dt = _megatron_dtype(uri, endpoint)
+        elif fmt is TokenFormat.NUMPY:
+            dt, start = _npy_header(uri, endpoint)
+        else:
+            if dtype is None:
+                raise ValueError(f"index.tokens: {fmt.name} files store no dtype: give dtype=")
+            dt = dtype
+        if dt not in _TOKEN_DTYPES:
+            raise ValueError(f"{uri}: ids of {dt.value}: forebay reads uint16, uint32 and int32 ids")
+        if dtype is not None and dt != dtype:
+            raise ValueError(f"{uri}: ids of {dt.value}, dtype={dtype.value} given")
+        if found is not None and dt != found:
+            raise ValueError(f"{uri}: ids of {dt.value} after files of {found.value}: one dtype per dataset")
+        found = dt
+        item = _ITEMSIZE[dt]
+        body = size - start
+        if body % item:
+            raise ValueError(f"{uri}: {body} bytes is not a whole number of {dt.value} ids")
+        objects.append(M.object_name(uri))
+        rel = canonical(uri)[len(root.rstrip("/")) + 1:] if root else uri
+        piece = (piece_mb << 20) // item * item
+        for k, off in enumerate(range(0, max(body, 1), piece)):
+            n = min(piece, body - off)
+            if n <= 0:
+                break
+            blob[0].append(i)
+            blob[1].append(start + off)
+            blob[2].append(n)
+            ids.append(f"{rel}:{k}")
+            file_col.append(rel)
+            first_token.append(off // item)
+            owner.append(i)
+    assert found is not None
+    scalars: dict[str, Any] = {"id": ids, "file": file_col, "first_token": np.asarray(first_token, np.int64)}
+    if path is not None:
+        per_file = path.columns([canonical(u) for u, _ in listed], root.rstrip("/") + "/" if root else "")
+        scalars.update({c: [v[o] for o in owner] for c, v in per_file.items()})
+    from forebay.kinds import Kind
+    from forebay.options import Codec
+
+    kinds = {"tokens": Kind(Codec.RAW, dtype=found)}
+    return M.write_indexed(dataset_uri, {"tokens": blob}, scalars, objects, "forebay.tools.index_tokens", out,
+                           endpoint, kinds)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Command line: `python -m forebay.tools.index_tokens DATASET PATTERN`."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("dataset")
+    ap.add_argument("files")
+    ap.add_argument("--format", choices=[f.value for f in TokenFormat])
+    ap.add_argument("--dtype", choices=[d.value for d in _TOKEN_DTYPES])
+    ap.add_argument("--piece-mb", type=int, default=1024)
+    ap.add_argument("--endpoint")
+    a = ap.parse_args(argv)
+    ix = index_tokens(a.dataset, a.files, TokenFormat(a.format) if a.format else None,
+                      DType(a.dtype) if a.dtype else None, piece_mb=a.piece_mb, endpoint=a.endpoint)
+    print(f"{ix.dataset.uri}: {ix.manifest_path}")
+
+
+if __name__ == "__main__":
+    main()

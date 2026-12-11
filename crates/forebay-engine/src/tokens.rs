@@ -41,6 +41,8 @@ pub struct TokenLaneConfig {
     pub pool: u64,
     pub block: u64,
     pub seed: u64,
+    /// Storage order instead of the shuffle.
+    pub ordered: bool,
     /// This rank's samples per step.
     pub batch: usize,
     pub rank: crate::Rank,
@@ -70,6 +72,7 @@ impl TokenLaneConfig {
             pool: 64,
             block: 4096,
             seed: 0,
+            ordered: false,
             batch,
             rank: Default::default(),
             start_step: 0,
@@ -95,11 +98,14 @@ pub struct TokenBatch {
     pub step: u64,
     /// `int32 [B, seq + 1]`: inputs are `[:, :-1]`, next-token targets `[:, 1:]`.
     pub tokens: BatchTensor,
-    /// Each sample's global position, source, index in its source's stream, and that source's epoch.
+    /// Each sample's global position, source, window in the source (its first token is `window * seq`), and the
+    /// source's epoch.
     pub positions: Vec<u64>,
     pub sources: Vec<u32>,
     pub windows: Vec<u64>,
     pub epochs: Vec<u64>,
+    /// Each sample's dataset row: the shard holding its first token.
+    pub rows: Vec<u64>,
 }
 
 /// A chunk's tokens in its source's stream: `[first, first + bytes.len() / token_bytes)`.
@@ -116,6 +122,7 @@ struct Staged {
     sources: Vec<u32>,
     windows: Vec<u64>,
     epochs: Vec<u64>,
+    rows: Vec<u64>,
 }
 
 struct Cuda {
@@ -124,6 +131,136 @@ struct Cuda {
     pool: BufferPool,
     /// Staging regions whose upload is queued: returned to the worker once their event completes.
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
+}
+
+/// A token dataset opened for planning: its plan, and where each source's shards are.
+pub struct Opened {
+    pub plan: Arc<TokenPlan>,
+    pub transport: Arc<dyn forebay_io::Transport>,
+    pub objects: Vec<Arc<str>>,
+    pub(crate) locs: Locs,
+    /// Each source's rows (shards), in stream order.
+    pub rows_of: Vec<Vec<u64>>,
+}
+
+impl Opened {
+    /// The dataset row holding token `token` of source `s`'s stream.
+    pub fn row_of(&self, s: u32, token: u64) -> u64 {
+        let (shard, _, _) = self.plan.spans(s, token, token + 1)[0];
+        self.rows_of[s as usize][shard as usize]
+    }
+}
+
+/// Open `cfg`'s dataset: its manifest, each source's shards and the plan (no token is read).
+pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opened> {
+    if !matches!(cfg.token_bytes, 2 | 4) {
+        return Err(Error::Other(format!(
+            "token ids of {} bytes: 2 or 4",
+            cfg.token_bytes
+        )));
+    }
+    let (transport, manifest) = crate::rows::open_store(
+        &cfg.uri,
+        cfg.endpoint.as_deref(),
+        &cfg.region,
+        cfg.manifest.as_ref(),
+        rt,
+    )?;
+    let (objects, locs) =
+        crate::tensor::manifest_locs(&manifest, std::slice::from_ref(&cfg.column), &cfg.uri)?;
+    if locs.len() != cfg.sources.len() {
+        return Err(Error::Other(format!(
+            "{} rows, {} sources given",
+            locs.len(),
+            cfg.sources.len()
+        )));
+    }
+    let n_src = cfg.weights.len();
+    let mut rows_of: Vec<Vec<u64>> = vec![Vec::new(); n_src];
+    for (r, &s) in cfg.sources.iter().enumerate() {
+        let s = s as usize;
+        if s >= n_src {
+            return Err(Error::Other(format!("row {r}: source {s} of {n_src}")));
+        }
+        rows_of[s].push(r as u64);
+    }
+    let tb = cfg.token_bytes as u64;
+    for (s, rows) in rows_of.iter().enumerate() {
+        let tokens: u64 = rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).sum();
+        if tokens <= cfg.seq {
+            return Err(Error::Other(format!(
+                "source {s} holds {tokens} tokens: fewer than one window of {} (seq_len + 1)",
+                cfg.seq + 1
+            )));
+        }
+    }
+    let plan = Arc::new(TokenPlan::new(TokenConfig {
+        sources: rows_of
+            .iter()
+            .map(|rows| Source {
+                shards: rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).collect(),
+            })
+            .collect(),
+        weights: cfg.weights.clone(),
+        seq: cfg.seq,
+        chunk: cfg.chunk_windows(),
+        pool: cfg.pool.max(1),
+        block: cfg.block.max(n_src as u64),
+        seed: cfg.seed,
+        ordered: cfg.ordered,
+    }));
+    Ok(Opened {
+        plan,
+        transport,
+        objects,
+        locs,
+        rows_of,
+    })
+}
+
+/// What a token lane will deliver, without reading tokens: its epochs and each position's window.
+pub struct TokenPlanner {
+    pub opened: Opened,
+    pub batch: u64,
+    pub rank: crate::Rank,
+    pub token_bytes: u64,
+}
+
+impl TokenPlanner {
+    pub fn new(cfg: &TokenLaneConfig) -> Result<Self> {
+        let rt = cfg.tuning.runtime(1)?;
+        Ok(TokenPlanner {
+            opened: open(cfg, &rt)?,
+            batch: cfg.batch as u64,
+            rank: cfg.rank,
+            token_bytes: cfg.token_bytes as u64,
+        })
+    }
+
+    /// Windows of one natural epoch: every source's windows once.
+    pub fn len(&self) -> u64 {
+        self.opened.plan.windows().iter().sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn global_batch(&self) -> u64 {
+        self.batch * self.rank.size
+    }
+
+    /// The first step of epoch `e`: the step holding its first position (an epoch's last step carries on into the
+    /// next).
+    pub fn epoch_first_step(&self, e: u64) -> u64 {
+        ((e as u128 * self.len() as u128).div_ceil(self.global_batch() as u128)) as u64
+    }
+
+    /// This rank's positions of step `t`.
+    pub fn positions(&self, t: u64) -> std::ops::Range<u64> {
+        let first = t * self.global_batch() + self.rank.rank * self.batch;
+        first..first + self.batch
+    }
 }
 
 pub struct TokenLane {
@@ -136,58 +273,19 @@ pub struct TokenLane {
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
     plan: Arc<TokenPlan>,
+    sched: Scheduler,
 }
 
 impl TokenLane {
     pub fn new(cfg: TokenLaneConfig) -> Result<Self> {
-        if !matches!(cfg.token_bytes, 2 | 4) {
-            return Err(Error::Other(format!(
-                "token ids of {} bytes: 2 or 4",
-                cfg.token_bytes
-            )));
-        }
         let rt = cfg.tuning.runtime(4)?;
-        let (transport, manifest) = crate::rows::open_store(
-            &cfg.uri,
-            cfg.endpoint.as_deref(),
-            &cfg.region,
-            cfg.manifest.as_ref(),
-            &rt,
-        )?;
-        let (objects, locs) =
-            crate::tensor::manifest_locs(&manifest, std::slice::from_ref(&cfg.column), &cfg.uri)?;
-        if locs.len() != cfg.sources.len() {
-            return Err(Error::Other(format!(
-                "{} rows, {} sources given",
-                locs.len(),
-                cfg.sources.len()
-            )));
-        }
-        // Each source's shards (rows), in row order: their token counts and locations.
-        let n_src = cfg.weights.len();
-        let mut rows_of: Vec<Vec<u64>> = vec![Vec::new(); n_src];
-        for (r, &s) in cfg.sources.iter().enumerate() {
-            let s = s as usize;
-            if s >= n_src {
-                return Err(Error::Other(format!("row {r}: source {s} of {n_src}")));
-            }
-            rows_of[s].push(r as u64);
-        }
-        let tb = cfg.token_bytes as u64;
-        let plan = Arc::new(TokenPlan::new(TokenConfig {
-            sources: rows_of
-                .iter()
-                .map(|rows| Source {
-                    shards: rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).collect(),
-                })
-                .collect(),
-            weights: cfg.weights.clone(),
-            seq: cfg.seq,
-            chunk: cfg.chunk_windows(),
-            pool: cfg.pool.max(1),
-            block: cfg.block.max(n_src as u64),
-            seed: cfg.seed,
-        }));
+        let Opened {
+            plan,
+            transport,
+            objects,
+            locs,
+            rows_of,
+        } = open(&cfg, &rt)?;
         let ctx = match cfg.device {
             Device::Cpu => None,
             Device::Cuda(d) => {
@@ -234,7 +332,7 @@ impl TokenLane {
         let w = Worker {
             cfg: cfg.clone(),
             plan: plan.clone(),
-            sched,
+            sched: sched.clone(),
             objects: Arc::new(objects),
             locs: Arc::new(locs),
             rows_of: Arc::new(rows_of),
@@ -254,11 +352,17 @@ impl TokenLane {
             stop,
             worker: Some(worker),
             plan,
+            sched,
         })
     }
 
     pub fn plan(&self) -> &TokenPlan {
         &self.plan
+    }
+
+    /// The IO scheduler's summary.
+    pub fn io_stats(&self) -> String {
+        self.sched.stats().to_string()
     }
 
     /// The next step's batch.
@@ -335,6 +439,7 @@ impl TokenLane {
             sources: st.sources,
             windows: st.windows,
             epochs: st.epochs,
+            rows: st.rows,
         })
     }
 
@@ -490,8 +595,15 @@ impl Worker {
                 region,
                 positions: ws.iter().map(|(p, _)| *p).collect(),
                 sources: ws.iter().map(|(_, w)| w.source).collect(),
-                windows: ws.iter().map(|(_, w)| w.index).collect(),
+                windows: ws.iter().map(|(_, w)| w.token / self.cfg.seq).collect(),
                 epochs: ws.iter().map(|(_, w)| w.epoch).collect(),
+                rows: ws
+                    .iter()
+                    .map(|(_, w)| {
+                        let (shard, _, _) = self.plan.spans(w.source, w.token, w.token + 1)[0];
+                        self.rows_of[w.source as usize][shard as usize]
+                    })
+                    .collect(),
             };
             if self.tx.send(Ok(staged)).is_err() {
                 return;
@@ -574,7 +686,7 @@ mod tests {
             for slot in 0..8 {
                 let w = lane.plan().window(b.positions[slot]);
                 assert_eq!(
-                    (w.source, w.index, w.epoch),
+                    (w.source, w.token / 16, w.epoch),
                     (b.sources[slot], b.windows[slot], b.epochs[slot])
                 );
                 let want: Vec<i32> = (0..17)

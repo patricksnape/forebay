@@ -60,7 +60,7 @@ __all__ = [
     "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "image_info", "CpuPixelNormalize", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
-    "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
+    "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner",
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
@@ -1453,6 +1453,79 @@ class TensorPlanner:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
         ...
 
+
+_NextTokens: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, bytearray, bytearray]
+
+@final
+class TokenLane:
+    """Token lane: windows of token shards as int32 [B, seq + 1] batches."""
+
+    def __new__(
+        cls,
+        uri: str,
+        batch: int,
+        seq: int,
+        sources: _Ints,
+        weights: Sequence[float],
+        token_bytes: int = ...,
+        chunk: int = ...,
+        pool: int = ...,
+        block: int = ...,
+        seed: int = ...,
+        ordered: bool = ...,
+        start_step: int = ...,
+        dp_size: int = ...,
+        dp_rank: int = ...,
+        device: int | None = ...,
+        max_batches_out: int = ...,
+        io_limit: int = ...,
+        endpoint: str | None = ...,
+        region: str = ...,
+        manifest: str | None = ...,
+        column: str = ...,
+        tuning: _TuningKw | None = ...,
+    ) -> Self: ...
+    def io_stats(self) -> str: ...
+    def next(self) -> _NextTokens: ...
+    def close(self) -> None: ...
+
+@final
+class TokenPlanner:
+    """What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`)."""
+
+    def __new__(
+        cls,
+        uri: str,
+        batch: int,
+        seq: int,
+        sources: _Ints,
+        weights: Sequence[float],
+        token_bytes: int = ...,
+        chunk: int = ...,
+        pool: int = ...,
+        block: int = ...,
+        seed: int = ...,
+        ordered: bool = ...,
+        start_step: int = ...,
+        dp_size: int = ...,
+        dp_rank: int = ...,
+        device: int | None = ...,
+        max_batches_out: int = ...,
+        io_limit: int = ...,
+        endpoint: str | None = ...,
+        region: str = ...,
+        manifest: str | None = ...,
+        column: str = ...,
+        tuning: _TuningKw | None = ...,
+    ) -> Self: ...
+    @property
+    def len(self) -> int: ...
+    def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
+    def sources(self) -> dict[str, list[int]]: ...
+    def windows(self, positions: Sequence[int]) -> dict[str, list[int]]: ...
+    def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
 
 @final
 class TensorLane:

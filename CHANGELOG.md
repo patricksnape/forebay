@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- Language-model pretraining: `Pipeline.tokens(seq_len)` delivers `int32 (B, seq_len + 1)` windows of a tokenized
+  corpus, and `forebay.index.tokens` indexes Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` and raw token
+  arrays in place. `Plan(shuffle=forebay.Blocks(block, window))` reads `block` windows at once and shuffles them
+  within `window` blocks, and `Plan(weights=forebay.Mixture(...))` blends corpora by proportion. See the
+  "Language models" guide.
 - Wheels for free-threaded CPython 3.14t and 3.15t. Importing forebay keeps the GIL off, and `.python` functions
   run on all of the lane's threads at once.
 - `tools/gpu_check.py` runs the GPU suite at a pull request's head commit and posts a signed report, which
