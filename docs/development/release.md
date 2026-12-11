@@ -100,8 +100,12 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | `sdist` | the source distribution |
 | `triton-baseline` | the built-in Triton kernels compiled once to compute 7.5 PTX, which the Linux and Windows wheels embed |
 | `wheels` | the Linux wheels (x86_64, aarch64), built by [cibuildwheel](https://cibuildwheel.pypa.io) after `triton-baseline` |
-| `wheels-macos` | the macOS arm64 wheel, which embeds no PTX and starts at once |
-| `wheels-windows` | the Windows x64 wheel, built after `triton-baseline` |
+| `wheels-macos` | the macOS arm64 wheels, which embed no PTX and start at once |
+| `wheels-windows` | the Windows x64 wheels, built after `triton-baseline` |
+
+Each wheel is its own job (one per platform and CPython build: `cp312` for the abi3 wheel, `cp314t`, `cp315t`),
+so the builds run in parallel, and a wheel that fails is retried alone with "Re-run failed jobs" while the wheels
+that passed keep their artifacts.
 | `pypi` | uploads the wheels and sdist, with trusted publishing, skipping files already on PyPI so that a rerun finishes an interrupted upload |
 | `crates` | the workspace crates in dependency order (`ci/release/publish_crates.py`, which skips versions already published, so a rerun finishes an interrupted release), with trusted publishing |
 | `github` | a draft GitHub release with every artefact attached and the version's `CHANGELOG.md` section as its notes, marked as a pre-release for a pre tag |
