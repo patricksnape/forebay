@@ -88,9 +88,8 @@ def _rank_main(a: argparse.Namespace) -> None:
 
             if not a.auto_cores:   # (else forebay divides the cores it detects among the GPUs it sees itself)
                 forebay.host.limits(cores=cores)
-            rank = (K, node) if a.mode == "devices" else (N, a.rank)
-            p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0, rank=rank))
-                 .image(jpeg=forebay.Jpeg(a.jpeg)).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)), forebay.HFlip()))
+            world_size, rank = (K, node) if a.mode == "devices" else (N, a.rank)
+            p = _forebay_pipeline(a, world_size, rank)
             if a.loader == "forebay_primed":
                 from forebay.priming import primed_pipeline
 
@@ -168,6 +167,16 @@ def _rank_main(a: argparse.Namespace) -> None:
         import torch.distributed as dist
 
         dist.destroy_process_group()
+
+
+def _forebay_pipeline(a: argparse.Namespace, world_size: int, rank: int):
+    """The forebay loader's pipeline (RandomResizedCrop + flip on decode), one rank's share."""
+    import forebay
+
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0,
+                                          world_size=world_size, rank=rank))
+            .image(jpeg=forebay.Jpeg(a.jpeg)).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
+                                                       forebay.HFlip()))
 
 
 def _torch_loader(a, local_batch, workers, n, mean, std):
@@ -267,6 +276,10 @@ class _RamPeak:
 
 
 def run(a: argparse.Namespace) -> int:
+    if a.loader == "forebay_primed" and not os.path.exists(a.primed):   # (primed once, before the ranks start)
+        from forebay.priming import prime_for
+
+        prime_for(_forebay_pipeline(a, 1, 0), a.primed)
     K, G = a.nodes, a.gpus_per_node
     if a.batch % (K * G):
         raise SystemExit(f"--batch {a.batch} does not split over {K * G} ranks")

@@ -105,8 +105,10 @@ def forebay_loader(index, batch, res, threads, num_classes, primed=None, jpeg="c
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), global_batch_size=batch, seed=0))
          .image(jpeg=fb.Jpeg(jpeg), jpeg_share=jpeg_share, resize_on=fb.ResizeOn(resize)).transform(fb.RandomResizedCrop(res, scale=(0.08, 1.0)), fb.HFlip()))  # RRC + flip on decode
     if primed:                                                 # the same pipeline reading a primed dataset (forebay.prime)
-        from forebay.priming import primed_pipeline
+        from forebay.priming import prime_for, primed_pipeline
 
+        if not os.path.exists(primed):                         # (primed here when absent, as the zoo does)
+            prime_for(p, primed)
         p = primed_pipeline(p, primed, **({"reads": fb.Reads(reads)} if reads else {}))
     mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255

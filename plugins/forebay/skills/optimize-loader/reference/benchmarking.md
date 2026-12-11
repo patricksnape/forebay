@@ -15,7 +15,12 @@ measurement invented is worse than none: it gets kept.
   (`find DIR -type f -print0 | xargs -0 cat > /dev/null`), wait about 20 s for the kernel to settle, then measure.
   A dataset indexed in place is only a manifest: its files are wherever they were indexed from, and
   `forebay.row_keys(forebay.Dataset(uri))` lists them (warm those paths).
-  Measure cold only when training will read cold data, and then drop or bypass the cache deliberately.
+  Measure cold only when training will read cold data, and then drop or bypass the cache deliberately. Without
+  root: drop the dataset's files from the cache (`posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` on each, or
+  `vmtouch -e DIR`), and run under a memory cap, `systemd-run --user --wait -p MemoryMax=<process peak + cache
+  allowed> -p MemorySwapMax=0 ...`. The page cache counts against the cap, so a small dataset re-reads from the
+  disk as one larger than RAM would. A 4 GB dataset read twice from a SATA SSD (Crucial MX500): 0.45 then 10.2 GB/s
+  uncapped, 0.50 then 0.48 GB/s under a 1 GB cap (forebay's repository: `bench/cold.py`).
 - **Datasets that do not fit together.** Comparing loaders on different datasets (forebay against FFCV's own
   format, say) whose total exceeds RAM: warm each just before its loader and run that loader's repeats back to
   back. Alternating evicted pages and left reclaim running into the next run: forebay varied 8k to 18k images/s

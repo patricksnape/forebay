@@ -171,5 +171,6 @@ Numbers that reach the docs are measured, on a named machine, by a script in the
 `bench/`). Measure on an idle machine with warm data, time-boxed (at least 10 batches and 20 seconds after a
 warm-up), with repeats back to back; the optimize-loader skill's
 [benchmarking.md](plugins/forebay/skills/optimize-loader/reference/benchmarking.md) lists the traps each rule
-prevents. A zoo entry has `reference.py` (the canonical loader), `forebay_loader.py`, `check.py` (equivalence:
+prevents. The benchmark datasets, and how to rebuild each from its source, are in
+[bench/datasets/README.md](bench/datasets/README.md); a cold-read measurement runs under `bench/cold.py`. A zoo entry has `reference.py` (the canonical loader), `forebay_loader.py`, `check.py` (equivalence:
 exact where both are deterministic, distributions at stated tolerances otherwise) and `bench.py`.

@@ -91,8 +91,8 @@ for k, (_, b) in enumerate(it):
         break
 it.close()
 r.check("lane batches == plan_view (variable sizes)", bool(ok))
-r0 = fb_epoch(L.pipeline(uri, edges, MAXD, dp=(2, 0)))
-r1 = fb_epoch(L.pipeline(uri, edges, MAXD, dp=(2, 1)))
+r0 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=0))
+r1 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=1))
 both = np.concatenate([np.concatenate([np.asarray(b) for b in r0]), np.concatenate([np.asarray(b) for b in r1])])
 r.check("2 ranks: disjoint batches covering the epoch once", len(both) == n and len(np.unique(both)) == n,
         rank0=len(r0), rank1=len(r1))

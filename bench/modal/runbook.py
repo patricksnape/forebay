@@ -533,7 +533,7 @@ def step_train(box_s=900, configs=TRAIN, steps=100):
                lines=[l for l in tail.splitlines() if "img/s" in l][-6:] if recs else tail[-1500:])
 
 
-SATURATE_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index-pst", "datasets/zoo/in500-primed192"]
+SATURATE_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-primed192"]
 SATURATE_STEPS = "preflight,hostcheck,stage_saturate,kernels_cached,saturate"
 
 
@@ -546,7 +546,7 @@ def step_saturate(box_s=900, steps=200):
                                 (192, "forebay,forebay_baked", None), (192, "forebay_baked", "blocks")):
         tag = f"saturate-rn18-{res}" + (f"-{reads}" if reads else "")
         rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
-                           "--index", f"{S}/datasets/zoo/in500-index-pst", "--primed", f"{S}/datasets/zoo/in500-primed192",
+                           "--index", f"{S}/datasets/zoo/in500-index", "--primed", f"{S}/datasets/zoo/in500-primed192",
                            "--loaders", loaders, "--arch", "resnet18", "--res", str(res),
                            "--batch", "1024", "--steps", str(steps)] + (["--reads", reads] if reads else []),
                           "saturate", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}, log_name=tag)
