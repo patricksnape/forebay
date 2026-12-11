@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import sysconfig
 import tempfile
 
 sys.modules["torch"] = None  # type: ignore[assignment]  # (NumPy is the only mandatory dependency)
@@ -21,6 +22,7 @@ from forebay import _forebay  # noqa: E402
 
 cuda_platform = sys.platform.startswith("linux") or sys.platform == "win32"
 print("forebay", forebay.__version__, "on", sys.platform, "(NVIDIA platform)" if _forebay.HAS_CUDA else "(no NVIDIA driver)")
+assert not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys._is_gil_enabled()), "importing forebay enabled the GIL"
 assert _forebay.HAS_CUDA == cuda_platform, "Linux and Windows drive NVIDIA GPUs; macOS has no NVIDIA driver"
 
 with tempfile.TemporaryDirectory() as d:

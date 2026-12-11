@@ -177,13 +177,11 @@ def stage_pool() -> "CpuPool":
     p = _STAGE_POOL.get()
     if p is not None:
         return p
-    n = cores()
-    shared = _SHARED_POOLS.get(n)
-    if shared is None:
-        from forebay import _forebay
+    from forebay import _forebay
+    from forebay._once import once
 
-        shared = _SHARED_POOLS[n] = _forebay.CpuPool(n)
-    return shared
+    n = cores()
+    return once(_SHARED_POOLS, n, lambda: _forebay.CpuPool(n))
 
 
 @contextmanager

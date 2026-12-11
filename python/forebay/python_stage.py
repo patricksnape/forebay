@@ -168,6 +168,12 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         return [dict(zip(names, r)) for r in got]
 
     timing = pipe._state.setdefault("python_stage", {"read_s": 0.0, "fn_s": 0.0, "collate_s": 0.0})
+    timing_lock = threading.Lock()  # (the reader and worker threads add to `timing` at once)
+
+    def add_time(name: str, t0: float) -> None:
+        dt = time.perf_counter() - t0
+        with timing_lock:
+            timing[name] += dt
     stop = threading.Event()
     threads, lookahead, steps_in_flight = knobs(pipe)
     q: queue.Queue[_Item | BaseException] = queue.Queue(maxsize=max(1, lookahead))
@@ -182,7 +188,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         uses = src.steps(s, 1)[0]
         t = time.perf_counter()
         blobs = src.read([u[0] for u in uses], step=s, copy=copy)
-        timing["read_s"] += time.perf_counter() - t
+        add_time("read_s", t)
         return s, uses, blobs
 
     def reader() -> None:
@@ -226,7 +232,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                 raise
             return None, e
         finally:
-            timing["fn_s"] += time.perf_counter() - t
+            add_time("fn_s", t)
 
     pool = ThreadPoolExecutor(max_workers=max(1, threads), thread_name_prefix="forebay-python")
     inflight: deque[tuple[int, list[_Use], list[Future[_Result]]]] = deque()
@@ -271,7 +277,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             batch = (spec.collate or default_collate)(outs)
             if dev is not None:
                 batch = _to_device(batch, dev)
-            timing["collate_s"] += time.perf_counter() - t
+            add_time("collate_s", t)
             if isinstance(batch, dict):
                 rows, positions, epochs = np.asarray([u[:3] for u in uses], np.int64).reshape(-1, 3).T.copy()
                 for name, v in (("row", rows), ("position", positions), ("epoch", epochs),

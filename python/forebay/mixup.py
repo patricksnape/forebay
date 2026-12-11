@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._once import once
 from forebay._typing import Array, Batch, NDArray
 from forebay.geometric import Params, batch_draws
 from forebay.options import DType, MixupMode
@@ -290,9 +291,7 @@ def _cpu_exec(mx: Mixup, seed: int) -> _forebay.CpuMixupExec | None:
     if not hasattr(_forebay, "CpuMixupExec"):
         return None
     key = (mx, int(seed))
-    if key not in _CPU_EXECS:
-        _CPU_EXECS[key] = _forebay.CpuMixupExec(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF)
-    return _CPU_EXECS[key]
+    return once(_CPU_EXECS, key, lambda: _forebay.CpuMixupExec(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF))
 
 
 def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int] | NDArray) -> tuple[Array, Array]:
@@ -344,11 +343,9 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, draw_keys: Sequence[int
     if int(np.prod(labels.shape)) != len(pos):
         raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(labels.shape)}")
     d = params(mx, seed, pos, x.shape[-2], x.shape[-1])
-    st = _STAGES.get(mx)
-    if st is None:
-        from forebay.kernel import KernelStage
+    from forebay.kernel import KernelStage
 
-        st = _STAGES[mx] = KernelStage(kernels(mx))
+    st = once(_STAGES, mx, lambda: KernelStage(kernels(mx)))
     out = st({"x": x, "labels": labels, "_lam": d["lam"].astype(np.float32), "_cut": d["cutmix"].astype(np.int32),
               "_box": np.ascontiguousarray(d["box"], np.int64)})
     return out[mx.column], out[mx.out]

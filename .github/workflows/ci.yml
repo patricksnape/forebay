@@ -108,6 +108,53 @@ jobs:
       # (torch, CPU build: the package's modules import it for their types, as in the python job)
       - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
 
+  # Free-threaded CPython (no GIL): its own build of the extension (an abi3 wheel does not load there), then the
+  # Python suite (GPU tests skip) and the smoke test with the GIL forced off, so a dependency that would turn it back
+  # on cannot hide a race.
+  free-threaded:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14t", "3.15t"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: "13.3.1"
+          method: network
+          sub-packages: '["nvcc", "nvtx", "nvrtc"]'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev cmake ninja-build nasm meson protobuf-compiler
+      - uses: actions/cache@v4
+        with:
+          path: ~/forebay-deps
+          key: forebay-deps-${{ runner.os }}-${{ hashFiles('ci/release/build-deps.sh') }}
+      - run: ci/release/build-deps.sh ~/forebay-deps
+      - run: |
+          echo "PKG_CONFIG_PATH=$HOME/forebay-deps/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/forebay-deps/lib" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: free-threaded-${{ matrix.python }}
+      - name: The wheel, Python tests without the GIL (GPU tests skip)
+        env:
+          PYTHON_GIL: "0"
+        run: |
+          pip install maturin pytest pytest-timeout numpy Pillow
+          cd python && maturin build --release -i python -o ../wheels && cd ..
+          pip install wheels/*.whl
+          pip install "pyarrow>=14" || true
+          # (without PYTHON_GIL: forebay's extension declares that it does not need the GIL, so importing it keeps
+          # the GIL off)
+          env -u PYTHON_GIL python -c "import sys, forebay; assert not sys._is_gil_enabled(), 'importing forebay enabled the GIL'"
+          cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
+          python $GITHUB_WORKSPACE/ci/release/smoke.py
+
   # The engine job's abi3 wheel (one build for every CPython from 3.12) on the newer Pythons: its native dependencies
   # from the same cache, then the Python suite (GPU tests skip).
   python-versions:

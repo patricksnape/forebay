@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 import numpy as np
 import numpy.typing as npt
 
+from forebay._once import locked
 from forebay._typing import Array, Batch, NDArray
 from forebay.geometric import batch_draws
 from forebay.options import DType, DTypeArg, dtype_of
@@ -722,12 +723,13 @@ class KernelStage:
             if k.name is not None:
                 continue
             name = k.variant(dtypes)
-            if (name, arch) in _REGISTERED:
-                continue
-            c = k.compile(dtypes, arch)
-            _forebay.register_triton_kernel(name, c["cubin"], json.dumps({x: v for x, v in c.items()
-                                                                          if x not in ("cubin", "ptx", "source")}))
-            _REGISTERED.add((name, arch))
+            with locked():  # (compiled and registered once, whichever thread builds the stage first)
+                if (name, arch) in _REGISTERED:
+                    continue
+                c = k.compile(dtypes, arch)
+                _forebay.register_triton_kernel(name, c["cubin"], json.dumps({x: v for x, v in c.items()
+                                                                              if x not in ("cubin", "ptx", "source")}))
+                _REGISTERED.add((name, arch))
 
     def __call__(self, batch: Batch) -> Batch:
         """Launch the kernels on the batch's arrays.

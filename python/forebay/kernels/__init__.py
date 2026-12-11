@@ -9,6 +9,8 @@ import os
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, TypedDict
 
+from forebay._once import once
+
 if TYPE_CHECKING:
     from forebay.kernel import Kernel
 
@@ -90,9 +92,6 @@ def ensure_compiled(device: int = 0) -> dict[str, str]:
     cached nor compiled (no Triton, or compile=False) run from the wheel's embedded sm_75 PTX and
     this warns loudly; with cache(..., fallback=False) that raises KernelNotCached instead. Returns
     {name: "cached" / "compiled" / "ptx" or why not}."""
-    import json
-    import warnings
-
     from forebay import _forebay
 
     if not getattr(_forebay, "HAS_CUDA", False):
@@ -102,8 +101,15 @@ def ensure_compiled(device: int = 0) -> dict[str, str]:
         arch = 10 * major + minor
     except RuntimeError:  # (no usable GPU: nothing to compile for)
         return {}
-    if arch in _DONE:
-        return _DONE[arch]
+    return once(_DONE, arch, lambda: _compile_all(arch))
+
+
+def _compile_all(arch: int) -> dict[str, str]:
+    """Load or compile every built-in kernel for `arch` and register it with Rust's launcher (ensure_compiled)."""
+    import json
+    import warnings
+
+    from forebay import _forebay
     from forebay.kernels.aot import KERNELS, compile_kernel
 
     out: dict[str, str] = {}
@@ -129,6 +135,5 @@ def ensure_compiled(device: int = 0) -> dict[str, str]:
         warnings.warn(f"forebay: {len(failed)} GPU kernels could not be loaded or compiled for sm_{arch} ({why}); they "
                       f"run from the prebuilt baseline PTX (compiled by the driver; may be slower). Install Triton, "
                       f"or ship them with forebay.kernels.bundle and forebay.kernels.cache(path, compile=False).",
-                      RuntimeWarning, stacklevel=2)
-    _DONE[arch] = out
+                      RuntimeWarning, stacklevel=5)  # (the caller of ensure_compiled: via once and its lambda)
     return out

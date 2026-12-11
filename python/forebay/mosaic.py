@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
+from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.geometric import Params, batch_draws, uniform
 from forebay.options import DType
@@ -380,9 +381,7 @@ def _cpu_exec(m: Mosaic, seed: int) -> _forebay.CpuMosaicExec | None:
     if not hasattr(_forebay, "CpuMosaicExec"):
         return None
     key = (m, int(seed))
-    if key not in _CPU_EXECS:
-        _CPU_EXECS[key] = _forebay.CpuMosaicExec(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF)
-    return _CPU_EXECS[key]
+    return once(_CPU_EXECS, key, lambda: _forebay.CpuMosaicExec(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF))
 
 
 def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic, seed: int,
@@ -436,11 +435,9 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     from forebay.geometric import _from_native
 
     t = _from_native(t)
-    st = _STAGES.get(m)
-    if st is None:
-        from forebay.kernel import KernelStage
+    from forebay.kernel import KernelStage
 
-        st = _STAGES[m] = KernelStage(kernels(m))
+    st = once(_STAGES, m, lambda: KernelStage(kernels(m)))
     out = st({"x": images, **{"_" + k: np.ascontiguousarray(v) for k, v in t.items()}})["image"]
     return (wrap_like(out, images), *_per_image(packed, images))
 

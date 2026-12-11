@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- Wheels for free-threaded CPython 3.14t and 3.15t. Importing forebay keeps the GIL off, and `.python` functions
+  run on all of the lane's threads at once.
 - `tools/gpu_check.py` runs the GPU suite at a pull request's head commit and posts a signed report, which
   the `gpu-report` workflow turns into the commit status `gpu (self-reported)`.
 - CPython 3.15: the abi3 wheels (one per platform, for CPython 3.12 and later) are tested on it.

@@ -12,7 +12,8 @@ dynamic = ["version"]
 dependencies = ["numpy"]
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: Implementation :: CPython",
                "Programming Language :: Python :: 3.12", "Programming Language :: Python :: 3.13",
-               "Programming Language :: Python :: 3.14", "Programming Language :: Python :: 3.15"]
+               "Programming Language :: Python :: 3.14", "Programming Language :: Python :: 3.15",
+               "Programming Language :: Python :: Free Threading :: 2 - Beta"]
 
 
 [project.urls]
@@ -97,7 +98,8 @@ convention = "google"
 "tests/*" = ["D"]
 
 # Release wheels (cibuildwheel; run from the repository root: `cibuildwheel python --output-dir dist`, the same
-# locally as in .github/workflows/release.yml). One abi3 wheel per platform (cp312, any later CPython):
+# locally as in .github/workflows/release.yml). Per platform, one abi3 wheel (cp312, any later CPython with the GIL)
+# and one wheel per free-threaded CPython (cp314t, cp315t: the stable ABI does not cover them):
 #   Linux x86_64 / aarch64, manylinux_2_28: with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo,
 #   protoc (Lance's build compiles protobuf schemas) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE),
 #   all made in the container by ci/release/before-all-linux.sh;
@@ -108,12 +110,12 @@ convention = "google"
 # Every wheel is checked (ci/release/check_wheel.py: licences, bundled libraries, size) and smoke-tested installed
 # without torch / JAX / a GPU (ci/release/smoke.py).
 [tool.cibuildwheel]
-build = "cp312-*"
+build = "cp312-* cp314t-* cp315t-*"
 skip = ["*-musllinux_*", "*_i686", "*_ppc64le", "*_s390x", "*_universal2", "*-win32", "*-win_arm64"]
 dependency-versions = "pinned"
 build-frontend = "build"
 test-command = "python {project}/ci/release/smoke.py"
-# (abi3: cibuildwheel also tests the cp312 wheel on newer CPythons it builds for: none here)
+# (the smoke test runs on each wheel's own CPython, free-threaded ones without the GIL)
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"

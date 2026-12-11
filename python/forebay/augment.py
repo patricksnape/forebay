@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 import numpy as np
 import numpy.typing as npt
 
+from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
 from forebay.geometric import Geometric, HFlip, Params, RandomAffine, RandomScaleCrop, VFlip, batch_draws, uniform
@@ -754,20 +755,19 @@ def _exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None, device: int) 
 
     dt = dtype_name(dtype)
     key = (tuple(ops), int(seed), dt, int(device))
-    ex = _EXECS.get(key)
-    if ex is None:
+
+    def make() -> _forebay.AugmentExec:
         from forebay.geometric import _native_geo
         from forebay.kernels import ensure_compiled
-
-        ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
         from forebay.randaugment import _native_ra
 
+        ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
         ra = _one(ops, RandAugment)
-        ex = _forebay.AugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device),
-                                  out_dtype=dt, ra=None if ra is None else _native_ra(ra))
-        _EXECS[key] = ex
-    return ex
+        return _forebay.AugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF,
+                                    device=int(device), out_dtype=dt, ra=None if ra is None else _native_ra(ra))
+
+    return once(_EXECS, key, make)
 
 
 _CPU_EXECS: dict[tuple[tuple[AugOp, ...], int, str], _forebay.CpuAugmentExec] = {}
@@ -786,17 +786,17 @@ def _cpu_exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None) -> _foreb
 
     dt = dtype_name(dtype)
     key = (tuple(ops), int(seed), dt)
-    ex = _CPU_EXECS.get(key)
-    if ex is None:
+
+    def make() -> _forebay.CpuAugmentExec:
         from forebay.geometric import _native_geo
         from forebay.randaugment import _native_ra
 
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
         ra = _one(ops, RandAugment)
-        ex = _forebay.CpuAugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, out_dtype=dt,
-                                     ra=None if ra is None else _native_ra(ra))
-        _CPU_EXECS[key] = ex
-    return ex
+        return _forebay.CpuAugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF,
+                                       out_dtype=dt, ra=None if ra is None else _native_ra(ra))
+
+    return once(_CPU_EXECS, key, make)
 
 
 def fused(x: Array, ops: Sequence[AugOp], seed: int, draw_keys: Sequence[int] | NDArray, frames: int = 1,

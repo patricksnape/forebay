@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._once import once
 from forebay._typing import Array, Batch, I32
 from forebay.options import Coords, DType
 
@@ -181,18 +182,14 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
         raise ValueError(f"Heatmaps: image {h} x {w} is not a multiple of stride {s}")
     key = (hm, shape[-2], int(h), int(w))
     if host:
-        cx = _CPU_EXECS.get(key)
-        if cx is None:
-            nbr = [(int(a), int(b)) for a, b in _neighbours(hm, shape[-2])]
-            cx = _CPU_EXECS[key] = _forebay.CpuHeatmapExec(
-                nbr, (int(h), int(w)), (int(h) // s, int(w) // s), float(hm.sigma), float(hm.radius), float(hm.along),
-                bool(hm.snap), 0.0 if hm.coords is Coords.INDEX else 0.5)
+        cx = once(_CPU_EXECS, key, lambda: _forebay.CpuHeatmapExec(
+            [(int(a), int(b)) for a, b in _neighbours(hm, shape[-2])], (int(h), int(w)), (int(h) // s, int(w) // s),
+            float(hm.sigma), float(hm.radius), float(hm.along), bool(hm.snap),
+            0.0 if hm.coords is Coords.INDEX else 0.5))
         return wrap_like(cx.run(host_input(points), pool=stage_pool()), points)
-    st = _STAGES.get(key)
-    if st is None:
-        from forebay.kernel import KernelStage
+    from forebay.kernel import KernelStage
 
-        st = _STAGES[key] = KernelStage([kernel(hm, shape[-2], int(h), int(w))])
+    st = once(_STAGES, key, lambda: KernelStage([kernel(hm, shape[-2], int(h), int(w))]))
     return st({"pts": points})["heatmap"]
 
 

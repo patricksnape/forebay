@@ -18,6 +18,12 @@ or 13, and no CUDA toolkit is needed. Where there is no driver, the same wheel r
 CPU paths that work anywhere, at CPU speed ([Without a GPU](outputs.md#without-a-gpu)). There are no
 separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
 
+Free-threaded CPython (3.14t, 3.15t) has its own wheels, and forebay keeps the GIL off. Per-sample Python in
+[`.python`][forebay.Pipeline.python] then runs on all of the lane's threads at once instead of one at a time:
+a pure-Python function ran 5.6x faster and a small-array NumPy function 3x faster at 12 threads than at their
+best with the GIL (RTX 2060 SUPER machine, 12 logical cores). The built-in stages run at the same speed either
+way, because they never hold the GIL.
+
 ## GPU requirements
 
 - An NVIDIA GPU of compute capability 7.5 or newer, which means Turing (T4, RTX 20xx) and later. The

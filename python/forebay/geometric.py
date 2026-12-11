@@ -30,6 +30,7 @@ import numpy as np
 import numpy.typing as npt
 
 from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
+from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay.options import Coords, Dist, Role
 
@@ -585,12 +586,13 @@ def _exec(ops: Sequence[GeometricOp], seed: int, device: int) -> _forebay.Geomet
     if not hasattr(_forebay, "GeometricExec"):
         return None
     key = (tuple(ops), int(seed), int(device))
-    if key not in _EXECS:
+    def make() -> _forebay.GeometricExec:
         from forebay.kernels import ensure_compiled
 
         ensure_compiled(device)
-        _EXECS[key] = _forebay.GeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
-    return _EXECS[key]
+        return _forebay.GeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
+
+    return once(_EXECS, key, make)
 
 
 _CPU_EXECS: dict[tuple[tuple[GeometricOp, ...], int], _forebay.CpuGeometricExec] = {}
@@ -603,9 +605,7 @@ def _cpu_exec(ops: Sequence[GeometricOp], seed: int) -> _forebay.CpuGeometricExe
     if not hasattr(_forebay, "CpuGeometricExec"):
         return None
     key = (tuple(ops), int(seed))
-    if key not in _CPU_EXECS:
-        _CPU_EXECS[key] = _forebay.CpuGeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF)
-    return _CPU_EXECS[key]
+    return once(_CPU_EXECS, key, lambda: _forebay.CpuGeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF))
 
 
 def _role(role: Role) -> _forebay.Role:

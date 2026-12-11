@@ -112,9 +112,11 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | Windows x64 | CUDA loaded at run time | `windows-2022`, MSVC |
 | macOS arm64 | the same, running the CPU paths since macOS has no NVIDIA driver | macOS 11+ |
 
-Each wheel is tagged `cp312-abi3`: it installs on CPython 3.12 and every later version. It serves CUDA 12,
-CUDA 13 and machines without a GPU, because CUDA's libraries are loaded at run time; the `cu12` and `cu13`
-extras choose NVIDIA's runtime wheels. Four wheels cover the whole matrix.
+Each platform gets one `cp312-abi3` wheel, which installs on CPython 3.12 and every later version, and one
+wheel for each free-threaded CPython (`cp314t`, `cp315t`), which the stable ABI does not cover. Every wheel
+serves CUDA 12, CUDA 13 and machines without a GPU, because CUDA's libraries are loaded at run time; the `cu12`
+and `cu13` extras choose NVIDIA's runtime wheels. Three wheels per platform cover the whole matrix. The
+free-threaded builds reuse the platform job's compiled dependencies, so each adds mostly its final link.
 
 cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml` and runs every Linux build in its
 pinned `manylinux_2_28` image. The setting `dependency-versions = "pinned"` fixes the image digest for each
