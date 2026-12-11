@@ -4,11 +4,11 @@
 //!
 //! Placement is decided by the lane's IO task in step order, from the plan and the images' sizes
 //! (header only), so which uses hit the pool is a pure function of (plan, data, pool size): runs
-//! repeat exactly. Pixels never depend on it: in pool mode every image is decoded whole at full
-//! resolution, hit or miss. Entries belong to the window whose read brought them in and are freed
-//! when the IO task reaches the window after next (window plans carry uses at most one window), so
-//! the device ring is reused in window order; the lane stream orders the copies into a freed range
-//! after every kernel that read it.
+//! repeat exactly, and the planner's model runs the same placement for plan_view. Pixels never
+//! depend on it: in pool mode every image is decoded whole at full resolution, hit or miss. With the
+//! images' sizes known ahead (the manifest's width and height), eviction is by next use (Belady);
+//! otherwise entries are freed when the IO task reaches the window after the next. The lane stream
+//! orders the copies into a freed range after every kernel that read it.
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -17,69 +17,6 @@ use std::sync::atomic::AtomicBool;
 #[derive(Debug, Default)]
 pub struct Entry {
     pub failed: AtomicBool,
-}
-
-/// Contiguous ranges of a ring of `cap` bytes, allocated and freed in FIFO order of `gen`.
-#[derive(Debug)]
-pub struct Ring {
-    cap: u64,
-    align: u64,
-    /// Live allocations (start, len, gen), oldest first.
-    live: VecDeque<(u64, u64, u64)>,
-}
-
-impl Ring {
-    pub fn new(cap: u64, align: u64) -> Self {
-        Ring {
-            cap,
-            align: align.max(1),
-            live: VecDeque::new(),
-        }
-    }
-
-    /// `len` bytes for generation `gen` (gens must not decrease), or None when they do not fit.
-    pub fn alloc(&mut self, len: u64, generation: u64) -> Option<u64> {
-        let len = len.div_ceil(self.align) * self.align;
-        if len == 0 || len > self.cap {
-            return None;
-        }
-        let Some(&(fs, _, _)) = self.live.front() else {
-            self.live.push_back((0, len, generation));
-            return Some(0);
-        };
-        let &(bs, bl, _) = self.live.back().unwrap();
-        let head = bs + bl;
-        let start = if bs >= fs {
-            // Not wrapped: [fs, head) live; space at the end, else at the start before fs.
-            if head + len <= self.cap {
-                head
-            } else if len <= fs {
-                0
-            } else {
-                return None;
-            }
-        } else {
-            // Wrapped: free space is [head, fs).
-            if head + len <= fs {
-                head
-            } else {
-                return None;
-            }
-        };
-        self.live.push_back((start, len, generation));
-        Some(start)
-    }
-
-    /// Free every allocation of generations below `generation`.
-    pub fn free_below(&mut self, generation: u64) {
-        while self.live.front().is_some_and(|x| x.2 < generation) {
-            self.live.pop_front();
-        }
-    }
-
-    pub fn used(&self) -> u64 {
-        self.live.iter().map(|x| x.1).sum()
-    }
 }
 
 /// What a slot of a batch does with the pool.
@@ -98,70 +35,206 @@ pub type Key = (u32, u32, u64);
 /// A pooled image: (offset in the pool, width, height, decode outcome).
 type Slot = (u64, u32, u32, Arc<Entry>);
 
-/// The pool's placement state (owned by the lane's IO task).
-pub struct Placement {
-    ring: Ring,
-    /// (epoch, read, unit) -> (offset, width, height, entry).
-    map: HashMap<Key, Slot>,
-    /// Windows seen, in order: ((epoch, window), generation) and the keys placed for each.
-    windows: VecDeque<((u32, u32), u64, Vec<Key>)>,
-    next_gen: u64,
+/// Free ranges of a pool of `cap` bytes, allocated first fit from the lowest address (deterministic).
+#[derive(Debug)]
+struct FreeList {
+    align: u64,
+    /// Free ranges, start -> length, never adjacent (freeing coalesces).
+    free: std::collections::BTreeMap<u64, u64>,
 }
 
-impl Placement {
-    pub fn new(cap: u64) -> Self {
-        Placement {
-            ring: Ring::new(cap, 256),
-            map: HashMap::new(),
-            windows: VecDeque::new(),
-            next_gen: 0,
+impl FreeList {
+    fn new(cap: u64, align: u64) -> Self {
+        let mut free = std::collections::BTreeMap::new();
+        if cap > 0 {
+            free.insert(0, cap);
+        }
+        FreeList {
+            align: align.max(1),
+            free,
         }
     }
 
-    /// Enter window (e, w) (call before placing its batches' uses, in step order): frees the
-    /// entries of windows before the previous one.
-    pub fn enter(&mut self, e: u32, w: u32) {
-        if self.windows.back().is_some_and(|x| x.0 == (e, w)) {
-            return;
+    fn size(&self, len: u64) -> u64 {
+        len.div_ceil(self.align) * self.align
+    }
+
+    fn alloc(&mut self, len: u64) -> Option<u64> {
+        let len = self.size(len);
+        let (&start, &n) = self.free.iter().find(|(_, n)| **n >= len)?;
+        self.free.remove(&start);
+        if n > len {
+            self.free.insert(start + len, n - len);
         }
-        let g = self.next_gen;
-        self.next_gen += 1;
-        self.windows.push_back(((e, w), g, Vec::new()));
-        while self.windows.len() > 2 {
-            let (_, _, keys) = self.windows.pop_front().unwrap();
-            for k in keys {
-                self.map.remove(&k);
+        Some(start)
+    }
+
+    fn release(&mut self, start: u64, len: u64) {
+        let (mut start, mut len) = (start, self.size(len));
+        if let Some((&ps, &pn)) = self.free.range(..start).next_back()
+            && ps + pn == start
+        {
+            self.free.remove(&ps);
+            (start, len) = (ps, pn + len);
+        }
+        if let Some(&nn) = self.free.get(&(start + len)) {
+            self.free.remove(&(start + len));
+            len += nn;
+        }
+        self.free.insert(start, len);
+    }
+}
+
+/// The pool's placement state (owned by the lane's IO task, and run the same way by the planner's model).
+///
+/// With the stream of uses ahead (each use's key and decoded bytes, in step order) it evicts by next use
+/// (Belady): a full pool drops the entries needed furthest in the future, and an image needed later than all
+/// of them is not kept. Without it, entries belong to the window whose read brought them in and are freed when
+/// placement reaches the window after next. Either way the entries used by the batch being placed are kept
+/// until the next batch: the lane's stream runs a batch's copies into the pool before its kernels, so a range
+/// freed and refilled within one batch would be overwritten before the batch read it.
+pub struct Placement {
+    cap: u64,
+    alloc: FreeList,
+    map: HashMap<Key, Slot>,
+    /// Window mode: windows seen, in order, and the keys placed for each.
+    windows: VecDeque<((u32, u32), Vec<Key>)>,
+    /// Next-use mode: the uses ahead, each resident key's next use and its order by next use.
+    ahead: Option<NextUse<Key>>,
+    next: HashMap<Key, (u64, u64)>,
+    by_next: std::collections::BTreeSet<(u64, u64, Key)>,
+    count: u64,
+    /// Keys used by the batch being placed (not evicted until the next batch).
+    pinned: std::collections::HashSet<Key>,
+}
+
+impl Placement {
+    /// A pool of `cap` bytes; with `uses`, the same uses in the same order as the calls to `place`.
+    pub fn new(cap: u64, uses: Option<UseStream<Key>>) -> Self {
+        Placement {
+            cap,
+            alloc: FreeList::new(cap, 256),
+            map: HashMap::new(),
+            windows: VecDeque::new(),
+            ahead: uses.filter(|_| cap > 0).map(|src| NextUse {
+                src,
+                buf: VecDeque::new(),
+                base: 0,
+                bytes: 0,
+                last: HashMap::new(),
+                done: false,
+            }),
+            next: HashMap::new(),
+            by_next: Default::default(),
+            count: 0,
+            pinned: Default::default(),
+        }
+    }
+
+    fn evict(&mut self, key: &Key) {
+        if let Some((off, w, h, _)) = self.map.remove(key) {
+            self.alloc.release(off, w as u64 * h as u64 * 3);
+            if let Some((nx, s)) = self.next.remove(key) {
+                self.by_next.remove(&(nx, s, *key));
             }
         }
-        let keep = self.windows.front().map_or(g, |x| x.1);
-        self.ring.free_below(keep);
+    }
+
+    fn set_next(&mut self, key: Key, next: u64) {
+        let s = match self.next.get(&key) {
+            Some(&(old, s)) => {
+                self.by_next.remove(&(old, s, key));
+                s
+            }
+            None => {
+                self.count += 1;
+                self.count
+            }
+        };
+        self.next.insert(key, (next, s));
+        self.by_next.insert((next, s, key));
+    }
+
+    /// Start placing a batch of window (e, w) (call before placing its uses, in step order). Window mode
+    /// frees the entries of windows before the previous one.
+    pub fn enter(&mut self, e: u32, w: u32) {
+        self.pinned.clear();
+        if self.ahead.is_some() || self.windows.back().is_some_and(|x| x.0 == (e, w)) {
+            return;
+        }
+        self.windows.push_back(((e, w), Vec::new()));
+        while self.windows.len() > 2 {
+            let (_, keys) = self.windows.pop_front().unwrap();
+            for k in keys {
+                self.evict(&k);
+            }
+        }
     }
 
     /// The role of a use: (epoch, read, unit) and, when not pooled yet, its image's size.
     pub fn place(&mut self, key: Key, size: Option<(u32, u32)>) -> Role {
-        if let Some((off, w, h, e)) = self.map.get(&key) {
-            return Role::Hit(*off, *w, *h, e.clone());
+        let next = self
+            .ahead
+            .as_mut()
+            .map(|a| a.take(&key, self.cap.saturating_mul(POOLS_AHEAD)));
+        if let Some(&(off, w, h, ref e)) = self.map.get(&key) {
+            let e = e.clone();
+            if let Some(nx) = next {
+                self.set_next(key, nx);
+            }
+            self.pinned.insert(key);
+            return Role::Hit(off, w, h, e);
         }
         let Some((w, h)) = size else {
             return Role::Miss;
         };
-        let bytes = w as usize * h as usize * 3;
-        let generation = self.windows.back().map_or(0, |x| x.1);
-        match self.ring.alloc(bytes as u64, generation) {
-            Some(off) => {
-                let e = Arc::new(Entry::default());
-                self.map.insert(key, (off, w, h, e.clone()));
-                if let Some(win) = self.windows.back_mut() {
-                    win.2.push(key);
-                }
-                Role::Fill(off, bytes, e)
-            }
-            None => Role::Miss,
+        let bytes = w as u64 * h as u64 * 3;
+        if self.alloc.size(bytes) > self.cap {
+            return Role::Miss;
         }
+        let mut off = self.alloc.alloc(bytes);
+        if off.is_none()
+            && let Some(nx) = next
+        {
+            // Evict entries needed after this image, furthest first, until it fits (not the batch's own).
+            if nx == u64::MAX {
+                return Role::Miss;
+            }
+            let victims: Vec<Key> = self
+                .by_next
+                .iter()
+                .rev()
+                .take_while(|(n, _, _)| *n > nx)
+                .map(|x| x.2)
+                .filter(|k| !self.pinned.contains(k))
+                .collect();
+            for k in victims {
+                self.evict(&k);
+                off = self.alloc.alloc(bytes);
+                if off.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some(off) = off else {
+            return Role::Miss;
+        };
+        let e = Arc::new(Entry::default());
+        self.map.insert(key, (off, w, h, e.clone()));
+        match next {
+            Some(nx) => self.set_next(key, nx),
+            None => {
+                if let Some(win) = self.windows.back_mut() {
+                    win.1.push(key);
+                }
+            }
+        }
+        self.pinned.insert(key);
+        Role::Fill(off, bytes as usize, e)
     }
 
     pub fn used(&self) -> u64 {
-        self.ring.used()
+        self.cap - self.alloc.free.values().sum::<u64>()
     }
 }
 
@@ -170,26 +243,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_fifo_wraps() {
-        let mut r = Ring::new(1000, 1);
-        assert_eq!(r.alloc(400, 0), Some(0));
-        assert_eq!(r.alloc(400, 0), Some(400));
-        assert_eq!(r.alloc(400, 1), None); // 800 used, 200 left at the end
-        r.free_below(1);
-        assert_eq!(r.used(), 0);
-        assert_eq!(r.alloc(300, 1), Some(0)); // empty again: from the start
-        assert_eq!(r.alloc(300, 1), Some(300));
-        assert_eq!(r.alloc(300, 2), Some(600));
-        r.free_below(2); // frees [0, 600)
-        assert_eq!(r.alloc(200, 2), Some(0)); // wraps: 100 left at the end
-        assert_eq!(r.alloc(300, 3), Some(200));
-        assert_eq!(r.alloc(200, 3), None); // [500, 600) free only
-        assert_eq!(r.alloc(100, 3), Some(500));
+    fn free_list_first_fit_and_coalesce() {
+        let mut f = FreeList::new(1000, 1);
+        assert_eq!(f.alloc(400), Some(0));
+        assert_eq!(f.alloc(400), Some(400));
+        assert_eq!(f.alloc(300), None); // 200 left
+        f.release(0, 400);
+        assert_eq!(f.alloc(300), Some(0)); // first fit, from the lowest address
+        f.release(400, 400);
+        f.release(0, 300); // coalesces with [400, 800) and [800, 1000) into one range
+        assert_eq!(f.alloc(1000), Some(0));
     }
 
     #[test]
     fn placement_hits_and_frees_by_window() {
-        let mut p = Placement::new(10_000);
+        let mut p = Placement::new(10_000, None);
         p.enter(0, 0);
         assert!(matches!(
             p.place((0, 0, 7), Some((10, 10))),
@@ -204,6 +272,49 @@ mod tests {
         assert_eq!(p.used(), 0);
         // Too large for the pool.
         assert!(matches!(p.place((0, 5, 1), Some((100, 100))), Role::Miss));
+    }
+
+    /// The uses of `steps` as a use stream (each image 10 x 10: 300 bytes).
+    fn stream(steps: &[&[u64]]) -> UseStream<Key> {
+        let v: Vec<StepUses<Key>> = steps
+            .iter()
+            .map(|s| s.iter().map(|&u| ((0, 0, u), 300)).collect())
+            .collect();
+        Box::new(v.into_iter())
+    }
+
+    #[test]
+    fn placement_evicts_by_next_use() {
+        // Room for two images (each 300 bytes, 512 aligned). Uses: 1 2 | 3 1 | 1 2: 3 is needed never again.
+        let steps: &[&[u64]] = &[&[1, 2], &[3, 1], &[1, 2]];
+        let mut p = Placement::new(1024, Some(stream(steps)));
+        let mut roles = Vec::new();
+        for s in steps {
+            p.enter(0, 0);
+            for &u in *s {
+                roles.push(p.place((0, 0, u), Some((10, 10))));
+            }
+        }
+        let kind = |r: &Role| match r {
+            Role::Hit(..) => 'h',
+            Role::Fill(..) => 'f',
+            Role::Miss => 'm',
+        };
+        // 3 is not kept (no next use) and 1 is hit twice; 2 stays resident for its next use.
+        assert_eq!(roles.iter().map(kind).collect::<String>(), "ffmhhh");
+    }
+
+    #[test]
+    fn placement_keeps_the_batch_s_own_entries() {
+        // Room for one image; 1 then 2 in the same batch: 1 needed again soon, but it is the batch's, so 2 is a
+        // miss rather than overwrite it before the batch's kernels read it.
+        let steps: &[&[u64]] = &[&[1, 2], &[1]];
+        let mut p = Placement::new(512, Some(stream(steps)));
+        p.enter(0, 0);
+        assert!(matches!(p.place((0, 0, 1), Some((10, 10))), Role::Fill(..)));
+        assert!(matches!(p.place((0, 0, 2), Some((10, 10))), Role::Miss));
+        p.enter(0, 0);
+        assert!(matches!(p.place((0, 0, 1), None), Role::Hit(..)));
     }
 }
 

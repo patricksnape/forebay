@@ -4021,18 +4021,18 @@ class Pipeline:
             raise ValueError("crop=forebay.VideoCrop.UNITS needs a UnitTable with box=")
         return list(u.box)
 
-    def _image_pool_kw(self, planner: bool = False) -> _LaneKw:
+    def _image_pool_kw(self) -> _LaneKw:
         """The image lane's GPU decoded pool size (window plans only).
 
-        `Tuning.image.gpu_pool_mb`; for a planner also each row's (width, height) from
-        the dataset's attributes, so plan_view models the pool's hits (none without them)."""
+        `Tuning.image.gpu_pool_mb`, and each row's (width, height) from the dataset's attributes when it has
+        them: the pool then evicts by next use, and plan_view models its hits (none without them)."""
         if self.plan.window is None:
             return {}
         mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None else 0
         if not mb:
             return {}
         kw = {"gpu_pool_mb": int(mb)}
-        if planner and self._image is not None and not self._image.clips:
+        if self._image is not None and not self._image.clips:
             if "_pool_sizes" not in self._state:
                 try:
                     a = self.attributes()
@@ -4361,7 +4361,7 @@ class Pipeline:
         if self._image is None:
             raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...) or .patches(...)")
         image_args, image_kw = self._image_args(gpu=False)
-        image_kw.update(self._image_pool_kw(planner=True))
+        image_kw.update(self._image_pool_kw())
         return _forebay.ImagePlanner(*image_args, **image_kw)
 
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
@@ -4595,7 +4595,7 @@ class Pipeline:
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
         image_args, image_kw = self._image_args(gpu=False)
-        image_kw.update(self._image_pool_kw(planner=True))
+        image_kw.update(self._image_pool_kw())
         image_planner = _forebay.ImagePlanner(*image_args, **image_kw)
         samples, steps_t = image_planner.tables(steps, start=start, shuffle=wire)
         return PlanView(samples, steps_t, kind=_options.Lane.IMAGE, shuffle=shuf,

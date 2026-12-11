@@ -100,6 +100,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The image lane's GPU decoded pool (`forebay.tuning.Image(gpu_pool_mb=)`) evicts by next use when the dataset
+  has its images' sizes, as the audio and patch pools do: on ImageNet-500/100 with four uses per row, 256 MB of
+  pool hit 31 % of the uses (13 % before) and 1 GB hit 74 % (64 % before). `plan_view` models the same placement.
 - Manifests store locations and integer columns compactly: no object or offset column for files indexed in
   place, 32-bit offsets and integers when every value fits. The machine-wide copy of a manifest takes 8 bytes
   per row for files in place (it took 24), 16 for packed datasets; manifests written before still read.

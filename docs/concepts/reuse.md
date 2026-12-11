@@ -65,7 +65,13 @@ repeated use skips the decode too. Turn one on when decode is the bottleneck and
 
 - **Images** in a window plan: `forebay.tuning.Image(gpu_pool_mb=)` keeps whole decoded images in VRAM. A
   repeated use cuts a fresh crop and flip from the decoded image. With the pool on, images decode whole at
-  full resolution, hit or miss, so the output never depends on whether a use hit the pool.
+  full resolution, hit or miss, so the output never depends on whether a use hit the pool. When the dataset
+  has each image's width and height (indexing records them), the plan says when each image is used again, and a
+  full pool drops the one needed furthest ahead. Without them it frees a window's images two windows later. Size
+  the pool for most of a window's decoded images: whole decodes cost more than crops, so a pool that hits too
+  rarely is slower than none. On ImageNet-500/100 with four uses per row and 64 MB windows (RTX 2060 SUPER,
+  batch 256), 256 MB of pool hit 31 % of the uses and ran at 17.2k images/s against 18.1k with no pool, while
+  1 GB hit 74 % and ran at 33.5k.
 - **Video**: `forebay.tuning.Video(gpu_pool_mb=)` keeps a clip's shown frames in VRAM. Several units of one
   video often show the same frames: the crops of a multi-view clip, or a keyframe-aligned clip drawn again in
   an oversampled video ([Video](../guides/video.md#decoded-pools)). Random clip starts rarely repeat frames,

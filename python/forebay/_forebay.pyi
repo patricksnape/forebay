@@ -1169,6 +1169,7 @@ class ImageLane:
         nvjpeg2k_lib: str | None = ...,
         tiff: str = ...,
         nvtiff_lib: str | None = ...,
+        pool_sizes: Sequence[tuple[int, int]] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

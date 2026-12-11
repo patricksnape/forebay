@@ -174,7 +174,7 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         out.append(("audio", _forebay.AudioPlanner(*aa, **akw)))
     if pipe._image is not None:
         ia, ikw = pipe._image_args(gpu=False)
-        ikw.update(pipe._image_pool_kw(planner=True))
+        ikw.update(pipe._image_pool_kw())
         out.append(("image", _forebay.ImagePlanner(*ia, **ikw)))
     return out
 

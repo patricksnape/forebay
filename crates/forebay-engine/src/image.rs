@@ -3887,7 +3887,7 @@ impl ImagePlanner {
     /// read_many merges them) are counted at the first viewed step of that window.
     fn window_tables(
         &self,
-        wp: &forebay_plan::WindowPlan,
+        wp: &Arc<forebay_plan::WindowPlan>,
         start: Option<u64>,
         steps: u64,
     ) -> (SampleTable, StepTable) {
@@ -3900,7 +3900,16 @@ impl ImagePlanner {
         // The lane's pool placement over the same uses (item mode), with the given sizes.
         let mut pool = match (&cfg.pool_sizes, &m.clips) {
             (Some(sz), None) if cfg.gpu_pool_bytes > 0 => Some((
-                crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64),
+                crate::decoded_pool::Placement::new(
+                    cfg.gpu_pool_bytes as u64,
+                    Some(pool_uses(
+                        wp.clone(),
+                        cfg.rank.size,
+                        cfg.rank.rank,
+                        s0,
+                        sz.clone(),
+                    )),
+                ),
                 sz.clone(),
             )),
             _ => None,
@@ -4476,9 +4485,15 @@ impl ImageLane {
         let io = if let (Some(wp), None) = (planner.model.window.clone(), &clips) {
             let (sched2, idx2) = (sched.clone(), idx.clone());
             let (idx3, objects3) = (idx.clone(), objects.clone());
-            let mut placement = dpool
-                .as_ref()
-                .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64));
+            // (next-use placement when the images' sizes are known ahead, as the planner's model runs it)
+            let mut placement = dpool.as_ref().map(|_| {
+                crate::decoded_pool::Placement::new(
+                    cfg.gpu_pool_bytes as u64,
+                    cfg.pool_sizes
+                        .clone()
+                        .map(|sz| pool_uses(wp.clone(), rank.size, rank.rank, start, sz)),
+                )
+            });
             let (stats_io, done_io, ctx_io) = (stats.clone(), done_io.clone(), ctx.clone());
             let (sample_buckets_io, buckets_io) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
             let item_sizes_io = cfg.item_sizes.clone();
@@ -4699,7 +4714,7 @@ impl ImageLane {
             // GPU decoded pool (window plans): frames keyed by (epoch, row), placed in step order.
             let mut placement = dpool
                 .as_ref()
-                .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64));
+                .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64, None));
             let (stats_clip, done_clip, ctx_clip) = (stats.clone(), done_io.clone(), ctx.clone());
             let has_extra = cl.extra.is_some();
             rt.spawn(async move {
@@ -6110,6 +6125,27 @@ impl Drop for ImageLane {
         );
         rt.shutdown_background();
     }
+}
+
+/// The GPU decoded pool's use stream for a window plan: each step's uses from `start`, keyed as the lane places
+/// them, with each image's decoded bytes from its known size (0 when unknown: placed as a miss).
+fn pool_uses(
+    wp: Arc<forebay_plan::WindowPlan>,
+    dp: u64,
+    rank: u64,
+    start: u64,
+    sizes: Arc<Vec<(u32, u32)>>,
+) -> crate::decoded_pool::UseStream<crate::decoded_pool::Key> {
+    Box::new((start..).map(move |s| {
+        let b = wp.rank_batch(s, dp, rank);
+        b.uses
+            .iter()
+            .map(|u| {
+                let (w, h) = sizes.get(u.unit as usize).copied().unwrap_or((0, 0));
+                ((b.epoch, u.read, u.unit), w as u64 * h as u64 * 3)
+            })
+            .collect()
+    }))
 }
 
 #[cfg(test)]
