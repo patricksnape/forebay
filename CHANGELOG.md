@@ -100,6 +100,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Manifests store locations and integer columns compactly: no object or offset column for files indexed in
+  place, 32-bit offsets and integers when every value fits. The machine-wide copy of a manifest takes 8 bytes
+  per row for files in place (it took 24), 16 for packed datasets; manifests written before still read.
 - `Plan(global_batch_size=, world_size=, rank=)` replaces `Plan(batch=, rank=(size, rank))`, and the plan's
   `local_batch` is `local_batch_size`; `forebay.data_parallel` still returns `(world_size, rank)`.
 - Every lane names its source column `column=`: `.audio(blob=)` and `.tensor(name=)` are now `column=`.

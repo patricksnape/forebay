@@ -22,7 +22,7 @@ from typing import IO, TYPE_CHECKING, Any
 import numpy as np
 
 from forebay import _forebay, _table
-from forebay._typing import JSON
+from forebay._typing import JSON, NDArray
 
 if TYPE_CHECKING:
     from forebay.tools._indexed import Indexed
@@ -136,6 +136,49 @@ class _Ranged(io.RawIOBase):
         return len(data)
 
 
+def _locations(name: str, o: Any, off: Any, lens: NDArray, n_objects: int) -> dict[str, NDArray]:
+    """Blob column `name`'s location columns in their compact stored form.
+
+    `.object` is left out when every row's object is the row's own (files indexed in place, in row order), and
+    `.offset` when every value starts its object; otherwise `.offset` is 32-bit when every offset fits. Readers
+    rebuild the full columns (`widen_rows`; the Rust manifest reads the stored form directly)."""
+    o, off = np.asarray(o, np.int64), np.asarray(off, np.int64)
+    out: dict[str, NDArray] = {}
+    if not (n_objects == len(o) and np.array_equal(o, np.arange(len(o)))):
+        out[f"{name}.object"] = o.astype(np.uint32)
+    if off.any():
+        out[f"{name}.offset"] = off.astype(np.uint32 if int(off.max()) < 1 << 32 else np.uint64)
+    out[f"{name}.len"] = lens.astype(np.uint32)
+    return out
+
+
+def _narrow(col: Any) -> Any:
+    """An int64 column as int32 when every value fits (codes, sizes, counts): half the stored and mapped bytes."""
+    if isinstance(col, np.ndarray) and col.dtype == np.int64 and len(col) and \
+            np.iinfo(np.int32).min <= int(col.min()) and int(col.max()) <= np.iinfo(np.int32).max:
+        return col.astype(np.int32)
+    return col
+
+
+def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str]) -> dict[str, Any]:
+    """`rows` (a manifest's rows.arrow columns) with the compact stored forms rebuilt, in place.
+
+    Each blob column gets its full `.object` (uint32), `.offset` (uint64) and `.len` columns, and int32 columns
+    become int64, as the manifest's readers in Python expect."""
+    n = len(next(iter(rows.values()))) if rows else 0
+    for c in blob_columns:
+        if f"{c}.len" not in rows:  # (grouped: the locations are in the index)
+            continue
+        if f"{c}.object" not in rows:
+            rows[f"{c}.object"] = np.arange(n, dtype=np.uint32)
+        rows[f"{c}.offset"] = (np.asarray(rows[f"{c}.offset"], np.uint64) if f"{c}.offset" in rows
+                               else np.zeros(n, np.uint64))
+    for k, v in rows.items():
+        if isinstance(v, np.ndarray) and v.dtype == np.int32:
+            rows[k] = v.astype(np.int64)
+    return rows
+
+
 def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     """A manifest's rows as one table.
 
@@ -144,7 +187,9 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     d = current(manifest_path, endpoint)
     rows = _table.read(d + "/rows.arrow", endpoint)
     rows.pop("_row", None)  # (a grouped manifest's row number: its locations come from the index)
-    rows.update(grouped_locations(d, read_meta(d, endpoint)["blob_columns"], endpoint))
+    blob_columns = read_meta(d, endpoint)["blob_columns"]
+    widen_rows(rows, blob_columns)
+    rows.update(grouped_locations(d, blob_columns, endpoint))
     t = read_text_table(d, endpoint)
     if t is not None:
         rows.update(t)
@@ -597,14 +642,12 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
             raise ValueError(f"{name}: a blob over 4 GiB")
         if group_rows:
             continue  # (grouped: the index files)
-        rows[f"{name}.object"] = np.asarray(o, np.uint32)
-        rows[f"{name}.offset"] = np.asarray(off, np.uint64)
-        rows[f"{name}.len"] = lens.astype(np.uint32)
-        required += [f"{name}.object", f"{name}.offset", f"{name}.len"]
+        rows.update(_locations(name, o, off, lens, len(objects)))
+        required += [k for k in (f"{name}.object", f"{name}.offset", f"{name}.len") if k in rows]
     index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
     for name, v in scalars.items():
-        col = _scalar(v)
+        col = _narrow(_scalar(v))
         (text if is_text_column(col) else rows)[name] = col
     scheme = split(dataset_uri)[0]
     if out is None and scheme in ("http", "https"):

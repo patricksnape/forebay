@@ -107,7 +107,7 @@ def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _
     """The scalar columns of one manifest version (a penstock), as a table in row order."""
     from forebay.tools import _manifest as M
 
-    tbl = _table.read(version + "/rows.arrow", endpoint)
+    tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [])  # (int32 as stored -> int64)
     out = _table.Table({c: v for c, v in tbl.items() if not c.endswith((".object", ".offset", ".len")) and c != "_row"})
     if text:
         t = M.read_text_table(version, endpoint)

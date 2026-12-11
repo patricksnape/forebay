@@ -320,7 +320,10 @@ fn local_slashes(p: &str) -> String {
     }
 }
 
-/// Arrow fields holding the location of blob column `blob`.
+/// Arrow fields holding the location of blob column `blob`, as this crate writes them. A manifest may store them
+/// more compactly (forebay's writer does): no `.object` when each row's object is the row's own (files indexed in
+/// place, in row order), no `.offset` when every value starts its object, and a `UInt32` `.offset` when every
+/// offset fits in 32 bits.
 pub fn location_fields(blob: &str) -> [Field; 3] {
     [
         Field::new(format!("{blob}.object"), DataType::UInt32, false),
@@ -567,6 +570,11 @@ pub enum IntColumn {
         arrays: Vec<arrow::array::Int64Array>,
         starts: Arc<[u64]>,
     },
+    /// As stored when every value fits (forebay's writer narrows integer columns): still mapped, not copied.
+    Int32 {
+        arrays: Vec<arrow::array::Int32Array>,
+        starts: Arc<[u64]>,
+    },
     Owned(Arc<[i64]>),
 }
 
@@ -577,6 +585,10 @@ impl IntColumn {
             IntColumn::Int64 { arrays, starts } => {
                 let b = starts.partition_point(|&s| s <= row) - 1;
                 arrays[b].value((row - starts[b]) as usize)
+            }
+            IntColumn::Int32 { arrays, starts } => {
+                let b = starts.partition_point(|&s| s <= row) - 1;
+                arrays[b].value((row - starts[b]) as usize) as i64
             }
             IntColumn::Owned(v) => v[row as usize],
         }
@@ -591,10 +603,32 @@ pub struct Location<'a> {
     pub len: u32,
 }
 
+/// A blob column's per-row locations as stored: `object` and `offset` may be implied (see [`location_fields`]).
 struct BlobCols {
-    object: Vec<UInt32Array>,
-    offset: Vec<UInt64Array>,
+    /// `None`: row `r`'s object is object `r`.
+    object: Option<Vec<UInt32Array>>,
+    offset: Offsets,
     len: Vec<UInt32Array>,
+}
+
+enum Offsets {
+    /// Every value starts its object.
+    Zero,
+    U32(Vec<UInt32Array>),
+    U64(Vec<UInt64Array>),
+}
+
+impl BlobCols {
+    /// `(object index, offset, len)` of row `i` of batch `b`, which is manifest row `row`.
+    fn at(&self, b: usize, i: usize, row: u64) -> (u32, u64, u32) {
+        let object = self.object.as_ref().map_or(row as u32, |o| o[b].value(i));
+        let offset = match &self.offset {
+            Offsets::Zero => 0,
+            Offsets::U32(o) => o[b].value(i) as u64,
+            Offsets::U64(o) => o[b].value(i),
+        };
+        (object, offset, self.len[b].value(i))
+    }
 }
 
 /// Grouped locations (`groups.arrow` + `index/part-NNNNN.arrow`, written by priming and forebay.writer): per
@@ -1008,40 +1042,84 @@ impl Manifest {
             )));
         }
         let grouped = Grouped::open(&files, &meta.blob_columns, cache_dir)?;
-        let mut blobs = Vec::new();
-        for c in meta.blob_columns.iter().filter(|_| grouped.is_none()) {
-            let get = |suffix: &str| -> Result<Vec<ArrayRef>, ManifestError> {
-                batches
-                    .iter()
-                    .map(|b| {
-                        b.column_by_name(&format!("{c}.{suffix}"))
-                            .cloned()
-                            .ok_or_else(|| ManifestError::Invalid(format!("missing {c}.{suffix}")))
-                    })
-                    .collect()
-            };
-            blobs.push(BlobCols {
-                object: get("object")?
-                    .iter()
-                    .map(|a| a.as_primitive::<UInt32Type>().clone())
-                    .collect(),
-                offset: get("offset")?
-                    .iter()
-                    .map(|a| a.as_primitive::<UInt64Type>().clone())
-                    .collect(),
-                len: get("len")?
-                    .iter()
-                    .map(|a| a.as_primitive::<UInt32Type>().clone())
-                    .collect(),
-            });
-        }
         let ob = files.small(OBJECTS)?;
-        let objects = ob
+        let objects: Vec<Arc<str>> = ob
             .column(0)
             .as_string::<i32>()
             .iter()
             .map(|s| Arc::from(s.unwrap_or("")))
             .collect();
+        let objects_n = objects.len() as u64;
+        let mut blobs = Vec::new();
+        for c in meta.blob_columns.iter().filter(|_| grouped.is_none()) {
+            // (a column stored in every batch, or in none: the writer decides per manifest)
+            let get = |suffix: &str| -> Result<Option<Vec<ArrayRef>>, ManifestError> {
+                let name = format!("{c}.{suffix}");
+                let cols: Vec<Option<ArrayRef>> = batches
+                    .iter()
+                    .map(|b| b.column_by_name(&name).cloned())
+                    .collect();
+                if !cols.is_empty() && cols.iter().all(Option::is_none) {
+                    return Ok(None);
+                }
+                cols.into_iter()
+                    .map(|a| {
+                        a.ok_or_else(|| {
+                            ManifestError::Invalid(format!("{name} missing from a batch"))
+                        })
+                    })
+                    .collect::<Result<_, _>>()
+                    .map(Some)
+            };
+            let u32s = |v: Vec<ArrayRef>| -> Result<Vec<UInt32Array>, ManifestError> {
+                v.iter()
+                    .map(|a| {
+                        a.as_primitive_opt::<UInt32Type>().cloned().ok_or_else(|| {
+                            ManifestError::Invalid(format!(
+                                "{c}: a location column is {}, not UInt32",
+                                a.data_type()
+                            ))
+                        })
+                    })
+                    .collect()
+            };
+            let offset = match get("offset")? {
+                None => Offsets::Zero,
+                Some(v)
+                    if v.first()
+                        .is_some_and(|a| a.data_type() == &DataType::UInt32) =>
+                {
+                    Offsets::U32(u32s(v)?)
+                }
+                Some(v) => Offsets::U64(
+                    v.iter()
+                        .map(|a| {
+                            a.as_primitive_opt::<UInt64Type>().cloned().ok_or_else(|| {
+                                ManifestError::Invalid(format!(
+                                    "{c}.offset is {}, not UInt32 or UInt64",
+                                    a.data_type()
+                                ))
+                            })
+                        })
+                        .collect::<Result<_, _>>()?,
+                ),
+            };
+            let object = get("object")?.map(u32s).transpose()?;
+            if object.is_none() && meta.rows > 0 && objects_n != meta.rows {
+                return Err(ManifestError::Invalid(format!(
+                    "{c}: no .object column, so one object per row, but {} rows and {objects_n} objects",
+                    meta.rows
+                )));
+            }
+            let len = u32s(
+                get("len")?.ok_or_else(|| ManifestError::Invalid(format!("missing {c}.len")))?,
+            )?;
+            blobs.push(BlobCols {
+                object,
+                offset,
+                len,
+            });
+        }
         let fb = files.small(FRAGMENTS)?;
         let fc = |i: usize| fb.column(i).as_primitive::<UInt64Type>().values().to_vec();
         let (a, b, c) = (fc(0), fc(1), fc(2));
@@ -1131,11 +1209,11 @@ impl Manifest {
             };
         }
         let (b, i) = self.locate(row);
-        let c = &self.blobs[blob];
+        let (o, offset, len) = self.blobs[blob].at(b, i, row);
         Location {
-            object: &self.objects[c.object[b].value(i) as usize],
-            offset: c.offset[b].value(i),
-            len: c.len[b].value(i),
+            object: &self.objects[o as usize],
+            offset,
+            len,
         }
     }
 
@@ -1146,12 +1224,7 @@ impl Manifest {
             return g.locate(row, blob);
         }
         let (b, i) = self.locate(row);
-        let c = &self.blobs[blob];
-        (
-            c.object[b].value(i),
-            c.offset[b].value(i),
-            c.len[b].value(i),
-        )
+        self.blobs[blob].at(b, i, row)
     }
 
     /// Column `column` read per row, or `None` when the manifest does not carry it. `Int64` columns are read from
@@ -1171,6 +1244,18 @@ impl Manifest {
                 arrays: cols
                     .iter()
                     .map(|c| c.as_primitive::<arrow::datatypes::Int64Type>().clone())
+                    .collect(),
+                starts,
+            });
+        }
+        if cols
+            .iter()
+            .all(|c| c.data_type() == &DataType::Int32 && c.null_count() == 0)
+        {
+            return Some(IntColumn::Int32 {
+                arrays: cols
+                    .iter()
+                    .map(|c| c.as_primitive::<arrow::datatypes::Int32Type>().clone())
                     .collect(),
                 starts,
             });
@@ -1570,5 +1655,45 @@ mod tests {
             ]
         );
         assert!(g.parts[0].get().is_some());
+    }
+
+    #[test]
+    fn compact_locations_read_as_written_in_full() {
+        // Two batches of 2 rows: object implied (row r in object r), no offsets / 32-bit / 64-bit offsets.
+        let len = vec![
+            UInt32Array::from(vec![5u32, 6]),
+            UInt32Array::from(vec![7u32, 8]),
+        ];
+        let implied = BlobCols {
+            object: None,
+            offset: Offsets::Zero,
+            len: len.clone(),
+        };
+        assert_eq!(implied.at(0, 1, 1), (1, 0, 6));
+        assert_eq!(implied.at(1, 0, 2), (2, 0, 7));
+        let u32s = BlobCols {
+            object: Some(vec![
+                UInt32Array::from(vec![0u32, 0]),
+                UInt32Array::from(vec![1u32, 1]),
+            ]),
+            offset: Offsets::U32(vec![
+                UInt32Array::from(vec![0u32, 5]),
+                UInt32Array::from(vec![0u32, 7]),
+            ]),
+            len: len.clone(),
+        };
+        assert_eq!(u32s.at(1, 1, 3), (1, 7, 8));
+        let big = BlobCols {
+            object: Some(vec![
+                UInt32Array::from(vec![0u32, 0]),
+                UInt32Array::from(vec![0u32, 0]),
+            ]),
+            offset: Offsets::U64(vec![
+                UInt64Array::from(vec![0u64, 5 << 32]),
+                UInt64Array::from(vec![6 << 32, 7 << 32]),
+            ]),
+            len,
+        };
+        assert_eq!(big.at(0, 1, 1), (0, 5 << 32, 6));
     }
 }

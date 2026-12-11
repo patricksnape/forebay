@@ -85,8 +85,12 @@ version of the dataset carries them over.
 </table>
 </div>
 
-Each blob column, here `image`, is stored as three columns: which object holds the blob (`image.object`,
-u32), at what byte offset (`image.offset`, u64) and how many bytes (`image.len`, u32). Plans filter, weight and balance on the other columns
+Each blob column, here `image`, is stored as up to three columns: which object holds the blob (`image.object`,
+u32), at what byte offset (`image.offset`) and how many bytes (`image.len`, u32). The manifest stores them as
+small as they go. The offset is u32 when every offset fits in 32 bits, and u64 otherwise. A column is left out
+when its value follows from the row: files indexed in place, one per row in row order, need neither the object
+(row `r` is in object `r`) nor the offset (each blob starts its file). Integer columns such as `label` are stored in
+32 bits when every value fits. Every reader sees the full columns. Plans filter, weight and balance on the other columns
 ([Sampling and balance](sampling.md)). Here that is `label`, but it can be sizes, durations or anything you
 add.
 
@@ -159,7 +163,7 @@ shards' manifest, with many rows per object at increasing offsets.
 
 ## Grouped datasets: a location index instead of per-row locations
 
-Per-row locations cost 16 bytes per row per blob column, which adds up at billions of rows. A primed
+Per-row locations cost up to 16 bytes per row per blob column, which adds up at billions of rows. A primed
 dataset, or one written with [`forebay.writer`](../reference/data.md#forebay.writer), stores its rows in
 groups instead, and its manifest keeps their locations as an index that loads in parts:
 
@@ -187,9 +191,10 @@ its rows table (and, for a grouped dataset, each index part when it is first nee
 `~/.cache/forebay/manifests`, once per machine, and every process then memory-maps that copy. A lane looks up a
 row's location and label in the mapped table when it plans or reads that row, so the processes of a multi-GPU job
 share one copy through the page cache, and a process's own memory does not grow with the dataset: opening a
-100-million-row image dataset added 0.05 GB to the process. The copy takes about 24 bytes per row of disk and page
-cache on each machine (a blob column's location and an integer label), and the kernel can drop its pages under
-pressure.
+100-million-row image dataset added 0.05 GB to the process. The copy takes 8 to 24 bytes per row of disk and page
+cache on each machine for a blob column's location and an integer label: 8 for files indexed in place (a length and
+a 32-bit label), 16 for blobs packed into objects under 4 GiB, 24 when offsets need 64 bits. The kernel can drop its
+pages under pressure.
 
 Two features read a value of every row when they are built: window plans, which size their windows by every row's
 bytes, and duration-budgeted batching, which needs every row's duration. They hold those values for the plan's
