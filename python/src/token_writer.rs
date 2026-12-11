@@ -1,0 +1,257 @@
+//! Tokenized corpora written as Megatron shards (forebay.index.tokenize): any HuggingFace tokenizer.json, whole
+//! batches encoded in parallel with the GIL released, each document's ids appended to `<prefix>NNNNN.bin` with its
+//! length in the shard's `.idx` (Megatron's index, version 1), and optionally a loss mask beside it (`.loss`, one
+//! byte per token, as datatrove writes).
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+
+const MAGIC: &[u8] = b"MMIDIDX\x00\x00";
+
+struct Shard {
+    bin: BufWriter<File>,
+    loss: Option<BufWriter<File>>,
+    lens: Vec<i32>,
+    tokens: u64,
+}
+
+struct State {
+    shard: Option<Shard>,
+    next: u32,
+    files: Vec<String>,
+    tokens: u64,
+    documents: u64,
+}
+
+/// Writes documents' token ids as Megatron shards of about `shard_bytes` bytes each.
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct TokenShardWriter {
+    tokenizer: tokenizers::Tokenizer,
+    pool: rayon::ThreadPool,
+    dir: PathBuf,
+    prefix: String,
+    /// Bytes per id: 2 (uint16, Megatron code 8) or 4 (int32, code 4).
+    width: usize,
+    eos: Option<u32>,
+    shard_tokens: u64,
+    loss: bool,
+    state: Mutex<State>,
+}
+
+fn err<E: std::fmt::Display>(e: E) -> PyErr {
+    PyRuntimeError::new_err(e.to_string())
+}
+
+impl TokenShardWriter {
+    fn open_shard(&self, st: &mut State) -> PyResult<()> {
+        let stem = self.dir.join(format!("{}{:05}", self.prefix, st.next));
+        let bin = BufWriter::with_capacity(
+            1 << 20,
+            File::create(stem.with_extension("bin")).map_err(err)?,
+        );
+        let loss = if self.loss {
+            Some(BufWriter::with_capacity(
+                1 << 18,
+                File::create(stem.with_extension("loss")).map_err(err)?,
+            ))
+        } else {
+            None
+        };
+        st.files
+            .push(stem.with_extension("bin").to_string_lossy().into_owned());
+        st.next += 1;
+        st.shard = Some(Shard {
+            bin,
+            loss,
+            lens: Vec::new(),
+            tokens: 0,
+        });
+        Ok(())
+    }
+
+    /// Flush the open shard and write its `.idx`.
+    fn close_shard(&self, st: &mut State) -> PyResult<()> {
+        let Some(mut sh) = st.shard.take() else {
+            return Ok(());
+        };
+        sh.bin.flush().map_err(err)?;
+        if let Some(l) = sh.loss.as_mut() {
+            l.flush().map_err(err)?;
+        }
+        let path = PathBuf::from(st.files.last().expect("an open shard")).with_extension("idx");
+        let mut w = BufWriter::new(File::create(path).map_err(err)?);
+        let n = sh.lens.len() as u64;
+        w.write_all(MAGIC).map_err(err)?;
+        w.write_all(&1u64.to_le_bytes()).map_err(err)?;
+        w.write_all(&[if self.width == 2 { 8u8 } else { 4u8 }])
+            .map_err(err)?;
+        w.write_all(&n.to_le_bytes()).map_err(err)?;
+        w.write_all(&(n + 1).to_le_bytes()).map_err(err)?;
+        for l in &sh.lens {
+            w.write_all(&l.to_le_bytes()).map_err(err)?;
+        }
+        let mut at = 0i64;
+        for l in &sh.lens {
+            w.write_all(&at.to_le_bytes()).map_err(err)?;
+            at += *l as i64 * self.width as i64;
+        }
+        for d in 0..=n as i64 {
+            w.write_all(&d.to_le_bytes()).map_err(err)?;
+        }
+        w.flush().map_err(err)
+    }
+}
+
+#[pymethods]
+impl TokenShardWriter {
+    #[new]
+    #[pyo3(signature = (json, dir, *, prefix="", width=0, eos=None, shard_bytes=1 << 30, loss=false, threads=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        json: &str,
+        dir: PathBuf,
+        prefix: &str,
+        width: usize,
+        eos: Option<u32>,
+        shard_bytes: u64,
+        loss: bool,
+        threads: usize,
+    ) -> PyResult<Self> {
+        let tokenizer: tokenizers::Tokenizer = json
+            .parse()
+            .map_err(|e| PyValueError::new_err(format!("tokenizer.json: {e}")))?;
+        let vocab = tokenizer.get_vocab_size(true);
+        let width = match width {
+            0 if vocab <= u16::MAX as usize + 1 => 2,
+            0 => 4,
+            2 | 4 => width,
+            w => {
+                return Err(PyValueError::new_err(format!(
+                    "token width {w}: 2 or 4 bytes"
+                )));
+            }
+        };
+        if width == 2 && vocab > u16::MAX as usize + 1 {
+            return Err(PyValueError::new_err(format!(
+                "a vocabulary of {vocab} does not fit uint16 ids"
+            )));
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("forebay-tokenize-{i}"))
+            .build()
+            .map_err(|e| PyValueError::new_err(format!("tokenizer threads: {e}")))?;
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        Ok(TokenShardWriter {
+            tokenizer,
+            pool,
+            dir,
+            prefix: prefix.into(),
+            width,
+            eos,
+            shard_tokens: (shard_bytes / width as u64).max(1),
+            loss,
+            state: Mutex::new(State {
+                shard: None,
+                next: 0,
+                files: Vec::new(),
+                tokens: 0,
+                documents: 0,
+            }),
+        })
+    }
+
+    /// Bytes per id (2: uint16, 4: int32).
+    #[getter]
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Append documents. With `prompts`, document `i` is `prompts[i]` (special tokens added as the tokenizer
+    /// adds them) then `texts[i]` (none added), and the loss mask is 0 over the prompt and 1 over the rest;
+    /// without, each text is encoded with its special tokens and every id counts. `eos` follows each document.
+    #[pyo3(signature = (texts, prompts=None))]
+    fn write(
+        &self,
+        py: Python<'_>,
+        texts: Vec<String>,
+        prompts: Option<Vec<String>>,
+    ) -> PyResult<()> {
+        if prompts.as_ref().is_some_and(|p| p.len() != texts.len()) {
+            return Err(PyValueError::new_err("as many prompts as texts"));
+        }
+        let docs: Vec<(Vec<u32>, usize)> = py
+            .detach(|| {
+                self.pool.install(|| match &prompts {
+                    None => self.tokenizer.encode_batch(texts, true).map(|es| {
+                        es.into_iter()
+                            .map(|e| (e.get_ids().to_vec(), 0))
+                            .collect::<Vec<_>>()
+                    }),
+                    Some(ps) => {
+                        let pe = self.tokenizer.encode_batch(ps.clone(), true)?;
+                        let te = self.tokenizer.encode_batch(texts, false)?;
+                        Ok(pe
+                            .into_iter()
+                            .zip(te)
+                            .map(|(p, t)| {
+                                let n = p.get_ids().len();
+                                ([p.get_ids(), t.get_ids()].concat(), n)
+                            })
+                            .collect())
+                    }
+                })
+            })
+            .map_err(|e| PyValueError::new_err(format!("tokenize: {e}")))?;
+        let mut st = self.state.lock().unwrap();
+        for (mut ids, masked) in docs {
+            ids.extend(self.eos);
+            if ids.is_empty() {
+                continue;
+            }
+            if st.shard.is_none() {
+                self.open_shard(&mut st)?;
+            }
+            let sh = st.shard.as_mut().expect("an open shard");
+            if self.width == 2 {
+                for &id in &ids {
+                    sh.bin.write_all(&(id as u16).to_le_bytes()).map_err(err)?;
+                }
+            } else {
+                for &id in &ids {
+                    sh.bin.write_all(&(id as i32).to_le_bytes()).map_err(err)?;
+                }
+            }
+            if let Some(l) = sh.loss.as_mut() {
+                let mask: Vec<u8> = (0..ids.len()).map(|i| u8::from(i >= masked)).collect();
+                l.write_all(&mask).map_err(err)?;
+            }
+            sh.lens.push(
+                i32::try_from(ids.len()).map_err(|_| err("a document of more than 2^31 ids"))?,
+            );
+            sh.tokens += ids.len() as u64;
+            let full = sh.tokens >= self.shard_tokens;
+            st.tokens += ids.len() as u64;
+            st.documents += 1;
+            if full {
+                self.close_shard(&mut st)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finish the open shard. Returns (the shards' `.bin` paths, documents, tokens).
+    fn close(&self) -> PyResult<(Vec<String>, u64, u64)> {
+        let mut st = self.state.lock().unwrap();
+        self.close_shard(&mut st)?;
+        Ok((st.files.clone(), st.documents, st.tokens))
+    }
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<TokenShardWriter>()
+}

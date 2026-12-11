@@ -8,6 +8,9 @@ use pyo3::types::{PyByteArray, PyDict};
 
 use crate::engine::{LaneTensor, Values, err, i64_buffer, locked, tuning_of};
 
+/// FIM's Python form: (rate, spm_rate, prefix id, middle id, suffix id).
+type Fim = (f64, f64, i32, i32, i32);
+
 /// TokenLane's configuration from the Python arguments (also its planner's).
 #[allow(clippy::too_many_arguments)]
 fn token_cfg(
@@ -33,6 +36,9 @@ fn token_cfg(
     manifest: Option<String>,
     column: &str,
     tuning: Option<&Bound<'_, PyDict>>,
+    docs: forebay_engine::tokens::DocSpec,
+    fim: Option<Fim>,
+    loss_mask: bool,
 ) -> PyResult<TokenLaneConfig> {
     let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
     cfg.weights = weights;
@@ -55,6 +61,17 @@ fn token_cfg(
     cfg.manifest = manifest.map(Into::into);
     cfg.column = column.into();
     cfg.tuning = tuning_of(tuning)?;
+    cfg.docs = docs;
+    cfg.loss_mask = loss_mask;
+    cfg.fim = fim.map(
+        |(rate, spm_rate, prefix, middle, suffix)| forebay_engine::tokens::FimSpec {
+            rate,
+            spm_rate,
+            prefix,
+            middle,
+            suffix,
+        },
+    );
     if cfg.seq == 0 || cfg.batch == 0 || cfg.pool == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "seq_len, batch and pool must be positive",
@@ -63,7 +80,9 @@ fn token_cfg(
     Ok(cfg)
 }
 
-/// (step, tokens int32 [B, seq + 1], positions, sources, windows, epochs, rows): the int64 buffers per sample.
+/// (step, tokens int32 [B, seq + 1], positions, sources, windows, epochs, rows, (cu_seqlens, max_seqlen,
+/// segment_ids, position_ids, loss_mask)): int64 buffers per sample, then int32 buffers of the boundaries and the
+/// float32 loss mask (empty unless asked).
 type NextTokens<'py> = (
     u64,
     LaneTensor,
@@ -72,6 +91,13 @@ type NextTokens<'py> = (
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
+    (
+        Bound<'py, PyByteArray>,
+        i32,
+        Bound<'py, PyByteArray>,
+        Bound<'py, PyByteArray>,
+        Bound<'py, PyByteArray>,
+    ),
 );
 
 /// Token lane: windows of token shards as int32 [B, seq + 1] batches.
@@ -85,7 +111,8 @@ impl TokenLane {
     #[new]
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
-        region="us-east-1", manifest=None, column="tokens", tuning=None))]
+        region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
+        position_ids=false, fim=None, loss_mask=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -111,6 +138,12 @@ impl TokenLane {
         manifest: Option<String>,
         column: &str,
         tuning: Option<Bound<'_, PyDict>>,
+        eos: Option<i32>,
+        cu_seqlens: bool,
+        segment_ids: bool,
+        position_ids: bool,
+        fim: Option<Fim>,
+        loss_mask: bool,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -138,6 +171,14 @@ impl TokenLane {
             manifest,
             column,
             tuning.as_ref(),
+            forebay_engine::tokens::DocSpec {
+                eos,
+                cu_seqlens,
+                segment_ids,
+                position_ids,
+            },
+            fim,
+            loss_mask,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         Ok(TokenLane {
@@ -153,6 +194,12 @@ impl TokenLane {
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTokens<'py>> {
         let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         let buf = |v: &[u64]| i64_buffer(py, v.iter().map(|&x| x as i64));
+        let i32s = |v: &[i32]| {
+            PyByteArray::new(
+                py,
+                &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
+            )
+        };
         Ok((
             b.step,
             LaneTensor::from(b.tokens),
@@ -161,6 +208,19 @@ impl TokenLane {
             buf(&b.windows),
             buf(&b.epochs),
             buf(&b.rows),
+            (
+                i32s(&b.cu_seqlens),
+                b.max_seqlen,
+                i32s(&b.segment_ids),
+                i32s(&b.position_ids),
+                PyByteArray::new(
+                    py,
+                    &b.loss_mask
+                        .iter()
+                        .flat_map(|x| x.to_le_bytes())
+                        .collect::<Vec<u8>>(),
+                ),
+            ),
         ))
     }
 
@@ -180,7 +240,8 @@ impl TokenPlanner {
     #[new]
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
-        region="us-east-1", manifest=None, column="tokens", tuning=None))]
+        region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
+        position_ids=false, fim=None, loss_mask=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -206,6 +267,12 @@ impl TokenPlanner {
         manifest: Option<String>,
         column: &str,
         tuning: Option<Bound<'_, PyDict>>,
+        eos: Option<i32>,
+        cu_seqlens: bool,
+        segment_ids: bool,
+        position_ids: bool,
+        fim: Option<Fim>,
+        loss_mask: bool,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
             uri,
@@ -230,6 +297,14 @@ impl TokenPlanner {
             manifest,
             column,
             tuning.as_ref(),
+            forebay_engine::tokens::DocSpec {
+                eos,
+                cu_seqlens,
+                segment_ids,
+                position_ids,
+            },
+            fim,
+            loss_mask,
         )?;
         let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
         Ok(TokenPlanner { planner })

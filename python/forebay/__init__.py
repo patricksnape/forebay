@@ -36,7 +36,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
-from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
+from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
@@ -158,7 +158,7 @@ __all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "d
            "Plan", "Order", "StorageWindow", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "TimeWindows", "Clips", "ClipUnits",
-           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi",
+           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
@@ -1309,10 +1309,13 @@ class _Video:
 
 @dataclass(frozen=True)
 class _Tokens:
-    """`.tokens()`: the blob column of token ids and the window length."""
+    """`.tokens()`: the blob column of token ids, the window length, boundaries and FIM."""
 
     column: str
     seq_len: int
+    documents: Documents | None = None
+    fim: FIM | None = None
+    loss_mask: bool = False
 
 
 @dataclass(frozen=True)
@@ -2082,7 +2085,8 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def tokens(self, seq_len: int, column: str = "tokens") -> Pipeline:
+    def tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
+               fim: FIM | None = None, loss_mask: bool = False) -> Pipeline:
         """Deliver windows of a tokenized corpus for language-model training.
 
         The dataset is token shards indexed with [`forebay.index.tokens`][forebay.index.tokens]:
@@ -2105,18 +2109,33 @@ class Pipeline:
         token), `source` (the source's code), `window` (its window in the source: its first token is
         `window * seq_len` of the source's stream) and `source_epoch` (its pass over its source).
 
+        `documents=forebay.Documents(...)` adds document boundaries to each batch (`cu_seqlens` and `max_seqlen`,
+        `segment_ids`, `position_ids`), for attention that stays within documents. `fim=forebay.FIM(...)` rewrites
+        documents for fill-in-the-middle training.
+
         Args:
             seq_len: Tokens per training sequence: each window holds `seq_len + 1` ids.
             column: The blob column of token ids.
+            documents: The document boundaries to deliver. `None`: none.
+            fim: Fill-in-the-middle. `None`: off.
+            loss_mask: Deliver `batch["loss_mask"]`, float32 `(B, seq_len)`: 1 where the target `tokens[:, 1:]`
+                counts in the loss, from the loss masks beside the files (`forebay.index.tokenize(prompt=)` writes
+                them for supervised fine-tuning; datatrove's `.loss`). Rows without one count every id.
 
         Returns:
             A pipeline that delivers token windows.
 
         Raises:
-            ValueError: `seq_len` is not positive."""
+            ValueError: `seq_len` is not positive, `documents` and `fim` give different `eos` ids, or `loss_mask`
+                comes with `fim` (the rewrite moves the ids the mask covers)."""
         if int(seq_len) < 1:
             raise ValueError("Pipeline.tokens(seq_len=): a positive number of tokens")
-        return replace(self, _tokens=_Tokens(column, int(seq_len)))
+        if (documents is not None and fim is not None and None not in (documents.eos, fim.eos)
+                and documents.eos != fim.eos):
+            raise ValueError("Pipeline.tokens: Documents(eos=) and FIM(eos=) differ")
+        if loss_mask and fim is not None:
+            raise ValueError("Pipeline.tokens: loss_mask and fim together: the rewrite moves the ids the mask covers")
+        return replace(self, _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask)))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
@@ -4020,21 +4039,47 @@ class Pipeline:
                            manifest=self._manifest, column=tk.column)
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
+        docs, fim = tk.documents, tk.fim
+        eos = next((e for e in (docs.eos if docs else None, fim.eos if fim else None) if e is not None), None)
+        if eos is not None:
+            kw["eos"] = int(eos)
+        if docs is not None:
+            kw.update(cu_seqlens=docs.cu_seqlens, segment_ids=docs.segment_ids, position_ids=docs.position_ids)
+        if tk.loss_mask:
+            kw["loss_mask"] = True
+        if fim is not None:
+            kw["fim"] = (float(fim.rate), float(fim.spm_rate), int(fim.prefix_id), int(fim.middle_id),
+                         int(fim.suffix_id))
         return (p.source.uri, p.local_batch_size, tk.seq_len, codes, weights), kw
 
     def _iter_tokens(self, lanes: list[_Lane]) -> _Gen:
         lib = self._lib
+        tk = self._tokens
+        assert tk is not None
         args, kw = self._token_args()
         lane = _forebay.TokenLane(*args, **kw)
         lanes.append(lane)
         per_epoch = max(1, self._token_epoch_windows())
         while True:
-            step, tokens, pos_b, src_b, win_b, ep_b, row_b = lane.next()
+            step, tokens, pos_b, src_b, win_b, ep_b, row_b, (cu_b, max_seqlen, seg_b, pid_b, loss_b) = lane.next()
             positions = np.frombuffer(pos_b, np.int64)
             batch = {"tokens": lib.wrap(tokens), "position": positions, "epoch": positions // per_epoch,
                      "row": np.frombuffer(row_b, np.int64), "source": np.frombuffer(src_b, np.int64),
                      "window": np.frombuffer(win_b, np.int64), "source_epoch": np.frombuffer(ep_b, np.int64),
                      "failures": 0, "_valid": len(positions)}
+            if tk.loss_mask:
+                batch["loss_mask"] = lib.device(np.frombuffer(loss_b, np.float32).reshape(len(positions), -1),
+                                                "float32")
+            docs = tk.documents
+            if docs is not None:
+                n, seq = len(positions), tk.seq_len
+                if docs.cu_seqlens:
+                    batch["cu_seqlens"] = lib.device(np.frombuffer(cu_b, np.int32), "int32")
+                    batch["max_seqlen"] = int(max_seqlen)
+                if docs.segment_ids:
+                    batch["segment_ids"] = lib.device(np.frombuffer(seg_b, np.int32).reshape(n, seq), "int32")
+                if docs.position_ids:
+                    batch["position_ids"] = lib.device(np.frombuffer(pid_b, np.int32).reshape(n, seq), "int32")
             self._state["step"] = step + 1
             yield step, batch
 

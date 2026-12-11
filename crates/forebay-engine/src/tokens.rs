@@ -53,6 +53,212 @@ pub struct TokenLaneConfig {
     pub max_batches_out: usize,
     pub io_limit: usize,
     pub tuning: crate::Tuning,
+    /// Document boundaries to deliver.
+    pub docs: DocSpec,
+    /// Fill-in-the-middle, per document segment of each window.
+    pub fim: Option<FimSpec>,
+    /// Deliver the loss mask of the targets (the dataset's `loss_mask` column).
+    pub loss_mask: bool,
+}
+
+/// Which document boundaries a token batch carries, and where they come from: the dataset's document index (its
+/// files' ends, and Megatron / datatrove document arrays), and after each `eos` id when one is given.
+#[derive(Debug, Clone, Default)]
+pub struct DocSpec {
+    pub eos: Option<i32>,
+    /// `cu_seqlens` over the flattened inputs `[B * seq]`, and `max_seqlen` (FlashAttention's varlen form).
+    pub cu_seqlens: bool,
+    /// `segment_ids [B, seq]`: each input's document within its window, from 0.
+    pub segment_ids: bool,
+    /// `position_ids [B, seq]`: each input's position within its document.
+    pub position_ids: bool,
+}
+
+impl DocSpec {
+    pub fn any(&self) -> bool {
+        self.cu_seqlens || self.segment_ids || self.position_ids
+    }
+}
+
+/// Fill-in-the-middle (Bavarian et al., 2022), as Megatron's FIM dataset applies it: each document segment of a
+/// window is, with probability `rate`, cut at two uniform points into prefix, middle and suffix and rewritten as
+/// `prefix_id prefix suffix_id suffix middle_id middle` (PSM), or with probability `spm_rate` of those as
+/// `prefix_id suffix_id suffix middle_id prefix middle` (SPM). A trailing `eos` stays last. The rewritten window
+/// is cut back to its length.
+#[derive(Debug, Clone)]
+pub struct FimSpec {
+    pub rate: f64,
+    pub spm_rate: f64,
+    pub prefix: i32,
+    pub middle: i32,
+    pub suffix: i32,
+}
+
+/// The segment starts of a window (`tok`, `seq + 1` ids), 0 first, after its FIM rewrite (in place) when `fim` is
+/// given. `doc_starts`: the starts the document index places in `(0, len)`. `draw(k)`: segment `k`'s random draws.
+pub fn shape_window(
+    tok: &mut [i32],
+    doc_starts: &[usize],
+    eos: Option<i32>,
+    fim: Option<&FimSpec>,
+    draw: impl Fn(u32) -> [u32; 4],
+) -> Vec<usize> {
+    let len = tok.len();
+    let mut starts: Vec<usize> = std::iter::once(0)
+        .chain(doc_starts.iter().copied().filter(|&x| x > 0 && x < len))
+        .chain(eos.into_iter().flat_map(|e| {
+            tok.iter()
+                .enumerate()
+                .filter(move |&(p, &t)| t == e && p + 1 < len)
+                .map(|(p, _)| p + 1)
+        }))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let Some(f) = fim else {
+        return starts;
+    };
+    let unit = |x: u32| x as f64 / 4_294_967_296.0;
+    let mut out: Vec<i32> = Vec::with_capacity(len + 3 * starts.len());
+    let mut new_starts = Vec::with_capacity(starts.len());
+    for (k, &a) in starts.iter().enumerate() {
+        let b = starts.get(k + 1).copied().unwrap_or(len);
+        let seg = &tok[a..b];
+        new_starts.push(out.len());
+        let r = draw(k as u32);
+        if unit(r[0]) >= f.rate {
+            out.extend_from_slice(seg);
+            continue;
+        }
+        let tail = eos.filter(|&e| seg.last() == Some(&e));
+        let body = if tail.is_some() {
+            &seg[..seg.len() - 1]
+        } else {
+            seg
+        };
+        let n = body.len() as u64;
+        let (i, j) = (
+            (r[1] as u64 % (n + 1)) as usize,
+            (r[2] as u64 % (n + 1)) as usize,
+        );
+        let (lo, hi) = (i.min(j), i.max(j));
+        let (pre, mid, suf) = (&body[..lo], &body[lo..hi], &body[hi..]);
+        if unit(r[3]) < f.spm_rate {
+            out.extend_from_slice(&[f.prefix, f.suffix]);
+            out.extend_from_slice(suf);
+            out.push(f.middle);
+            out.extend_from_slice(pre);
+            out.extend_from_slice(mid);
+        } else {
+            out.push(f.prefix);
+            out.extend_from_slice(pre);
+            out.push(f.suffix);
+            out.extend_from_slice(suf);
+            out.push(f.middle);
+            out.extend_from_slice(mid);
+        }
+        out.extend(tail);
+    }
+    tok.copy_from_slice(&out[..len]);
+    new_starts.retain(|&x| x < len);
+    new_starts
+}
+
+/// Each source's document starts in its stream (sorted, after 0): its files' starts, and the ends its files'
+/// document arrays record (Megatron's `doc_lengths` + `doc_index`, datatrove's `doc_ends`).
+fn doc_starts(
+    cfg: &TokenLaneConfig,
+    dir: &std::path::Path,
+    rows_of: &[Vec<u64>],
+    locs: &Locs,
+    transport: &Arc<dyn forebay_io::Transport>,
+    rt: &tokio::runtime::Runtime,
+) -> Result<Vec<Vec<u64>>> {
+    let m = forebay_manifest::Manifest::open(dir)
+        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let names: Vec<String> = if m.blob("doc_lengths").is_some() && m.blob("doc_index").is_some() {
+        vec!["doc_lengths".into(), "doc_index".into()]
+    } else if m.blob("doc_ends").is_some() {
+        vec!["doc_ends".into()]
+    } else {
+        vec![]
+    };
+    let dl = if names.is_empty() {
+        None
+    } else {
+        Some(crate::tensor::manifest_locs(dir, &names, &cfg.uri)?)
+    };
+    let biggest = match &dl {
+        Some((_, l)) => (0..l.len() as u64)
+            .map(|r| l.row(r).iter().map(|x| x.2 as usize).sum::<usize>())
+            .max()
+            .unwrap_or(0),
+        None => 0,
+    };
+    let sched = Scheduler::new(
+        transport.clone(),
+        forebay_core::Arena::heap(biggest + (1 << 20)),
+        forebay_io::Config::default(),
+    );
+    let read = |objects: &[Arc<str>], (o, off, n): (u32, u64, u32)| -> Result<Vec<u8>> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let r = Read::new(objects[o as usize].clone(), off..off + n as u64);
+        let b = rt
+            .block_on(sched.read(r))
+            .map_err(|e| Error::Read(e.to_string()))?;
+        Ok(b.to_vec())
+    };
+    let tb = cfg.token_bytes as u64;
+    let mut out = Vec::with_capacity(rows_of.len());
+    for rows in rows_of {
+        let mut starts = Vec::new();
+        let (mut at, mut prev) = (0u64, None);
+        for &r in rows {
+            let (obj, _, len) = locs.at(r, 0);
+            if prev != Some(obj) {
+                if at > 0 {
+                    starts.push(at);
+                }
+                if let Some((objects, l)) = &dl {
+                    let ends: Vec<u64> = if names.len() == 2 {
+                        let lens = read(objects, l.at(r, 0))?;
+                        let idx = read(objects, l.at(r, 1))?;
+                        let mut prefix = vec![0u64];
+                        for c in lens.as_chunks::<4>().0 {
+                            prefix.push(
+                                prefix.last().unwrap() + i32::from_le_bytes(*c).max(0) as u64,
+                            );
+                        }
+                        idx.as_chunks::<8>()
+                            .0
+                            .iter()
+                            .skip(1)
+                            .map(|c| {
+                                prefix
+                                    [(i64::from_le_bytes(*c).max(0) as usize).min(prefix.len() - 1)]
+                            })
+                            .collect()
+                    } else {
+                        let e = read(objects, l.at(r, 0))?;
+                        e.as_chunks::<8>()
+                            .0
+                            .iter()
+                            .map(|c| u64::from_le_bytes(*c))
+                            .collect()
+                    };
+                    starts.extend(ends.into_iter().filter(|&e| e > 0).map(|e| at + e));
+                }
+            }
+            prev = Some(obj);
+            at += len as u64 / tb;
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        out.push(starts);
+    }
+    Ok(out)
 }
 
 impl TokenLaneConfig {
@@ -81,6 +287,9 @@ impl TokenLaneConfig {
             max_batches_out: 4,
             io_limit: 32,
             tuning: Default::default(),
+            docs: DocSpec::default(),
+            fim: None,
+            loss_mask: false,
         }
     }
 
@@ -106,12 +315,22 @@ pub struct TokenBatch {
     pub epochs: Vec<u64>,
     /// Each sample's dataset row: the shard holding its first token.
     pub rows: Vec<u64>,
+    /// Document boundaries of the inputs (empty unless asked for): `cu_seqlens` over the flattened `[B * seq]`
+    /// inputs and its longest segment, and `segment_ids` / `position_ids` as `[B, seq]`.
+    pub cu_seqlens: Vec<i32>,
+    pub max_seqlen: i32,
+    pub segment_ids: Vec<i32>,
+    pub position_ids: Vec<i32>,
+    /// `[B, seq]`: 1 where the target (`tokens[:, 1:]`) counts in the loss (empty unless asked for).
+    pub loss_mask: Vec<f32>,
 }
 
 /// A chunk's tokens in its source's stream: `[first, first + bytes.len() / token_bytes)`.
 struct Chunk {
     first: u64,
     bytes: Vec<u8>,
+    /// The loss mask of its ids, one byte each (with `loss_mask`).
+    loss: Vec<u8>,
 }
 
 /// An assembled step, staged on the host.
@@ -123,6 +342,11 @@ struct Staged {
     windows: Vec<u64>,
     epochs: Vec<u64>,
     rows: Vec<u64>,
+    cu_seqlens: Vec<i32>,
+    max_seqlen: i32,
+    segment_ids: Vec<i32>,
+    position_ids: Vec<i32>,
+    loss_mask: Vec<f32>,
 }
 
 struct Cuda {
@@ -141,6 +365,10 @@ pub struct Opened {
     pub(crate) locs: Locs,
     /// Each source's rows (shards), in stream order.
     pub rows_of: Vec<Vec<u64>>,
+    /// Each source's document starts, when the lane delivers boundaries or applies FIM (else empty).
+    pub doc_starts: Vec<Vec<u64>>,
+    /// Each row's loss mask location, when the lane delivers it.
+    pub(crate) loss_locs: Option<Locs>,
 }
 
 impl Opened {
@@ -209,12 +437,30 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
         seed: cfg.seed,
         ordered: cfg.ordered,
     }));
+    let doc_starts = if cfg.docs.any() || cfg.fim.is_some() {
+        doc_starts(cfg, &manifest, &rows_of, &locs, &transport, rt)?
+    } else {
+        vec![Vec::new(); rows_of.len()]
+    };
+    let loss_locs = if cfg.loss_mask {
+        if cfg.fim.is_some() {
+            return Err(Error::Other(
+                "a loss mask and FIM together: FIM moves the ids the mask covers".into(),
+            ));
+        }
+        let (_, l) = crate::tensor::manifest_locs(&manifest, &["loss_mask".to_string()], &cfg.uri)?;
+        Some(l)
+    } else {
+        None
+    };
     Ok(Opened {
         plan,
         transport,
         objects,
         locs,
         rows_of,
+        doc_starts,
+        loss_locs,
     })
 }
 
@@ -229,6 +475,13 @@ pub struct TokenPlanner {
 impl TokenPlanner {
     pub fn new(cfg: &TokenLaneConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(1)?;
+        // (positions and windows only: no document arrays)
+        let cfg = &TokenLaneConfig {
+            docs: DocSpec::default(),
+            fim: None,
+            loss_mask: false,
+            ..cfg.clone()
+        };
         Ok(TokenPlanner {
             opened: open(cfg, &rt)?,
             batch: cfg.batch as u64,
@@ -285,6 +538,8 @@ impl TokenLane {
             objects,
             locs,
             rows_of,
+            doc_starts,
+            loss_locs,
         } = open(&cfg, &rt)?;
         let ctx = match cfg.device {
             Device::Cpu => None,
@@ -336,6 +591,8 @@ impl TokenLane {
             objects: Arc::new(objects),
             locs: Arc::new(locs),
             rows_of: Arc::new(rows_of),
+            doc_starts: Arc::new(doc_starts),
+            loss_locs: Arc::new(loss_locs),
             free_rx,
             tx,
             stop: stop.clone(),
@@ -440,6 +697,11 @@ impl TokenLane {
             windows: st.windows,
             epochs: st.epochs,
             rows: st.rows,
+            cu_seqlens: st.cu_seqlens,
+            max_seqlen: st.max_seqlen,
+            segment_ids: st.segment_ids,
+            position_ids: st.position_ids,
+            loss_mask: st.loss_mask,
         })
     }
 
@@ -463,6 +725,8 @@ impl Drop for TokenLane {
 }
 
 struct Worker {
+    doc_starts: Arc<Vec<Vec<u64>>>,
+    loss_locs: Arc<Option<Locs>>,
     cfg: TokenLaneConfig,
     plan: Arc<TokenPlan>,
     sched: Scheduler,
@@ -503,6 +767,24 @@ impl Worker {
                 Read::new(self.objects[o as usize].clone(), start..start + n * tb)
             })
             .collect();
+        // The loss mask's spans: one byte per id, or none (every id counts) for a row without a mask.
+        let loss: Vec<std::result::Result<Read, u64>> = match self.loss_locs.as_ref() {
+            None => Vec::new(),
+            Some(l) => spans
+                .iter()
+                .map(|&(shard, at, n)| {
+                    let (o, off, len) = l.at(self.rows_of[s as usize][shard as usize], 0);
+                    if len == 0 {
+                        Err(n)
+                    } else {
+                        Ok(Read::new(
+                            self.objects[o as usize].clone(),
+                            off + at..off + at + n,
+                        ))
+                    }
+                })
+                .collect(),
+        };
         let sched = self.sched.clone();
         tokio::spawn(async move {
             let parts = futures::future::join_all(reads.into_iter().map(|r| sched.read(r))).await;
@@ -510,7 +792,23 @@ impl Worker {
             for p in parts {
                 bytes.extend_from_slice(&p.map_err(|e| Error::Read(e.to_string()))?);
             }
-            Ok(Arc::new(Chunk { first, bytes }))
+            let mut mask = Vec::new();
+            for l in loss {
+                match l {
+                    Ok(r) => mask.extend_from_slice(
+                        &sched
+                            .read(r)
+                            .await
+                            .map_err(|e| Error::Read(e.to_string()))?,
+                    ),
+                    Err(n) => mask.resize(mask.len() + n as usize, 1),
+                }
+            }
+            Ok(Arc::new(Chunk {
+                first,
+                bytes,
+                loss: mask,
+            }))
         })
     }
 
@@ -578,7 +876,19 @@ impl Worker {
                 }
             };
             let dst = region.as_ptr() as *mut i32;
-            for (slot, (_, w)) in ws.iter().enumerate() {
+            let (docs, fim) = (&self.cfg.docs, self.cfg.fim.as_ref());
+            let shaping = docs.any() || fim.is_some();
+            let seq = t1 - 1;
+            let (mut cu, mut max_seqlen) = (Vec::new(), 0i32);
+            let mut seg_ids = Vec::with_capacity(if docs.segment_ids { ws.len() * seq } else { 0 });
+            let mut pos_ids =
+                Vec::with_capacity(if docs.position_ids { ws.len() * seq } else { 0 });
+            let mut loss_mask = Vec::with_capacity(if self.cfg.loss_mask {
+                ws.len() * seq
+            } else {
+                0
+            });
+            for (slot, (p, w)) in ws.iter().enumerate() {
                 let (c, _) = &chunks[&(w.source, w.epoch, w.chunk)];
                 let at = ((w.token - c.first) as usize) * tb;
                 let src = &c.bytes[at..at + t1 * tb];
@@ -593,6 +903,51 @@ impl Worker {
                         *o = u16::from_le_bytes(*b) as i32;
                     }
                 }
+                if self.cfg.loss_mask {
+                    let at = (w.token - c.first) as usize;
+                    loss_mask.extend(
+                        c.loss[at + 1..at + t1]
+                            .iter()
+                            .map(|&m| f32::from(u8::from(m != 0))),
+                    );
+                }
+                if !shaping {
+                    continue;
+                }
+                let ds = &self.doc_starts[w.source as usize];
+                let (lo, hi) = (
+                    ds.partition_point(|&x| x <= w.token),
+                    ds.partition_point(|&x| x < w.token + t1 as u64),
+                );
+                let rel: Vec<usize> = ds[lo..hi].iter().map(|&x| (x - w.token) as usize).collect();
+                let (seed, pos) = (self.cfg.seed, *p);
+                let starts = shape_window(row, &rel, docs.eos, fim, |k| {
+                    forebay_plan::philox::philox4x32_10(
+                        [pos as u32, (pos >> 32) as u32, k, 0x4649_4d00],
+                        [seed as u32, (seed >> 32) as u32 ^ 0x6669_6d21],
+                    )
+                });
+                // Boundaries of the inputs (the first seq ids).
+                let starts: Vec<usize> = starts.into_iter().filter(|&x| x < seq).collect();
+                let base = (slot * seq) as i32;
+                for (k, &a) in starts.iter().enumerate() {
+                    let b = starts.get(k + 1).copied().unwrap_or(seq);
+                    if docs.cu_seqlens {
+                        cu.push(base + a as i32);
+                        max_seqlen = max_seqlen.max((b - a) as i32);
+                    }
+                    for i in a..b {
+                        if docs.segment_ids {
+                            seg_ids.push(k as i32);
+                        }
+                        if docs.position_ids {
+                            pos_ids.push((i - a) as i32);
+                        }
+                    }
+                }
+            }
+            if docs.cu_seqlens {
+                cu.push((ws.len() * seq) as i32);
             }
             // Chunks whose pool every later window has passed.
             let reached: HashMap<u32, u64> = ws.iter().fold(HashMap::new(), |mut m, (_, w)| {
@@ -615,6 +970,11 @@ impl Worker {
                         self.rows_of[w.source as usize][shard as usize]
                     })
                     .collect(),
+                cu_seqlens: cu,
+                max_seqlen,
+                segment_ids: seg_ids,
+                position_ids: pos_ids,
+                loss_mask,
             };
             if self.tx.send(Ok(staged)).is_err() {
                 return;
@@ -717,5 +1077,58 @@ mod tests {
         );
         drop(lane);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn fim(rate: f64, spm_rate: f64) -> FimSpec {
+        FimSpec {
+            rate,
+            spm_rate,
+            prefix: -1,
+            middle: -2,
+            suffix: -3,
+        }
+    }
+
+    #[test]
+    fn segments_start_at_indexed_ends_and_after_eos() {
+        let mut t = vec![5, 6, 0, 7, 8, 9, 0, 1, 2];
+        let starts = shape_window(&mut t, &[5, 9, 0], Some(0), None, |_| [0; 4]);
+        assert_eq!(starts, vec![0, 3, 5, 7]);
+        assert_eq!(
+            t,
+            vec![5, 6, 0, 7, 8, 9, 0, 1, 2],
+            "no FIM: the window is untouched"
+        );
+    }
+
+    #[test]
+    fn fim_rewrites_psm_and_spm_and_keeps_the_trailing_eos() {
+        // One segment 10..16 then eos: cut at 2 and 4 of its 6-id body.
+        let mut t = vec![10, 11, 12, 13, 14, 15, 0, 20, 21, 22, 23, 24, 25, 26];
+        let starts = shape_window(&mut t, &[], Some(0), Some(&fim(0.5, 0.0)), |k| {
+            if k == 0 {
+                [0, 2, 4, u32::MAX]
+            } else {
+                [u32::MAX, 0, 0, 0]
+            }
+        });
+        // PSM: P 10 11 S 14 15 M 12 13 eos | 20 21 22 ... cut back to 14 ids.
+        assert_eq!(
+            t,
+            vec![-1, 10, 11, -3, 14, 15, -2, 12, 13, 0, 20, 21, 22, 23]
+        );
+        assert_eq!(starts, vec![0, 10]);
+        let mut t = vec![10, 11, 12, 13, 14, 15, 0];
+        shape_window(&mut t, &[], Some(0), Some(&fim(1.0, 1.0)), |_| [0, 4, 2, 0]);
+        // SPM: P S 14 15 M 10 11 (12 13 eos cut off)
+        assert_eq!(t, vec![-1, -3, 14, 15, -2, 10, 11]);
+    }
+
+    #[test]
+    fn fim_rate_zero_changes_nothing() {
+        let mut t: Vec<i32> = (0..20).collect();
+        let starts = shape_window(&mut t, &[7], None, Some(&fim(0.0, 0.0)), |_| [0, 1, 2, 3]);
+        assert_eq!(t, (0..20).collect::<Vec<_>>());
+        assert_eq!(starts, vec![0, 7]);
     }
 }

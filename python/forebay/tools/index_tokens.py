@@ -3,7 +3,11 @@
 Each file is a stream of token ids; the files of a dataset, in path order, are one stream (a file's end is a
 document's end). Indexing reads only headers and sizes, and writes a manifest whose rows are pieces of the files
 (at most `piece_mb` each), with a `tokens` blob column of the ids, its kind (`Codec.RAW`, the ids' dtype), and the
-fields of `path=`. `Pipeline.tokens` reads the dataset.
+fields of `path=`. Files with a document index get blob columns that point into it: `doc_lengths` and `doc_index`
+(a Megatron `.idx`'s sequence lengths and document indices) or `doc_ends` (a datatrove `.ds.index`); files with a
+loss mask beside them (one byte per id: datatrove's `<file>.loss`, or `<stem>.loss` beside a `.bin`) get
+`loss_mask`.
+`Pipeline.tokens` reads the dataset.
 
 ```python
 import forebay
@@ -66,19 +70,44 @@ def _format_of(path: str) -> TokenFormat:
     raise ValueError(f"{path}: give format= (a .bin is Megatron, .npy NumPy, .ds datatrove)")
 
 
-def _megatron_dtype(bin_uri: str, endpoint: str | None) -> DType:
+#: The bytes of a Megatron index before its arrays: magic, version, dtype code, sequence and document counts.
+_MEGATRON_HEAD = len(_MEGATRON_MAGIC) + 8 + 1 + 8 + 8
+
+
+def _megatron(bin_uri: str, endpoint: str | None) -> tuple[DType, str, int, int]:
+    """(dtype, index URI, sequences, documents + 1) of a Megatron `.bin`'s `.idx`."""
     idx = bin_uri[: -len(".bin")] + ".idx"
     with M.open_ranged(idx, endpoint, block=64) as f:
-        head = f.read(len(_MEGATRON_MAGIC) + 9)
-    if head[: len(_MEGATRON_MAGIC)] != _MEGATRON_MAGIC:
+        head = f.read(_MEGATRON_HEAD)
+    m = len(_MEGATRON_MAGIC)
+    if head[:m] != _MEGATRON_MAGIC:
         raise ValueError(f"{idx}: not a Megatron index (no MMIDIDX header)")
-    (version,) = struct.unpack("<Q", head[len(_MEGATRON_MAGIC): len(_MEGATRON_MAGIC) + 8])
+    (version,) = struct.unpack("<Q", head[m: m + 8])
     if version != 1:
         raise ValueError(f"{idx}: Megatron index version {version} (forebay reads version 1)")
-    code = head[-1]
+    code = head[m + 8]
     if code not in _MEGATRON_DTYPES:
         raise ValueError(f"{idx}: dtype code {code} is not a token dtype (uint16, int32)")
-    return _MEGATRON_DTYPES[code]
+    sequences, documents = struct.unpack("<QQ", head[m + 9: m + 25])
+    return _MEGATRON_DTYPES[code], idx, int(sequences), int(documents)
+
+
+def _size_or_none(uri: str, endpoint: str | None) -> int | None:
+    """The size of `uri`, or None when it does not exist."""
+    try:
+        return M.sizes([uri], endpoint)[0]
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _datatrove_dtype(uri: str, endpoint: str | None) -> DType | None:
+    """The ids' dtype from datatrove's `<file>.metadata` (`tokenizer|token_size`), or None without one."""
+    if _size_or_none(uri + ".metadata", endpoint) is None:
+        return None
+    with M.open_ranged(uri + ".metadata", endpoint, block=4096) as f:
+        first = f.read(4096).decode("utf-8", "replace").split("\n", 1)[0]
+    size = first.rsplit("|", 1)[-1].strip()
+    return {"2": DType.UINT16, "4": DType.UINT32}.get(size)
 
 
 def _npy_header(uri: str, endpoint: str | None) -> tuple[DType, int]:
@@ -110,8 +139,8 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
         dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
         files: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
         format: How the files store ids. `None`: by extension (`.bin` Megatron, `.npy` NumPy, `.ds` datatrove).
-        dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for datatrove and raw files,
-            checked against the header otherwise.
+        dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files and for
+            datatrove files without a `.metadata`, checked against the header otherwise.
         path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,
             for `forebay.Mixture` and `where`.
         piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
@@ -145,22 +174,44 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
     M.check_same_store(dataset_uri, [u for u, _ in listed])
     found: DType | None = None
     objects: list[str] = []
+    idx_objects: list[str] = []
     blob: tuple[list[int], list[int], list[int]] = ([], [], [])
     ids: list[str] = []
     file_col: list[str] = []
     first_token: list[int] = []
     owner: list[int] = []
+    loss_rows: list[tuple[int, int, int]] = []
+    # Each file's document arrays, as (object, offset, bytes) in its index file: Megatron's sequence lengths and
+    # document indices, or datatrove's document ends. None: the file has none (its end still ends a document).
+    docs: list[dict[str, tuple[int, int, int]]] = []
     for i, (uri, size) in enumerate(listed):
         fmt = format or _format_of(uri)
         start = 0
+        file_docs: dict[str, tuple[int, int, int]] = {}
         if fmt is TokenFormat.MEGATRON:
-            dt = _megatron_dtype(uri, endpoint)
+            dt, idx, sequences, documents = _megatron(uri, endpoint)
+            if 12 * sequences + 8 * documents >= 1 << 32:
+                raise ValueError(f"{idx}: {sequences} sequences: split the file (its index arrays pass 4 GiB)")
+            o = len(listed) + len(idx_objects)  # (index objects follow the token files)
+            idx_objects.append(M.object_name(idx))
+            file_docs = {"doc_lengths": (o, _MEGATRON_HEAD, 4 * sequences),
+                         "doc_index": (o, _MEGATRON_HEAD + 12 * sequences, 8 * documents)}
         elif fmt is TokenFormat.NUMPY:
             dt, start = _npy_header(uri, endpoint)
         else:
-            if dtype is None:
+            found_dt = _datatrove_dtype(uri, endpoint) if fmt is TokenFormat.DATATROVE else None
+            if dtype is None and found_dt is None:
                 raise ValueError(f"index.tokens: {fmt.name} files store no dtype: give dtype=")
-            dt = dtype
+            given = found_dt if found_dt is not None else dtype
+            assert given is not None
+            dt = given
+            n_index = _size_or_none(uri + ".index", endpoint) if fmt is TokenFormat.DATATROVE else None
+            if n_index:
+                if n_index >= 1 << 32:
+                    raise ValueError(f"{uri}.index passes 4 GiB: split the file")
+                idx_objects.append(M.object_name(uri + ".index"))
+                file_docs = {"doc_ends": (len(listed) + len(idx_objects) - 1, 0, n_index)}
+        docs.append(file_docs)
         if dt not in _TOKEN_DTYPES:
             raise ValueError(f"{uri}: ids of {dt.value}: forebay reads uint16, uint32 and int32 ids")
         if dtype is not None and dt != dtype:
@@ -173,6 +224,16 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
         if body % item:
             raise ValueError(f"{uri}: {body} bytes is not a whole number of {dt.value} ids")
         objects.append(M.object_name(uri))
+        # A loss mask beside the file: one byte per id (datatrove's `<file>.loss`; forebay.index.tokenize's
+        # `<stem>.loss` beside a Megatron `.bin`).
+        loss_uri = uri[: -len(".bin")] + ".loss" if fmt is TokenFormat.MEGATRON else uri + ".loss"
+        loss_size = _size_or_none(loss_uri, endpoint) if fmt in (TokenFormat.MEGATRON, TokenFormat.DATATROVE) else None
+        loss_obj = None
+        if loss_size is not None:
+            if loss_size != body // item:
+                raise ValueError(f"{loss_uri}: {loss_size} bytes for {body // item} ids (one byte per id)")
+            loss_obj = len(listed) + len(idx_objects)
+            idx_objects.append(M.object_name(loss_uri))
         rel = canonical(uri)[len(root.rstrip("/")) + 1:] if root else uri
         piece = (piece_mb << 20) // item * item
         for k, off in enumerate(range(0, max(body, 1), piece)):
@@ -186,7 +247,21 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
             file_col.append(rel)
             first_token.append(off // item)
             owner.append(i)
+            loss_rows.append((i, 0, 0) if loss_obj is None else (loss_obj, off // item, n // item))
     assert found is not None
+    # (the index objects follow the token files in `objects`, as their numbers above assume)
+    blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"tokens": blob}
+    for col in sorted({c for d in docs for c in d}):
+        loc: tuple[list[int], list[int], list[int]] = ([], [], [])
+        for o in owner:
+            obj, off, n = docs[o].get(col, (o, 0, 0))
+            loc[0].append(obj)
+            loc[1].append(off)
+            loc[2].append(n)
+        blobs[col] = loc
+    if any(n for _, _, n in loss_rows):
+        blobs["loss_mask"] = ([o for o, _, _ in loss_rows], [x for _, x, _ in loss_rows], [n for _, _, n in loss_rows])
+    objects += idx_objects
     scalars: dict[str, Any] = {"id": ids, "file": file_col, "first_token": np.asarray(first_token, np.int64)}
     if path is not None:
         per_file = path.columns([canonical(u) for u, _ in listed], root.rstrip("/") + "/" if root else "")
@@ -194,9 +269,11 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
     from forebay.kinds import Kind
     from forebay.options import Codec
 
-    kinds = {"tokens": Kind(Codec.RAW, dtype=found)}
-    return M.write_indexed(dataset_uri, {"tokens": blob}, scalars, objects, "forebay.tools.index_tokens", out,
-                           endpoint, kinds)
+    doc_dtypes = {"doc_lengths": DType.INT32, "doc_index": DType.INT64, "doc_ends": DType.UINT64,
+                  "loss_mask": DType.UINT8}
+    kinds = {"tokens": Kind(Codec.RAW, dtype=found), **{c: Kind(Codec.RAW, dtype=doc_dtypes[c]) for c in blobs
+                                                         if c != "tokens"}}
+    return M.write_indexed(dataset_uri, blobs, scalars, objects, "forebay.tools.index_tokens", out, endpoint, kinds)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

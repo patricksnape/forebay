@@ -14,6 +14,7 @@ mod prime;
 mod sql;
 mod table;
 mod text;
+mod token_writer;
 mod tokens;
 
 /// Native extension module, imported as `forebay._forebay`.
@@ -34,6 +35,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cuda::register(m)?;
     engine::register(m)?;
     tokens::register(m)?;
+    token_writer::register(m)?;
     cpu_stages::register(m)?;
     prime::register(m)?;
     Ok(())

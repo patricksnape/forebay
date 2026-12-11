@@ -96,5 +96,7 @@
 
 ::: forebay.index.TokenFormat
 
+::: forebay.index.tokenize
+
 ::: forebay.tools.union.union
 

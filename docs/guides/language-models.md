@@ -27,7 +27,7 @@ of the manifest is a piece of a file.
 |---|---|---|
 | `.bin` with its `.idx` (Megatron-LM, NeMo, NeMo Curator) | `TokenFormat.MEGATRON` | from the `.idx` |
 | `.npy` arrays | `TokenFormat.NUMPY` | from the header |
-| `.ds` with `.ds.index` (datatrove, nanotron) | `TokenFormat.DATATROVE` | `dtype=` |
+| `.ds` with `.ds.index` (datatrove, nanotron) | `TokenFormat.DATATROVE` | from the `.ds.metadata`, else `dtype=` |
 | headerless arrays (OLMo and Dolma, nanoGPT's `.bin`) | `TokenFormat.RAW` | `dtype=` |
 
 The format follows the extension unless `format=` names it. Token ids are `uint16`, `uint32` or `int32`, and
@@ -35,6 +35,38 @@ every batch holds them as `int32`.
 
 `path=forebay.index.Template(...)` reads fields from each file's path, such as the corpus in the example. They
 become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
+
+## Tokenizing a corpus
+
+[`forebay.index.tokenize`][forebay.index.tokenize] turns text into Megatron shards and indexes them. It reads
+JSONL (also gzipped), Parquet and text files, encodes the documents in Rust with any Hugging Face tokenizer, on
+every core, and writes `.bin` / `.idx` shards of `shard_mb` MiB under the dataset's directory. Ids are `uint16`
+when the vocabulary fits and `int32` otherwise, as Megatron stores them. `eos=` appends an end-of-document id
+to every document. For example, `forebay.index.tokenize("data/web-tok", "data/web/*.jsonl.gz", "gpt2",
+eos=50256)` tokenizes a crawl with GPT-2's tokenizer from the Hugging Face Hub.
+
+Megatron-LM, NeMo and any other reader of the format can read the shards too.
+
+## Supervised fine-tuning
+
+With `prompt=`, each record is a prompt and its response. `tokenize` encodes the prompt with the tokenizer's
+special tokens and the response without them, and writes a loss mask beside each shard (`.loss`, one byte per
+id) that counts the response's ids and the `eos` that follows them. `.tokens(loss_mask=True)` delivers it as
+`batch["loss_mask"]`, float32 `(B, seq_len)`, aligned with the targets `tokens[:, 1:]`:
+
+```python
+--8<-- "snippets/tokens_sft.py"
+```
+
+```text
+(4, 64) (4, 64) torch.float32
+targets that count: 0.29
+counted ids: ['[EOS]', 'four', 'five']
+```
+
+The loss is the cross-entropy of the targets, weighted by `loss_mask` and divided by its sum.
+
+datatrove's loss masks (`<file>.ds.loss`) are read the same way. A row without a mask counts every id.
 
 ## Windows
 
@@ -44,11 +76,48 @@ next. A batch's `tokens` is `(B, seq_len + 1)`. The inputs are `tokens[:, :-1]` 
 `tokens[:, 1:]`, both views of one tensor.
 
 Windows are cut from the stream as it is, so a window can span the end of one document and the start of the
-next, as in GPT-2, Megatron and OLMo pretraining.
+next, as in GPT-2, Megatron and OLMo pretraining. [Document boundaries](#document-boundaries) keep attention
+within documents.
 
 With every batch come, per sample, `position`, `epoch`, `row` (the row that holds the window's first token),
 `source` (the source's code), `window` (the window's number in its source: its first token is `window *
 seq_len`) and `source_epoch` (the window's pass over its source).
+
+## Document boundaries
+
+`.tokens(documents=forebay.Documents(...))` adds each window's document boundaries to the batch, for attention
+that stays within documents:
+
+| Key | Contents |
+|---|---|
+| `cu_seqlens`, `max_seqlen` | int32 segment offsets in the flattened `(B * seq_len)` inputs, from 0 to `B * seq_len`, and the longest segment: the arguments of FlashAttention's variable-length kernels |
+| `segment_ids` | int32 `(B, seq_len)`: each input's segment within its window, from 0 |
+| `position_ids` | int32 `(B, seq_len)`: each input's position within its segment, from 0 |
+
+A document ends at the end of each file, at each end that a Megatron `.idx` or a datatrove `.ds.index`
+records, and after each `eos` id when `Documents(eos=)` names one. Indexing records where the `.idx` and
+`.ds.index` arrays are; the lane reads them when it starts. Each window starts a segment of its own, and the
+boundaries cover the inputs, `tokens[:, :-1]`.
+
+```python
+--8<-- "snippets/tokens_documents.py"
+```
+
+```text
+(8, 512) (8, 512)
+segments: 26 longest: 315
+cu_seqlens starts at 0 and ends at 4096
+```
+
+## Fill-in-the-middle
+
+`.tokens(fim=forebay.FIM(rate, prefix_id, middle_id, suffix_id))` trains code models to fill in a gap, as
+Megatron's FIM dataset does. Each document segment of a window is rewritten with probability `rate`: two
+uniform cuts split it into prefix, middle and suffix, and it becomes `prefix_id prefix suffix_id suffix middle_id
+middle` (PSM). With probability `spm_rate`, a rewritten segment takes the SPM order instead, `prefix_id
+suffix_id suffix middle_id prefix middle`. A trailing end-of-document id stays last. Each rewrite adds three ids,
+so the window is cut back to `seq_len + 1` ids, and the boundaries follow the rewritten segments. The draws
+depend on the seed and the sample's position, so a resumed or inspected batch is rewritten in the same way.
 
 ## Order and reads
 

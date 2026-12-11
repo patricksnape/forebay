@@ -227,6 +227,72 @@ class Blocks:
         return f"block:{int(self.block)}" + ("" if self.window is None else f",{int(self.window)}")
 
 
+@dataclass(frozen=True)
+class Documents:
+    """`Pipeline.tokens` spec: the document boundaries each batch carries, for attention within documents.
+
+    Documents end at each file's end, at the ends a Megatron `.idx` or datatrove `.ds.index` records, and after
+    every `eos` id when one is given. The boundaries cover the inputs, `tokens[:, :-1]`; each window also starts a
+    new segment.
+
+    Args:
+        cu_seqlens: Deliver `batch["cu_seqlens"]`, the int32 segment offsets in the flattened `(B * seq_len)`
+            inputs (0 first, `B * seq_len` last), and `batch["max_seqlen"]`, the longest segment: the arguments
+            of FlashAttention's variable-length kernels.
+        segment_ids: Deliver `batch["segment_ids"]`, int32 `(B, seq_len)`: each input's segment within its
+            window, from 0.
+        position_ids: Deliver `batch["position_ids"]`, int32 `(B, seq_len)`: each input's position within its
+            segment, from 0.
+        eos: The end-of-document id, if documents in the token stream end with one.
+
+    Raises:
+        ValueError: None of the outputs is asked for.
+    """
+
+    cu_seqlens: bool = False
+    segment_ids: bool = False
+    position_ids: bool = False
+    eos: int | None = None
+
+    def __post_init__(self) -> None:
+        if not (self.cu_seqlens or self.segment_ids or self.position_ids):
+            raise ValueError("Documents(): ask for cu_seqlens, segment_ids or position_ids")
+
+
+@dataclass(frozen=True)
+class FIM:
+    """`Pipeline.tokens` spec: fill-in-the-middle (Bavarian et al., 2022), as Megatron applies it.
+
+    Each document segment of a window is, with probability `rate`, cut at two uniform points into prefix, middle
+    and suffix, and rewritten as `prefix_id prefix suffix_id suffix middle_id middle` (PSM). With probability
+    `spm_rate` of those, it is rewritten as `prefix_id suffix_id suffix middle_id prefix middle` (SPM). A trailing
+    end-of-document id (`Documents(eos=)` or `FIM(eos=)`) stays last. The rewritten window is cut back to
+    `seq_len + 1` ids. The draws depend on the seed and the sample's position only.
+
+    Args:
+        rate: The probability that a segment is rewritten.
+        prefix_id: The prefix sentinel's token id.
+        middle_id: The middle sentinel's token id.
+        suffix_id: The suffix sentinel's token id.
+        spm_rate: The probability that a rewritten segment takes the SPM order.
+        eos: The end-of-document id, to split segments at when no `Documents` gives one.
+
+    Raises:
+        ValueError: A rate is outside `[0, 1]`.
+    """
+
+    rate: float
+    prefix_id: int
+    middle_id: int
+    suffix_id: int
+    spm_rate: float = 0.0
+    eos: int | None = None
+
+    def __post_init__(self) -> None:
+        if not (0.0 <= self.rate <= 1.0 and 0.0 <= self.spm_rate <= 1.0):
+            raise ValueError("FIM(rate=, spm_rate=): probabilities in [0, 1]")
+
+
 SHUFFLES = (Shuffle, Runs, Blocks)
 ShuffleSpec: TypeAlias = "Shuffle | Runs | Blocks"
 """A `Plan.shuffle` value."""
@@ -830,7 +896,7 @@ class Severity(Option):
     """Informational."""
 
 
-__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
+__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "Documents", "FIM", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
            "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]

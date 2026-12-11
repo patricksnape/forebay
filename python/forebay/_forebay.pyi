@@ -60,7 +60,7 @@ __all__ = [
     "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "image_info", "CpuPixelNormalize", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
-    "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner",
+    "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner", "TokenShardWriter",
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
@@ -1454,7 +1454,8 @@ class TensorPlanner:
         ...
 
 
-_NextTokens: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, bytearray, bytearray]
+_NextTokens: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, bytearray, bytearray,
+                               tuple[bytearray, int, bytearray, bytearray, bytearray]]
 
 @final
 class TokenLane:
@@ -1484,10 +1485,37 @@ class TokenLane:
         manifest: str | None = ...,
         column: str = ...,
         tuning: _TuningKw | None = ...,
+        eos: int | None = ...,
+        cu_seqlens: bool = ...,
+        segment_ids: bool = ...,
+        position_ids: bool = ...,
+        fim: tuple[float, float, int, int, int] | None = ...,
+        loss_mask: bool = ...,
     ) -> Self: ...
     def io_stats(self) -> str: ...
     def next(self) -> _NextTokens: ...
     def close(self) -> None: ...
+
+@final
+class TokenShardWriter:
+    """Writes documents' token ids as Megatron shards (`forebay.index.tokenize`)."""
+
+    def __new__(
+        cls,
+        json: str,
+        dir: _Path,
+        *,
+        prefix: str = ...,
+        width: int = ...,
+        eos: int | None = ...,
+        shard_bytes: int = ...,
+        loss: bool = ...,
+        threads: int = ...,
+    ) -> Self: ...
+    @property
+    def width(self) -> int: ...
+    def write(self, texts: Sequence[str], prompts: Sequence[str] | None = ...) -> None: ...
+    def close(self) -> tuple[list[str], int, int]: ...
 
 @final
 class TokenPlanner:
@@ -1517,6 +1545,12 @@ class TokenPlanner:
         manifest: str | None = ...,
         column: str = ...,
         tuning: _TuningKw | None = ...,
+        eos: int | None = ...,
+        cu_seqlens: bool = ...,
+        segment_ids: bool = ...,
+        position_ids: bool = ...,
+        fim: tuple[float, float, int, int, int] | None = ...,
+        loss_mask: bool = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
