@@ -53,6 +53,14 @@ Afterwards `in500-full` and `imagenet-1k-wds` can be deleted.
 | `zoo/ffcv/in500-p50-256.beton` | train, FFCV's speed recipe: at most 256 px, half the images raw (`--max-res 256 --compress 0.5`) (step 5) |
 | `zoo/in500-index`, `zoo/in500-*-primed*` | forebay's index of the train folder and the primed copies: each zoo `bench.py`, `bench/train/contention.py` and `bench/train/multigpu.py` makes the one it reads when its directory is absent (`forebay.index.files(..., path=forebay.index.PARENT)`, `forebay.priming.prime_for` of its own pipeline) |
 
+**On the local S3 store** (the benchmarks' stand-in for a remote store), `s3://bench/in500/val/lance` is the
+val Lance copy, uploaded without its manifest and indexed where it lies:
+
+```sh
+aws --endpoint-url $EP s3 sync --exclude "_forebay/*" $R/in500/val/lance s3://bench/in500/val/lance
+python -c "import forebay; forebay.lance.index('s3://bench/in500/val/lance', endpoint='$EP')"
+```
+
 **Digests** (`in500.py digest`, the sha256 of `sha256sum`-style lines sorted by path):
 
 | split | files | digest |

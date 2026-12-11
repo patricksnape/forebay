@@ -38,6 +38,14 @@ def _wav(i):
     return b.getvalue()
 
 
+def _remove(uri):
+    """Delete every object under `uri`: a fixture's dataset leaves the bucket as it found it."""
+    from forebay import _table
+
+    for rel, _ in _table.listing(uri, endpoint=EP):
+        _table.delete(f"{uri}/{rel}", endpoint=EP)
+
+
 @pytest.fixture(scope="module")
 def remote():
     uri = f"s3://{BUCKET}/disk-cache-{uuid.uuid4().hex[:8]}"
@@ -47,7 +55,8 @@ def remote():
                                "duration": np.float64, "label": np.int64},
                          [{"image": imgs, "t": tens, "audio": [_wav(i) for i in range(120)], "duration": [0.25] * 120,
                            "label": np.arange(120)}], endpoint=EP)
-    return uri, sum(len(b) for b in imgs)
+    yield uri, sum(len(b) for b in imgs)
+    _remove(uri)
 
 
 LANES = {
@@ -193,7 +202,8 @@ def remote_video(tmp_path_factory):
         paths.append(p)
     uri = f"s3://{BUCKET}/disk-cache-video-{uuid.uuid4().hex[:8]}"
     ingest_video.main([uri, *paths, "--endpoint", EP, "--seed", "-1"])
-    return uri
+    yield uri
+    _remove(uri)
 
 
 def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
