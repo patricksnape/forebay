@@ -43,7 +43,8 @@ with tempfile.TemporaryDirectory() as d:
     if _forebay.HAS_CUDA and not _forebay.cuda_driver_present():
         # Without a driver a GPU lane fails with a clear error (not a crash or a panic).
         try:
-            next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8)).image(size=32).to_numpy(0)))
+            next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8)).image()
+                      .transform(forebay.Resize(32), forebay.CenterCrop(32)).to_numpy(0)))
         except RuntimeError as e:
             assert "no NVIDIA driver found" in str(e), e
         else:
