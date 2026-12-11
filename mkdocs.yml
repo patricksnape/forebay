@@ -119,6 +119,7 @@ nav:
       - Annotations: guides/annotations.md
       - Transforms: guides/augment.md
       - Custom kernels and .map: guides/kernels.md
+      - Bring your own loader: guides/custom-loaders.md
       - Raw pointers and streams: guides/dlpack.md
       - Multi-GPU: guides/multi-gpu.md
       - Training frameworks: guides/trainers.md
