@@ -4152,6 +4152,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
     m.add_function(wrap_pyfunction!(image_info, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_image, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_image, m)?)?;
     m.add_function(wrap_pyfunction!(decode_image, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_push, m)?)?;
@@ -4504,6 +4505,31 @@ fn decode_image<'py>(
 /// encode as `codec` ("jpeg" at `quality`, "png", "fbzc" in `chunk`-byte frames at zstd `level`, or "raw": the
 /// lane's planar output of (out_h, out_w)). A `mask` keeps its stored samples (nearest-neighbour resize, PNG).
 /// Returns (bytes, width, height). Releases the GIL.
+/// Encode interleaved pixels (height x width x channels; 8-bit, or 16-bit native-endian) as PNG, or 8-bit RGB as
+/// JPEG: the bytes of a `forebay.writer.Image` value.
+#[pyfunction]
+#[pyo3(signature = (pixels, height, width, channels, bits, jpeg=false, quality=95))]
+#[allow(clippy::too_many_arguments)]
+fn encode_image<'py>(
+    py: Python<'py>,
+    pixels: &[u8],
+    height: u32,
+    width: u32,
+    channels: u32,
+    bits: u32,
+    jpeg: bool,
+    quality: i32,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let out = py
+        .detach(|| {
+            forebay_image::transcode::encode_pixels(
+                pixels, width, height, channels, bits, jpeg, quality,
+            )
+        })
+        .map_err(err)?;
+    Ok(pyo3::types::PyBytes::new(py, &out))
+}
+
 #[pyfunction]
 #[pyo3(signature = (data, mask, size=None, codec="jpeg", quality=95, chunk=32768, level=3, out=None))]
 #[allow(clippy::too_many_arguments)]

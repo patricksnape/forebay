@@ -25,7 +25,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay, _table
 from forebay._paths import location
-from forebay.options import BlobFilter
+from forebay.options import BlobFilter, Codec, DType, Role
 from forebay.tools import _manifest as M
 
 if TYPE_CHECKING:
@@ -47,8 +47,102 @@ class List:
     dtype: Any
 
 
+@dataclass(frozen=True)
+class Tensor:
+    """A column of arrays of `dtype` and `shape`, stored as their raw bytes (read with `Pipeline.tensor`).
+
+    A value is cast to `dtype` when NumPy casts it safely or within its kind (float64 to float32), else refused.
+
+    Args:
+        dtype: The element type ([`forebay.DType`][forebay.DType] or a NumPy dtype).
+        shape: Each array's shape; `None` for a dimension that varies between rows (a ragged tensor).
+    """
+
+    dtype: Any
+    shape: tuple[int | None, ...] = ()
+
+
+@dataclass(frozen=True)
+class Image:
+    """A column of images, stored encoded (read with `Pipeline.image`).
+
+    Each value is an array `(height, width)` or `(height, width, channels)` of uint8 or uint16.
+
+    Args:
+        codec: `forebay.Codec.PNG` (lossless: 1 to 4 channels, 8 or 16 bits) or `forebay.Codec.JPEG` (8-bit RGB).
+        quality: The JPEG quality.
+    """
+
+    codec: Codec = Codec.PNG
+    quality: int = 95
+
+    def __post_init__(self) -> None:
+        if self.codec not in (Codec.PNG, Codec.JPEG):
+            raise ValueError("writer.Image(codec=): forebay.Codec.PNG or forebay.Codec.JPEG")
+
+
 ColumnType = Any
-"""A NumPy dtype, `str`, `List(dtype)` or `Blob()`."""
+"""A NumPy dtype, `str`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)` or `Image()`."""
+
+#: The column types stored in the media files.
+_BLOB_TYPES = (Blob, Tensor, Image)
+
+
+def _array(name: str, v: Any) -> np.ndarray:
+    """A value as a NumPy array (torch tensors are detached and moved to the host)."""
+    if hasattr(v, "detach") and hasattr(v, "cpu"):
+        v = v.detach().cpu().numpy()
+    return np.asarray(v)
+
+
+def _tensor_bytes(name: str, t: Tensor, v: Any) -> bytes:
+    a = _array(name, v)
+    dt = np.dtype(t.dtype.value if isinstance(t.dtype, DType) else t.dtype)
+    if not np.can_cast(a.dtype, dt, casting="same_kind"):
+        raise ValueError(f"writer: column {name!r} takes {dt} (Tensor), not {a.dtype}")
+    if a.ndim != len(t.shape) or any(s is not None and s != d for s, d in zip(t.shape, a.shape)):
+        raise ValueError(f"writer: column {name!r} takes arrays of shape {t.shape} (Tensor; None varies), not "
+                         f"{a.shape}")
+    return np.ascontiguousarray(a, dt).tobytes()
+
+
+def _image_bytes(name: str, t: Image, v: Any) -> bytes:
+    from forebay import _forebay
+
+    a = _array(name, v)
+    if a.ndim == 2:
+        a = a[:, :, None]
+    if a.ndim != 3 or a.shape[2] not in (1, 2, 3, 4) or a.dtype not in (np.uint8, np.uint16):
+        raise ValueError(f"writer: column {name!r} takes images (height, width[, channels <= 4]) of uint8 or uint16 "
+                         f"(Image), not {a.dtype} {a.shape}: a CHW tensor needs .permute(1, 2, 0)")
+    h, w, c = a.shape
+    return bytes(_forebay.encode_image(np.ascontiguousarray(a).tobytes(), h, w, c, a.dtype.itemsize * 8,
+                                       jpeg=t.codec is Codec.JPEG, quality=int(t.quality)))
+
+
+def _blob_value(name: str, t: Any, v: Any) -> bytes:
+    """A blob column's value as bytes: a Tensor's raw bytes, an Image encoded, a Blob as it is."""
+    if v is None:
+        return b""
+    if isinstance(t, Tensor):
+        return _tensor_bytes(name, t, v)
+    if isinstance(t, Image):
+        return _image_bytes(name, t, v)
+    return bytes(v)
+
+
+def _kind_of(t: Any) -> "Kind | None":
+    """How a lane decodes a Tensor or Image column."""
+    from forebay.kinds import Kind
+
+    if isinstance(t, Tensor):
+        dt = t.dtype if isinstance(t.dtype, DType) else DType(np.dtype(t.dtype).name)
+        dims = [int(s) for s in t.shape if s is not None]
+        fixed = tuple(dims) if len(dims) == len(t.shape) else None
+        return Kind(Codec.RAW, dtype=dt, shape=fixed)
+    if isinstance(t, Image):
+        return Kind(t.codec, Role.IMAGE)
+    return None
 
 
 class Writer:
@@ -75,8 +169,9 @@ class Writer:
         out = location(out)
         self.out = out if "://" in out else os.path.abspath(out)
         self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
-        self.blobs = [c for c, t in schema.items() if isinstance(t, Blob)]
-        self.kinds = dict(kinds or {})
+        self.blobs = [c for c, t in schema.items() if isinstance(t, _BLOB_TYPES)]
+        derived = {c: k for c, t in schema.items() if (k := _kind_of(t)) is not None}
+        self.kinds = {**derived, **dict(kinds or {})}
         self.schema = dict(schema)
         if not overwrite and _exists(self.out, endpoint):
             raise FileExistsError(f"{self.out} already holds a dataset (overwrite=True replaces it)")
@@ -88,7 +183,7 @@ class Writer:
         self._size = 0
         self._loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in self.blobs}
         self._objects: list[str] = []
-        self._scalars: dict[str, list[Any]] = {c: [] for c, t in schema.items() if not isinstance(t, Blob)}
+        self._scalars: dict[str, list[Any]] = {c: [] for c, t in schema.items() if not isinstance(t, _BLOB_TYPES)}
         self.rows = 0
 
     def write(self, batch: Mapping[str, Any]) -> None:
@@ -105,9 +200,9 @@ class Writer:
             raise ValueError(f"write: columns of different lengths {sorted(n)}")
         k = n.pop()
         for c, t in self.schema.items():
-            if not isinstance(t, Blob):
+            if not isinstance(t, _BLOB_TYPES):
                 self._scalars[c].extend(_values(c, t, batch[c]))
-        cols = [[b"" if v is None else bytes(v) for v in batch[c]] for c in self.blobs]
+        cols = [[_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self.blobs]
         for i in range(k):
             self._pending.append([col[i] for col in cols])
             if len(self._pending) == self.group_rows:

@@ -9,6 +9,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.index.from_loader(dataset, loader, schema)` writes an existing loader's samples (a map-style dataset or
+  an iterable, dicts or named tuples) to a forebay dataset under a schema, after checking the first samples for
+  randomness: a sample read twice (an iterable read from the start twice) must give the same values, and the
+  error names the global generators that moved. `forebay.writer.Tensor(dtype, shape)` (raw arrays, `None` for a
+  ragged dimension) and `forebay.writer.Image(codec)` (PNG, or JPEG, encoded in Rust) are column types of the
+  writer too, which record their kinds.
 - `.python(fn, worker_init=)`: called once per worker thread with a `forebay.python_stage.Worker` (`id`,
   `count`), like a torch DataLoader's `worker_init_fn`; its return value is `fn`'s second argument on that thread,
   for objects each thread must own (an Albumentations `Compose` reseeded per sample).

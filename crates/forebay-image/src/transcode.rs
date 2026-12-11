@@ -274,6 +274,51 @@ pub fn encode_png(
     Ok(out)
 }
 
+/// Encode interleaved pixels (`height x width x channels`, 8-bit, or 16-bit in native byte order) as a PNG, or
+/// 8-bit RGB as a JPEG of `quality`: the images of `forebay.writer.Image`.
+pub fn encode_pixels(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    channels: u32,
+    bits: u32,
+    jpeg: bool,
+    quality: i32,
+) -> Result<Vec<u8>> {
+    let n = width as usize * height as usize * channels as usize * (bits as usize / 8);
+    if !matches!(bits, 8 | 16) || !(1..=4).contains(&channels) || pixels.len() != n {
+        return Err(Error::Png(format!(
+            "encode: {} bytes for {height} x {width} x {channels} samples of {bits} bits",
+            pixels.len()
+        )));
+    }
+    if jpeg {
+        if bits != 8 || channels != 3 {
+            return Err(Error::Png(
+                "encode: JPEG takes 8-bit RGB (PNG is lossless for the rest)".into(),
+            ));
+        }
+        return encode_jpeg(pixels, width, height, quality);
+    }
+    let colorspace = match channels {
+        1 => ColorSpace::Luma,
+        2 => ColorSpace::LumaA,
+        3 => ColorSpace::RGB,
+        _ => ColorSpace::RGBA,
+    };
+    if bits == 8 {
+        return encode_png(pixels, width, height, colorspace, BitDepth::Eight);
+    }
+    // (PNG's 16-bit samples are big endian)
+    let be: Vec<u8> = pixels
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|c| u16::from_ne_bytes(*c).to_be_bytes())
+        .collect();
+    encode_png(&be, width, height, colorspace, BitDepth::Sixteen)
+}
+
 /// The lane's planar output: `rgb` (h x w) centred in `out_h x out_w` on black, or centre-cropped to it.
 fn lane_output(rgb: &[u8], (w, h): (u32, u32), (out_w, out_h): (u32, u32)) -> Vec<u8> {
     let (w, h, ow, oh) = (w as usize, h as usize, out_w as usize, out_h as usize);

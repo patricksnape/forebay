@@ -16,6 +16,10 @@
 
 ::: forebay.writer.List
 
+::: forebay.writer.Tensor
+
+::: forebay.writer.Image
+
 ::: forebay.writer.build_pack
 
 ::: forebay.UnitTable
@@ -95,6 +99,8 @@
 ::: forebay.index.tokens
 
 ::: forebay.index.TokenFormat
+
+::: forebay.index.from_loader
 
 ::: forebay.index.tokenize
 
