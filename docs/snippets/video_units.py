@@ -13,7 +13,7 @@ def first(plan: forebay.Plan, **kw: Any) -> forebay.Batch:
 
 
 # By default each video is one unit, and its clip starts anywhere in it.
-b = first(forebay.Plan(ds, batch=4, seed=0))
+b = first(forebay.Plan(ds, global_batch_size=4, seed=0))
 print(
     "videos   units",
     b["unit"].tolist(),
@@ -24,7 +24,9 @@ print(
 )
 
 # Segments makes a unit every 2 s, so long videos weigh more. Each clip starts inside its unit.
-plan = forebay.Plan(ds, batch=4, shuffle=forebay.Shuffle.NONE, units=forebay.Segments(2.0))
+plan = forebay.Plan(
+    ds, global_batch_size=4, shuffle=forebay.Shuffle.NONE, units=forebay.Segments(2.0)
+)
 b = first(plan)
 print(
     "segments units",
@@ -37,7 +39,7 @@ print(
 
 # A UnitTable gives your own units as a video row, a start and an end, in seconds.
 table = forebay.UnitTable(video=(3, 3, 5), start=(0.0, 2.0, 1.0), end=(1.0, 4.0, 1.5))
-b = first(forebay.Plan(ds, batch=3, shuffle=forebay.Shuffle.NONE, units=table))
+b = first(forebay.Plan(ds, global_batch_size=3, shuffle=forebay.Shuffle.NONE, units=table))
 print(
     "table    units",
     b["unit"].tolist(),
@@ -50,7 +52,7 @@ print(
 # Multi-view evaluation: 2 clips times 3 crops per video, in video order, with one video per batch.
 wide = forebay.Dataset("data/mixed_ds")
 mv = forebay.UnitTable.multiview(wide, clips=2, crops=3, frames=8, stride=2, short=64)
-plan = forebay.Plan(wide, batch=6, shuffle=forebay.Shuffle.NONE, units=mv)
+plan = forebay.Plan(wide, global_batch_size=6, shuffle=forebay.Shuffle.NONE, units=mv)
 pipe = (
     forebay.Pipeline(plan)
     .video(frames=8, stride=2, crop=forebay.VideoCrop.UNITS)

@@ -390,7 +390,7 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
     import forebay as fb
 
     h, w = shape
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=batch))
             .tensor("img1", fb.DType.UINT8, (h, w, 3)).tensor("img2", fb.DType.UINT8, (h, w, 3))
             .tensor("flow", fb.DType.FLOAT32, (h, w, 2)).to_torch("cuda:0"))
     g = np.random.default_rng(0)
@@ -414,7 +414,7 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
 
     # units.json is read locally (for an S3 uri, pass the local copy as `units`).
     u = json.load(open(units or os.path.join(uri, "units.json")))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch))
             .image(dct_scaling=False, format=fb.ImageFormat(format), decompress=fb.Decompress(decompress), clips=sintel_clips(u, fb.Codec(flow_codec))).transform(fb.Resize((436, 1024)))
             .to_torch("cuda:0", **({"lookahead": lookahead} if lookahead else {}),
                       **({"io_limit": io_limit} if io_limit else {}), tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads), image=fb.tuning.Image(staging_mb=staging_mb))))

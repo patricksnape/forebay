@@ -8,14 +8,14 @@ import forebay as fb
 
 uri = sys.argv[1]
 kw = dict(endpoint="http://localhost:9000") if uri.startswith("s3") else {}
-n_rows = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=64)).image().transform(fb.RandomResizedCrop(224), fb.HFlip()).plan_view(steps=1).epoch_samples
+n_rows = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=64)).image().transform(fb.RandomResizedCrop(224), fb.HFlip()).plan_view(steps=1).epoch_samples
 rng = np.random.default_rng(0)
 weights = np.where(rng.random(n_rows) < 0.01, 10.0, 1.0)  # 1% of rows x10
 
 
 def pipe(start=0, **plan):
-    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=64, **plan)).image().transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10)))
-    return p.iter(start_step=start) if start else p, p
+    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=64, **plan)).image().transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10)))
+    return p.steps(start_step=start) if start else p, p
 
 
 def check(name, steps=30, **plan):
@@ -40,13 +40,13 @@ def check(name, steps=30, **plan):
           f"{view.summary()['gets_per_sample']:.3f} GETs/sample")
 
 
-check("window reuse 4", window=fb.Window(reuse=4))
-check("window + distinct(label)", window=fb.Window(reuse=1), rule=fb.Distinct())
-check("window + perbatch:4(label)", window=fb.Window(reuse=1), rule=fb.PerBatch(k=4))
-check("1% x10, reuse 10", window=fb.Window(reuse=10), weights=tuple(weights))
+check("window reuse 4", window=fb.StorageWindow(reuse=4))
+check("window + distinct(label)", window=fb.StorageWindow(reuse=1), rule=fb.Distinct())
+check("window + perbatch:4(label)", window=fb.StorageWindow(reuse=1), rule=fb.PerBatch(k=4))
+check("1% x10, reuse 10", window=fb.StorageWindow(reuse=10), weights=tuple(weights))
 
 for reuse in (1, 10):
-    it, p = pipe(window=fb.Window(reuse=reuse), weights=tuple(weights))
+    it, p = pipe(window=fb.StorageWindow(reuse=reuse), weights=tuple(weights))
     v = p.plan_view(steps=150).summary()
     for i, _ in enumerate(it):
         if i == 5: t = time.perf_counter()

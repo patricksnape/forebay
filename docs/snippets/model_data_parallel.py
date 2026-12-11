@@ -13,7 +13,9 @@ def worker(rank: int, world: int) -> None:
     # A 2 x 2 mesh: 2-way data parallel times 2-way tensor parallel.
     mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names=("dp", "tp"))
     size, dp_rank = forebay.data_parallel(mesh, ["dp"])
-    plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0, rank=(size, dp_rank))
+    plan = forebay.Plan(
+        forebay.Dataset("data/ds"), global_batch_size=64, seed=0, world_size=size, rank=dp_rank
+    )
     rows = (
         forebay.Pipeline(plan)
         .image()
@@ -23,7 +25,7 @@ def worker(rank: int, world: int) -> None:
         .tolist()
     )
     out = [None] * world
-    dist.all_gather_object(out, (rank, dp_rank, plan.local_batch, rows))
+    dist.all_gather_object(out, (rank, dp_rank, plan.local_batch_size, rows))
     if rank == 0:
         for o in out:
             print(

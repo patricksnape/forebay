@@ -2,7 +2,7 @@ import torch
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()
@@ -12,10 +12,10 @@ pipe = (
 
 # Where row 5 is delivered in the last epoch of a 90-epoch run: its absolute position, from the plan alone.
 (p,) = pipe.positions_of(5, epochs=[89])
-print("position:", p, "step:", p // plan.batch)
+print("position:", p, "step:", p // plan.global_batch_size)
 
 # The sample there, as training will receive it: the same crop and flip, before the run reaches it.
 item = pipe.item_at(p)
 print("row:", int(item["row"]), "image:", tuple(item["image"].shape), item["image"].dtype)
 print("the same pixels when asked again:", torch.equal(item["image"], pipe.item_at(p)["image"]))
-# Its whole batch: pipe.batch_at(p // plan.batch).
+# Its whole batch: pipe.batch_at(p // plan.global_batch_size).

@@ -27,12 +27,12 @@ device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
     if train:
-        plan = forebay.Plan(forebay.Dataset(dataset), batch=32, seed=0)
+        plan = forebay.Plan(forebay.Dataset(dataset), global_batch_size=32, seed=0)
         ops = (forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
     else:
         plan = forebay.Plan(
             forebay.Dataset(dataset),
-            batch=16,
+            global_batch_size=16,
             seed=0,
             shuffle=forebay.Shuffle.NONE,
             last=forebay.Last.PARTIAL,

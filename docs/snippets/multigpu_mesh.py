@@ -19,7 +19,13 @@ def worker(rank: int, out: Any) -> None:
     size, dp_rank = forebay.data_parallel(mesh, data=["dp"])
     view = (
         forebay.Pipeline(
-            forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, rank=(size, dp_rank))
+            forebay.Plan(
+                forebay.Dataset("data/shapes/ds"),
+                global_batch_size=8,
+                seed=0,
+                world_size=size,
+                rank=dp_rank,
+            )
         )
         .image()
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())

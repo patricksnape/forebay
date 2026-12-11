@@ -12,7 +12,7 @@ ds = forebay.Dataset("data/ds")  # 256 rows
 def planned(steps: int, batch: int = 64, **plan: Any) -> dict[str, NDArray]:
     """The planned samples of the first `steps` steps, as numpy columns."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, **plan))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=batch, seed=0, **plan))
         .image()
         .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     )
@@ -34,10 +34,10 @@ print(
     s["row"][s["epoch"] == 0].tolist() == s["row"][s["epoch"] == 1].tolist(),
 )
 
-# DistributedSampler: every rank builds the same plan with its own rank=(size, r), and gets a slice
+# DistributedSampler: every rank builds the same plan with its own world_size=size, rank=r, and gets a slice
 # of each global batch.
 one = planned(1)["row"].tolist()
-two = [planned(1, rank=(2, r))["row"].tolist() for r in range(2)]
+two = [planned(1, world_size=2, rank=r)["row"].tolist() for r in range(2)]
 print(
     "global batch 64 on 2 ranks: slices of",
     len(two[0]),

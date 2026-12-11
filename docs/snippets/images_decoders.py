@@ -2,7 +2,9 @@ from typing import Any
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/sized"), batch=32, seed=0, shuffle=forebay.Shuffle.NONE)
+plan = forebay.Plan(
+    forebay.Dataset("data/sized"), global_batch_size=32, seed=0, shuffle=forebay.Shuffle.NONE
+)
 
 
 def first(interpolation: Any = forebay.Interpolation.BILINEAR, **kw: Any) -> Any:

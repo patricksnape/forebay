@@ -61,7 +61,7 @@ forebay.index.tfrecord(
 ds = forebay.Dataset("data/ing_tfr_ds")
 print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, batch=6, seed=0, shuffle=forebay.Shuffle.NONE))
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE))
     .tensor("emb", forebay.DType.FLOAT32, (4,))
     .fields("label")
     .to_torch("cuda:0")

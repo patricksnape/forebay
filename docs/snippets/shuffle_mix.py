@@ -3,7 +3,7 @@ import forebay
 ds = forebay.Dataset("data/ds")  # indexed from sorted folders, so storage order is by class
 for shuffle in [forebay.Shuffle.GLOBAL, forebay.Runs(8), forebay.Blocks(4, 16)]:
     view = (
-        forebay.Pipeline(forebay.Plan(ds, batch=32, seed=0, shuffle=shuffle))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=32, seed=0, shuffle=shuffle))
         .image()
         .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
         .plan_view(steps=8)

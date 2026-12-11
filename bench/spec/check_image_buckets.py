@@ -11,7 +11,7 @@ BUCKETS = [(160, 224), (192, 192), (224, 160)]
 
 
 def pipe(**plan):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=2, **plan))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=32, seed=2, **plan))
             .image(buckets=BUCKETS).transform(fb.Resize(None, fit=fb.Fit.CONTAIN)).to_torch("cuda:0"))
 
 
@@ -32,15 +32,15 @@ for i, (_, b) in enumerate(p):
         break
 assert rows == v.samples["row"].tolist(), "rows != plan_view"
 r2 = []
-for i, (_, b) in enumerate(pipe().iter(start_step=20)):
+for i, (_, b) in enumerate(pipe().steps(start_step=20)):
     r2 += b["row"].tolist()
     if i == 4:
         break
 assert r2 == rows[20 * 32:25 * 32], "resume differs"
 print(f"40 batches: buckets {sorted(seen)}, shapes per bucket, rows == plan_view, resume ok; "
       f"letterbox black share {np.mean(black):.3f}")
-pp = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=2, weights=fb.Mixture("label", repeat={0: 4}),
-                          window=fb.Window(reuse=4, pool_mb=64, block_mb=4)))
+pp = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=32, seed=2, weights=fb.Mixture("label", repeat={0: 4}),
+                          window=fb.StorageWindow(reuse=4, pool_mb=64, block_mb=4)))
       .image(buckets=BUCKETS).transform(fb.RandomResizedCrop(None), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=512))))
 for i, (_, b) in enumerate(pp):
     h, w = BUCKETS[b["bucket"]]

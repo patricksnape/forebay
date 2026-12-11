@@ -11,7 +11,7 @@ TAGS = ("cat", "dog", "fox", "owl", "ball", "bone")
 def tag_uses(label: str, **plan: Any) -> None:
     """Print how often each tag is used in epoch 0 under the plan options `plan`."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     )

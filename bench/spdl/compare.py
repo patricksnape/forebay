@@ -50,14 +50,14 @@ def source_pipe(case, data, decode=None):
     decode = fb.VideoDecode(decode or "hybrid")
 
     if case == "image":
-        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), batch=32, shuffle=fb.Shuffle.NONE))
+        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), global_batch_size=32, shuffle=fb.Shuffle.NONE))
                 .image(resize_on=fb.ResizeOn.GPU).transform(fb.Resize((224, 224), fit=fb.Fit.CONTAIN)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=16))))
     if case == "video":
         import numpy as np
 
         ds = fb.Dataset(f"{data}/k400/lance/val320g05")
         mf = int(np.nanmax(fb.attributes(ds)["frames"])) + 2
-        return (fb.Pipeline(fb.Plan(ds, batch=1, shuffle=fb.Shuffle.NONE))
+        return (fb.Pipeline(fb.Plan(ds, global_batch_size=1, shuffle=fb.Shuffle.NONE))
                 .video(frames=mf, whole=True, decode=decode).transform(fb.Resize((222, 222))).to_torch("cuda:0"))
     sys.path.insert(0, HERE)
     from video_classification_forebay import forebay_pipeline

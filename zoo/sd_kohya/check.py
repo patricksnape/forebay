@@ -22,7 +22,7 @@ from forebay import text as T  # noqa: E402
 uri = sys.argv[1]
 r = Report("sd_kohya")
 B = 8
-attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
+attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
 kid = L.kohya_buckets(attrs.values)
 native = np.asarray(L.pipeline(uri, B, native_buckets=True)._image_buckets())
 r.check("bucket assignment: forebay's native nearest (log aspect) vs kohya (linear)", (native == kid).mean() > 0.98,
@@ -57,7 +57,7 @@ r.check("batches per bucket share (TV)", tv(kshare, fshare) < 0.05, tv=tv(kshare
 # Pixels: forebay's cover crop vs kohya's resize (cv2 area / PIL Lanczos) + centre trim.
 from PIL import Image  # noqa: E402
 
-it = iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=B, seed=0)).image(buckets=[(h, w) for w, h in L.RESOS], bucket_of=kid.tolist()).transform(forebay.Resize(None, fit=forebay.Fit.COVER)).to_torch("cuda:0"))
+it = iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=B, seed=0)).image(buckets=[(h, w) for w, h in L.RESOS], bucket_of=kid.tolist()).transform(forebay.Resize(None, fit=forebay.Fit.COVER)).to_torch("cuda:0"))
 diffs = []
 paths = __import__("forebay.tools._manifest", fromlist=["read_rows"]).read_rows(os.path.join(uri, "_forebay"), None)
 src_col = paths.column("image.object").to_numpy() if "image.object" in paths.column_names else None

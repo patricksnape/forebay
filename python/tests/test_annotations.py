@@ -35,7 +35,7 @@ def test_lane_label_codes_a_string_column(tmp_path):
     os.makedirs(out)
     forebay.index.table(out, {"image": paths, "label": names}, files={"image": forebay.index.File()})
 
-    plan = forebay.Plan(forebay.Dataset(out), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(forebay.Dataset(out), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE)
     lane = forebay.Pipeline(plan).image().transform(forebay.Resize((32, 32))).to_numpy()
     fields = forebay.Pipeline(plan).image().transform(forebay.Resize((32, 32))).fields("label").to_numpy()
     expected = {"bird": 0, "cat": 1, "dog": 2}

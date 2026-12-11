@@ -93,6 +93,17 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Plan(global_batch_size=, world_size=, rank=)` replaces `Plan(batch=, rank=(size, rank))`, and the plan's
+  `local_batch` is `local_batch_size`; `forebay.data_parallel` still returns `(world_size, rank)`.
+- Every lane names its source column `column=`: `.audio(blob=)` and `.tensor(name=)` are now `column=`.
+- `forebay.Window` (storage-adjacent rows read into a pool) is `forebay.StorageWindow`, and `forebay.Windows`
+  (time spans cut from a video) is `forebay.TimeWindows`.
+- The indexers (`forebay.index.files`, `table`, `shards`, `tfrecord`, `lines` and `forebay.lance.index`) return
+  `forebay.index.Indexed`: `.dataset`, ready for `forebay.Plan`, and `.manifest_path`, the version published,
+  with `.rows` and `.columns`. They returned the manifest's path (Lance: a result of its own).
+- `pipe.iter(start_step=)` is `pipe.steps(start_step=)`, and the start is that iterator's alone: a later
+  iteration starts at the resume point.
+- `Pipeline` shows its one argument, `Pipeline(plan)`, to `inspect` and editors, and a short repr.
 - `.image(jpeg=forebay.Jpeg.GPU)` decodes about 1.9x faster: with `RandomResizedCrop`, nvJPEG decodes only the
   crop's region (and the resize filter's reach around it, so the output is unchanged), and the decode threads no
   longer allocate device memory or create CUDA events per image.
@@ -253,6 +264,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Removed
 
+- `len(pipe)`: the step loop has no end; `pipe.steps_per_epoch(e)` counts an epoch's steps, and
+  `len(forebay.Epochs(pipe))` is a trainer's length.
 - `index.files(label="parent")`: pass `path=forebay.index.PARENT` (the same labels), or
   `path=forebay.index.IMAGE_FOLDER` for torchvision's `ImageFolder` labels.
 

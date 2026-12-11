@@ -231,7 +231,7 @@ capped at `max_size`. The images are placed top-left on a canvas whose side is r
 `divisibility`, with zeros elsewhere. `batch["image_size"]` is an `int64 [B, 2]` array with the `(h, w)` of
 each image on the canvas. An `HFlip()` that follows mirrors half of them in the decoder.
 
-With a window plan ([`forebay.Window`][forebay.Window]), the canvas is the largest resized size in the
+With a window plan ([`forebay.StorageWindow`][forebay.StorageWindow]), the canvas is the largest resized size in the
 batch, rounded up. Otherwise it is the largest canvas possible. In the example above, `max_size=192`
 rounded to 32 is 192, so the batch is `192 x 192` even though no image fills it. `detection_lvis` uses
 window plans with `Homogeneous("orient")` to get tight canvases.

@@ -11,7 +11,7 @@ forebay makes the trade explicit: the plan's shuffle setting picks an order, and
 | [`forebay.Runs(k)`][forebay.Runs] | `batch / k` runs of `k` storage-adjacent items | one per run | object stores, when `k` neighbours per batch is acceptable |
 | [`forebay.Blocks(b, w)`][forebay.Blocks] | items of blocks of `b` adjacent items, mixed within windows of `w` blocks | one per block | object stores; more mixing than runs at the same read size |
 | [`forebay.Shuffle.NONE`][forebay.options.Shuffle.NONE] | storage order every epoch | sequential | evaluation |
-| [`Plan(window=forebay.Window(...))`][forebay.Window] | composed from a resident pool of whole blocks, each read reused up to `reuse` times | one per block | oversampling, balance and batch rules over remote data |
+| [`Plan(window=forebay.StorageWindow(...))`][forebay.StorageWindow] | composed from a resident pool of whole blocks, each read reused up to `reuse` times | one per block | oversampling, balance and batch rules over remote data |
 
 Every order is deterministic. The same seed gives the same steps on any machine and on any number of
 GPUs, and `state_dict()` resumes exactly.
@@ -31,7 +31,7 @@ forebay.Shuffle.GLOBAL        54     6.21
 forebay.Runs(8)               26     1.73
 forebay.Blocks(16, 4)         14     1.54
 forebay.Shuffle.NONE           8     1.54
-forebay.Window(reuse=2)        1     1.54
+forebay.StorageWindow(reuse=2)        1     1.54
 ```
 
 The global order touches 256 scattered images. The read scheduler coalesces nearby ranges into 54 GETs,

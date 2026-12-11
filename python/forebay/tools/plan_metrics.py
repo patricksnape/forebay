@@ -178,7 +178,7 @@ def diversity_across(pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs
 
     dist = pipe._distribution(by)
     codes, intended = (None, None) if dist is None else dist
-    world = pipe.plan.rank[0]
+    world = pipe.plan.world_size
     starts: list[tuple[int, int]] = []  # (epoch, first step)
     per = max(1, windows // max(epochs, 1))
     for e in range(epochs):
@@ -191,7 +191,7 @@ def diversity_across(pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs
     gaps: list[int] = []
     for i, (e, s0) in enumerate(starts):
         rank = i % world
-        p = pipe if world == 1 else replace(pipe, plan=replace(pipe.plan, rank=(world, rank)))
+        p = pipe if world == 1 else replace(pipe, plan=replace(pipe.plan, world_size=world, rank=rank))
         v = p.plan_view(steps=steps, start=s0)
         rows = np.asarray(v.samples["row"], np.int64)
         if not len(rows):

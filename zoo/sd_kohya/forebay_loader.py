@@ -37,7 +37,7 @@ def pipeline(
     ds = forebay.Dataset(uri)
     # A one-off pipeline reads the rows' attributes: their subsets and image sizes.
     a = (
-        forebay.Pipeline(forebay.Plan(ds, batch=1))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=1))
         .image()
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
         .attributes()
@@ -45,7 +45,7 @@ def pipeline(
     names = a.names["subset"]
     reps = np.asarray([REPEATS[names[c]] for c in a.values["subset"]], float)
     plan = forebay.Plan(
-        ds, batch=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum())
+        ds, global_batch_size=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum())
     )
     return (
         forebay.Pipeline(plan)

@@ -7,7 +7,10 @@ print(n, "images packed")
 pipe = (
     forebay.Pipeline(
         forebay.Plan(
-            forebay.Pack("data/ing_pack"), batch=32, seed=0, shuffle=forebay.Shuffle.GLOBAL
+            forebay.Pack("data/ing_pack"),
+            global_batch_size=32,
+            seed=0,
+            shuffle=forebay.Shuffle.GLOBAL,
         )
     )
     .image()

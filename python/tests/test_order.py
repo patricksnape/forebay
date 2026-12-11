@@ -49,7 +49,7 @@ def _rows(p, epochs=1):
 
 
 def _pipe(root, order, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=3, order=order, **kw)).image().transform(fb.RandomResizedCrop(32), fb.HFlip())
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=3, order=order, **kw)).image().transform(fb.RandomResizedCrop(32), fb.HFlip())
 
 
 def test_fixed_order_is_delivered_as_given(root):
@@ -74,7 +74,7 @@ def test_function_order_curriculum(root):
     assert sorted(e0) == list(range(N // 2)) and sorted(e1) == list(range(N))
     # Deterministic (rng from (seed, epoch)) and the same on every rank.
     assert _rows(p, 2) == got
-    halves = [_rows(_pipe(root, fb.Order(curriculum), last=fb.Last.PARTIAL, rank=(2, r)), 2) for r in range(2)]
+    halves = [_rows(_pipe(root, fb.Order(curriculum), last=fb.Last.PARTIAL, world_size=2, rank=r), 2) for r in range(2)]
     assert [a[0] + b[0] for a, b in zip(*halves)] == [g[0] for g in got]
     # plan_view shows the same plan.
     v = p.plan_view(8)
@@ -106,7 +106,7 @@ def test_order_errors(root):
             pass
     ds = fb.Dataset(root)
     for kw in ({"weights": [1.0] * N}, {"where": "label == 0"}, {"shuffle": fb.Shuffle.NONE}, {"epoch_size": 8},
-               {"window": fb.Window()}):
+               {"window": fb.StorageWindow()}):
         with pytest.raises(ValueError, match="do not apply"):
             fb.Plan(ds, order=fb.Order([0]), **kw)
     with pytest.raises(ValueError, match="UnitTable"):
@@ -114,7 +114,7 @@ def test_order_errors(root):
 
 
 def test_python_lane_follows_the_order(root):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, order=fb.Order(list(range(0, N, 2)))))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, order=fb.Order(list(range(0, N, 2)))))
          .python(lambda s: {"r": s["row"]}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
     it = iter(p)
     _, b = next(it)
@@ -153,7 +153,7 @@ def _decoded(path):
 def test_chunks_deliver_every_frame_once(vroot, T):
     ds = fb.Dataset(vroot)
     units = fb.UnitTable.chunks(ds, frames=T)
-    p = (fb.Pipeline(fb.Plan(ds, batch=3, units=units, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL))
+    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=3, units=units, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL))
          .video(frames=T, whole=True).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     frames: dict[int, list[int]] = {}
     pixels = {}
@@ -179,7 +179,7 @@ def test_order_over_unit_table(vroot):
     units = fb.UnitTable.chunks(ds, frames=16)
     # The last video's chunks first, then the rest: units ordered by their video, descending.
     order = fb.Order(lambda epoch, rng, attrs: np.argsort(-attrs.row, kind="stable"))
-    p = (fb.Pipeline(fb.Plan(ds, batch=2, units=units, order=order, last=fb.Last.PARTIAL))
+    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=2, units=units, order=order, last=fb.Last.PARTIAL))
          .video(frames=16, whole=True).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     rows = [int(r) for _, b in p.epoch(0) for r in b["row"]]
     assert rows == sorted(np.asarray(units.video).tolist(), reverse=True)

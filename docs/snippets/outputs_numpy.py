@@ -1,6 +1,8 @@
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+plan = forebay.Plan(
+    forebay.Dataset("data/ds"), global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE
+)
 # No torch and no JAX are needed.
 pipe = (
     forebay.Pipeline(plan)

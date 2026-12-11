@@ -21,7 +21,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
                        kinds={"image": forebay.kinds.Kind(forebay.Codec.JPEG, forebay.Role.IMAGE)}) as w:
         w.write({"image": jpgs, "aux": aux, "label": [i % 4 for i in range(64)]})
 
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), batch=16, seed=0)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), global_batch_size=16, seed=0)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     out = str(tmp_path / "prime")
     rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)  # (noise: under the 30 dB floor)
     assert rep.columns == ["image"]

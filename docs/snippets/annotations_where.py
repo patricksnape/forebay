@@ -64,7 +64,7 @@ def uses(**plan_kw: Any) -> dict[str, int] | None:
     warnings.simplefilter(
         "ignore"
     )  # oversampling the rare owls warns that every repeat is another read
-    plan = forebay.Plan(ds, batch=64, seed=0, **plan_kw)
+    plan = forebay.Plan(ds, global_batch_size=64, seed=0, **plan_kw)
     pipe = (
         forebay.Pipeline(plan)
         .image()
@@ -94,7 +94,7 @@ print(
 # Each line prints the items per epoch (steps x batch of 8).
 for w in (None, "'car' in objects", "'car' in objects and quality > 0.5"):
     pipe = (
-        forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, where=w))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0, where=w))
         .image()
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     )

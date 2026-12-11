@@ -51,7 +51,7 @@ def _batches(root, jpeg, steps=3, share=0.25, image=None):
     import torch
 
     tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2), image=image or fb.tuning.Image())
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle=fb.Shuffle.NONE))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3, shuffle=fb.Shuffle.NONE))
          .image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=tuning))
     it = iter(p)
     out = []

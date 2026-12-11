@@ -13,7 +13,7 @@ from test_dlpack import _folder
 CODE = """
 import sys
 import forebay as fb
-pipe = fb.Pipeline(fb.Plan(fb.Dataset(sys.argv[1]), batch=8, seed=0)).image().transform(fb.RandomResizedCrop(32), fb.HFlip()){out}
+pipe = fb.Pipeline(fb.Plan(fb.Dataset(sys.argv[1]), global_batch_size=8, seed=0)).image().transform(fb.RandomResizedCrop(32), fb.HFlip()){out}
 g = iter(pipe)
 next(g)
 next(g)

@@ -27,8 +27,8 @@ it with `/plugin install forebay --marketplace patricksnape/forebay`. Other agen
 import forebay
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
-forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)    # a manifest; nothing is copied
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=256, seed=0)       # every step's items, from the seed
+indexed = forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)  # nothing copied
+plan = forebay.Plan(indexed.dataset, global_batch_size=256, seed=0)       # every step's items, from the seed
 pipe = (forebay.Pipeline(plan).image()                                     # decode; nothing else
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # torchvision's transforms, in order
                    forebay.Normalize(MEAN, STD))
@@ -39,8 +39,8 @@ for step, batch in pipe.epoch(0):                                         # batc
 
 ### Rules that prevent most mistakes
 
-- `Plan(batch=)` is the **global** batch over all ranks: `batch_size * world_size` of a torch loader. Pass the
-  rank as `Plan(rank=(world_size, rank))`.
+- `Plan(global_batch_size=)` is the batch over all ranks: `batch_size * world_size` of a torch loader. Pass the
+  data-parallel layout as `Plan(world_size=, rank=)`.
 - A batch is a **dict**: the lane's tensors (`image`, `label`, ...) already on the output device and ready on the
   current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as int64 NumPy arrays, `failures` and
   `skipped` as counts). No `.cuda()`, no `pin_memory`.
@@ -56,7 +56,8 @@ for step, batch in pipe.epoch(0):                                         # batc
   them in that order.
 - `.python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not
   the main path.
-- `for step, batch in pipe` never ends; `pipe.epoch(e)` is one epoch. Evaluation plans use
+- `for step, batch in pipe` (`pipe.steps()`) never ends; `pipe.epoch(e)` is one epoch; `pipe.steps_per_epoch(e)` counts
+  its steps. Evaluation plans use
   `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`.
 - A trainer that takes a data loader (Lightning, the Transformers `Trainer`) gets `forebay.Epochs(pipe)`: one
   epoch per pass, `len`, `set_epoch`, and the epoch and position as checkpoint state (the Transformers `Trainer`
@@ -69,7 +70,7 @@ for step, batch in pipe.epoch(0):                                         # batc
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
   change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
 - Any sample can be seen before training reaches it. A sample's position is its absolute index in the plan's
-  stream (`batch["position"]`); in a plain plan with no failed reads its step is `position // plan.batch`.
+  stream (`batch["position"]`); in a plain plan with no failed reads its step is `position // plan.global_batch_size`.
   `pipe.positions_of(row, epochs=)` says where a row is delivered, and `pipe.item_at(position)` /
   `pipe.batch_at(step)` make the sample or batch exactly as training will get it (same samples, same random
   draws), the last epoch included. After failed reads, pass a saved state: `item_at(position, start_step=,

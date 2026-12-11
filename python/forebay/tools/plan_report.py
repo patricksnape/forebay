@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 import numpy as np
 
-from forebay import Window
+from forebay import StorageWindow
 from forebay.options import Blocks, Runs
 from forebay.spec import Distinct
 from forebay.tools.plan_metrics import diversity
@@ -58,10 +58,10 @@ DEFAULT_STRATEGIES: dict[str, dict[str, Any]] = {
     "runs:16": {"shuffle": Runs(16)},
     "runs:64": {"shuffle": Runs(64)},
     "block:64,16": {"shuffle": Blocks(64, 16)},
-    "window, 16 MB blocks": {"window": Window(reuse=1, block_mb=16)},
-    "window, 2 MB blocks": {"window": Window(reuse=1, block_mb=2)},
-    "window + distinct, 16 MB": {"window": Window(reuse=1, block_mb=16), "rule": Distinct()},
-    "window + distinct, 2 MB": {"window": Window(reuse=1, block_mb=2), "rule": Distinct()},
+    "window, 16 MB blocks": {"window": StorageWindow(reuse=1, block_mb=16)},
+    "window, 2 MB blocks": {"window": StorageWindow(reuse=1, block_mb=2)},
+    "window + distinct, 16 MB": {"window": StorageWindow(reuse=1, block_mb=16), "rule": Distinct()},
+    "window + distinct, 2 MB": {"window": StorageWindow(reuse=1, block_mb=2), "rule": Distinct()},
 }
 
 # Reference palette (validated: forebay uses one series hue + a de-emphasis gray + the blue ramp).
@@ -360,7 +360,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
     Args:
         pipe: The image pipeline.
         strategies: Each strategy's name mapped to its `Plan` overrides, such as `{"shuffle": forebay.Runs(64)}` or
-            `{"window": forebay.Window(reuse=4), "rule": forebay.Distinct()}`. `None` uses `DEFAULT_STRATEGIES`.
+            `{"window": forebay.StorageWindow(reuse=4), "rule": forebay.Distinct()}`. `None` uses `DEFAULT_STRATEGIES`.
         epochs: The epochs to plan.
         out: The path of the HTML report.
         storage: The storage model for `PlanView.estimate`. `None` uses the defaults for the source.
@@ -377,7 +377,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
     storage = storage or {}
     first = pipe.plan_view(steps=1)
     n = first.epoch_samples
-    batch = pipe.plan.local_batch
+    batch = pipe.plan.local_batch_size
     spe = -(-n // batch)
     steps = epochs * spe
     rows: list[_Row] = []
@@ -507,7 +507,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-ms", type=float, default=None)
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), batch=a.batch)).image().transform(
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), global_batch_size=a.batch)).image().transform(
         forebay.RandomResizedCrop(224), forebay.HFlip())
     storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
     res = compare(pipe, epochs=a.epochs, out=a.out, storage=storage, decode_ms_per_sample=a.decode_ms,

@@ -138,7 +138,7 @@ def served(tmp_path_factory):
 @pytest.mark.parametrize("lane", ["image", "tensor"])
 def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffle):
     srv, url = served
-    plan = forebay.Plan(forebay.Dataset(url), batch=32, seed=0, shuffle=shuffle)
+    plan = forebay.Plan(forebay.Dataset(url), global_batch_size=32, seed=0, shuffle=shuffle)
     pipe = forebay.Pipeline(plan)
     pipe = (pipe.image().transform(forebay.Resize((32, 32))) if lane == "image"
             else pipe.tensor("t", forebay.DType.UINT8, (4096,)))

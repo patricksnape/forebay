@@ -11,7 +11,7 @@ quality = forebay.attributes(ds)["quality"]  # a numeric column, one value per r
 def mean_quality(label: str, **plan: Any) -> None:
     """Print the uses, distinct rows and mean quality of epoch 0 under the plan options `plan`."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     )

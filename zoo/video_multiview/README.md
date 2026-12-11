@@ -7,7 +7,7 @@ scores averaged.
 
 forebay: `forebay.UnitTable.multiview(ds, clips=5, crops=3, frames=16, stride=4, short=224)` builds the
 views as units (each exactly one clip long, with its crop box). `Plan(shuffle=forebay.Shuffle.NONE,
-batch=k * 15, units=...)` + `.video(frames=16, stride=4, crop=forebay.VideoCrop.UNITS).transform(forebay.Resize((224, 224)))` then puts whole
+global_batch_size=k * 15, units=...)` + `.video(frames=16, stride=4, crop=forebay.VideoCrop.UNITS).transform(forebay.Resize((224, 224)))` then puts whole
 videos in each batch, grouped by `batch["row"]`.
 
 Check (`python zoo/video_multiview/check.py K400_LANCE`, 20 videos, 300 views):

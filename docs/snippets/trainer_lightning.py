@@ -34,9 +34,15 @@ STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 class Images(L.LightningDataModule):
     def setup(self, stage: str) -> None:
         # The plan's rank is Lightning's: forebay gives each rank its share of every global batch.
-        rank = (self.trainer.world_size, self.trainer.global_rank)
+        world_size, rank = self.trainer.world_size, self.trainer.global_rank
         device = str(self.trainer.strategy.root_device)
-        train = forebay.Plan(forebay.Dataset("data/lt_train"), batch=32, seed=0, rank=rank)
+        train = forebay.Plan(
+            forebay.Dataset("data/lt_train"),
+            global_batch_size=32,
+            seed=0,
+            world_size=world_size,
+            rank=rank,
+        )
         # forebay.Epochs: one epoch per pass, batch dicts, and the epoch and position as checkpoint state
         # (Lightning saves state_dict() and calls load_state_dict() on resume).
         self.train = forebay.Epochs(
@@ -47,8 +53,9 @@ class Images(L.LightningDataModule):
         )
         val = forebay.Plan(
             forebay.Dataset("data/lt_val"),
-            batch=16,
+            global_batch_size=16,
             seed=0,
+            world_size=world_size,
             rank=rank,
             shuffle=forebay.Shuffle.NONE,
             last=forebay.Last.PARTIAL,

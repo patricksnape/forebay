@@ -50,7 +50,7 @@ This is the toy data on a workstation with an RTX 2060 SUPER.
 
 Two indices address what training receives. A sample's **position** is its absolute index in the plan's stream
 of samples, all ranks together: `batch["position"]`, and what `state_dict()` saves. A batch's **step** is its
-index. In a plain plan, while no read has failed, a position's step is `position // plan.batch`; duration buckets
+index. In a plain plan, while no read has failed, a position's step is `position // plan.global_batch_size`; duration buckets
 and budgets regroup positions, and failed reads move them on. `positions_of(row, epochs=)` returns positions, `item_at(position)` takes one, and
 `batch_at(step)` takes a step. With several ranks, `batch_at` gives this rank's part of the batch, and `item_at`
 names the rank that delivers a position another rank holds.
@@ -77,4 +77,4 @@ A sample is the same wherever you ask for it, with three exceptions:
   it draws them from the batch's `draw` keys.
 
 `item_at` and `batch_at` start the lanes for one batch, which costs a lane start-up. To look at many consecutive
-steps, iterate `Pipeline.iter(start_step=)`.
+steps, iterate `Pipeline.steps(start_step=)`.

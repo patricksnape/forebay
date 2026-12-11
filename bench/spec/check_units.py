@@ -1,4 +1,4 @@
-"""Units from annotations on a video dataset (e.g. K400 val): Intervals(set) and Windows(within=set)
+"""Units from annotations on a video dataset (e.g. K400 val): Intervals(set) and TimeWindows(within=set)
 build unit tables with per-unit attributes; where / weights / rules / fields run over units; the lane
 delivers exactly plan_view's clips (classic and window plans, and resumed).
 python bench/spec/check_units.py URI   (writes and removes annotation set "check_events")"""
@@ -42,12 +42,12 @@ assert SET in attrs.intervals and len(attrs.intervals[SET]["row"]) == n_ev
 
 
 def pipe(units, **plan):
-    return (fb.Pipeline(fb.Plan(ds, batch=8, units=units, **plan)).video(frames=8, stride=4).transform(fb.Resize((160, 160)))
+    return (fb.Pipeline(fb.Plan(ds, global_batch_size=8, units=units, **plan)).video(frames=8, stride=4).transform(fb.Resize((160, 160)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 
 
 def lane_matches(p, view, steps=12, start=0):
-    it = p.iter(start_step=start) if start else p
+    it = p.steps(start_step=start) if start else p
     units, rows, fields = [], [], []
     for i, (_, b) in enumerate(it):
         units += list(b["unit"])
@@ -74,7 +74,7 @@ print(f"Intervals: {n_ev} units; 96 clips match plan_view")
 
 # 3. where + Balance over interval columns, Distinct over videos, fields per unit; classic + window.
 spec = dict(where="conf > 0.3 and seconds >= 2", weights=fb.Balance("action"), rule=fb.Distinct("row"))
-for name, extra in (("default window", {}), ("window reuse 2", {"window": fb.Window(reuse=2, pool_mb=128, block_mb=16)})):
+for name, extra in (("default window", {}), ("window reuse 2", {"window": fb.StorageWindow(reuse=2, pool_mb=128, block_mb=16)})):
     p = pipe(fb.Intervals(SET), **spec, **extra).fields("action")
     v = p.plan_view(steps=60, columns=("action", "conf", "seconds", "row"))
     sm = v.samples
@@ -90,18 +90,18 @@ for name, extra in (("default window", {}), ("window reuse 2", {"window": fb.Win
           f"one clip per video in {ok:.1%} of batches; lane, fields and resume match")
 
 # 4. Windows within events (2 s, stride 1 s) and over whole videos.
-p = pipe(fb.Windows(2.0, stride=1.0, within=SET), where="action == 'run'")
+p = pipe(fb.TimeWindows(2.0, stride=1.0, within=SET), where="action == 'run'")
 ua = p.unit_attributes()
 assert (ua.end - ua.start <= 2.0 + 1e-9).all()
 v = p.plan_view(steps=12, columns=("action",))
 assert (v.samples["action"] == ua.names["action"].index("run")).all()
 lane_matches(p, v)
-pw = pipe(fb.Windows(4.0))
+pw = pipe(fb.TimeWindows(4.0))
 uw = pw.unit_attributes()
 seg = pipe(fb.Segments(4.0))
 vs, vw = seg.plan_view(steps=10), pw.plan_view(steps=10)
 assert uw.rows == vs.epoch_samples, (uw.rows, vs.epoch_samples)
-print(f"Windows: {ua.rows} 2 s windows in events; whole-video Windows(4) = Segments(4) ({uw.rows} units)")
+print(f"Windows: {ua.rows} 2 s windows in events; whole-video TimeWindows(4) = Segments(4) ({uw.rows} units)")
 
 shutil.rmtree(setdir)
 print("ok")

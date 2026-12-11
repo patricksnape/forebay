@@ -34,7 +34,7 @@ def step(b):
     scaler.update()
 
 
-pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=128, shuffle=shuffle))
+pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=128, shuffle=shuffle))
         .image().transform(fb.RandomResizedCrop(size), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10))).map(norm))
 c = pipe.ceiling(step, steps=30, warmup=10)
 view = pipe.plan_view(steps=steps)

@@ -39,7 +39,7 @@ for name, enc in variants.items():
                     "--seed", "-1"], check=True, capture_output=True)
     out = {}
     for dec in (os.environ.get("DECODERS", "nvdec,cpu").split(",")):
-        p = (fb.Pipeline(fb.Plan(fb.Dataset(lance_uri), batch=2, seed=0))
+        p = (fb.Pipeline(fb.Plan(fb.Dataset(lance_uri), global_batch_size=2, seed=0))
              .video(frames=8, stride=3, decode=dec).transform(fb.Resize((128, 128))).to_torch("cuda:0"))
         it, got, fails = iter(p), [], 0
         for i, (_, b) in enumerate(it):

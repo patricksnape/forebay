@@ -19,10 +19,10 @@ gen.close()
 
 def make(start=0, **plan):
     p = replace(fb.Pipeline(replace(base.plan, **plan)), _image=base._image).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
-    return (p.iter(start_step=start) if start else p), p
+    return (p.steps(start_step=start) if start else p), p
 
 
-WIN = {"window": fb.Window(reuse=1, pool_mb=256, block_mb=32)}
+WIN = {"window": fb.StorageWindow(reuse=1, pool_mb=256, block_mb=32)}
 it, p = make(**WIN)
 v = p.plan_view(steps=20)
 rows = []
@@ -62,7 +62,7 @@ print(f"windows of {T}: {len(im.clips.units)} units (from {len(base._image.clips
 
 for name, plan, img in (("classic", {}, None), ("window 32 MB", WIN, None),
                         (f"window 32 MB, windows {T}", WIN, windowed(T)),
-                        (f"window 32 MB, windows {T}, reuse 2", {"window": fb.Window(reuse=2, pool_mb=256, block_mb=32)},
+                        (f"window 32 MB, windows {T}, reuse 2", {"window": fb.StorageWindow(reuse=2, pool_mb=256, block_mb=32)},
                          windowed(T)),
                         (f"window 32 MB, windows stride {T // 4}", WIN, windowed(max(1, T // 4)))):
     it, p = make(**plan)

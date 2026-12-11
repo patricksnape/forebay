@@ -16,7 +16,7 @@
 ```
 
 - [`forebay.RepeatFactor`][forebay.RepeatFactor] gives detectron2's repeat factors, and an epoch holds `sum(r)` uses.
-- [`forebay.Homogeneous`][forebay.Homogeneous] keeps one orientation per batch. It needs a [`forebay.Window`][forebay.Window] plan.
+- [`forebay.Homogeneous`][forebay.Homogeneous] keeps one orientation per batch. It needs a [`forebay.StorageWindow`][forebay.StorageWindow] plan.
 - In `train_pipeline`, [`Pipeline.image`][forebay.Pipeline.image] resizes the short side to a drawn length and caps the long side. Each image sits at the top left of a per-batch canvas, with zeros elsewhere. The canvas is the batch's largest image rounded up to 32, computed from the manifest sizes before any image is read. `batch["image_size"]` holds each image's `(h, w)`.
 - In `instances_pipeline`, image batches report each item's source rectangle in `batch["crop"]` and its flip in `batch["flip"]`. The `Instances` map stage moves boxes and polygons with `forebay.geometric.crop_boxes` and `crop_points`, and finds each image's annotations through [`forebay.source_rows`][forebay.source_rows].
 

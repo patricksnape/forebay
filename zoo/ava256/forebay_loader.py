@@ -84,7 +84,9 @@ def pipeline(
     size: tuple[int, int] = (1024, 667),
 ) -> forebay.Pipeline:
     return (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(index_uri), batch=batch, seed=seed))
+        forebay.Pipeline(
+            forebay.Plan(forebay.Dataset(index_uri), global_batch_size=batch, seed=seed)
+        )
         .image(column="image")
         .transform(forebay.Resize(size))
         .image(column="avgtex")

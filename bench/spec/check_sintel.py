@@ -33,7 +33,7 @@ print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds.k
 
 
 def pipe(aug=True, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=4, seed=0, **plan))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, **plan))
          .image(column="img1", dct_scaling=False).transform(fb.Resize((436, 1024)), columns=["img1"])
          .image(column="img2", dct_scaling=False).transform(fb.Resize((436, 1024)), columns=["img2"])
          .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
@@ -44,7 +44,7 @@ def pipe(aug=True, **plan):
 
 def take(p, n, start=None):
     out = []
-    for i, (_, b) in enumerate(p.iter(start_step=start) if start else p):
+    for i, (_, b) in enumerate(p.steps(start_step=start) if start else p):
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})
         if i == n - 1:
             break

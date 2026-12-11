@@ -35,7 +35,7 @@ def pipeline(
     p = forebay.Pipeline(
         forebay.Plan(
             forebay.Dataset(uri),
-            batch=batch,
+            global_batch_size=batch,
             seed=seed,
             # Summed shares give each sweep the sum of its categories' shares, which is CBGS.
             weights=forebay.Balance("cats", multi=forebay.Multi.SUM),

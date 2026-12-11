@@ -94,9 +94,9 @@ size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCA
 torch.cuda.set_device(local)
 
 # BATCH is global (a multiple of the world size); each rank reads BATCH // size of every step.
-train_plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0, rank=(size, rank))
-val_plan = forebay.Plan(forebay.Dataset("data/val_ds"), batch=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
-                   rank=(size, rank))
+train_plan = forebay.Plan(forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0, world_size=size, rank=rank)
+val_plan = forebay.Plan(forebay.Dataset("data/val_ds"), global_batch_size=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
+                   world_size=size, rank=rank)
 train = forebay.Pipeline(train_plan).image().transform(forebay.RandomResizedCrop(SIZE), forebay.HFlip(), forebay.ColorJitter(0.2, 0.2), forebay.Normalize(*STATS)).to_torch(local)
 val = forebay.Pipeline(val_plan).image().transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(*STATS)).to_torch(local, max_failures=0)
 
@@ -130,7 +130,7 @@ if rank == 0:
 - **With model, tensor or pipeline parallelism**, the `DeviceMesh` has dimensions other than data. Ranks
   that differ only along those dimensions must read the same data.
   [`forebay.data_parallel`][forebay.data_parallel] returns the layout along the data dimensions, to pass to
-  the plan as its rank: `size, rank = forebay.data_parallel(mesh, ["dp"])`, then `rank=(size, rank)`.
+  the plan as its rank: `size, rank = forebay.data_parallel(mesh, ["dp"])`, then `world_size=size, rank=rank`.
 - **Partial evaluation batches.** The last step can give a rank zero images. DDP can synchronize model
   buffers during a forward pass, so every rank calls the wrapped model once per step. An empty rank
   passes one dummy image through this CNN in evaluation mode and discards its prediction. Each rank

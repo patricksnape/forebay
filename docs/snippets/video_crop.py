@@ -3,7 +3,7 @@ from typing import Any
 import forebay
 
 ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)  # 128 x 128 sources
-plan = forebay.Plan(ds, batch=2, seed=0, shuffle=forebay.Shuffle.NONE)
+plan = forebay.Plan(ds, global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE)
 
 
 def first(*ops: Any, **kw: Any) -> forebay.Batch:
@@ -40,6 +40,6 @@ print(
 table = forebay.UnitTable(
     video=(0, 1), start=(0.0, 0.0), end=(2.0, 2.0), box=((0, 0, 64, 64), (64, 64, 128, 128))
 )
-plan = forebay.Plan(ds, batch=2, shuffle=forebay.Shuffle.NONE, units=table)
+plan = forebay.Plan(ds, global_batch_size=2, shuffle=forebay.Shuffle.NONE, units=table)
 b = first(forebay.Resize((64, 64)), crop=forebay.VideoCrop.UNITS)
 print("unit boxes  ", b["crop"].tolist())

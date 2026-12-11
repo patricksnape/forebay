@@ -22,7 +22,7 @@ u = json.load(open(os.path.join(S, "lance-png", "units.json")))
 
 
 def base():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(S, "lance-png")), batch=6))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(S, "lance-png")), global_batch_size=6))
             .image(dct_scaling=False, clips=sintel_clips(u, fb.Codec.SHUFFLE_ZSTD)).transform(fb.Resize((436, 1024)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))))
 

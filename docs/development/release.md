@@ -107,7 +107,7 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | wheel | build | image |
 |---|---|---|
 | Linux x86_64, aarch64 | CUDA loaded at run time | `manylinux_2_28` (glibc 2.28) |
-| Windows x64 | CUDA loaded at run time | `windows-2022`, MSVC |
+| TimeWindows x64 | CUDA loaded at run time | `windows-2022`, MSVC |
 | macOS arm64 | the same, running the CPU paths since macOS has no NVIDIA driver | macOS 11+ |
 
 cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml` and runs every Linux build in its

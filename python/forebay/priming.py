@@ -49,7 +49,7 @@ from forebay._paths import location
 
 if TYPE_CHECKING:
 
-    from forebay import Dataset, Pack, Pipeline, Window, _Image, _Video
+    from forebay import Dataset, Pack, Pipeline, StorageWindow, _Image, _Video
     from forebay._forebay import _IngestValue
     from forebay.gop import GopReport, PerVideoReport, Video
     from forebay.kinds import Kind
@@ -316,9 +316,9 @@ def _plan_order(pipe: "Pipeline", n: int) -> I64:
     per row), so memory is the order itself plus a chunk."""
     from dataclasses import replace
 
-    whole = replace(pipe, plan=replace(pipe.plan, rank=(1, 0)))
+    whole = replace(pipe, plan=replace(pipe.plan, world_size=1, rank=0))
     a, b = whole.epoch_bounds(0)
-    step = max(1, _ORDER_CHUNK // max(whole.plan.batch, 1))
+    step = max(1, _ORDER_CHUNK // max(whole.plan.global_batch_size, 1))
     lanes = whole._lane_subs() if whole._more_images or (whole._tensors and whole._image is not None) else []
     planner = (lanes[0][1] if lanes else whole)._planner()  # (several lanes plan the same rows: the first)
     if hasattr(planner, "first_use_order"):  # (in Rust: the planner's steps, a bit per row)
@@ -1171,7 +1171,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
                   for c, sp in specs.items()}
             r = prime(pipe.plan.source, out, rows=rows, transcode=tr, tmpdir=tmpdir)
             p = _for_measuring(primed_pipeline(pipe, out, Codec.FBZC))
-            steps = max(4, len(rows) // pipe.plan.local_batch)
+            steps = max(4, len(rows) // pipe.plan.local_batch_size)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
             table.append((kb, rate, r.out_bytes))
     finally:
@@ -1391,9 +1391,9 @@ def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, Image
     batch = max(1, min(len(pick), 32))
 
     def strip(p: "Pipeline", rows: Sequence[int]) -> "Pipeline":
-        plan = replace(p.plan, batch=batch, seed=0, shuffle=Shuffle.NONE, rows=list(rows), window=None, rule=None,
+        plan = replace(p.plan, global_batch_size=batch, seed=0, shuffle=Shuffle.NONE, rows=list(rows), window=None, rule=None,
                        weights=None, where=None, epoch_size=None, units=None, order=None,
-                       last=forebay.Last.PARTIAL, rank=(1, 0))
+                       last=forebay.Last.PARTIAL, world_size=1, rank=0)
         im = replace(p._image, flip=False) if p._image is not None else None
         more = tuple(replace(m, flip=False) for m in p._more_images)
         return replace(p, plan=plan, _image=im, _more_images=more, _maps=(), _video=None, _more_videos=(),
@@ -1674,7 +1674,7 @@ def _mem_available_mb() -> int:
     return available_ram_bytes() // (1 << 20) or 8192
 
 
-def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[Window, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
+def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[StorageWindow, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
     """Choose a window plan that reads `pipe`'s primed dataset in whole blocks, or keep the pipeline's own plan.
 
     A primed dataset is laid out for its pipeline, and reading it item by item wastes that layout: on the zoo's
@@ -1709,7 +1709,7 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
     # with a 1 GB pool held ~4 GB of host memory and, with its page cache, hit a 12 GB limit).
     avail_mb = _mem_available_mb()
     pools = [pool for pool in (32, 64, 128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
-    cands = [{"window": forebay.Window(reuse=1, pool_mb=pool, block_mb=block)} for pool in pools for block in (2, 8, 16)]
+    cands = [{"window": forebay.StorageWindow(reuse=1, pool_mb=pool, block_mb=block)} for pool in pools for block in (2, 8, 16)]
     rows = tradeoffs(pipe, cands, steps=200, print_report=False)
     # Blocks must at least halve the requests (items read one GET each): samples of several MB
     # (RAFT: 0.89 GETs per sample in 8 MB blocks) gain nothing for the arena's memory.
@@ -1726,11 +1726,11 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
     return best["overrides"]["window"], best
 
 
-def describe_prime_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float]]") -> str:
+def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[str, float]]") -> str:
     """Describe `primed_pipeline`'s read-plan choice in one line (`prime_for` notes).
 
     Args:
-        bp: The choice, as stored in the primed pipeline's `_prime_plan`: the `Window` (or `None` for
+        bp: The choice, as stored in the primed pipeline's `_prime_plan`: the `StorageWindow` (or `None` for
             item reads), its `Tradeoffs` row, and the measured samples/s per plan (empty if not
             measured).
     """
@@ -1741,7 +1741,7 @@ def describe_prime_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, floa
         return (f"reads: item by item (~1 GET per sample) kept:{meas} blocks would need "
                 f"{row['gets_per_sample']:.3f} GETs per sample (label diversity {div}): use reads=forebay.Reads.BLOCKS "
                 "on object storage")
-    return (f"reads: block plan Window(reuse=1, pool_mb={w.pool_mb}, block_mb={w.block_mb}):{meas} "
+    return (f"reads: block plan StorageWindow(reuse=1, pool_mb={w.pool_mb}, block_mb={w.block_mb}):{meas} "
             f"{row['gets_per_sample']:.3f} GETs per sample, label diversity {div} (the order changes; each "
             "sample still once per epoch)")
 

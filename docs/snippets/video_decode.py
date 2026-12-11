@@ -5,7 +5,7 @@ import torch
 import forebay
 
 ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
-plan = forebay.Plan(ds, batch=4, seed=0)
+plan = forebay.Plan(ds, global_batch_size=4, seed=0)
 
 
 def batches(decode: forebay.VideoDecode) -> list[torch.Tensor]:

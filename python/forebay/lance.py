@@ -2,7 +2,7 @@
 
 ```python
 forebay.lance.index("s3://bucket/train.lance", endpoint=E)       # writes s3://bucket/train.lance/_forebay
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/train.lance", endpoint=E), batch=256))
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/train.lance", endpoint=E), global_batch_size=256))
 ```
 
 Blob columns (`lance.blob.v2`) are located from their descriptors: inline values in the data files, packed and
@@ -19,37 +19,16 @@ from __future__ import annotations
 import os
 import struct
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from forebay._paths import location
 from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
 
 #: Lance blob v2 descriptor kinds (lance-core `BlobKind`).
 _INLINE, _PACKED, _DEDICATED, _EXTERNAL = 0, 1, 2, 3
-
-
-@dataclass(frozen=True)
-class Indexed:
-    """What `index` wrote.
-
-    Attributes:
-        rows: Rows indexed.
-        blobs: The media columns, located by byte range.
-        columns: The other columns, copied into the manifest.
-        objects: Files the rows' media live in.
-        version: The Lance dataset version indexed.
-        manifest: Where the manifest was written.
-    """
-
-    rows: int
-    blobs: list[str]
-    columns: list[str]
-    objects: int
-    version: int
-    manifest: str
 
 
 def storage_options(uri: str, endpoint: str | None = None) -> dict[str, str] | None:
@@ -91,7 +70,8 @@ def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] |
         batch_rows: Rows per scan batch.
 
     Returns:
-        An `Indexed` result. Read `result.manifest` for the manifest location and `result.rows` for the row count.
+        An `Indexed`: the Lance dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
+        `.manifest_path`.
 
     Raises:
         ValueError: A media column is neither a blob column nor a plain binary column of a legacy data file.
@@ -214,10 +194,8 @@ def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] |
             pa.types.is_list(schema.field(c).type) or pa.types.is_large_list(schema.field(c).type)) else v
     rows = len(loc[media[0]][0]) if media else ds.count_rows()
     names = [M.object_name(p) for p in objects]
-    dest = M.write_manifest(uri, {c: (v[0], v[1], v[2]) for c, v in loc.items()}, scalars, names,
-                            f"forebay.lance (pylance {lance.__version__})", out, endpoint, None, int(ds.version))
-    return Indexed(rows=rows, blobs=media, columns=scal, objects=len(objects), version=int(ds.version),
-                   manifest=dest)
+    return M.write_indexed(uri, {c: (v[0], v[1], v[2]) for c, v in loc.items()}, scalars, names,
+                           f"forebay.lance (pylance {lance.__version__})", out, endpoint, None, int(ds.version), rows)
 
 
 def blob_path(data_dir: str, data_file_key: str, blob_id: int) -> str:
@@ -312,4 +290,4 @@ def legacy_binary_ranges(path: str, field_id: int, fields: Sequence[int], endpoi
     return out
 
 
-__all__ = ["Indexed", "blob_path", "index", "legacy_binary_ranges", "storage_options"]
+__all__ = ["blob_path", "index", "legacy_binary_ranges", "storage_options"]

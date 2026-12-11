@@ -2,7 +2,7 @@
 
 forebay has no distributed runtime of its own. A [`Plan`][forebay.Plan] is a pure function of its
 arguments, so data parallelism is arithmetic. Every rank builds the same plan, passing its own
-`rank=(size, rank)`, and reads its contiguous `batch // size` slice of each global step. No process talks
+`world_size=size, rank=rank`, and reads its contiguous `global_batch_size // world_size` slice of each global step. No process talks
 to another, nothing is broadcast, and there is no shuffle buffer to keep in step.
 
 ## One process per GPU (torchrun)
@@ -18,7 +18,7 @@ dist.init_process_group("nccl")
 size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCAL_RANK"])
 torch.cuda.set_device(local)
 
-plan = forebay.Plan(forebay.Dataset("s3://bucket/train"), batch=256, seed=0, rank=(size, rank))   # 256 is global: 64 per rank
+plan = forebay.Plan(forebay.Dataset("s3://bucket/train"), global_batch_size=256, seed=0, world_size=size, rank=rank)   # 256 is global: 64 per rank
 pipe = (forebay.Pipeline(plan).image()
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
         .to_torch(local))
@@ -27,7 +27,7 @@ for step, batch in pipe:
 ```
 
 The batch size given to `Plan` is the **global** batch. It must divide by the world size, and
-otherwise [`Plan.local_batch`][forebay.Plan.local_batch] raises `ValueError`. Every rank runs the same
+otherwise [`Plan.local_batch_size`][forebay.Plan.local_batch_size] raises `ValueError`. Every rank runs the same
 number of steps, so collectives never wait for a rank that ran out.
 
 ### Cores per rank
@@ -84,7 +84,7 @@ machine this layout delivered 6 to 12 % less than one pinned process per GPU, an
 about 0.5 GB, per extra GPU ([measured](../concepts/performance.md#measured-on-4-a100s)).
 
 ```python
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch([0, 1, 2, 3])
+pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch([0, 1, 2, 3])
 for step, batches in pipe:            # batches[i]["image"] is [64, 3, 224, 224] on cuda:i
     ...
 ```
@@ -109,7 +109,7 @@ divisibility check, a device list and a resume on another world size. Both entri
 ```text
 world size 2: rank 0 reads [41, 56, 35, 48, 36, 59, 40, 12] of step 1; union == global batch: True
 world size 4: rank 0 reads [41, 56, 35, 48] of step 1; union == global batch: True
-ValueError: global batch 10 is not divisible by data-parallel size 4
+ValueError: global_batch_size 10 is not divisible by world_size 4
 lanes: [(8, 3, 64, 64), (8, 3, 64, 64)] rows: [[52, 47, 44], [50, 62, 45]]
 resumed at step 3 rank 1 of 4 reads [21, 23, 22, 0] = slice [4:8] of the global step 3: [21, 23, 22, 0]
 ```
@@ -129,7 +129,7 @@ The plan is a function, so the step is all a resume needs. `state_dict()` record
 the rank's item position, the data-parallel layout that the position belongs to, and the plan's
 fingerprint. The fingerprint leaves out the rank, so it matches on any number of GPUs. `load_state_dict`
 uses the position when the layout is the same, and otherwise continues at the step. Save the whole state,
-and load it on any number of GPUs into a pipeline built on a new `Plan(rank=(new_size, rank))`:
+and load it on any number of GPUs into a pipeline built on a new `Plan(world_size=new_size, rank=rank)`:
 
 ```python
 torch.save({"model": ..., "data": pipe.state_dict()}, "ckpt.pt")
@@ -138,5 +138,5 @@ pipe.load_state_dict(torch.load("ckpt.pt")["data"])
 for step, batch in pipe: ...        # continues at the next global batch
 ```
 
-The position differs from `step * local_batch` only when unreadable items have been skipped
+The position differs from `step * local_batch_size` only when unreadable items have been skipped
 ([The plan as a function](../concepts/model.md)).

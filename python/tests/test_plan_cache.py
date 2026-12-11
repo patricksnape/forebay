@@ -60,7 +60,7 @@ OUT = {"image": "image", "tensor": "t", "audio": "audio", "python": "n"}
 
 
 def _epochs(uri, tuning, n=3, lane="image", window=None):
-    plan = forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0, window=window)
+    plan = forebay.Plan(forebay.Dataset(uri, endpoint=EP), global_batch_size=20, seed=0, window=window)
     pipe = LANES[lane](forebay.Pipeline(plan)).tuned(tuning)
     out, fetched = [], []
     for e in range(n):
@@ -84,7 +84,7 @@ def test_every_lane_reads_later_epochs_from_disk(remote, tmp_path, lane):
 @pytest.mark.parametrize("lane", ["image", "tensor"])
 def test_window_plans_read_later_epochs_from_disk(remote, tmp_path, lane):
     uri, _ = remote
-    w = forebay.Window(reuse=1, pool_mb=8, block_mb=1)
+    w = forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1)
     plain, _ = _epochs(uri, forebay.Tuning(), lane=lane, window=w)
     cached, fetched = _epochs(uri, forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path))),
                               lane=lane, window=w)
@@ -101,7 +101,7 @@ def test_prefetch_fills_the_cache_while_the_lane_waits(remote, tmp_path):
     def entries(prefetch):
         d = tmp_path / str(prefetch)
         t = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(d), cache_prefetch=prefetch))
-        p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=4, seed=0)))
+        p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), global_batch_size=4, seed=0)))
         p = p.tuned(t).to_numpy()
         it = iter(p.epoch(0))
         next(it)
@@ -132,7 +132,7 @@ def test_gpu_direct_reads_cached_tensors_into_the_batch_on_the_gpu(remote, tmp_p
     uri, _ = remote
 
     def run(tuning, n=3):
-        pipe = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0)))
+        pipe = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), global_batch_size=20, seed=0)))
         pipe = pipe.tuned(tuning)
         out, io_ = [], []
         for e in range(n):
@@ -165,7 +165,7 @@ def test_later_epochs_read_from_disk(remote, tmp_path):
 def test_a_small_cache_holds_part_of_the_dataset(remote, tmp_path):
     uri, size = remote
     half = forebay.Tuning(io=forebay.tuning.IO(cache_mb=size / 2 / 2**20, cache_dir=str(tmp_path)))
-    pipe = LANES["image"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0))).tuned(half)
+    pipe = LANES["image"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), global_batch_size=20, seed=0))).tuned(half)
     for e in range(3):
         p = pipe.to_numpy()
         for _ in p.epoch(e):
@@ -201,7 +201,7 @@ def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
     clips have been read, the pieces they need are on disk."""
 
     def run(tuning, n=4):
-        pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(remote_video, endpoint=EP), batch=3, seed=0))
+        pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(remote_video, endpoint=EP), global_batch_size=3, seed=0))
         pipe = pipe.video(frames=4).transform(forebay.Resize((32, 32))).tuned(tuning)
         out, fetched = [], []
         for e in range(n):
@@ -225,7 +225,7 @@ def test_resources_model_the_cache(remote, tmp_path):
     uri, _ = remote
 
     def pipe(tuning):
-        p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), batch=20, seed=0)))
+        p = LANES["tensor"](forebay.Pipeline(forebay.Plan(forebay.Dataset(uri, endpoint=EP), global_batch_size=20, seed=0)))
         return p.tuned(tuning).to_numpy()
 
     rep = pipe(forebay.Tuning(io=forebay.tuning.IO(cache_dir=str(tmp_path)))).resources()

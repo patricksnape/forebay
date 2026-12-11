@@ -87,7 +87,7 @@ def test_table_file_columns_and_shard_keys_take_templates(tmp_path):
             ti = tarfile.TarInfo(f"{k}.jpg")
             ti.size = len(b.getvalue())
             tf.addfile(ti, io.BytesIO(b.getvalue()))
-    out = forebay.index.shards(str(tmp_path), key=forebay.index.Template("{split}/{id:d}"))
+    out = forebay.index.shards(str(tmp_path), key=forebay.index.Template("{split}/{id:d}")).manifest_path
     rows = _rows(os.path.dirname(os.path.dirname(out)))
     assert [(r["split"], r["id"]) for r in rows] == [("train", 7), ("val", 9)]
 
@@ -109,3 +109,17 @@ def test_a_root_matches_whole_directories(tmp_path):
         assert rel.columns(inside, "")["class"] == ["ant", "zebra"]
     finally:
         os.chdir(cwd)
+
+
+def test_an_index_result_feeds_a_plan(tmp_path):
+    """Every indexer returns an `Indexed`: its dataset samples the indexed rows; its manifest path is the version."""
+    for c in ("ant", "zebra"):
+        (tmp_path / "img" / c).mkdir(parents=True)
+        (tmp_path / "img" / c / "a.jpg").write_bytes(b"\xff\xd8\xff")
+    res = forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"),
+                              path=forebay.index.IMAGE_FOLDER)
+    assert isinstance(res, forebay.index.Indexed) and res.rows == 2 and len(res.dataset) == 2
+    assert res.manifest_path.endswith(".penstock") and os.path.exists(res.manifest_path)
+    assert res.columns[0] == "image" and "label" in res.columns
+    plan = forebay.Plan(res.dataset, global_batch_size=2)
+    assert len(plan.source) == 2

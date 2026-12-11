@@ -18,7 +18,7 @@ PAD = (10, 20, 30)
 
 
 def take(n=6, fit=fb.Fit.SQUASH, pad=None, **kw):
-    p = (fb.Pipeline(fb.Plan(ds, batch=4, seed=3)).video(frames=4, stride=4, **kw)
+    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=3)).video(frames=4, stride=4, **kw)
          .transform(fb.Resize((224, 224), fit=fit, fill=pad)).to_torch("cuda:0"))
     out, it = [], iter(p)
     for i, (_, b) in enumerate(it):

@@ -27,7 +27,9 @@ BATCH, SIZE, RESIZE = 32, 64, 73  # (RESIZE: the evaluation short side before th
 
 
 def train_pipe() -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0)  # shuffled, endless
+    plan = forebay.Plan(
+        forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0
+    )  # shuffled, endless
     return (
         forebay.Pipeline(plan)
         .image()
@@ -46,7 +48,7 @@ def eval_pipe() -> forebay.Pipeline:
     # last batch.
     plan = forebay.Plan(
         forebay.Dataset("data/val_ds"),
-        batch=24,
+        global_batch_size=24,
         seed=0,
         shuffle=forebay.Shuffle.NONE,
         last=forebay.Last.PARTIAL,
@@ -99,7 +101,7 @@ def fit(
     opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
     scaler = torch.amp.GradScaler("cuda", enabled=device != "cpu")  # fp16 needs it, bf16 does not
     train, val = train_pipe(), eval_pipe()
-    steps_per_epoch = len(train)
+    steps_per_epoch = train.steps_per_epoch(0)
     if resume:
         ck = torch.load(resume)
         model.load_state_dict(ck["model"])

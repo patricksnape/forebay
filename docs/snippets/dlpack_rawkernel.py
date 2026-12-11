@@ -7,7 +7,7 @@ import forebay
 from forebay import _forebay
 
 plan = forebay.Plan(
-    forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/shapes/ds"), global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE
 )
 pipe = (
     forebay.Pipeline(plan)

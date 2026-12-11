@@ -1,6 +1,6 @@
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/volumes"), batch=4, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/volumes"), global_batch_size=4, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .patches(size=(32, 32, 32), samples=4, pos=1.0, neg=1.0, intensity=(-600.0, 200.0, 0.0, 1.0))

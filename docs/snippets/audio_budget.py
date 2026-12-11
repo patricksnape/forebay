@@ -3,7 +3,7 @@ import itertools
 import forebay
 
 ds = forebay.Dataset("data/ads")  # 24 clips: 4 each of 1, 2, ... 6 s
-plan = forebay.Plan(ds, batch=8, seed=0)  # at most 8 clips per batch
+plan = forebay.Plan(ds, global_batch_size=8, seed=0)  # at most 8 clips per batch
 
 # Clips fall into duration buckets of under 2 s, 2-4 s, 4-6 s and 6 s or more. Each batch holds
 # clips of one bucket, as many as fit in 12 s of padded audio (clips x the longest clip).

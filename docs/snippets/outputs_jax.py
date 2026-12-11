@@ -3,7 +3,7 @@ import jax.numpy as jnp
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=16, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()

@@ -19,7 +19,7 @@ print(report.rows, "rows;", report.out_bytes // 1024, "KiB written")
 # A pipeline with a deterministic resize: the primed dataset stores each image at the size the lane would
 # produce, so the primed lane copies pixels 1:1. plan_prime shows that choice without priming.
 det = (
-    forebay.Pipeline(forebay.Plan(src, batch=64))
+    forebay.Pipeline(forebay.Plan(src, global_batch_size=64))
     .image()
     .transform(forebay.Resize(256), forebay.CenterCrop(224))
 )

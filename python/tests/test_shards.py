@@ -21,7 +21,7 @@ def test_index_tar(tmp_path):
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
                 data[(f"d/k{i}", ext)] = b
-    out = fb.index.shards(str(tmp_path))
+    out = fb.index.shards(str(tmp_path)).manifest_path
     rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
     objs = _table.read(os.path.join(out, "objects.arrow"))["path"]
     try:  # (the manifest is standard Arrow: pyarrow, where installed, reads it the same)
@@ -66,7 +66,7 @@ def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
                 ti = tarfile.TarInfo(f"0001.{ext}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
-    out = fb.index.shards(str(tmp_path))
+    out = fb.index.shards(str(tmp_path)).manifest_path
     rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
     assert rows["key"] == ["0001", "0001"] and rows["label"] == [0, 1]
     assert len(set(rows["source"])) == 2 and all(s.endswith("#0001") for s in rows["source"])

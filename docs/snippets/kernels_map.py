@@ -6,7 +6,7 @@ from PIL import Image
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0)
 
 
 # --- .map: batch to batch, on the GPU. Queue only GPU work: the stage overlaps on a side stream.

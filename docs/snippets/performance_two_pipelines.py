@@ -10,7 +10,7 @@ ds = forebay.Dataset("data/ds")
 
 def pipe(seed: int, threads: int) -> forebay.Pipeline:
     return (
-        forebay.Pipeline(forebay.Plan(ds, batch=64, seed=seed))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=64, seed=seed))
         .image()
         .transform(
             forebay.RandomResizedCrop(224),

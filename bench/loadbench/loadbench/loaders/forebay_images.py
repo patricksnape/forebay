@@ -6,7 +6,7 @@ def _pipe(uri: str, batch: int, threads: int | None, resize_on: str = "auto", dc
           jpeg: str = "cpu", jpeg_share: float = 0.25):
     import forebay
 
-    plan = forebay.Plan(forebay.Dataset(uri), batch=batch, seed=0)
+    plan = forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=0)
     image = forebay.Pipeline(plan).image(resize_on=forebay.ResizeOn(resize_on), dct_scaling=dct_scaling,
                                              jpeg=forebay.Jpeg(jpeg), jpeg_share=jpeg_share)
     pipe = image.transform(forebay.RandomResizedCrop(224), forebay.HFlip())

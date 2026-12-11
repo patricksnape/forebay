@@ -54,7 +54,7 @@ def _check(b, steps_seen):
 
 
 def test_clip_gets_its_feature_window_on_the_cpu(ds):
-    pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
+    pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
         "feat", fb.DType.FLOAT32, (2,), rate=RATE)
     seen = []
     it = iter(pipe.to_numpy())
@@ -68,7 +68,7 @@ def test_clip_gets_its_feature_window_on_the_cpu(ds):
 @pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
                     reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA GPU")
 def test_clip_gets_its_feature_window_on_the_gpu(ds):
-    pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
+    pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
         "feat", fb.DType.FLOAT32, (2,), rate=RATE)
     it = iter(pipe.to_torch("cuda:0"))
     _, b = next(it)
@@ -78,7 +78,7 @@ def test_clip_gets_its_feature_window_on_the_gpu(ds):
 
 
 def test_feature_window_needs_a_known_span_and_a_shape(ds):
-    v = fb.Pipeline(fb.Plan(ds, batch=4)).video(frames=8, fps=8).transform(fb.Resize((224, 224)))
+    v = fb.Pipeline(fb.Plan(ds, global_batch_size=4)).video(frames=8, fps=8).transform(fb.Resize((224, 224)))
     with pytest.raises(ValueError, match="positive"):
         v.tensor("feat", fb.DType.FLOAT32, (2,), rate=0)
     with pytest.raises(ValueError, match="shape"):
@@ -86,19 +86,19 @@ def test_feature_window_needs_a_known_span_and_a_shape(ds):
     with pytest.raises(ValueError, match="already delivered"):
         v.tensor("feat", fb.DType.FLOAT32, (2,), rate=20).tensor("feat", fb.DType.FLOAT32, (8, 2))
     with pytest.raises(ValueError, match="seconds="):
-        fb.Pipeline(fb.Plan(ds, batch=4)).video(frames=8, stride=2).transform(fb.Resize((224, 224))).tensor("feat", fb.DType.FLOAT32, (2,), rate=20)
+        fb.Pipeline(fb.Plan(ds, global_batch_size=4)).video(frames=8, stride=2).transform(fb.Resize((224, 224))).tensor("feat", fb.DType.FLOAT32, (2,), rate=20)
 
 
 def test_a_primed_copy_delivers_the_same_windows(ds, tmp_path):
     """Priming carries the feature column (copied as it is), so the primed dataset's clips get the same rows."""
     from forebay.priming import _read_columns
 
-    pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
+    pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
         "feat", fb.DType.FLOAT32, (2,), rate=RATE)
     assert _read_columns(pipe) == ["media", "feat"]
     out = str(tmp_path / "primed")
     fb.prime(ds, out, columns=_read_columns(pipe), group_rows=1)
-    primed = fb.Pipeline(fb.Plan(fb.Dataset(out), batch=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
+    primed = fb.Pipeline(fb.Plan(fb.Dataset(out), global_batch_size=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
         "feat", fb.DType.FLOAT32, (2,), rate=RATE)
     a, b = iter(pipe.to_numpy()), iter(primed.to_numpy())
     (_, x), (_, y) = next(a), next(b)
@@ -110,7 +110,7 @@ def test_a_primed_copy_delivers_the_same_windows(ds, tmp_path):
 
 def test_several_columns_and_a_whole_row_tensor(ds, tmp_path):
     """A window column and a whole-row column together: the whole row is the video's tensor from its start."""
-    pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
+    pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
         "feat", fb.DType.FLOAT32, (2,), rate=RATE).tensor("text", fb.DType.FLOAT32, (16, 4), ragged=True)
     it = iter(pipe.to_numpy())
     _, b = next(it)
@@ -123,7 +123,7 @@ def test_several_columns_and_a_whole_row_tensor(ds, tmp_path):
         rows = 5 + 3 * int(row)
         assert n[j] == rows and (text[j, :rows] == int(row) + 1).all() and not text[j, rows:].any()
     # A shorter whole item (8 rows) is cut to its shape.
-    p2 = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
+    p2 = fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0)).video(frames=8, fps=8).transform(fb.Resize((32, 32))).tensor(
         "feat", fb.DType.FLOAT32, (8, 2))
     it = iter(p2.to_numpy())
     _, b2 = next(it)

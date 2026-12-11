@@ -20,7 +20,7 @@ def pipeline(uri: str, batch: int = 64, seed: int = 0, augment: bool = True) -> 
     """The recipe's training input; `augment=False` gives its test input (no flip)."""
     flip = (forebay.HFlip(0.5),) if augment else ()
     return (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .image()
         .transform(forebay.Resize((32, 32)), *flip, forebay.Normalize(MEAN, STD))
     )

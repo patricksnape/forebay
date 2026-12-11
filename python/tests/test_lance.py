@@ -41,7 +41,7 @@ def test_legacy_plain_binary_columns_in_place(tmp_path):
     uri = str(tmp_path / "legacy.lance")
     lance.write_dataset(t, uri, data_storage_version="legacy", max_rows_per_group=64, max_rows_per_file=200)
     r = forebay.lance.index(uri)
-    assert r.blobs == ["image"] and r.columns == ["label", "score"] and r.rows == 300
+    assert r.columns == ("image", "label", "score") and r.rows == 300 and len(r.dataset) == 300
     assert _values(uri) == vals
     ds = forebay.Dataset(uri)
     assert ds.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")[0] == {"label": "c0",
@@ -55,7 +55,7 @@ def test_blob_v2_columns_inline_packed_and_dedicated(tmp_path):
     uri = str(tmp_path / "blob.lance")
     lance.write_dataset(t, uri, data_storage_version="2.2")
     r = forebay.lance.index(uri)
-    assert r.blobs == ["image"] and r.rows == 7 and r.version == 1
+    assert r.columns[0] == "image" and r.rows == 7 and r.manifest_path.endswith(".penstock")
     assert _values(uri) == vals
 
 

@@ -5,7 +5,7 @@ import torch
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=32, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=32, seed=0)
 base = (
     forebay.Pipeline(plan)
     .image()

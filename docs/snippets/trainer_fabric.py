@@ -34,9 +34,10 @@ def pipeline() -> forebay.Pipeline:
     # the pipeline as it is (no fabric.setup_dataloaders, which is for torch DataLoaders).
     plan = forebay.Plan(
         forebay.Dataset("data/fa_train"),
-        batch=32,
+        global_batch_size=32,
         seed=0,
-        rank=(fabric.world_size, fabric.global_rank),
+        world_size=fabric.world_size,
+        rank=fabric.global_rank,
     )
     return (
         forebay.Pipeline(plan)

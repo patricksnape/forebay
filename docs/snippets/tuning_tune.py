@@ -1,7 +1,7 @@
 import forebay
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0))
     .image()
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     .to_torch("cuda:0")
@@ -28,7 +28,7 @@ loaded = forebay.Tuning.load(path)
 print(loaded)
 
 # Use it with tuning= on the output, or with Pipeline.tuned on a finished pipeline.
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 a = (
     forebay.Pipeline(plan)
     .image()

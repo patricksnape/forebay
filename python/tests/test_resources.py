@@ -30,7 +30,7 @@ def tds(tmp_path_factory):
 
 
 def _image(ds, tuning=None):
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), batch=8, seed=0)).image().transform(
+    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=0)).image().transform(
         forebay.RandomResizedCrop(32))
     return (p.tuned(tuning) if tuning else p).to_numpy()
 
@@ -59,7 +59,7 @@ def test_knobs_move_the_allocations(ds, tds):
                                      image=forebay.tuning.Image(staging_buffers=2))).resources()
     assert _use(lean, "read arena").bytes == 8 << 20
     assert _use(lean, "staging regions").bytes < _use(rep, "staging regions").bytes
-    tensor = forebay.Pipeline(forebay.Plan(forebay.Dataset(tds), batch=8, seed=0)).tensor(
+    tensor = forebay.Pipeline(forebay.Plan(forebay.Dataset(tds), global_batch_size=8, seed=0)).tensor(
         "t", forebay.DType.FLOAT32, (64,)).tuned(forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=16)))
     assert _use(tensor.to_numpy().resources(), "read arena").bytes == 16 << 20
 

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
 from forebay.tools._template import Template
 from forebay._paths import location
 
@@ -105,7 +106,7 @@ def _shards(root: str, pattern: str, shards: Sequence[str] | None, endpoint: str
 
 def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT, text_ext: Collection[str] = TEXT_EXT,
           out: str | None = None, shards: Sequence[str] | None = None, endpoint: str | None = None,
-          key: Template | None = None) -> str:
+          key: Template | None = None) -> Indexed:
     """Scan ROOT's shards with ranged reads and write the manifest (ROOT/_forebay, or `out`).
 
     `key`: fields to read from each sample key (`forebay.index.Template`, matched against the whole key, e.g.
@@ -113,7 +114,8 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
 
     Shards: local, s3://; http(s):// with an explicit `shards` list.
     Reads headers only, read ahead.
-    Returns where it was written."""
+    Returns an `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written
+    as `.manifest_path`."""
     root = location(root)
     uris = _shards(root, pattern, shards, endpoint)
     if not uris:
@@ -183,7 +185,7 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
     from forebay.kinds import infer
 
     kinds: dict[str, Kind] = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
-    return M.write_manifest(root if "://" in root else os.path.abspath(root), blobs, scalars,
+    return M.write_indexed(root if "://" in root else os.path.abspath(root), blobs, scalars,
                             objects, "forebay.tools.index_shards", out, endpoint, kinds)
 
 
@@ -200,7 +202,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     shards = [x.strip() for x in pathlib.Path(a.shards).read_text().splitlines() if x.strip()] if a.shards else None
     out = index(a.root, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")), a.out, shards,
                 a.endpoint)
-    print(f"manifest: {out}")
+    print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 
 
 if __name__ == "__main__":

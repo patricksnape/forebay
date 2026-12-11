@@ -33,22 +33,22 @@ def _cache(tmp_path, monkeypatch):
 
 def test_rows_select_like_where(tmp_path):
     ds = _ds(tmp_path, [i % 4 for i in range(64)])
-    want = _rows(forebay.Plan(ds, batch=8, seed=0, where="label == 2"))
+    want = _rows(forebay.Plan(ds, global_batch_size=8, seed=0, where="label == 2"))
     rows = [i for i in range(64) if i % 4 == 2]
-    assert _rows(forebay.Plan(ds, batch=8, seed=0, rows=rows)) == want == rows
+    assert _rows(forebay.Plan(ds, global_batch_size=8, seed=0, rows=rows)) == want == rows
     # A query result with a _row column, combined with where.
     sel = ds.sql("SELECT _row FROM labels WHERE label >= 2")
-    got = _rows(forebay.Plan(ds, batch=8, seed=0, rows={"_row": [r["_row"] for r in sel]}, where="label != 3"))
+    got = _rows(forebay.Plan(ds, global_batch_size=8, seed=0, rows={"_row": [r["_row"] for r in sel]}, where="label != 3"))
     assert got == rows
     with pytest.raises(ValueError, match=r"rows must be in \[0, 64\)"):
-        _rows(forebay.Plan(ds, batch=8, seed=0, rows=[64]))
+        _rows(forebay.Plan(ds, global_batch_size=8, seed=0, rows=[64]))
     with pytest.raises(ValueError, match="excludes every row"):
-        _rows(forebay.Plan(ds, batch=8, seed=0, rows=[1, 5], where="label == 2"))
+        _rows(forebay.Plan(ds, global_batch_size=8, seed=0, rows=[1, 5], where="label == 2"))
 
 
 def test_working_set_is_cached_and_invalidated(tmp_path, monkeypatch):
     ds = _ds(tmp_path, [i % 4 for i in range(64)])
-    plan = forebay.Plan(ds, batch=8, seed=0, where="label == 1", weights=forebay.Balance("label"))
+    plan = forebay.Plan(ds, global_batch_size=8, seed=0, where="label == 1", weights=forebay.Balance("label"))
     first = _rows(plan)
     assert len(os.listdir(_working.CACHE_DIR)) == 1
     calls = []
@@ -64,6 +64,6 @@ def test_working_set_is_cached_and_invalidated(tmp_path, monkeypatch):
     time.sleep(0.01)
     ds2 = _ds(tmp_path, [(i + 1) % 4 for i in range(64)])
     assert ds2.uri == ds.uri
-    second = _rows(forebay.Plan(ds2, batch=8, seed=0, where="label == 1", weights=forebay.Balance("label")))
+    second = _rows(forebay.Plan(ds2, global_batch_size=8, seed=0, where="label == 1", weights=forebay.Balance("label")))
     assert calls and second == [i for i in range(64) if (i + 1) % 4 == 1] != first
     assert len(os.listdir(_working.CACHE_DIR)) == 2

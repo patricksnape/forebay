@@ -19,13 +19,13 @@ def clustered(tmp_path_factory):
 
 def test_a_block_plan_that_clusters_classes_is_not_chosen(clustered, monkeypatch):
     monkeypatch.setattr(priming, "_mem_available_mb", lambda: 1024)  # (pools of up to 64 MB: no pool holds all)
-    pipe = forebay.Pipeline(forebay.Plan(clustered, batch=32, seed=0)).tensor("t", forebay.DType.UINT8, (256 << 10,))
+    pipe = forebay.Pipeline(forebay.Plan(clustered, global_batch_size=32, seed=0)).tensor("t", forebay.DType.UINT8, (256 << 10,))
     got = priming.block_plan(pipe)
     assert got is not None
     window, row = got
     assert row["diversity_min"] >= priming.MIN_DIVERSITY
     # The candidates with fewer requests mixed too few classes per batch (large blocks, small pools).
-    rows = forebay.tradeoffs.tradeoffs(pipe, [{"window": forebay.Window(reuse=1, pool_mb=64, block_mb=16)}], steps=200,
+    rows = forebay.tradeoffs.tradeoffs(pipe, [{"window": forebay.StorageWindow(reuse=1, pool_mb=64, block_mb=16)}], steps=200,
                                        print_report=False)
     assert rows[0]["gets_per_sample"] < row["gets_per_sample"] and rows[0]["diversity_min"] < 0.8
     assert window.block_mb < 16

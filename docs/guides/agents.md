@@ -46,7 +46,7 @@ Convert the training and evaluation loaders in train.py to forebay.
 The job runs on 8 GPUs with a batch size of 128 per GPU.
 ```
 
-The number of GPUs matters because forebay's `Plan(batch=)` is the batch over all GPUs, while torch's
+The number of GPUs matters because forebay's `Plan(global_batch_size=)` is the batch over all GPUs, while torch's
 `batch_size` is per GPU. The agent reads this from the code when it can, but the code does not always say.
 
 ### What the agent does

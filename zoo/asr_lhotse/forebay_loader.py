@@ -21,7 +21,7 @@ def pipeline(
     dp: tuple[int, int] = (1, 0),
 ) -> forebay.Pipeline:
     return forebay.Pipeline(
-        forebay.Plan(forebay.Dataset(uri), batch=max_cuts, seed=seed, rank=dp)
+        forebay.Plan(forebay.Dataset(uri), global_batch_size=max_cuts, seed=seed, rank=dp)
     ).audio(
         rate=16000,
         max_seconds=30.0,

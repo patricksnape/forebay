@@ -12,7 +12,9 @@ forebay.index.files(
 
 # Training: the same transforms as torchvision's, in the same order.
 train = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/imagenet-train"), batch=256, seed=0))
+    forebay.Pipeline(
+        forebay.Plan(forebay.Dataset("data/imagenet-train"), global_batch_size=256, seed=0)
+    )
     .image()
     .transform(
         forebay.RandomResizedCrop(224, scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3)),
@@ -25,7 +27,10 @@ train = (
 val = (
     forebay.Pipeline(
         forebay.Plan(
-            forebay.Dataset("data/imagenet-val"), batch=256, seed=0, last=forebay.Last.PARTIAL
+            forebay.Dataset("data/imagenet-val"),
+            global_batch_size=256,
+            seed=0,
+            last=forebay.Last.PARTIAL,
         )
     )
     .image()

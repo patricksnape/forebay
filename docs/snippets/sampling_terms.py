@@ -10,7 +10,7 @@ ds = forebay.Dataset("data/imb")  # 400 images: cat 240, dog 100, fox 50, owl 10
 def uses(**plan: Any) -> None:
     """Print how often each class is used in one epoch, from the plan alone: nothing is read."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     )

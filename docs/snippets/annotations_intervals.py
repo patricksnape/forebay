@@ -28,7 +28,7 @@ ann.commit()
 # Each interval is a unit, so an epoch holds one clip from every interval that passes `where`.
 plan = forebay.Plan(
     ds,
-    batch=4,
+    global_batch_size=4,
     seed=0,
     units=forebay.Intervals("actions"),
     where="score > 0.5 and action == 'walk'",

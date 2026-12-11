@@ -46,7 +46,7 @@ table holds each step's times. The saved Parquet files open in any Parquet reade
 or Polars.
 
 ```python
-pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), batch=128, shuffle=forebay.Shuffle.GLOBAL))
+pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), global_batch_size=128, shuffle=forebay.Shuffle.GLOBAL))
         .image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch("cuda:0").map(normalise))
 
 view = pipe.plan_view(steps=500)          # PlanView: numpy columns

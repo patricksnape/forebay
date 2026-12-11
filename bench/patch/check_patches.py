@@ -35,9 +35,9 @@ def crop(a, start, pad):
 
 
 def pipe(start=0, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=B, **plan)).patches(SIZE, samples=S, pos=1, neg=1)
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=B, **plan)).patches(SIZE, samples=S, pos=1, neg=1)
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8, lookahead=4))))
-    return (p.iter(start_step=start) if start else p), p
+    return (p.steps(start_step=start) if start else p), p
 
 
 def check(name, steps=8, **plan):
@@ -76,5 +76,5 @@ only = sys.argv[3:]  # e.g. "window": run only these checks
 if not only or "classic" in only:
     check("classic")
 if not only or "window" in only:
-    check("window reuse 4", window=fb.Window(reuse=S, pool_mb=256, block_mb=64))
+    check("window reuse 4", window=fb.StorageWindow(reuse=S, pool_mb=256, block_mb=64))
 

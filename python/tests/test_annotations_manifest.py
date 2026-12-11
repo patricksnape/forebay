@@ -52,7 +52,7 @@ def test_annotate_manifest_dataset(tmp_path, make):
     a = fb.attributes(ds)
     assert "quality" in a and "split" in a
     assert np.allclose(a["quality"], [i / len(keys) for i in range(len(keys))])
-    plan = fb.Plan(ds, batch=2, where="split == 'train' and quality > 0.2")
+    plan = fb.Plan(ds, global_batch_size=2, where="split == 'train' and quality > 0.2")
     view = fb.Pipeline(plan).image().transform(fb.RandomResizedCrop(32), fb.HFlip()).plan_view(steps=4, columns=("split", "quality"))
     train = a.names["split"].index("train")
     assert (view.samples["split"] == train).all() and (view.samples["quality"] > 0.2).all()

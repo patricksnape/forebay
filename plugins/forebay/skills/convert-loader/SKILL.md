@@ -74,7 +74,7 @@ equal the original class list; `ImageFolder`'s classes are sorted folder names t
 ## 3. Write the plan
 
 ```python
-plan = forebay.Plan(forebay.Dataset("ds"), batch=GLOBAL_BATCH, seed=0, rank=(world_size, rank))
+plan = forebay.Plan(forebay.Dataset("ds"), global_batch_size=GLOBAL_BATCH, seed=0, world_size=world_size, rank=rank)
 ```
 
 - **`batch` is global**: the sum over ranks. torch's `batch_size` under `DistributedSampler` is per rank, so

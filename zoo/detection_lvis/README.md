@@ -11,7 +11,7 @@ Sources: detectron2 data/samplers/distributed_sampler.py, data/common.py, data/d
 
 Data: `python zoo/detection_lvis/prepare.py COCO_VAL2017 LVIS_V1_VAL_JSON OUT` (the val2017 part of
 LVIS v1 val, 4,752 annotated images; categories as an annotation set `lvis` with Tags).
-forebay: `Plan(weights=RepeatFactor("cats"), rule=Homogeneous("orient"), window=Window(...))`.
+forebay: `Plan(weights=RepeatFactor("cats"), rule=Homogeneous("orient"), window=StorageWindow(...))`.
 
 Check (`python zoo/detection_lvis/check.py OUT`, 4 epochs, batch 16):
 | | detectron2 | forebay |

@@ -25,7 +25,7 @@ def pipeline(
     mixup: bool = True,
 ) -> forebay.Pipeline:
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .image()
         .transform(forebay.RandomResizedCrop(224, scale=(0.08, 1.0)), forebay.HFlip())
     )

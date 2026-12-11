@@ -1,7 +1,7 @@
 """Resume points: what `Pipeline.state_dict()` returns, and the plan fingerprint that checks a resume.
 
 A plan is a function of its fields and its dataset's rows; resuming is only sound on the same function. The
-fingerprint hashes every field that determines the item stream (not `rank`: a run may resume on another number
+fingerprint hashes every field that determines the item stream (not `world_size` or `rank`: a run may resume on another number
 of GPUs), the dataset's identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed
 or re-primed one with other rows does not) and the values of the attributes the plan samples by (those `where`
 names, and those its weights, batch rule and units read: the same rows with other labels do not resume)."""
@@ -166,7 +166,7 @@ def fingerprint(plan: Plan) -> tuple[str, dict[str, str]]:
     from forebay._working import selected_rows
 
     for f in dataclasses.fields(plan):
-        if f.name in ("source", "rank"):
+        if f.name in ("source", "world_size", "rank"):
             continue
         v = getattr(plan, f.name)
         if f.name == "rows" and v is not None:  # (Arrow, NumPy or list: the same membership, the same fingerprint)

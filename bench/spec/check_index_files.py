@@ -15,7 +15,7 @@ B, N = 32, 8
 
 
 def batches(uri, n=N, **ds):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **ds), batch=B, shuffle=fb.Shuffle.NONE, seed=0))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **ds), global_batch_size=B, shuffle=fb.Shuffle.NONE, seed=0))
          .image().transform(fb.Resize(146), fb.CenterCrop(128)).to_torch("cuda:0"))
     out = []
     for i, (_, b) in enumerate(p):

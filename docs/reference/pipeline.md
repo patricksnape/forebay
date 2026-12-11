@@ -107,7 +107,7 @@ options:
 
 ## Iterate and resume
 
-::: forebay.Pipeline.iter
+::: forebay.Pipeline.steps
     options:
       heading_level: 3
 

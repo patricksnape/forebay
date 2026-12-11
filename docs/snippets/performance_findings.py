@@ -2,7 +2,7 @@
 import forebay
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0))
     .image()
     .transform(
         forebay.RandomResizedCrop(224),

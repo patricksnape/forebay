@@ -10,7 +10,7 @@ a release candidate. Omit `--pre` when installing a final release. The base pack
 |---|---|
 | Linux x86_64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | everything: GPU decode and augmentation, and every CPU path |
 | Linux aarch64 (glibc 2.28+: Grace Hopper, Grace Blackwell, Arm servers with NVIDIA GPUs) | everything: GPU decode and augmentation, and every CPU path |
-| Windows x86_64 | everything: GPU decode and augmentation, and every CPU path |
+| TimeWindows x86_64 | everything: GPU decode and augmentation, and every CPU path |
 | macOS arm64 | every CPU path, since macOS has no NVIDIA driver |
 
 forebay loads CUDA lazily. The first time a pipeline uses a GPU, it loads the NVIDIA driver for CUDA 12

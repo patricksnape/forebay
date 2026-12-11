@@ -30,7 +30,9 @@ As a rule of thumb, start with `index_files` or `index_table`, which copy nothin
 packed dataset when the files are many small objects on an object store, because one packed object is read with
 far fewer requests, or when you want the ingest to re-encode.
 
-Every tool on this page accepts an S3 location ([Object stores](#object-stores)).
+Every tool on this page accepts an S3 location ([Object stores](#object-stores)). The indexers return a
+[`forebay.index.Indexed`][forebay.index.Indexed]: the indexed data as `.dataset`, ready for
+`forebay.Plan(indexed.dataset, ...)`, and the manifest version they published as `.manifest_path`.
 
 ## Files and folders
 
@@ -213,7 +215,7 @@ python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob ima
 
 ```python
 ds = forebay.Dataset("data/pq_ds")
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy(0)
+pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy(0)
 # image uint8 [4, 3, 32, 32]
 ```
 

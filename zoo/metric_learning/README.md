@@ -6,7 +6,7 @@ exhausted: every class equally often), with `m` members each from a per-class ro
 sample used about equally, no repeats within a batch while a class has >= m rows). An epoch is
 long enough to cover the largest class. [Source](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/master/src/pytorch_metric_learning/samplers/m_per_class_sampler.py)
 
-forebay: `Plan(weights=Balance("label"), rule=PerBatch("label", k=m), epoch_size=..., window=Window(...))`.
+forebay: `Plan(weights=Balance("label"), rule=PerBatch("label", k=m), epoch_size=..., window=StorageWindow(...))`.
 
 Check (`python zoo/metric_learning/check.py <image lance with label>`; ImageNet val, m 4, batch 64):
 | | reference | forebay |

@@ -24,7 +24,9 @@ def pipeline(
     shuffle: forebay.Shuffle = forebay.Shuffle.GLOBAL,
     tokenize_workers: int = 4,
 ) -> forebay.Pipeline:
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(root), batch=batch, seed=0, shuffle=shuffle))
+    p = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(root), global_batch_size=batch, seed=0, shuffle=shuffle)
+    )
     if train:
         p = p.image().transform(
             forebay.RandomResizedCrop(

@@ -29,7 +29,7 @@ def gpu_mb() -> int:
 torch.zeros(1, device="cuda")
 rss0, gpu0 = rss_mb(), gpu_mb()
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=128, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=128, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()

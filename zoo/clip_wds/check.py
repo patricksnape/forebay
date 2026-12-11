@@ -21,7 +21,7 @@ root = sys.argv[1]
 B = 50
 r = Report("clip_wds")
 tok = reference.tokenizer()
-keys = forebay.Pipeline(forebay.Plan(forebay.Dataset(root), batch=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+keys = forebay.Pipeline(forebay.Plan(forebay.Dataset(root), global_batch_size=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
 from forebay.text import column_strings  # noqa: E402
 from forebay.tools.union import _read_manifest  # noqa: E402
 

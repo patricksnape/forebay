@@ -41,9 +41,10 @@ device = None if args.cpu else jax.local_devices()[0].id
 def pipeline() -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset("data/jx_train"),
-        batch=32,
+        global_batch_size=32,
         seed=0,
-        rank=(jax.process_count(), jax.process_index()),
+        world_size=jax.process_count(),
+        rank=jax.process_index(),
     )
     pipe = forebay.Pipeline(plan).image()
     pipe = pipe.transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))

@@ -22,6 +22,7 @@ Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `
 """
 from __future__ import annotations
 
+from forebay.tools._indexed import Indexed
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template
 from forebay.tools.index_files import File
 from forebay.tools.index_files import index_files as files
@@ -31,4 +32,4 @@ from forebay.tools.index_records import index_lines as lines
 from forebay.tools.index_records import index_tfrecord as tfrecord
 from forebay.tools.index_shards import index as shards
 
-__all__ = ["files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "Bytes", "Str", "Int", "Float", "FloatList"]
+__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "Bytes", "Str", "Int", "Float", "FloatList"]

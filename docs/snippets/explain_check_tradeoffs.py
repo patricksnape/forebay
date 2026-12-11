@@ -5,9 +5,9 @@ bad = (
     forebay.Pipeline(
         forebay.Plan(
             forebay.Dataset("data/ds"),
-            batch=64,
+            global_batch_size=64,
             seed=0,
-            window=forebay.Window(reuse=1, pool_mb=8, block_mb=1),
+            window=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1),
             rule=forebay.Distinct(),
         )
     )
@@ -24,7 +24,7 @@ print([i.severity.value for i in report], len(report.errors))
 # The files in place would cost one GET each, whatever the plan.
 src = forebay.Dataset("data/ds")
 pipe = (
-    forebay.Pipeline(forebay.Plan(src, batch=32, seed=0))
+    forebay.Pipeline(forebay.Plan(src, global_batch_size=32, seed=0))
     .image()
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 )
@@ -35,7 +35,7 @@ forebay.prime(
     transcode={"image": forebay.priming.Image(forebay.Codec.JPEG, short_side=80)},
 )
 primed = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/primed-tr"), batch=32, seed=0))
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/primed-tr"), global_batch_size=32, seed=0))
     .image()
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 )

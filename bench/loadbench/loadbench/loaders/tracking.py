@@ -80,7 +80,7 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
     lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
     table = fb.UnitTable(video=tuple(u[0] for u in units), start=tuple(u[1] for u in units),
                          end=tuple(u[2] for u in units), box=tuple(tuple(u[3]) for u in units))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch, units=table))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch, units=table))
             .video(frames=frames, stride=1, crop=fb.VideoCrop.UNITS, crop_jitter=tuple(jitter), decode=fb.VideoDecode(decode))
             .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe:
@@ -107,7 +107,7 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
     n = [int(round(t1 * 25)) - int(round(t0 * 25)) for _, t0, t1, _ in units]
     clip_units = fb.ClipUnits(first=f0, rows=n, box=[box for *_, box in units])
     row_video = np.repeat(np.arange(len(vids)), counts)
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch))
             .image(clips=fb.Clips(frames, clip_units, jitter=jitter), dct_scaling=dct_scaling)
             .transform(fb.Resize((size, size) if isinstance(size, int) else size))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
@@ -135,7 +135,7 @@ def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: 
     lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
     b0 = side / 1.2
     box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch))
             .video(frames=frames, stride=1, crop=[box] * len(pu), crop_jitter=tuple(jitter),
                    decode=fb.VideoDecode(decode))
             .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))

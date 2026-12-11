@@ -2,7 +2,7 @@ from typing import Any
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()

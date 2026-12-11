@@ -106,7 +106,7 @@ The counts are uses over 40 steps of 64. Each plan argument does the following:
 | `rows=` | | row numbers, a column mapping, or an Arrow table with a `_row` column. Combined with `where`. |
 | `weights=` | any attribute | a sequence of per-row weights, or terms that multiply: `Balance(attr, alpha)`, `Mixture(attr, proportion= / repeat= / count=)`, `RepeatFactor(attr, thresh)`, `Weight(attr)` |
 | `rule=` | any attribute (window plans) | `Distinct(attr)`: one row per value in a batch; `Homogeneous(attr)`: one value per batch; `PerBatch(attr, k=)`: `batch / k` values with `k` rows each |
-| `units=` | interval sets (video) | `Intervals(set)`, `Windows(seconds, stride, within=set)` |
+| `units=` | interval sets (video) | `Intervals(set)`, `TimeWindows(seconds, stride, within=set)` |
 | `epoch_size=` | | uses per epoch; by default fixed by count or repeat terms, otherwise the rows that pass `where` |
 
 The terms are explicit. `Balance(attr, alpha=0)` gives every group an equal share, `alpha=1` keeps the
@@ -120,7 +120,7 @@ The reference pages are [`forebay.Balance`][forebay.Balance], [`forebay.Mixture`
 
 Oversampling is not free. Without a window plan, a row used three times in an epoch is read three times.
 The examples above warn about this and suppress the warning. A window plan with reuse,
-`Plan(window=forebay.Window(reuse=...))`, lets one read serve several uses
+`Plan(window=forebay.StorageWindow(reuse=...))`, lets one read serve several uses
 ([Shuffling and IO cost](../concepts/shuffle.md)).
 
 ```python
@@ -159,7 +159,7 @@ weights and rules apply per interval, and the video lane draws each clip inside 
 (4, 8, 3, 64, 64) starts (s): [0.31, 0.88, 0.0, 1.19]
 ```
 
-`forebay.Windows(seconds, stride, within=set)` cuts fixed windows over each interval, or over each whole
+`forebay.TimeWindows(seconds, stride, within=set)` cuts fixed windows over each interval, or over each whole
 video. See [Video](video.md).
 
 ## Limits

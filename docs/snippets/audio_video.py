@@ -4,7 +4,7 @@ import forebay
 
 # 16 fps video with a 16 kHz AAC track.
 ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
-plan = forebay.Plan(ds, batch=2, seed=0)
+plan = forebay.Plan(ds, global_batch_size=2, seed=0)
 
 # Each clip gets the audio of its own window, sample-accurate. With `stride`, give its length.
 pipe = (

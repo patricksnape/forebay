@@ -30,8 +30,8 @@ print(
 
 # The ops run in a fixed order, and passing them out of order is an error.
 try:
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8)).transform(
-        forebay.Normalize(), forebay.ColorJitter(0.4)
-    )
+    forebay.Pipeline(
+        forebay.Plan(forebay.Dataset("data/shapes/ds"), global_batch_size=8)
+    ).transform(forebay.Normalize(), forebay.ColorJitter(0.4))
 except ValueError as e:
     print("ValueError:", e)

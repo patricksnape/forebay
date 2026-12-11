@@ -29,7 +29,7 @@ def vds(tmp_path_factory):
 
 
 def _view(vds, draws):
-    plan = forebay.Plan(forebay.Dataset(vds), batch=3, seed=0, weights=forebay.Weight("w"), draws=draws)
+    plan = forebay.Plan(forebay.Dataset(vds), global_batch_size=3, seed=0, weights=forebay.Weight("w"), draws=draws)
     pipe = forebay.Pipeline(plan).video(frames=4).transform(forebay.Resize((16, 16)))
     pipe = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=1)))
     return pipe.plan_view(steps=12, resolve=True).samples

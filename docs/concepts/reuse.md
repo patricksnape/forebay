@@ -9,7 +9,7 @@ cache of the plan itself. `plan_view` shows the effect of most of them before yo
 | | what a repeated use skips | how to get it | what shows it |
 |---|---|---|---|
 | [the plan](#in-the-plan-oversampling) | nothing yet: it decides how often each row is used | `weights=`, `Balance`, `Mixture`, `RepeatFactor` | `plan_view`: uses per row |
-| [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.Window(reuse=k))` | `plan_view`: reads and bytes per step |
+| [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.StorageWindow(reuse=k))` | `plan_view`: reads and bytes per step |
 | [decoded pools](#decoded-pools-one-decode-several-uses) | the read and the decode | `gpu_pool_mb=` for images and video, `decoded_pool_mb=` for audio and patches | `plan_view`: pool hits (`resolve=True` for images and video) |
 | [the page cache](#the-page-cache-warm-epochs) | the read from storage | local datasets that fit in RAM | `fincore`; `prime_for` says whether the data fits |
 | [the cache](#the-cache-remote-data-kept-locally) | the read from the object store | `forebay.tuning.IO(cache_mb=)` for remote datasets | `pipe.stats()["io"]`: cache hits and bytes fetched |

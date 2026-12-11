@@ -34,7 +34,7 @@ def test_dataset_sql_over_labels(tmp_path):
 
 def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
     ds = _dataset(tmp_path)
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     out = str(tmp_path / "primed")
     forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)  # (noise: under the 30 dB floor)
     assert [f for f in os.listdir(f"{out}/labels") if f.endswith("-part-00000.parquet")]
@@ -50,7 +50,7 @@ def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
 def test_prime_for_dry_run_writes_nothing(tmp_path):
     # A dry run estimates the primed size and returns without opening the primed dataset (none was written).
     ds = _dataset(tmp_path)
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     out = str(tmp_path / "primed")
     rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, dry_run=True)
     assert rep.pipeline is None

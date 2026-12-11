@@ -75,7 +75,7 @@ def vds(tmp_path_factory):
 
 def _video(vds, batch=4, plan=None, ops=(fb.Resize((48, 64)),), **kw):
     plan = plan or dict(seed=1)
-    return fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=batch, **plan)).video(**{"frames": 4, **kw}).transform(*ops)
+    return fb.Pipeline(fb.Plan(fb.Dataset(vds), global_batch_size=batch, **plan)).video(**{"frames": 4, **kw}).transform(*ops)
 
 
 @media
@@ -84,7 +84,7 @@ def test_video_default_is_host_numpy_without_cuda(vds):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({vds!r}), batch=4, seed=1)).video(frames=4).transform(fb.Resize((48, 64)))
+        p = fb.Pipeline(fb.Plan(fb.Dataset({vds!r}), global_batch_size=4, seed=1)).video(frames=4).transform(fb.Resize((48, 64)))
         it = iter(p)
         _, b = next(it)
         x = b["video"]
@@ -153,7 +153,7 @@ def test_video_gpu_only_options_raise_on_cpu(vds):
         with pytest.raises(RuntimeError, match=msg):
             _take(_video(vds, **kw), 1)
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
-        _take(fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=4)).video(frames=4).transform(fb.Resize((32, 32))).to_numpy(
+        _take(fb.Pipeline(fb.Plan(fb.Dataset(vds), global_batch_size=4)).video(frames=4).transform(fb.Resize((32, 32))).to_numpy(
             tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=64))), 1)
     with pytest.raises(RuntimeError, match="NVDEC sessions"):
         _forebay.VideoLane(vds, 4, 4, device=None, sessions=1)
@@ -175,7 +175,7 @@ def test_video_cpu_vs_gpu(vds):
     for a, b in zip(cpu, dev):
         assert list(a["row"]) == list(b["row"]) and np.array_equal(a["frame"], b["frame"])
         assert np.allclose(a["start"], b["start"]) and np.allclose(a["crop"], b["crop"], equal_nan=True)
-    h264 = fb.Plan(fb.Dataset(vds), batch=2, seed=1, shuffle=fb.Shuffle.NONE)
+    h264 = fb.Plan(fb.Dataset(vds), global_batch_size=2, seed=1, shuffle=fb.Shuffle.NONE)
     cpu = _take(fb.Pipeline(h264).video(frames=4).transform(fb.Resize((48, 64))), 1)[0]
     nv = _take(fb.Pipeline(h264).video(frames=4).transform(fb.Resize((48, 64))).to_numpy(0), 1)[0]
     assert list(cpu["row"]) == [0, 1] and nv["failures"] == 0
@@ -210,7 +210,7 @@ def ads(tmp_path_factory):
 
 
 def _audio(ads, batch=4, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(ads), batch=batch, seed=2)).audio(**kw)
+    return fb.Pipeline(fb.Plan(fb.Dataset(ads), global_batch_size=batch, seed=2)).audio(**kw)
 
 
 #: name -> .audio() options.
@@ -236,7 +236,7 @@ def test_audio_default_no_cuda(ads):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({ads!r}), batch=4, seed=2)).audio()
+        p = fb.Pipeline(fb.Plan(fb.Dataset({ads!r}), global_batch_size=4, seed=2)).audio()
         it = iter(p)
         for _ in range(5):
             _, b = next(it)
@@ -292,7 +292,7 @@ def tds(tmp_path_factory):
 
 def _tensors(tds, h=fb.DType.UINT16, **kw):
     """The tensor columns; `h` holds bfloat16 bits: NumPy reads them as uint16 (it has no bfloat16)."""
-    return (fb.Pipeline(fb.Plan(fb.Dataset(tds), batch=8, seed=5, **kw)).tensor("f", fb.DType.FLOAT32, (4, 3))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5, **kw)).tensor("f", fb.DType.FLOAT32, (4, 3))
             .tensor("h", h, (8,)).tensor("r", fb.DType.INT32, (5, 2), ragged=True))
 
 
@@ -310,7 +310,7 @@ def _check_tensors(b):
         assert (r[i, :n] == row).all() and not r[i, n:].any()
 
 
-@pytest.mark.parametrize("window", [None, fb.Window(reuse=2, block_mb=1)])
+@pytest.mark.parametrize("window", [None, fb.StorageWindow(reuse=2, block_mb=1)])
 def test_tensor_lane_on_cpu(tds, window):
     bs = _take(_tensors(tds, window=window), 6)
     for b in bs:
@@ -330,7 +330,7 @@ def test_tensor_lane_on_cpu_failed_reads_zero_their_slots(tmp_path):
     os.truncate(paths[3], (1 << 20) // 2 + 100)  # (1 MiB items read as four 256 KiB parts: two land, two fail)
     os.remove(paths[5])
     tuning = fb.Tuning(io=fb.tuning.IO(part_mb=0.25))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), batch=4, seed=1))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=1))
             .tensor("t", fb.DType.FLOAT32, (256, 1024)).to_numpy(tuning=tuning, max_failures=100))
     failed = 0
     it = iter(pipe)
@@ -353,7 +353,7 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({tds!r}), batch=8, seed=5)).tensor("f", fb.DType.FLOAT32, (4, 3))
+        p = fb.Pipeline(fb.Plan(fb.Dataset({tds!r}), global_batch_size=8, seed=5)).tensor("f", fb.DType.FLOAT32, (4, 3))
         it = iter(p)
         for _ in range(8):
             _, b = next(it)
@@ -403,7 +403,7 @@ def vols(tmp_path_factory):
 
 
 def _patches(uri, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=4, seed=3)).patches(size=(24, 20, 16), samples=2, **kw)
+    return fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=4, seed=3)).patches(size=(24, 20, 16), samples=2, **kw)
 
 
 def test_patches_on_cpu_match_the_volumes(vols):
@@ -431,7 +431,7 @@ def test_patches_no_cuda(vols):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({uri!r}), batch=4, seed=3)).patches(size=(24, 20, 16), samples=2,
+        p = fb.Pipeline(fb.Plan(fb.Dataset({uri!r}), global_batch_size=4, seed=3)).patches(size=(24, 20, 16), samples=2,
                                                                                 intensity=(-500.0, 500.0, 0.0, 1.0))
         it = iter(p)
         for _ in range(4):
@@ -504,7 +504,7 @@ def test_offsets_on_cpu_numpy_without_torch(tds):
         import forebay as fb
         state = np.arange(40, dtype=np.float32)[:, None] * 10
         groups = np.repeat(np.arange(4), 10)
-        p = (fb.Pipeline(fb.Plan(fb.Dataset({tds!r}), batch=8, seed=5)).tensor("f", fb.DType.FLOAT32, (4, 3))
+        p = (fb.Pipeline(fb.Plan(fb.Dataset({tds!r}), global_batch_size=8, seed=5)).tensor("f", fb.DType.FLOAT32, (4, 3))
              .offsets(state, deltas=[-2, 0, 3], groups=groups, key="row", out="state"))
         it = iter(p)
         for _ in range(5):
@@ -525,7 +525,7 @@ def test_offsets_on_cpu_numpy_without_torch(tds):
 def test_offsets_follow_the_library(tds):
     torch = pytest.importorskip("torch")
     state = np.arange(40, dtype=np.float32)[:, None]
-    p = fb.Pipeline(fb.Plan(fb.Dataset(tds), batch=8, seed=5)).tensor("f", fb.DType.FLOAT32, (4, 3)).offsets(
+    p = fb.Pipeline(fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5)).tensor("f", fb.DType.FLOAT32, (4, 3)).offsets(
         state, deltas=[-1, 1], key="row", out="state")
     b = _take(p.to_torch("cpu"), 1)[0]
     assert isinstance(b["state"], torch.Tensor) and b["state"].device.type == "cpu"

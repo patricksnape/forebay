@@ -14,7 +14,7 @@ def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: 
     import forebay as fb
 
     src = fb.Dataset(uri, endpoint=endpoint, kind=fb.SourceKind(kind))
-    plan = fb.Plan(src, batch=batch, units=fb.Segments(segments) if segments else None)
+    plan = fb.Plan(src, global_batch_size=batch, units=fb.Segments(segments) if segments else None)
     video = fb.Pipeline(plan).video(frames=frames, stride=stride, align=fb.Align(align), decode=fb.VideoDecode(decode),
                                     buckets=[tuple(b) for b in buckets] if buckets else None)
     pipe = (video.transform(fb.Resize(None if buckets else (size, size)))

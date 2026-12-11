@@ -21,7 +21,7 @@ GEO = (
 
 def pipeline(uri: str, batch: int = 4, seed: int = 0, photometric: bool = True) -> forebay.Pipeline:
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .image(column="img1")
         .transform(forebay.Resize((436, 1024)), columns=["img1"])
         .image(column="img2")

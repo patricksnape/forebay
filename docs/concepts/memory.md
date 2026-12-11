@@ -26,7 +26,7 @@ you can size a container and know which knob to turn when memory runs short or a
 | page cache, manifest | the rows' locations and labels, decompressed once per machine into `~/.cache/forebay/manifests` and memory-mapped: shared by every process on the machine, not copied into each ([The manifest](manifest.md#how-a-job-reads-the-manifest)) | rows, about 24 bytes each on disk | by the kernel, under pressure |
 
 Pools and regions are created when the pipeline starts iterating and live until that iteration is closed.
-A `pipe.iter()` generator closes on `close()` or on garbage collection, so a finished pipeline does not keep
+A `pipe.steps()` generator closes on `close()` or on garbage collection, so a finished pipeline does not keep
 them. Output pools allocate buffers on demand up to their cap, so a loop that returns each batch quickly
 uses fewer buffers than the cap.
 
@@ -154,7 +154,7 @@ arena is therefore
 ```
 
 With the defaults that is 1.1 GiB of host memory, not 256 MiB.
-[`Window.memory_mb`][forebay.Window.memory_mb] computes it. The pool is clipped to the dataset's stored
+[`StorageWindow.memory_mb`][forebay.StorageWindow.memory_mb] computes it. The pool is clipped to the dataset's stored
 size plus one block, so a small dataset does not pay for a pool it cannot fill.
 
 A smaller arena would deadlock, so you cannot tune the bound below this. To use less memory, lower
@@ -228,7 +228,7 @@ process. Run heavy jobs in a unit with a memory cap, so that an overrun kills th
 
 The speed knobs are fields of the sections of [`forebay.Tuning`][forebay.Tuning], named here as
 `section.field`. For example, `loader.threads` is `forebay.Tuning(loader=forebay.tuning.Loader(threads=))`.
-The window plan's knobs are on `Window`.
+The window plan's knobs are on `StorageWindow`.
 
 | knob | sizes | default | change it when |
 |---|---|---|---|
@@ -244,7 +244,7 @@ The window plan's knobs are on `Window`.
 | `pools.decoded_pool_mb` | the host decoded pool for audio and patches | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |
 | `video.gpu_pool_mb`, `image.gpu_pool_mb` | the GPU decoded pool in VRAM (video; images with a window plan) | 0 (off) | frames or images repeat (keyframe-aligned clips, oversampled rows) and VRAM is spare |
 | `video.hybrid_extra_mb` | VRAM for the output batches that the CPU workers decode ahead in hybrid video decode | 1024 | VRAM is tight (lower it) |
-| `Window(pool_mb=)`, `block_mb=` | the window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |
+| `StorageWindow(pool_mb=)`, `block_mb=` | the window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |
 
 `forebay.tune` can set all of them per machine and save the result ([Tuning](tuning.md)), and
 `Pipeline.explain()` prints the tuning in effect.

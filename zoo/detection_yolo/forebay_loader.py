@@ -61,7 +61,7 @@ def pipeline(
     uri: str, lvis_json: str, batch: int = 16, seed: int = 0, mosaic: bool = True
 ) -> forebay.Pipeline:
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .image()
         .transform(forebay.ResizeShortestEdge(S, max_size=S, divisibility=S))
     )

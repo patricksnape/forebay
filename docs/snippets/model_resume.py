@@ -2,7 +2,7 @@ from collections.abc import Iterable
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 
 
 def make() -> forebay.Pipeline:
@@ -35,4 +35,4 @@ resumed = make()  # as in a new process
 resumed.load_state_dict(state)
 print("resumed run == uninterrupted run:", rows(resumed, 3) == reference[3:])
 
-print("iter(start_step=3):             ", rows(make().iter(start_step=3), 3) == reference[3:])
+print("steps(start_step=3):            ", rows(make().steps(start_step=3), 3) == reference[3:])

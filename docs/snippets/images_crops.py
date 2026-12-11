@@ -1,6 +1,8 @@
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/sized"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
+plan = forebay.Plan(
+    forebay.Dataset("data/sized"), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE
+)
 wh = forebay.Pipeline(plan).attributes()
 print("source of item 0:", int(wh["width"][0]), "x", int(wh["height"][0]))
 

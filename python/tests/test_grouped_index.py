@@ -51,7 +51,7 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
                             int(rows["blob.len"][i])) for i in range(150)]
     assert got == vals
     # The engine reads it too (Rust: groups.arrow at open, the part on first use).
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(out), batch=10, seed=0, shuffle=forebay.Shuffle.NONE)
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(out), global_batch_size=10, seed=0, shuffle=forebay.Shuffle.NONE)
                             ).python(lambda s: {"n": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, columns=["blob"])
     it = iter(pipe.to_numpy())
     _, b = next(it)

@@ -45,13 +45,15 @@ with targs.main_process_first():  # (indexed once, by the main process, before t
 
 def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
     # The plan's rank is the Trainer's: forebay gives each process its share of every global batch.
-    rank = (targs.world_size, targs.process_index)
+    world_size, rank = targs.world_size, targs.process_index
     if train:
-        plan = forebay.Plan(forebay.Dataset(dataset), batch=32, seed=0, rank=rank)
+        plan = forebay.Plan(
+            forebay.Dataset(dataset), global_batch_size=32, seed=0, world_size=world_size, rank=rank
+        )
         ops = (forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
     else:
         plan = forebay.Plan(
-            forebay.Dataset(dataset), batch=16, seed=0, rank=rank,
+            forebay.Dataset(dataset), global_batch_size=16, seed=0, world_size=world_size, rank=rank,
             shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
         )  # fmt: skip
         ops = (forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(*STATS))

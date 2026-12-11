@@ -46,7 +46,7 @@ def ds(tmp_path_factory):
 
 
 def _plan(ds, **kw):
-    return fb.Plan(ds, batch=2, seed=0, **{"shuffle": fb.Shuffle.NONE, **kw})
+    return fb.Plan(ds, global_batch_size=2, seed=0, **{"shuffle": fb.Shuffle.NONE, **kw})
 
 
 def test_decoder_sizing_moves_targets_with_the_images(ds):
@@ -134,7 +134,7 @@ def test_targets_are_checked_on_the_finished_pipeline(tmp_path):
     fb.index.table(root, {"image": paths, "mask": masks}, files={"image": fb.index.File(), "mask": fb.index.File()})
     fb.kinds.set_kinds(root, {"mask": fb.kinds.Kind(role=fb.Role.MASK)})
     # The mask is added after the decoder-side resize: the check runs again when the pipeline is built.
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=2, seed=0)).image().transform(fb.Resize((8, 8)))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0)).image().transform(fb.Resize((8, 8)))
          .tensor("mask", fb.DType.UINT8, (16, 16)))
     with pytest.raises(ValueError, match=r"mask \(MASK\)"):
         p.to_numpy()
@@ -154,7 +154,7 @@ def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
     os.remove(paths[5])  # (an unreadable item: the stream skips it, so positions run ahead of step x batch)
 
     def pipe():
-        return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=2, seed=0, shuffle=fb.Shuffle.NONE)).image().to_numpy()
+        return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE)).image().to_numpy()
 
     p = pipe()
     full = [(s, b["row"].tolist()) for s, b in itertools.islice(p, 6)]
@@ -211,7 +211,7 @@ def test_consecutive_epochs_carry_the_stream_position(tmp_path):
     os.remove(paths[2])  # (a skip shifts every later position by one)
 
     def pipe():
-        return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=2, seed=0, shuffle=fb.Shuffle.NONE)).image().to_numpy()
+        return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE)).image().to_numpy()
 
     p = pipe()
     a, b = p.epoch_bounds(1)
@@ -243,7 +243,7 @@ def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
         return fb.Dataset(root)
 
     def pipe(ds):
-        return fb.Pipeline(fb.Plan(ds, batch=4, seed=0, where="label == 1")).image().to_numpy()
+        return fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0, where="label == 1")).image().to_numpy()
 
     a = dataset("a", [i % 2 for i in range(32)])
     b = dataset("b", [1 - i % 2 for i in range(32)])  # (the same rows and keys, the labels inverted)
@@ -269,7 +269,7 @@ def test_the_plan_view_reads_every_lane(tmp_path):
         extra.append(str(tmp_path / f"{i}.t"))
     root = str(tmp_path / "ds")
     fb.index.table(root, {"image": paths, "t": extra}, files={"image": fb.index.File(), "t": fb.index.File()})
-    plan = fb.Plan(fb.Dataset(root), batch=4, seed=0, shuffle=fb.Shuffle.NONE)
+    plan = fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE)
     images = fb.Pipeline(plan).image().plan_view(steps=1)
     both = fb.Pipeline(plan).image().tensor("t", fb.DType.UINT8, (1,)).plan_view(steps=1)
     png = int(images.samples["bytes"].sum())
@@ -281,13 +281,13 @@ def test_the_plan_view_reads_every_lane(tmp_path):
 def test_the_prime_order_is_the_global_plans_on_every_rank(ds):
     from forebay.priming import _plan_order
 
-    def order(rank):
-        plan = fb.Plan(ds, batch=4, seed=0, rank=rank)
+    def order(world_size, rank):
+        plan = fb.Plan(ds, global_batch_size=4, seed=0, world_size=world_size, rank=rank)
         return _plan_order(fb.Pipeline(plan).image(), 16).tolist()
 
-    one = order((1, 0))
+    one = order(1, 0)
     assert sorted(one) == list(range(16))
-    assert order((2, 0)) == one and order((2, 1)) == one and order((4, 3)) == one
+    assert order(2, 0) == one and order(2, 1) == one and order(4, 3) == one
 
 
 def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
@@ -301,7 +301,7 @@ def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
     fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)]}, files={"image": fb.index.File()})
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=4, seed=0, shuffle=fb.Shuffle.NONE)).image()
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE)).image()
     view = pipe.plan_view(steps=8)  # (storage order: classes 0 and 1 only)
     window = diversity(view)
     planned = diversity(view, pipe._label_distribution())
@@ -323,8 +323,8 @@ def test_the_planners_first_use_order_matches_the_plan_view(ds):
     from forebay.priming import _plan_order
 
     for shuffle in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(4)):
-        for p in (fb.Pipeline(fb.Plan(ds, batch=4, seed=1, shuffle=shuffle)).image(),
-                  fb.Pipeline(fb.Plan(ds, batch=4, seed=1, shuffle=shuffle)).image().tensor("mask", fb.DType.UINT8,
+        for p in (fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=1, shuffle=shuffle)).image(),
+                  fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=1, shuffle=shuffle)).image().tensor("mask", fb.DType.UINT8,
                                                                                             (16, 16))):
             a, b = p.epoch_bounds(0)
             rows = p.plan_view(steps=b - a, start=a).samples["row"].tolist()
@@ -351,7 +351,7 @@ def sorted_ds(tmp_path_factory):
 def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
     from forebay.tools.plan_metrics import diversity_across
 
-    stored = fb.Pipeline(fb.Plan(sorted_ds, batch=8, seed=0, shuffle=fb.Shuffle.NONE)).image()
+    stored = fb.Pipeline(fb.Plan(sorted_ds, global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE)).image()
     a = diversity_across(stored, windows=4, steps=2, epochs=2)
     assert a["by"] == "label" and a["baseline"] == "plan" and len(a["windows"]) == 5  # (+1 across the boundary)
     assert {w["epoch"] for w in a["windows"]} == {0, 1} and a["missing_max"] == 3  # (2 steps of one class)
@@ -359,7 +359,7 @@ def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
     # Storage order cycles cameras every row: by camera, the same plan mixes as well as i.i.d.
     cam = diversity_across(stored, windows=4, steps=2, epochs=2, by="camera")
     assert cam["by"] == "camera" and cam["missing_max"] == 0 and cam["diversity_min"] > 0.9
-    shuffled = fb.Pipeline(fb.Plan(sorted_ds, batch=8, seed=0)).image()
+    shuffled = fb.Pipeline(fb.Plan(sorted_ds, global_batch_size=8, seed=0)).image()
     assert diversity_across(shuffled, windows=4, steps=2, epochs=2)["diversity_min"] > a["diversity_min"]
     # A window longer than an epoch sees each row again an epoch of steps later.
     long = diversity_across(stored, windows=1, steps=12, epochs=1)
@@ -369,5 +369,5 @@ def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
 
 
 def test_the_summary_names_labels_the_viewed_steps_miss(sorted_ds):
-    view = fb.Pipeline(fb.Plan(sorted_ds, batch=8, seed=0, shuffle=fb.Shuffle.NONE)).image().plan_view(steps=2)
+    view = fb.Pipeline(fb.Plan(sorted_ds, global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE)).image().plan_view(steps=2)
     assert view.summary()["labels_missing"] == 3

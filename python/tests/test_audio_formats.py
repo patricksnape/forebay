@@ -26,7 +26,7 @@ def test_audio_lane_decodes(tmp_path, ext, codec):
         paths.append(p)
     fb.index.table(str(tmp_path / "ds"), {"audio": paths, "label": [0, 1, 2, 3], "duration": [1, 1, 1, 1]},
                 files={"audio": fb.index.File()})
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), batch=4, seed=0)).audio(rate=16000, seconds=0.5)
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0)).audio(rate=16000, seconds=0.5)
     it = iter(pipe.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))) if fb.gpu_available() else pipe)
     _, b = next(it)
     it.close()
@@ -67,7 +67,7 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
     ds = fb.Dataset(str(tmp_path / "ds"))
     for f0 in range(20, 40):
         units = fb.UnitTable(video=(0,), start=(f0 / 25,), end=(f0 / 25 + 0.04,))
-        pipe = fb.Pipeline(fb.Plan(ds, batch=1, seed=0, units=units)).video(frames=1, fps=25, decode=fb.VideoDecode.CPU).transform(fb.Resize((32, 32))).audio(rate=44100, mono=True, seconds=0.5)
+        pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=1, seed=0, units=units)).video(frames=1, fps=25, decode=fb.VideoDecode.CPU).transform(fb.Resize((32, 32))).audio(rate=44100, mono=True, seconds=0.5)
         it = iter(pipe.to_numpy())
         _, b = next(it)
         it.close()

@@ -28,7 +28,7 @@ def _dataset(tmp_path, n=24):
 
 def _pipe(ds, pool_mb):
     # Every row four times an epoch; a 1 MiB pool holds 16 of the 24 rows (16000 float32 samples each).
-    plan = fb.Plan(ds, batch=8, seed=0, weights=[4.0] * 24)
+    plan = fb.Plan(ds, global_batch_size=8, seed=0, weights=[4.0] * 24)
     tuning = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=pool_mb), loader=fb.tuning.Loader(threads=2))
     return fb.Pipeline(plan).audio(rate=16000, seconds=1.0, mono=True).tuned(tuning)
 

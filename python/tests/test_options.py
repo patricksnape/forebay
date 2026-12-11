@@ -132,7 +132,7 @@ def test_device_strings_as_torch_writes_them():
 
 def test_plan_names_forebay_spelling_of_dataloader_keywords(tmp_path):
     ds = fb.Pack(str(tmp_path))
-    for kw, hint in [("batch_size", "pass batch=, the global batch"), ("drop_last", "pass last=forebay.Last.DROP"),
+    for kw, hint in [("batch_size", "pass global_batch_size=, the batch over all ranks"), ("drop_last", "pass last=forebay.Last.DROP"),
                      ("sampler", "pass weights=, rows= or order="), ("num_workers", "threads are a runtime setting"),
                      ("pin_memory", "batches arrive on the output device")]:
         _rejects(lambda: fb.Plan(ds, **{kw: 1}), f"Plan() takes no {kw}=: {hint}")

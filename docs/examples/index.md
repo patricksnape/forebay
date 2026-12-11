@@ -19,7 +19,7 @@ is. "Primed + tuned" is forebay after [`prime_for`][forebay.priming.prime_for] a
 |---|---|---|---|
 | [cinic10_lance](cinic10_lance.md) | lance-deeplearning-recipes CINIC-10 | an existing Lance dataset read in place ([`Pipeline.image`][forebay.Pipeline.image], [`Pipeline.fields`][forebay.Pipeline.fields]) | x4.1 / x4.2 |
 | [flickr8k_clip](flickr8k_clip.md) | lance-deeplearning-recipes CLIP on Flickr8k | an existing Lance dataset in place, [`forebay.text.Longest`][forebay.text.Longest] over a list of captions, [`forebay.text.Tokenizer`][forebay.text.Tokenizer] | x7.4 / x8.6 |
-| [metric_learning](metric_learning.md) | pytorch-metric-learning MPerClassSampler | [`Balance`][forebay.Balance], [`PerBatch`][forebay.PerBatch], [`Window`][forebay.Window] plans | x11.1 / x12.6 |
+| [metric_learning](metric_learning.md) | pytorch-metric-learning MPerClassSampler | [`Balance`][forebay.Balance], [`PerBatch`][forebay.PerBatch], [`StorageWindow`][forebay.StorageWindow] plans | x11.1 / x12.6 |
 | [detection_lvis](detection_lvis.md) | detectron2 repeat-factor sampling, aspect grouping, ResizeShortestEdge | [`RepeatFactor`][forebay.RepeatFactor], [`Homogeneous`][forebay.Homogeneous], short-edge resize on a per-batch canvas, box and polygon transforms | x3.9 / x3.4 |
 | [clip_wds](clip_wds.md) | open_clip webdataset | [`Pipeline.text`][forebay.Pipeline.text], [`Tokenizer`][forebay.text.Tokenizer], [`Choice`][forebay.text.Choice], tar shards in place | x4.7 / x14.8 |
 | [medical_monai](medical_monai.md) | MONAI RandCropByPosNegLabeld | [`Pipeline.patches`][forebay.Pipeline.patches], background above an image threshold | x74.3 / x65.5 |

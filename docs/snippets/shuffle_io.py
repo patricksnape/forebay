@@ -8,12 +8,14 @@ orders = {
     "forebay.Runs(8)": dict(shuffle=forebay.Runs(8)),
     "forebay.Blocks(16, 4)": dict(shuffle=forebay.Blocks(16, 4)),
     "forebay.Shuffle.NONE": dict(shuffle=forebay.Shuffle.NONE),
-    "forebay.Window(reuse=2)": dict(window=forebay.Window(reuse=2, pool_mb=4, block_mb=1)),
+    "forebay.StorageWindow(reuse=2)": dict(
+        window=forebay.StorageWindow(reuse=2, pool_mb=4, block_mb=1)
+    ),
 }
 print(f"{'plan':20} {'reads':>6} {'MB read':>8}")
 for name, kw in orders.items():
     pipe = (
-        forebay.Pipeline(forebay.Plan(src, batch=32, seed=0, **kw))
+        forebay.Pipeline(forebay.Plan(src, global_batch_size=32, seed=0, **kw))
         .image()
         .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
     )

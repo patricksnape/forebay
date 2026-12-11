@@ -104,7 +104,7 @@ on the desktop (12 cores, RTX 2060 SUPER, other jobs running), at batch 256 with
 | `forebay.Blocks(64, 16)` | 4,917 | 0.17 |
 | `forebay.Blocks(256, 16)` | 2,837 | 0.60 |
 | `forebay.Blocks(256, 16)`, `read_arena_mb=1024` | 4,703 | 0.17 |
-| `forebay.Window(reuse=1, pool_mb=256, block_mb=)` 2, 8, 32 MB | 7,572, 8,188, 8,586 | 0.051, 0.013, 0.008 |
+| `forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=)` 2, 8, 32 MB | 7,572, 8,188, 8,586 | 0.051, 0.013, 0.008 |
 | `forebay.priming.prime_for` copy on the same store, `reads=forebay.Reads.BLOCKS` | 9,893 to 10,056 | 0.007 |
 | `forebay.priming.prime_for` copy, `reads=forebay.Reads.ITEMS` | 2,015 to 2,021 | 0.90 to 0.97 |
 
@@ -114,7 +114,7 @@ order is random.
 The levers, in order:
 
 1. **Fewer, larger reads.** If the stored order is random, as `build_pack` and `prime_for` write it, a window
-   plan reads the fewest requests: `Plan(window=forebay.Window(reuse=1, pool_mb=256, block_mb=8))`.
+   plan reads the fewest requests: `Plan(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8))`.
    `forebay.Runs(k)` and `forebay.Blocks(b, w)` are a smaller step. A block shuffle merges the reads of the
    batches that share its window, up to a quarter of the read arena: keep `b x w x` the mean item size under
    `read_arena_mb / 4` (256 MiB by default), or raise `forebay.tuning.IO(read_arena_mb=)`. A dataset
@@ -165,7 +165,7 @@ buffers ([Memory](https://forebay.readthedocs.io/en/latest/concepts/memory/)).
 
 ## Several GPUs, one process per GPU (torchrun)
 
-Every rank builds the same `Plan` with `rank=(world_size, rank)` and reads its slice of each global batch
+Every rank builds the same `Plan` with `world_size=world_size, rank=rank` and reads its slice of each global batch
 ([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)); `batch` is the global batch size. The ranks' pipelines share
 nothing, so what they compete for is the machine's cores.
 
@@ -364,9 +364,9 @@ when the stage takes a third of the wait. The table lists every message the code
 | Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |
 | Ingest the folder once into a packed dataset (speed or cost) | video | the videos are indexed on the fly on each run | `forebay.tools.ingest_video` |
 | N clips skipped: codec not decodable on NVDEC; N clips shorter than requested; N items skipped / replaced (quality) | video | problems in the data | transcode; `short=forebay.Short.SKIP`; `forebay.debug(log=True)` |
-| Decompress on the GPU (or add workers); Reading binds (workers idle); The PCIe link binds (speed or cost) | patches | CPU decompression, the reads, or the link binds | `decompress=forebay.Decompress.GPU`; `Window(reuse=samples)`; a smaller dtype |
+| Decompress on the GPU (or add workers); Reading binds (workers idle); The PCIe link binds (speed or cost) | patches | CPU decompression, the reads, or the link binds | `decompress=forebay.Decompress.GPU`; `StorageWindow(reuse=samples)`; a smaller dtype |
 | The PCIe link binds; Read more items at once; The store's throughput binds; Latency binds the reads; Tensors are small for object storage (speed or cost) | tensor | the link, concurrency, the store or the request size binds | `io.io_limit`; `forebay.tune` (`loader.lookahead`, `tensor.remote_window`); store several items per row; a nearer store or a local copy |
-| More threads for the per-sample function; Reads bind (speed) | `.python` | its threads are saturated, or the reader is | `forebay.tuning.Python(threads=)`; `Window` or `Runs` |
+| More threads for the per-sample function; Reads bind (speed) | `.python` | its threads are saturated, or the reader is | `forebay.tuning.Python(threads=)`; `StorageWindow` or `Runs` |
 
 The order follows an estimated gain, capped at the ceiling when `ceiling(step)` has been measured. Trust the
 order, and treat the magnitudes as rough ([Limits](https://forebay.readthedocs.io/en/latest/concepts/explain/#limits)).

@@ -35,7 +35,9 @@ class BertInputs:
 
 def pipeline(uri: str, tokenizer: object, batch: int = 32, seed: int = 0) -> forebay.Pipeline:
     """The recipe's input, in its order (unshuffled). `tokenizer`: bert-base-cased, from transformers."""
-    plan = forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(
+        forebay.Dataset(uri), global_batch_size=batch, seed=seed, shuffle=forebay.Shuffle.NONE
+    )
     return (
         forebay.Pipeline(plan)
         .image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU)

@@ -27,13 +27,13 @@ def fn(sample):
 
 
 def pipe(threads=8, **plan):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50", **plan))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1, where="label < 50", **plan))
             .fields("label").python(fn, columns=["image"]).tuned(fb.Tuning(python=fb.tuning.Python(threads=threads))))
 
 
 def take(p, n, start=None):
     out = []
-    for i, (s, b) in enumerate(p.iter(start_step=start) if start else p):
+    for i, (s, b) in enumerate(p.steps(start_step=start) if start else p):
         out.append(b)
         if i == n - 1:
             break
@@ -50,9 +50,9 @@ def probe(sample):
     return fn(sample)
 
 
-take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50")).fields("label").python(probe), 1)
+take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1, where="label < 50")).fields("label").python(probe), 1)
 assert seen == {"type": "Blob", "zero_copy": True}, seen
-cb = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50")).fields("label")
+cb = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1, where="label < 50")).fields("label")
           .python(fn, columns=["image"], blobs=fb.Blobs.BYTES), 4)
 a, b = take(pipe(1), 12), take(pipe(8), 12)
 assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(cb, a)), "views != bytes"
@@ -64,7 +64,7 @@ r = take(pipe(), 4, start=8)
 assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(r, a[8:12])), "resume differs"
 print(f"1 vs 8 threads identical, rows == plan_view, resume ok; batch {a[0]['image'].shape} {a[0]['label'][:4]}")
 
-w = pipe(window=fb.Window(reuse=4, pool_mb=64, block_mb=4), weights=fb.Mixture("label", repeat={0: 4}))
+w = pipe(window=fb.StorageWindow(reuse=4, pool_mb=64, block_mb=4), weights=fb.Mixture("label", repeat={0: 4}))
 wb = take(w, 8)
 assert sum((x["row"] for x in wb), []) == w.plan_view(steps=8).samples["row"].tolist()
 p = pipe()
@@ -79,8 +79,8 @@ def mosaic(sample):
     return np.vstack([np.hstack(tiles[:2]), np.hstack(tiles[2:])])
 
 
-m1 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).python(mosaic).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))), 3)
-m2 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).python(mosaic).tuned(fb.Tuning(python=fb.tuning.Python(threads=8))), 3)
+m1 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1)).python(mosaic).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))), 3)
+m2 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1)).python(mosaic).tuned(fb.Tuning(python=fb.tuning.Python(threads=8))), 3)
 assert m1[0].shape == (B, 64, 64, 3) and all(np.array_equal(x, y) for x, y in zip(m1, m2))
 print("mosaic with extra reads: deterministic", m1[0].shape)
 
@@ -91,10 +91,10 @@ def flaky(sample):
     return fn(sample)
 
 
-fb_ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).fields("label").python(flaky, on_error=fb.OnError.REPLACE), 5)
+fb_ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1)).fields("label").python(flaky, on_error=fb.OnError.REPLACE), 5)
 print("on_error=replace: failures", [x["failures"] for x in fb_])
 try:
-    take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).fields("label").python(flaky), 5)
+    take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, seed=1)).fields("label").python(flaky), 5)
     raise AssertionError("did not raise")
 except ValueError:
     print("on_error=raise: raised")

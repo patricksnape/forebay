@@ -8,7 +8,9 @@ ds = forebay.Dataset("data/shapes/ds")
 
 def pipe(size: int = 1, rank: int = 0, batch: int = 16) -> forebay.Pipeline:
     return (
-        forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, rank=(size, rank)))
+        forebay.Pipeline(
+            forebay.Plan(ds, global_batch_size=batch, seed=0, world_size=size, rank=rank)
+        )
         .image()
         .transform(forebay.Resize(73), forebay.CenterCrop(64))
     )
@@ -36,7 +38,7 @@ for size in (2, 4):
 
 # 2. The global batch must divide by the world size.
 try:
-    forebay.Plan(ds, batch=10, rank=(4, 0)).local_batch
+    forebay.Plan(ds, global_batch_size=10, world_size=4, rank=0).local_batch_size
 except ValueError as e:
     print("ValueError:", e)
 
@@ -53,7 +55,7 @@ print(
 
 # 4. Resume on another world size. The checkpoint's step is all that is needed.
 one = pipe().to_torch("cuda:0")
-it = one.iter()
+it = one.steps()
 for _ in range(3):
     next(it)
 state = one.state_dict()

@@ -36,7 +36,7 @@ class MosaicBoxes:
 
 
 plan = forebay.Plan(
-    forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE
 )
 # Decode only: 128x128 uint8 images.
 plain = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128)))

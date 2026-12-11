@@ -10,13 +10,13 @@ interrupted. forebay ships none of this code: each script shows the few lines a 
 ## What every framework needs
 
 - **forebay shards, the framework does not.** Build the plan with the framework's world size and rank,
-  `Plan(rank=(world_size, rank))`. Turn off the framework's own sharding (Lightning's
+  `Plan(world_size=world_size, rank=rank)`. Turn off the framework's own sharding (Lightning's
   `use_distributed_sampler=False`), and do not pass the pipeline to a call that wraps DataLoaders
   (`fabric.setup_dataloaders`, `accelerator.prepare`).
 - **Batches are already on the device.** `to_torch(device)` with the framework's device for this rank
   (`trainer.strategy.root_device`, `fabric.device`, `accelerator.device`, `TrainingArguments.device`).
   The framework's own move to the device then has nothing to do.
-- **`Plan(batch=)` is the global batch**, over every rank: each rank gets `batch // world_size`.
+- **`Plan(global_batch_size=)` is the global batch**, over every rank: each rank gets `batch // world_size`.
 - **The pipeline's position goes into the checkpoint, next to the weights.** `pipe.state_dict()` is the
   step the training loop has consumed, and `pipe.load_state_dict()` makes the pipeline continue from it.
   The same seed then gives the same samples and the same augmentation draws. Save at an optimizer step:

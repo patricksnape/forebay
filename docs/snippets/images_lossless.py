@@ -23,7 +23,7 @@ print(
     {c: k.codec.value for c, k in forebay.kinds.kinds(ds).items()}
 )  # inferred from the extensions
 
-plan = forebay.Plan(ds, batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+plan = forebay.Plan(ds, global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE)
 for column, fmt in (("fbzc", forebay.ImageFormat.FBZC), ("png", forebay.ImageFormat.AUTO)):
     pipe = (
         forebay.Pipeline(plan)

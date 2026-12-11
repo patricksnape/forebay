@@ -23,7 +23,11 @@ def curriculum(
 pipe = (
     forebay.Pipeline(
         forebay.Plan(
-            ds, batch=40, seed=0, order=forebay.Order(curriculum), last=forebay.Last.PARTIAL
+            ds,
+            global_batch_size=40,
+            seed=0,
+            order=forebay.Order(curriculum),
+            last=forebay.Last.PARTIAL,
         )
     )
     .image()
@@ -42,7 +46,7 @@ for e in range(2):
 keys = forebay.row_keys(ds)
 recorded = [keys[i] for i in (12, 7, 399, 7)]
 p = (
-    forebay.Pipeline(forebay.Plan(ds, batch=4, order=forebay.Order.from_keys(recorded)))
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, order=forebay.Order.from_keys(recorded)))
     .image()
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
 )

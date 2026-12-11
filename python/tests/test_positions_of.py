@@ -22,7 +22,7 @@ def ds(tmp_path_factory):
 
 
 def _pipe(ds, **plan):
-    p = forebay.Plan(forebay.Dataset(ds), batch=8, seed=3, **plan)
+    p = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=3, **plan)
     return forebay.Pipeline(p).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip()).to_numpy()
 
 
@@ -35,16 +35,16 @@ def test_positions_are_where_the_plan_delivers_the_row(ds):
         view = pipe.plan_view(steps=b2 - a, start=a).samples
         for row in (0, 17, 39):
             want = sorted(int(p) for p in np.asarray(view["position"])[np.asarray(view["row"]) == row])
-            assert pipe.positions_of(row, epochs=3) == want, plan
-    assert _pipe(ds, weights=weights).positions_of(0, epochs=3) == []
+            assert pipe.positions_of(row, epochs=range(3)) == want, plan
+    assert _pipe(ds, weights=weights).positions_of(0, epochs=range(3)) == []
 
 
 def test_the_sample_and_batch_are_the_run_s(ds):
     pipe = _pipe(ds)
-    ps = pipe.positions_of(17, epochs=3)
+    ps = pipe.positions_of(17, epochs=range(3))
     assert len(ps) == 3  # (each row once per epoch)
     run = {}
-    for step, b in pipe.iter(start_step=0):
+    for step, b in pipe.steps(start_step=0):
         run[step] = {k: np.asarray(b[k]).copy() for k in ("row", "position", "image")}
         if step >= ps[-1] // 8:
             break
@@ -68,7 +68,7 @@ def test_batch_at_leaves_the_resume_point(ds):
 
 def test_an_unread_row_has_no_positions_and_another_rank_s_position_is_refused(ds):
     assert _pipe(ds).positions_of(10_000) == []
-    rank1 = _pipe(ds, rank=(2, 1))
+    rank1 = _pipe(ds, world_size=2, rank=1)
     with pytest.raises(ValueError, match="rank 0 of 2"):
         rank1.item_at(0)
     assert rank1.item_at(4)["position"] == 4
@@ -77,7 +77,7 @@ def test_an_unread_row_has_no_positions_and_another_rank_s_position_is_refused(d
 def _uses(pipe, row, epochs):
     """The row's samples by epoch: (epoch, its images) for each use."""
     out = {}
-    for p in pipe.positions_of(row, epochs=epochs):
+    for p in pipe.positions_of(row, epochs=range(epochs)):
         it = pipe.item_at(p)
         out.setdefault(int(it["epoch"]), []).append((np.asarray(it["image"]), int(it["draw"])))
     return out
@@ -121,14 +121,14 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
         paths.append(str(p))
     forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [0] * 7}, files={"image": forebay.index.File()})
     os.remove(paths[0])
-    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4, seed=0, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(16)).to_numpy()
     live, cursors, positions, images = {}, {}, {}, {}
     import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        for step, b in pipe.iter(start_step=0):
+        for step, b in pipe.steps(start_step=0):
             live[step] = np.asarray(b["row"]).tolist()
             positions[step] = np.asarray(b["position"]).tolist()
             images[step] = np.array(b["image"])
@@ -170,7 +170,7 @@ def wavs(tmp_path_factory):
 
 
 def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs):
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(wavs), batch=4, seed=1)).audio(
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(wavs), global_batch_size=4, seed=1)).audio(
         rate=8000, max_seconds=0.25, buckets=[0.18, 0.30], budget=forebay.Budget(seconds=0.5, flush_epochs=True),
     ).to_numpy()
     for e in (0, 1):
@@ -188,7 +188,7 @@ def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
     """Ranks run the same steps; a rank whose share of the last step is past the epoch gets an empty batch."""
     rows, steps = [], []
     for rank in (0, 1):
-        plan = forebay.Plan(forebay.Dataset(wavs), batch=12, seed=1, rank=(2, rank))
+        plan = forebay.Plan(forebay.Dataset(wavs), global_batch_size=12, seed=1, world_size=2, rank=rank)
         pipe = forebay.Pipeline(plan).audio(
             rate=8000, max_seconds=0.25, budget=forebay.Budget(seconds=0.5, flush_epochs=True)).to_numpy()
         batches = list(pipe.epoch(0))
@@ -200,3 +200,26 @@ def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
                 assert pipe.item_at(int(p))["position"] == p
     assert steps[0] == steps[1]
     assert sorted(rows) == list(range(12))  # (every clip exactly once across the ranks)
+
+
+def test_a_steps_start_is_its_own(tmp_path):
+    """steps(start_step=) starts that stream only: a later iteration starts at the resume point."""
+    from PIL import Image
+
+    d = tmp_path / "img" / "a"
+    d.mkdir(parents=True)
+    for i in range(8):
+        Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(d / f"{i}.png")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.png"), path=forebay.index.IMAGE_FOLDER)
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=forebay.Shuffle.NONE)
+    pipe = forebay.Pipeline(plan).image().to_numpy()
+    it = pipe.steps(start_step=3)
+    it.close()  # (closed before its first batch)
+    it = iter(pipe)
+    assert next(it)[0] == 0
+    it.close()
+    it = pipe.steps(start_step=2)
+    assert next(it)[0] == 2 and pipe.state_dict()["step"] == 3  # (its progress is the pipeline's)
+    it.close()
+    with pytest.raises(TypeError, match="range"):
+        pipe.positions_of(0, epochs=2)

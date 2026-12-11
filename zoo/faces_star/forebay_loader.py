@@ -80,7 +80,9 @@ def pipeline(
         box=tuple(tuple(u[3]) for u in units),
     )
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed, units=table))
+        forebay.Pipeline(
+            forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed, units=table)
+        )
         .video(
             frames=frames,
             stride=1,
@@ -155,7 +157,7 @@ def pipeline_precrop(
     box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
     n = len(json.load(open(os.path.join(meta, "precrop.json")))["units"])
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .video(
             frames=frames,
             stride=1,
@@ -240,7 +242,7 @@ def pipeline_frames(
     decode with DCT scaling).
     """
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .image(clips=forebay.Clips(frames, frame_units(meta), jitter=jitter))
         .transform(forebay.Resize((size, size)))
         .map(FrameLandmarks(meta, size))

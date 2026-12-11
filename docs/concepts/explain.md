@@ -120,7 +120,7 @@ checks also run when iteration starts, as Python warnings, and do not stop it.
 
 ```text
 [error] Distinct rule met in 0.0% of batches: over 300 planned steps, below min_share=0.95 (policy forebay.RulePolicy.CARRY)
-    fix: smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute; or Distinct(..., min_share=...) to accept the plan
+    fix: smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute; or Distinct(..., min_share=...) to accept the plan
 ['error'] 1
 plan                                                        samples/s   bound  GET/smp  MB/smp read/use  $/epoch divers. div.min missing rule ok   pool
   shuffle=forebay.Shuffle.GLOBAL, no window                     56523      io    0.035   0.012     7.47   0.0000    1.00    1.00       0       -      -

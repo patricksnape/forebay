@@ -38,8 +38,8 @@ def canonical(workers):
 
 
 def pipeline(uri):
-    plan = forebay.Plan(forebay.Dataset(uri), batch=B, seed=0, weights=forebay.Balance("label"), rule=forebay.PerBatch("label", k=M),
-                   epoch_size=10**7, window=forebay.Window(reuse=8, pool_mb=256, block_mb=16))
+    plan = forebay.Plan(forebay.Dataset(uri), global_batch_size=B, seed=0, weights=forebay.Balance("label"), rule=forebay.PerBatch("label", k=M),
+                   epoch_size=10**7, window=forebay.StorageWindow(reuse=8, pool_mb=256, block_mb=16))
     return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
 
 

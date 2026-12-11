@@ -10,7 +10,11 @@ units = forebay.UnitTable.chunks(ds, frames=24)
 pipe = (
     forebay.Pipeline(
         forebay.Plan(
-            ds, batch=4, units=units, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL
+            ds,
+            global_batch_size=4,
+            units=units,
+            shuffle=forebay.Shuffle.NONE,
+            last=forebay.Last.PARTIAL,
         )
     )
     .video(frames=24, whole=True)
@@ -22,7 +26,7 @@ frames = collections.defaultdict(list)
 for step, batch in pipe.epoch(0):
     for row, f in zip(batch["row"].tolist(), batch["frame"].tolist()):
         frames[row] += [i for i in f if i >= 0]  # -1 is padding after a video's last frame
-print(len(units.video), "chunks in", len(pipe), "steps")
+print(len(units.video), "chunks in", pipe.steps_per_epoch(0), "steps")
 for row in sorted(frames)[:3]:
     print(
         "video",

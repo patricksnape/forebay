@@ -5,7 +5,7 @@ import forebay
 
 # A folder of videos, read in place with no ingest step. Labels come from the first sub-directory.
 folder = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
-plan = forebay.Plan(folder, batch=4, seed=0)
+plan = forebay.Plan(folder, global_batch_size=4, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .video(frames=8, stride=2)
@@ -38,7 +38,7 @@ print(sorted(os.listdir("data/vds_demo")))
 print(
     {
         k: v[:3].tolist()
-        for k, v in forebay.Pipeline(forebay.Plan(indexed, batch=1))
+        for k, v in forebay.Pipeline(forebay.Plan(indexed, global_batch_size=1))
         .video()
         .transform(forebay.Resize((224, 224)))
         .attributes()

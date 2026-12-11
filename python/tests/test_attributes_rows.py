@@ -13,5 +13,5 @@ def test_rows_without_attribute_columns(tmp_path):
             (tmp_path / f"{k}{i}.bin").write_bytes(bytes([i]) * 4)
         rows.append({"img1": str(tmp_path / f"a{i}.bin"), "img2": str(tmp_path / f"b{i}.bin")})
     fb.index.table(str(tmp_path), rows, files={"img1": fb.index.File(), "img2": fb.index.File()})
-    a = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=4)).attributes()
+    a = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4)).attributes()
     assert a.values == {} and a.rows == 12

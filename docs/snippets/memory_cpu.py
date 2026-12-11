@@ -15,7 +15,7 @@ if len(sys.argv) > 1:
         loader=forebay.tuning.Loader(max_batches_out=n),
         io=forebay.tuning.IO(read_arena_mb=arena),
     )
-    plan = forebay.Plan(forebay.Dataset("data/ds"), batch=128, seed=0)
+    plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=128, seed=0)
     pipe = (
         forebay.Pipeline(plan)
         .image()

@@ -708,7 +708,7 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     # runs), each read with the merge window the lane would use for it.
     alts = []
     if not pipe._image.clips:
-        b = pipe.plan.local_batch
+        b = pipe.plan.local_batch_size
         for sh in [Runs(k) for k in (16, 64) if k <= b] + [Blocks(64, 16)]:
             alts.append((sh, lane.read_plan(READ_PLAN_STEPS, shuffle=sh.value)))
     alts = [(sh, a) for sh, a in alts if a["gets"] < 0.5 * cur["gets"]]
@@ -850,7 +850,7 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
         return
     alts = []
     for sh in (Runs(16), Blocks(16, 64)):
-        if pipe._video is None and pipe.plan.local_batch % 16 == 0:
+        if pipe._video is None and pipe.plan.local_batch_size % 16 == 0:
             a = pipe.plan_view(steps=AUDIO_PLAN_STEPS, shuffle=sh).summary()
             if a["gets_per_sample"] < 0.5 * per:
                 alts.append((sh, a))
@@ -933,7 +933,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
             "Reading binds (workers idle)" + ("" if window else ": read each volume once for its patches"),
             f"the workers are {100 * busy:.0f}% busy while the loop waits: the chunk reads are the limit "
             f"({per_chunks:.1f} chunks per patch)",
-            ("Plan(window=forebay.Window(reuse=samples, pool_mb=..., block_mb=...)) so a volume is read whole once and "
+            ("Plan(window=forebay.StorageWindow(reuse=samples, pool_mb=..., block_mb=...)) so a volume is read whole once and "
              "serves all its patches" if not window else "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) / forebay.tune(pipe)"),
             gain=1.5, kind=FindingKind.SPEED))
     if loader_bound and gbps > 0.75 * h2d:
@@ -1092,6 +1092,6 @@ def _explain_python(pipe: Pipeline, st: _Stats) -> Report:
     if waits / wall > 0.2 and t.get("read_s", 0.0) > 0.8 * wall:
         r.findings.append(Finding(
             "Reads bind", f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
-            "Plan(window=forebay.Window(...)) or shuffle=forebay.Runs(k) merges reads (pipe.tradeoffs())", gain=1.5))
+            "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads (pipe.tradeoffs())", gain=1.5))
     r.loader_bound = waits / wall > 0.2
     return r

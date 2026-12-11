@@ -24,7 +24,7 @@
 
 ::: forebay.Intervals
 
-::: forebay.Windows
+::: forebay.TimeWindows
 
 ::: forebay.source_rows
 
@@ -63,6 +63,8 @@
       members: false
 
 ::: forebay.index.files
+
+::: forebay.index.Indexed
 
 ::: forebay.index.table
 

@@ -28,7 +28,7 @@ def test_index_files_records_image_sizes(tmp_path):
     keys = [pathlib.Path(os.path.relpath(k, tmp_path / "img")).as_posix() for k in forebay.row_keys(ds)]  # (any OS)
     assert [(int(w), int(h)) for w, h in zip(attrs["width"], attrs["height"])] == [sizes[k] for k in keys]
     # The crop box each sample drew, inside its source image, and the flip.
-    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip()).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip()).to_numpy()))
     crop = np.asarray(b["crop"])
     assert not np.isnan(crop).any() and "flip" in b
     for r, (x, y, w, h) in zip(b["row"], crop):
@@ -80,7 +80,7 @@ def test_dataset_len_rows_and_classes(tmp_path):
     with pytest.raises(IndexError):
         ds[3]
     # One row, decoded, as the record's docstring shows.
-    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=1, rows=[2], last=forebay.Last.PARTIAL)).image().to_numpy()))
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, global_batch_size=1, rows=[2], last=forebay.Last.PARTIAL)).image().to_numpy()))
     assert b["image"].shape[-2:] == (6, 8) and list(b["row"]) == [2]
 
 
@@ -92,7 +92,7 @@ def test_first_failed_sample_warns_once(tmp_path):
     (tmp_path / "img" / "6.jpg").write_bytes(b"\xff\xd8" + b"\0" * 64 + b"\xff\xd9")
     rows = {"image": [str(tmp_path / "img" / f"{i}.jpg") for i in range(7)], "width": [8] * 7, "height": [6] * 7}
     forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
-    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=7, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=7, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((6, 8)))
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
@@ -110,7 +110,7 @@ def test_list_arguments_as_torchvision_takes_them(tmp_path):
         _write(str(tmp_path / "img" / f"{i}.jpg"), 40, 30, "JPEG")
     forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.jpg"))
     ds = forebay.Dataset(str(tmp_path / "ds"))
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=4)).image().transform(
+    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4)).image().transform(
         forebay.RandomResizedCrop([16, 16], scale=[0.5, 1.0]), forebay.Normalize([0.5, 0.5, 0.5], [0.2, 0.2, 0.2]))
     _, b = next(iter(pipe.to_numpy()))
     assert b["image"].shape == (4, 3, 16, 16)
@@ -124,7 +124,7 @@ def test_a_user_column_named_failures_is_not_a_count(tmp_path):
     for i in range(4):
         _write(str(tmp_path / "img" / f"{i}.jpg"), 8, 6, "JPEG")
     forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.jpg"))
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4)).python(
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4)).python(
         lambda s: {"failures": np.zeros(3)})
     _, b = next(iter(pipe))
     assert b["failures"].shape == (4, 3)

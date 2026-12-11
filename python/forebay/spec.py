@@ -4,7 +4,7 @@ The spec works over any attribute (annotations or the dataset's own columns). Ev
 arrays the deterministic planner consumes: expected uses per epoch (0 = excluded) and group codes.
 
 ```python
-plan = forebay.Plan(ds, batch=256,
+plan = forebay.Plan(ds, global_batch_size=256,
     where="split == 'train' and quality > 0.3",
     weights=forebay.Balance("subject") * forebay.Mixture("source", repeat={"internal": 3}),
     rule=forebay.Distinct("video"))
@@ -683,7 +683,7 @@ class Intervals:
 
 
 @dataclass(frozen=True)
-class Windows:
+class TimeWindows:
     """Fixed-length units over each video or interval.
 
     A remainder of at least `min_tail` seconds gets a last window ending at the span's end; a span shorter
@@ -771,23 +771,23 @@ def _windows(a: NDArray, b: NDArray, seconds: float, stride: float, min_tail: fl
     return np.asarray(idx, np.int64), np.asarray(st, float), np.asarray(en, float)
 
 
-def unit_attributes(attrs: AttrsLike, units: Intervals | Windows) -> UnitAttributes:
+def unit_attributes(attrs: AttrsLike, units: Intervals | TimeWindows) -> UnitAttributes:
     """The unit table of `units` over a dataset's attributes.
 
-    Each unit has its row's attributes, its interval's columns (`Intervals` / `Windows(within=)`),
+    Each unit has its row's attributes, its interval's columns (`Intervals` / `TimeWindows(within=)`),
     `seconds` (its length) and `row` (its video, a category).
 
     Args:
         attrs: The dataset's attributes.
-        units: The units: [`Intervals`][forebay.Intervals] or [`Windows`][forebay.Windows].
+        units: The units: [`Intervals`][forebay.Intervals] or [`TimeWindows`][forebay.TimeWindows].
 
     Returns:
         The units' attributes and the unit table.
 
     Raises:
-        ValueError: A named interval set is missing, `Windows` needs a `duration_s` attribute and there is
+        ValueError: A named interval set is missing, `TimeWindows` needs a `duration_s` attribute and there is
             none, or the units are empty.
-        TypeError: `units` is not `Intervals` or `Windows`.
+        TypeError: `units` is not `Intervals` or `TimeWindows`.
     """
 
     def interval_set(name: str) -> dict[str, Any]:
@@ -800,7 +800,7 @@ def unit_attributes(attrs: AttrsLike, units: Intervals | Windows) -> UnitAttribu
         it = interval_set(units.set)
         span = np.arange(len(it["row"]))
         row, start, end = np.asarray(it["row"], np.int64), np.asarray(it["start"], float), np.asarray(it["end"], float)
-    elif isinstance(units, Windows):
+    elif isinstance(units, TimeWindows):
         if units.seconds <= 0 or (units.stride is not None and units.stride <= 0):
             raise ValueError("Windows: seconds and stride must be > 0")
         if units.within is not None:
@@ -809,7 +809,7 @@ def unit_attributes(attrs: AttrsLike, units: Intervals | Windows) -> UnitAttribu
         else:
             it = None
             if "duration_s" not in attrs:
-                raise ValueError("Windows over whole videos need a duration_s attribute (or use Segments)")
+                raise ValueError("TimeWindows over whole videos need a duration_s attribute (or use Segments)")
             d = np.asarray(attrs["duration_s"], float)
             if np.isnan(d).any():
                 raise ValueError("Windows: some videos have no duration_s (use Segments, which probes them)")

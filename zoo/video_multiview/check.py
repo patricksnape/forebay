@@ -21,7 +21,7 @@ import reference as R  # noqa: E402
 uri = sys.argv[1]
 r = Report("video_multiview")
 V = L.CLIPS * L.CROPS
-a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).video().transform(forebay.Resize((224, 224))).attributes().values
+a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).video().transform(forebay.Resize((224, 224))).attributes().values
 it = iter(L.pipeline(uri, videos=2).to_torch("cuda:0"))
 frames_ok = boxes_ok = grouped = loop_views = views = 0
 batches = []

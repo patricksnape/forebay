@@ -17,7 +17,9 @@ def pipeline(
     units = forebay.UnitTable.multiview(
         ds, clips=CLIPS, crops=CROPS, frames=FRAMES, stride=STRIDE, short=224
     )
-    plan = forebay.Plan(ds, batch=videos * CLIPS * CROPS, shuffle=forebay.Shuffle.NONE, units=units)
+    plan = forebay.Plan(
+        ds, global_batch_size=videos * CLIPS * CROPS, shuffle=forebay.Shuffle.NONE, units=units
+    )
     return (
         forebay.Pipeline(plan)
         .video(frames=FRAMES, stride=STRIDE, crop=forebay.VideoCrop.UNITS, decode=decode)

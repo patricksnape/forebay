@@ -26,7 +26,7 @@ print("WeightedRandomSampler  ", np.bincount(labels[drawn], minlength=4).tolist(
 def epoch_counts(**plan: Any) -> list[int]:
     """The class counts of epoch 0 under the plan options `plan`."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     )

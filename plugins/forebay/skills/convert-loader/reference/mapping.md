@@ -9,7 +9,7 @@ The data-in calls are `forebay.index.files` / `.table` / `.shards` / `.tfrecord`
 | `DataLoader(...)` | forebay | notes |
 |---|---|---|
 | `dataset` | `Plan(source)` | a `Dataset` (manifest, Lance, S3) or `Pack` |
-| `batch_size` | `Plan(batch=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
+| `batch_size` | `Plan(global_batch_size=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
 | `shuffle=True` | `Plan(shuffle=forebay.Shuffle.GLOBAL)` (default) | `shuffle=False` is `forebay.Shuffle.NONE`; the others trade randomness for fewer reads ([Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/)) |
 | `sampler`, `batch_sampler` | `Plan(where=, weights=, rule=, window=, units=, epoch_size=)` | declarative, not a Python object: see [Sampling and balance](https://forebay.readthedocs.io/en/latest/concepts/sampling/) |
 | `num_workers` | `forebay.tuning.Loader(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
@@ -51,10 +51,10 @@ correspondence is:
 |---|---|
 | `shuffle=True`, a new order per epoch via `sampler.set_epoch(e)` | the default; every epoch is another permutation, a function of `(seed, epoch)`: nothing to call |
 | `shuffle=False` | `Plan(shuffle=forebay.Shuffle.NONE)`: storage order every epoch |
-| `DistributedSampler(num_replicas, rank)` | `Plan(rank=(size, rank))`; each rank reads a contiguous `batch // size` slice of every global batch ([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)) |
+| `DistributedSampler(num_replicas, rank)` | `Plan(world_size=size, rank=rank)`; each rank reads a contiguous `global_batch_size // world_size` slice of every global batch ([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)) |
 | `Subset`, `random_split`, filtering | `Plan(where="split == 'train'")` over a column, or index separate datasets |
 | a seeded `Generator` | `Plan(seed=)` |
-| `len(loader)` | `len(pipe)` (epoch 0); `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)` |
+| `len(loader)` | `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)`; `len(forebay.Epochs(pipe))` |
 | one pass over the data | `for step, batch in pipe.epoch(e)` |
 | `for images, labels in loader` | `for step, batch in pipe.epoch(e)`, then `batch["image"]`, `batch["label"]` |
 | `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |

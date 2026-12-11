@@ -377,7 +377,7 @@ def _first(p):
 def test_cpu_pipeline_runs_the_stages(root):
     """A CPU pipeline (no to_*(): NumPy) runs augment / geometric / mixup natively; the batch equals the reference
     ops applied to the plain uint8 batch."""
-    base = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
+    base = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
     x = _first(base)
     b = _first(base.transform(*_PIPE_OPS))
     assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32 and b["image"].shape == (8, 3, 40, 40)
@@ -393,7 +393,7 @@ def test_cpu_pipeline_runs_the_stages(root):
 def test_cpu_pipeline_equals_gpu_pipeline(root):
     """The same pipeline on the CPU and on the GPU (resize=CPU: identical uint8 batches) gives the same augmented
     batches, to float rounding."""
-    p = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3)).image(resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
+    p = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3)).image(resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
     a = _first(p)["image"]
     b = _first(p.to_torch("cuda:0"))["image"].cpu().numpy()
     assert np.abs(a - b).max() < 1e-5
@@ -404,7 +404,7 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         import sys
         import numpy as np
         import forebay as fb
-        p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image()
+        p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3)).image()
              .transform(fb.RandomResizedCrop(48), fb.HFlip(), fb.RandomScaleCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()))
         it = iter(p)
         _, b = next(it)

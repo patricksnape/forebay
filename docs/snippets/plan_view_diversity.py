@@ -2,7 +2,7 @@ import forebay
 
 # The toy set, read in storage order (its images are stored by class) and globally shuffled.
 for shuffle in (forebay.Shuffle.NONE, forebay.Shuffle.GLOBAL):
-    plan = forebay.Plan(forebay.Dataset("data/ds"), batch=32, seed=0, shuffle=shuffle)
+    plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=32, seed=0, shuffle=shuffle)
     pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(64))
     missing = pipe.plan_view(steps=2).summary()["labels_missing"]
     d = pipe.diversity(windows=4, steps=2)  # (4 windows over 2 epochs, one across the boundary)

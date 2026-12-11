@@ -12,8 +12,8 @@ B = (4, 8, 11, 13, 14, 15, 16, 18)
 
 
 def pipe(start=0, buckets=B, **plan):
-    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=32, **plan)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
-    return (p.iter(start_step=start) if start else p), p
+    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=32, **plan)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
+    return (p.steps(start_step=start) if start else p), p
 
 
 def check(name, steps=40, **plan):
@@ -39,11 +39,11 @@ def check(name, steps=40, **plan):
 
 
 check("classic buckets")
-check("window, buckets -> Homogeneous", window=fb.Window(reuse=1, block_mb=4))
-check("window, where duration > 10", window=fb.Window(reuse=1, block_mb=4), where="duration > 10")
-check("window, Balance(speaker)", window=fb.Window(reuse=1, block_mb=4), weights=fb.Balance("speaker"))
+check("window, buckets -> Homogeneous", window=fb.StorageWindow(reuse=1, block_mb=4))
+check("window, where duration > 10", window=fb.StorageWindow(reuse=1, block_mb=4), where="duration > 10")
+check("window, Balance(speaker)", window=fb.StorageWindow(reuse=1, block_mb=4), weights=fb.Balance("speaker"))
 
-for name, plan in (("classic", {}), ("window 4 MB", {"window": fb.Window(reuse=1, block_mb=4)})):
+for name, plan in (("classic", {}), ("window 4 MB", {"window": fb.StorageWindow(reuse=1, block_mb=4)})):
     it, p = pipe(**plan)
     for i, _ in enumerate(it):
         if i == 5: t = time.perf_counter()

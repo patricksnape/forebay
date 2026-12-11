@@ -33,7 +33,7 @@ kern = forebay.Kernel(
     constexprs={"BLOCK": 1024},
 )
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()

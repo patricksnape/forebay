@@ -22,7 +22,7 @@ class Annotations:
 
 
 plan = forebay.Plan(
-    forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE
 )
 base = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128))).map(Annotations())
 

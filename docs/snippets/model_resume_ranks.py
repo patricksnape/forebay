@@ -2,13 +2,13 @@ import dataclasses
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 
 
 def make(ranks: int, rank: int) -> forebay.Pipeline:
     """Rank `rank` of a `ranks`-GPU run (each rank is its own process in a real run)."""
     return (
-        forebay.Pipeline(dataclasses.replace(plan, rank=(ranks, rank)))
+        forebay.Pipeline(dataclasses.replace(plan, world_size=ranks, rank=rank))
         .image()
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_numpy()

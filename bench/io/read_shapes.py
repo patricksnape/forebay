@@ -53,7 +53,7 @@ def make_step():
 
 
 def pipeline(ds, **plan_kw):
-    return (forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0, **plan_kw)).image()
+    return (forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0, **plan_kw)).image()
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD)))
 
 
@@ -95,9 +95,9 @@ def main(argv: list[str]) -> int:
         "Runs(256)": dict(shuffle=forebay.Runs(256)),
         "Blocks(64,16)": dict(shuffle=forebay.Blocks(64, 16)),
         "Blocks(256,16)": dict(shuffle=forebay.Blocks(256, 16)),
-        "Window(2MB)": dict(window=forebay.Window(reuse=1, pool_mb=256, block_mb=2)),
-        "Window(8MB)": dict(window=forebay.Window(reuse=1, pool_mb=256, block_mb=8)),
-        "Window(32MB)": dict(window=forebay.Window(reuse=1, pool_mb=256, block_mb=32)),
+        "StorageWindow(2MB)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=2)),
+        "StorageWindow(8MB)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8)),
+        "StorageWindow(32MB)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=32)),
     }
     makers = {name: (lambda kw=kw: pipeline(ds, **kw)) for name, kw in configs.items()}
     # A block shuffle merges the reads of up to a quarter of the read arena (256 MiB by default): Blocks(256, 16)

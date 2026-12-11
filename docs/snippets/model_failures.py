@@ -13,7 +13,7 @@ forebay.index.files("data/ds_bad", "data/images_bad/**/*.jpg", path=forebay.inde
 def run(**limits: int) -> None:
     """Run three steps with the failure limits `limits`, printing each step or the error raised."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds_bad"), batch=64, seed=0))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds_bad"), global_batch_size=64, seed=0))
         .image()
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_torch("cuda:0", **limits)

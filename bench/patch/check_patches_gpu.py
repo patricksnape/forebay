@@ -11,7 +11,7 @@ uri = sys.argv[1]
 
 
 def pipe(dec, size, pad, seed):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=2, seed=seed))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=2, seed=seed))
             .patches(size=size, pad_value=pad, decompress=dec).to_torch("cuda:0"))
 
 

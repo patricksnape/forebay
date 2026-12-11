@@ -130,10 +130,10 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
 
     p, spec = pipe.plan, pipe._python
     assert spec is not None
-    kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
+    kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
     kw.update(pipe._spec_kw())
-    return _forebay.RowSource(p.source.uri, p.local_batch,
+    return _forebay.RowSource(p.source.uri, p.local_batch_size,
                               None if spec.columns is None else list(spec.columns), **kw)
 
 
@@ -313,5 +313,5 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
     columns: dict[str, Sequence[Any] | NDArray] = {**sm, "seed": np.asarray(sm["seed"], dtype=np.uint64)}
-    return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch,
+    return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch_size,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

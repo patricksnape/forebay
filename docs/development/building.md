@@ -72,7 +72,7 @@ compile on first use and need `triton`. Nothing else needs the CUDA toolkit.
     pip install ./python
     ```
 
-=== "Windows"
+=== "TimeWindows"
 
     | dependency | where from |
     |---|---|

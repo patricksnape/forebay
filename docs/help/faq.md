@@ -115,11 +115,11 @@ The `Dataset` path has no manifest. A `Dataset` reads nothing when it is constru
 appears at the first iteration. Index the data first ([Getting data in](../guides/ingest.md)). For remote
 data, check the URI and the credentials.
 
-### `ValueError: global batch 10 is not divisible by data-parallel size 4`
+### `ValueError: global_batch_size 10 is not divisible by world_size 4`
 
-The plan's batch size is the global batch, and each rank reads `batch // size`
+The plan's batch size is the global batch, and each rank reads `global_batch_size // world_size`
 ([Multi-GPU](../guides/multi-gpu.md)). Choose a global batch size divisible by the number of ranks. The `Plan` constructor
-also checks that the rank index is in the range `0 <= r < size`.
+also checks that `0 <= rank < world_size`.
 
 ### A video decoder fails at startup
 
@@ -146,7 +146,7 @@ of ranks ([Augmentation](../guides/augment.md#determinism)).
 ### How do I resume mid-epoch?
 
 Save `pipe.state_dict()` with the model checkpoint, then call `pipe.load_state_dict(state)` on a new
-pipeline. Alternatively, start at a step with `pipe.iter(start_step=n)`. The state names the next step, and
+pipeline. Alternatively, start at a step with `pipe.steps(start_step=n)`. The state names the next step, and
 it works on a different number of GPUs ([Dataset, Plan, Pipeline](../concepts/model.md#exact-resume)). The
 [training example](../examples/train.md) resumes mid-epoch and checks the batches. Every iteration of a
 pipeline object starts at its resume point, not where the previous iteration stopped.

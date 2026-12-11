@@ -24,7 +24,9 @@ units = forebay.UnitTable(
 state = np.arange(len(start), dtype=np.float32)[:, None]  # one number per unit, its index
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, batch=4, shuffle=forebay.Shuffle.NONE, units=units))
+    forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=4, shuffle=forebay.Shuffle.NONE, units=units)
+    )
     .video(frames=2, offsets=[-0.125, 0.0], column="front")
     .transform(forebay.Resize((32, 32)), columns=["front"])
     .offsets(state, deltas=[-2, 0], groups=episode, key="unit", out="state")

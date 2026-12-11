@@ -88,7 +88,7 @@ class Template:
         """Return the fields of `paths` (relative to `root`, or this template's own root) as columns.
 
         Args:
-            paths: The files' paths (local ones absolute, as `canonical` gives them) or URLs.
+            paths: The files' paths or URLs (local paths are taken absolute, as `canonical` gives them).
             root: The default root (the glob's prefix, or the paths' common directory).
             keys: The paths are keys inside shards, not files: the root is taken as written, not made absolute.
 
@@ -100,7 +100,7 @@ class Template:
         values: dict[str, list[Any]] = {k: [] for k in self._kinds}
         bad: list[str] = []
         outside: list[str] = []
-        for p in paths:
+        for p in paths if keys else [canonical(q) for q in paths]:
             if base and not p.startswith(base):
                 outside.append(p)
                 continue

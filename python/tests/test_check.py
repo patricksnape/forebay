@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from forebay import Window
+from forebay import StorageWindow
 from forebay.check import _rule_share, _spec_checks
 from forebay.spec import Distinct, Homogeneous, PerBatch
 
@@ -15,8 +15,9 @@ class _Src:
 
 @dataclass
 class _Plan:
-    batch: int = 8
-    rank: tuple = (1, 0)
+    global_batch_size: int = 8
+    world_size: int = 1
+    rank: int = 0
     window: object = None
     rule: object = "none"
     source: _Src = field(default_factory=_Src)
@@ -52,13 +53,13 @@ def test_spec_checks():
     one = list(range(n))
     assert "PerBatch groups below k" in titles(_spec_checks(_Pipe(_Plan(rule=PerBatch("g", k=4)), [1.0] * n, one)))
     assert "PerBatch k does not divide the batch" in titles(
-        _spec_checks(_Pipe(_Plan(batch=6, rule=PerBatch("g", k=4)), [1.0] * n, groups)))
+        _spec_checks(_Pipe(_Plan(global_batch_size=6, rule=PerBatch("g", k=4)), [1.0] * n, groups)))
     # Oversampling without a window; weights above the reuse budget with one.
     w = [1.0] * (n - 1) + [8.0]
     assert "oversampling costs reads" in titles(_spec_checks(_Pipe(_Plan(), w)))
-    assert "weights above the reuse budget" in titles(_spec_checks(_Pipe(_Plan(window=Window(reuse=4)), w)))
-    assert "window holds few blocks" in titles(_spec_checks(_Pipe(_Plan(window=Window(pool_mb=32, block_mb=32)))))
-    assert "batch not divisible" in titles(_spec_checks(_Pipe(_Plan(batch=10, rank=(4, 0)))))
+    assert "weights above the reuse budget" in titles(_spec_checks(_Pipe(_Plan(window=StorageWindow(reuse=4)), w)))
+    assert "window holds few blocks" in titles(_spec_checks(_Pipe(_Plan(window=StorageWindow(pool_mb=32, block_mb=32)))))
+    assert "batch not divisible" in titles(_spec_checks(_Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))))
 
 
 def test_rule_share():
@@ -86,7 +87,7 @@ def test_check_raises_on_errors_unless_told_not_to():
     from forebay.check import CheckFailed, check
     from forebay.options import Severity
 
-    bad = _Pipe(_Plan(batch=10, rank=(4, 0)))  # (batch not divisible: an error)
+    bad = _Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))  # (batch not divisible: an error)
     with pytest.raises(CheckFailed) as e:
         check(bad, plan=False, print_report=False)
     assert "batch not divisible" in str(e.value) and e.value.report.errors
@@ -119,8 +120,8 @@ def test_rule_min_share(tmp_path):
                         files={"image": forebay.index.File()})
 
     def pipe(rule):
-        plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=8, seed=0, rule=rule,
-                            window=forebay.Window(reuse=1, pool_mb=8, block_mb=1))
+        plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=8, seed=0, rule=rule,
+                            window=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1))
         return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
 
     with pytest.raises(CheckFailed, match="Distinct rule met in"):  # (8 distinct labels of 4: never met)
@@ -143,7 +144,7 @@ def test_tuning_for_a_missing_lane_is_reported(tmp_path):
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
     forebay.index.table(str(tmp_path / "ds"), {"image": paths}, files={"image": forebay.index.File()})
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4, seed=0)).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0)).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
     wrong = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64)))
     rep = wrong.check(plan=False, print_report=False, raise_on=None)
     assert [i.title for i in rep] == ["tuning.video is ignored"]

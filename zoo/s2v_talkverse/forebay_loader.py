@@ -68,7 +68,7 @@ def pipeline(
     select CPU decoding or limit NVDEC to one session with `forebay.tuning.Video(sessions=1)`."""
     ds = forebay.Dataset(uri)
     shapes, idx, boxes, units = plan_inputs(ds, repo, size_bucket)
-    plan = forebay.Plan(ds, batch=batch, seed=seed, units=units)
+    plan = forebay.Plan(ds, global_batch_size=batch, seed=seed, units=units)
     pipe = (
         forebay.Pipeline(plan)
         .video(frames=FRAMES, fps=FPS, buckets=shapes, bucket_of=idx, crop=boxes, decode=decode)

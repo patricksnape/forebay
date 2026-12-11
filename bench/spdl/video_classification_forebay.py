@@ -30,7 +30,7 @@ def forebay_pipeline(args, rank, world_size, decode=fb.VideoDecode.NVDEC, raw=Fa
     ds = fb.Dataset(args.dataset)
     n = fb._forebay.VideoPlanner(args.dataset, 1, args.num_frames).len
     sec = args.subclip_duration
-    plan = fb.Plan(ds, batch=args.batch_size * world_size, rank=(world_size, rank), seed=0,
+    plan = fb.Plan(ds, global_batch_size=args.batch_size * world_size, world_size=world_size, rank=rank, seed=0,
                    units=fb.UnitTable(video=tuple(range(n)), start=(0.0,) * n, end=(sec,) * n))
     pipe = (fb.Pipeline(plan)
             .video(frames=args.num_frames, spread=sec, decode=decode)

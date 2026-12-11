@@ -2,7 +2,7 @@ import forebay
 
 # 16 fps videos. Row 0 has 96 frames and row 1 has 64.
 ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
-base = forebay.Pipeline(forebay.Plan(ds, batch=2, seed=0, shuffle=forebay.Shuffle.NONE))
+base = forebay.Pipeline(forebay.Plan(ds, global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE))
 
 
 def frames(pipe: forebay.Pipeline) -> list[list[int]]:

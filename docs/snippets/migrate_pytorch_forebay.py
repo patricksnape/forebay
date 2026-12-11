@@ -6,7 +6,7 @@ import forebay
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 # data/ds is the toy ImageFolder, indexed with index.files(..., path=forebay.index.IMAGE_FOLDER).
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()
@@ -19,7 +19,7 @@ pipe = (
     .to_torch("cuda:0")
 )
 
-print(len(pipe), "steps per epoch;", pipe.attributes().names["class"])
+print(pipe.steps_per_epoch(0), "steps per epoch;", pipe.attributes().names["class"])
 for epoch in range(2):
     labels = []
     for step, batch in pipe.epoch(epoch):

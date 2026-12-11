@@ -29,13 +29,13 @@ def test_save_load(tmp_path):
 
 
 def test_forwarded_to_lane_args(tmp_path):
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2)).tensor("x", fb.DType.FLOAT32, (4,))
     assert "tuning" not in pipe._spec_kw()
     t = fb.Tuning(tensor=fb.tuning.Tensor(local_window=1))
     assert pipe.tuned(t)._spec_kw()["tuning"] == {"local_window": 1}
     assert pipe.to_torch("cpu", tuning=t)._tensor_args()[1]["tuning"] == {"local_window": 1}
     assert "tensor.local_staged_mb" in default_grid(pipe)
-    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), global_batch_size=2)).tensor("x", fb.DType.FLOAT32, (4,))
     assert "tensor.remote_staged_mb" in default_grid(remote)
     assert default_grid(remote)["io.io_limit"] == [16, 32, 64, 128] and "io.io_limit" not in default_grid(pipe)
     # (inline_first: bools, which the lanes take as is; local sources only)
@@ -47,7 +47,7 @@ def test_forwarded_to_lane_args(tmp_path):
 def test_loader_knobs_override(tmp_path):
     import forebay as fb
 
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2)).tensor("x", fb.DType.FLOAT32, (4,))
     t = fb.Tuning(loader=fb.tuning.Loader(threads=11, lookahead=3))
     assert t.as_kw() == {}
     p = pipe.to_torch("cpu", tuning=t)
@@ -59,7 +59,7 @@ def test_to_torch_keeps_tuned_knobs(tmp_path):
     """.tuned(t).to_torch(device) keeps t (it used to reset the tuning and threads to defaults)."""
     import forebay as fb
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=4))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4))
     t = fb.Tuning(loader=fb.tuning.Loader(threads=12, lookahead=8))
     q = p.tuned(t).to_torch("cpu")
     assert q._tuning == t and q._threads == 12 and q._lookahead == 8
@@ -76,7 +76,7 @@ def test_to_torch_keeps_tuned_knobs(tmp_path):
 def test_to_torch_prefetch_knob(tmp_path):
     import forebay as fb
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=4))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4))
     # (auto: no map stages -> 2 ahead on helper threads, so the lanes' uploads leave the training loop's thread)
     assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 2
     txt = p.text("txt", tokenizer=lambda texts: texts)  # (a Python tokenizer holds the GIL: inline)
@@ -114,7 +114,7 @@ def test_tune_ram_budget_stops_trials():
 
     @dataclass
     class Plan:
-        local_batch: int = 1
+        local_batch_size: int = 1
 
     @dataclass
     class FakePipe:
@@ -153,7 +153,7 @@ def test_stage_knobs_come_from_tuning(tmp_path):
     from forebay.python_stage import knobs
     from forebay.text import Text
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2))
     py = p.python(lambda s: s)
     assert knobs(py) == (8, 4, 2)
     assert knobs(py.tuned(fb.Tuning(python=fb.tuning.Python(threads=3, lookahead=6, steps_in_flight=1)))) == (3, 6, 1)
@@ -201,7 +201,7 @@ def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
 
     @dataclass
     class Plan:
-        local_batch: int = 1
+        local_batch_size: int = 1
 
     @dataclass
     class FakePipe:

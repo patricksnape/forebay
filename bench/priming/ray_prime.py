@@ -28,7 +28,7 @@ def run(shard: priming.Shard, threads: int) -> int:
 
 
 def pipeline(src: str, endpoint: str) -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset(src, endpoint=endpoint), batch=256, seed=0, shuffle=forebay.Shuffle.GLOBAL)
+    plan = forebay.Plan(forebay.Dataset(src, endpoint=endpoint), global_batch_size=256, seed=0, shuffle=forebay.Shuffle.GLOBAL)
     return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
 
 

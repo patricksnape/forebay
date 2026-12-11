@@ -41,11 +41,11 @@ def hits_in_range(view, counted, steps, ahead):
 
 # Audio: 2 s random windows, each row oversampled 4x (weights) and served 4 times per read (window
 # plan): the pool turns the repeat decodes into hits.
-W = tuple([4.0] * len(fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), batch=16)).audio().attributes()["duration"]))
+W = tuple([4.0] * len(fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16)).audio().attributes()["duration"]))
 
 
 def audio():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), batch=16, seed=3, window=fb.Window(reuse=4),
+    return (fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16, seed=3, window=fb.StorageWindow(reuse=4),
                                 weights=W))
             .audio(rate=16000, seconds=2.0))
 
@@ -69,7 +69,7 @@ print("  lane hits:", ha, "plan", hits_in_range(v, ha, NA, 40))
 
 # Patches: 4 patches per volume per epoch, window reuse 4 (a volume read once), CPU decompression.
 def patches():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(vol_uri), batch=2, seed=5, window=fb.Window(reuse=4)))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(vol_uri), global_batch_size=2, seed=5, window=fb.StorageWindow(reuse=4)))
             .patches(size=(96, 96, 96), samples=4, decompress=fb.Decompress.CPU))
 
 
@@ -85,8 +85,8 @@ print(f"  estimate decode: {N * 2 * 10} ms unpooled -> {ep['decode_ms'][:N].sum(
 print("  lane hits:", hp, "plan", hits_in_range(vp, hp, N, 40))
 
 # tradeoffs(): a candidate's tuning changes only the modelled decode (pool hits), not the reads.
-t = audio().tradeoffs([{"window": fb.Window(reuse=4)},
-                       {"window": fb.Window(reuse=4), "tuning": fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))}],
+t = audio().tradeoffs([{"window": fb.StorageWindow(reuse=4)},
+                       {"window": fb.StorageWindow(reuse=4), "tuning": fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))}],
                       steps=NA, print_report=False, decode_ms_per_audio_second=0.27, step_ms=0.0)
 print(t.text())
 assert t[0]["pool_hits"] is None and t[1]["pool_hits"] > 0.25

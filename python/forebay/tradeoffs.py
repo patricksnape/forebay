@@ -12,7 +12,7 @@ estimated with PlanView.estimate (the pipelined throughput model), giving per ca
 - pool_hits: the share of decode work the decoded pool serves (audio: clips; patches: chunks), when a
   candidate's (or the pipeline's) Tuning sets decoded_pool_mb.
 A candidate may carry `tuning` (a Tuning) besides Plan overrides, e.g. to compare pool sizes:
-{"window": Window(reuse=4), "tuning": Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}.
+{"window": StorageWindow(reuse=4), "tuning": Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}.
 Candidates no other candidate beats on samples/s, GETs and diversity at once are marked `pareto`.
 Every number is a pure function of the spec (deterministic), so the curve can be computed before
 training and re-checked any time.
@@ -87,16 +87,16 @@ def default_candidates(pipe: Pipeline) -> list[Candidate]:
     Args:
         pipe: The pipeline to compare plans for. Pipelines with a rule get window plans only.
     """
-    from forebay import Runs, Shuffle, Window
+    from forebay import Runs, Shuffle, StorageWindow
 
     cands: list[Candidate] = []
     if pipe.plan.rule is None:  # a rule needs a window plan: no classic candidates then
         cands.append({"shuffle": Shuffle.GLOBAL, "window": None})
         if pipe._video is None and pipe._patches is None:
-            cands.append({"shuffle": Runs(min(64, pipe.plan.local_batch)), "window": None})
+            cands.append({"shuffle": Runs(min(64, pipe.plan.local_batch_size)), "window": None})
     for block in (2, 8, 32):
         for reuse in (1, 4):
-            cands.append({"window": Window(reuse=reuse, pool_mb=256, block_mb=block)})
+            cands.append({"window": StorageWindow(reuse=reuse, pool_mb=256, block_mb=block)})
     return cands
 
 
@@ -164,7 +164,7 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
     Besides `Plan` overrides, a candidate may carry `tuning`, for example to compare pool sizes:
 
     ```python
-    {"window": forebay.Window(reuse=4), "tuning": forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}
+    {"window": forebay.StorageWindow(reuse=4), "tuning": forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}
     ```
 
     Args:

@@ -28,8 +28,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--endpoint", default=None, help="S3 endpoint of an S3-compatible store")
     a = ap.parse_args(argv)
     r = lance.index(a.uri, a.blobs, a.columns, a.out, a.version, a.endpoint)
-    print(f"manifest: {r.rows} rows, media {r.blobs} in {r.objects} files, columns {r.columns}, v{r.version} "
-          f"-> {r.manifest}")
+    print(f"manifest: {r.rows} rows, columns {list(r.columns)} -> {r.manifest_path}")
 
 
 if __name__ == "__main__":

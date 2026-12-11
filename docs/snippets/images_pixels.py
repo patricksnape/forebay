@@ -14,7 +14,7 @@ for i in range(16):
     )
 forebay.index.files("data/scans_ds", "data/scans/**/*.png", path=forebay.index.IMAGE_FOLDER)
 
-plan = forebay.Plan(forebay.Dataset("data/scans_ds"), batch=16, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/scans_ds"), global_batch_size=16, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image(

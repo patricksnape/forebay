@@ -25,7 +25,7 @@ GROUP = 64
 
 def pipeline(src: str, endpoint: str | None) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(src, endpoint=endpoint) if endpoint else forebay.Dataset(src),
-                        batch=256, seed=0, shuffle=forebay.Blocks(GROUP, 16))
+                        global_batch_size=256, seed=0, shuffle=forebay.Blocks(GROUP, 16))
     return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize())
 
 

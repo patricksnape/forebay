@@ -15,13 +15,13 @@ plans = {
     "Shuffle.GLOBAL": dict(shuffle=forebay.Shuffle.GLOBAL),
     "Runs(8)": dict(shuffle=forebay.Runs(8)),
     "Blocks(16, 4)": dict(shuffle=forebay.Blocks(16, 4)),
-    "Window(reuse=1)": dict(window=forebay.Window(reuse=1, pool_mb=4, block_mb=1)),
+    "StorageWindow(reuse=1)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=4, block_mb=1)),
 }
 
 print(f"{'plan':16} {'GETs/sample':>11}  " + "  ".join(f"{s:>22}" for s in stores))
 for name, kw in plans.items():
     pipe = (
-        forebay.Pipeline(forebay.Plan(src, batch=32, seed=0, **kw))
+        forebay.Pipeline(forebay.Plan(src, global_batch_size=32, seed=0, **kw))
         .image()
         .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
     )

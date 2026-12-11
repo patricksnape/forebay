@@ -98,7 +98,7 @@ def pipeline(
     """
     u, table = units(meta)
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
         .image(clips=forebay.Clips(1, table))
         .transform(forebay.Resize((size, size)))
         .map(Landmarks(u["lmk"], size))

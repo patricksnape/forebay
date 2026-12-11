@@ -35,7 +35,7 @@ def _folder(tmp_path, n=40):
 
 
 def _pipe(root, **kw):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=1, shuffle=fb.Shuffle.NONE))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=1, shuffle=fb.Shuffle.NONE))
             .image(**kw).transform(fb.Resize(56), fb.CenterCrop(48)))
 
 
@@ -135,7 +135,7 @@ def test_numpy_needs_no_torch(tmp_path):
 import sys
 sys.modules["torch"] = None; sys.modules["jax"] = None
 import forebay as fb
-p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, shuffle=fb.Shuffle.NONE))
+p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, shuffle=fb.Shuffle.NONE))
      .image()
      .transform(fb.Resize(56), fb.CenterCrop(48), fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
 it = iter(p)

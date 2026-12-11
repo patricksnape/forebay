@@ -1,7 +1,7 @@
 import forebay
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/imb"), batch=8, seed=0))
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/imb"), global_batch_size=8, seed=0))
     .image()
     .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     .fields("kind", "quality")  # more dataset attributes, delivered as tensors

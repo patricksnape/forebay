@@ -4,7 +4,7 @@
 
 ::: forebay.Order
 
-::: forebay.Window
+::: forebay.StorageWindow
 
 ::: forebay.Runs
 

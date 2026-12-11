@@ -199,28 +199,28 @@ def main():
     tt = dict(threads=a.threads, lookahead=a.lookahead, io_limit=a.io_limit, max_batches_out=a.out, tuning=tun)
     if a.workload == "tensor":
         warm(files_of(os.path.join(a.data, "data")))
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle))
               .tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104)).tensor("text", fb.DType.BFLOAT16, (512, 4096))
               .to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "flow":
         root, paths = sintel_view(a.data, a.scratch, True)
         warm(paths)
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=a.batch, shuffle=a.shuffle))
               .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "python":
         warm(files_of(os.path.join(a.data, "data")))
         roof_gbps, what = a.host, "page cache -> cold memory"
         sizes = lambda b: sum(int(x) for x in b["n"])  # noqa: E731
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle))
               .python(lambda s: {"n": len(memoryview(s["latent"])) + len(memoryview(s["text"]))},
                       columns=["latent", "text"], collate=lambda xs: {"n": [x["n"] for x in xs]})
               .tuned(tun.with_knob("python.threads", a.threads)))
         got, dt, dc = run(it, a.batches, a.warmup, size_of=sizes, sync=False)
     elif a.workload == "patches":
         warm(files_of(os.path.join(a.data, "data")))
-        it = fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle)).patches().to_torch("cuda:0", **tt)
+        it = fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle)).patches().to_torch("cuda:0", **tt)
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload in ("sintel", "sintel-fbzc"):
         root, paths = sintel_view(a.data, a.scratch, False)
@@ -233,7 +233,7 @@ def main():
             root, paths = primed, files_of(os.path.join(primed, "data"))   # (the primed media: data/*.arrow)
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=a.batch, shuffle=a.shuffle))
               .image(column="img1", dct_scaling=False, **fmt)
               .image(column="img2", dct_scaling=False, **fmt)
               .transform(fb.Resize((436, 1024)), columns=["img1", "img2"])

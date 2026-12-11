@@ -1,7 +1,7 @@
 import forebay
 
 # Two image lanes over one plan: `image` and `other` are two files of the same row (a frame pair).
-plan = forebay.Plan(forebay.Dataset("data/sized"), batch=8, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/sized"), global_batch_size=8, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image(column="image")

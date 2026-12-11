@@ -33,8 +33,9 @@ def root(tmp_path_factory):
     return out
 
 
-def _pipe(root, last, shuffle=fb.Shuffle.GLOBAL, rank=(1, 0), batch=B, **kw):
-    plan = fb.Plan(fb.Dataset(root), batch=batch, seed=5, shuffle=shuffle, last=last, rank=rank, **kw)
+def _pipe(root, last, shuffle=fb.Shuffle.GLOBAL, world_size=1, rank=0, batch=B, **kw):
+    plan = fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=5, shuffle=shuffle, last=last,
+                   world_size=world_size, rank=rank, **kw)
     return fb.Pipeline(plan).image().transform(fb.Resize(32), fb.CenterCrop(32))
 
 
@@ -56,7 +57,7 @@ def test_partial_is_every_item_once(root, dev):
     p = _pipe(root, fb.Last.PARTIAL)
     if dev is not None:
         p = p.to_numpy(dev, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
-    assert p.epoch_bounds(0) == (0, 8) and p.epoch_bounds(1) == (8, 16) and len(p) == 8
+    assert p.epoch_bounds(0) == (0, 8) and p.epoch_bounds(1) == (8, 16) and p.steps_per_epoch(0) == 8
     got = _epoch(p, 2)
     for e in (0, 1):
         steps = [g for g in got if g[0] in range(8 * e, 8 * e + 8)]
@@ -92,7 +93,7 @@ def test_partial_data_parallel_shares(root):
     """Real items are a prefix of the global step: rank shares of the last 5 items with 4 ranks of 2."""
     sizes = []
     for r in range(4):
-        got = _epoch(_pipe(root, fb.Last.PARTIAL, rank=(4, r)), 1)
+        got = _epoch(_pipe(root, fb.Last.PARTIAL, world_size=4, rank=r), 1)
         sizes.append([g[3][0] for g in got])
     assert [s[-1] for s in sizes] == [2, 2, 1, 0]
     assert all(s[:-1] == [2] * 7 for s in sizes)
@@ -120,11 +121,11 @@ def test_last_validation(root):
 
 def test_plan_arguments_checked(root):
     ds = fb.Dataset(root)
-    for bad in ((2, 2), (2, -1), (0, 0)):
+    for size, r in ((2, 2), (2, -1), (0, 0)):
         with pytest.raises(ValueError, match="rank"):
-            fb.Plan(ds, rank=bad)
+            fb.Plan(ds, world_size=size, rank=r)
     with pytest.raises(ValueError, match="batch"):
-        fb.Plan(ds, batch=0)
+        fb.Plan(ds, global_batch_size=0)
     with pytest.raises(ValueError, match="epoch_size"):
         fb.Plan(ds, epoch_size=0)
 
@@ -140,7 +141,7 @@ def test_epoch_size_without_weights(root):
 
 def test_partial_python_lane(root):
     """The Python lane follows the same plan: every row once, the last batch smaller."""
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=5, last=fb.Last.PARTIAL))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5, last=fb.Last.PARTIAL))
          .python(lambda s: {"row2": s["row"] * 2}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
     rows, sizes = [], []
     it = iter(p)
@@ -156,7 +157,7 @@ def test_partial_python_lane(root):
 
 def test_window_plan_partial_and_drop(root):
     for last, steps, tail in ((fb.Last.PARTIAL, 8, 5), (fb.Last.DROP, 7, 8)):
-        p = _pipe(root, last, window=fb.Window(reuse=1, pool_mb=8, block_mb=1))
+        p = _pipe(root, last, window=fb.StorageWindow(reuse=1, pool_mb=8, block_mb=1))
         assert p.steps_per_epoch(0) == steps
         got = _epoch(p, 1)
         assert len(got) == steps and got[-1][3][0] == tail
@@ -177,7 +178,7 @@ def test_python_rng_is_per_use_whatever_the_threads(root):
     """`sample["rng"]` (each worker thread's generator, set from the sample's seed) draws the same per use for any
     thread count, and differently per use."""
     def draws(threads):
-        p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=5))
+        p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5))
              .python(lambda s: {"u": s["rng"].random(4)})
              .tuned(fb.Tuning(python=fb.tuning.Python(threads=threads))))
         out = {}

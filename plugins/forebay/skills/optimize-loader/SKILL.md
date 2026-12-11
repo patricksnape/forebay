@@ -51,7 +51,7 @@ own.
 |---|---|---|---|---|
 | **0. Identical** | every batch, bit for bit | nothing | `forebay.tune` (threads, look-ahead, staging, IO), `loader.prefetch` (map stages on helper threads), cores per GPU and pinning, process layout | rows step by step |
 | **1. Same samples, correct pixels** | which samples, labels, targets and augmentation draws | pixels, by about a level (decoder, resize filter) | GPU or hardware JPEG decode, reduced-scale decode, resize device and filter | evaluation pixels per source row: mean about 1 level, PSNR above 40 dB; labels exact |
-| **2. Same dataset and distribution** | the dataset, coverage per epoch, label distribution, augmentation distribution | the sample sequence and which samples share a batch; for priming also pixels (re-encode and resize) | priming at training resolution (stored in read order), `forebay.Runs(k)`, `forebay.Blocks(b, w)`, `forebay.Window(...)` plans, keyframe-aligned video clips | coverage per epoch, per-batch label mix, `tradeoffs()`; for priming also pixels per source row |
+| **2. Same dataset and distribution** | the dataset, coverage per epoch, label distribution, augmentation distribution | the sample sequence and which samples share a batch; for priming also pixels (re-encode and resize) | priming at training resolution (stored in read order), `forebay.Runs(k)`, `forebay.Blocks(b, w)`, `forebay.StorageWindow(...)` plans, keyframe-aligned video clips | coverage per epoch, per-batch label mix, `tradeoffs()`; for priming also pixels per source row |
 | **3. Different training** | nothing guaranteed | resolution, augmentation strength, which samples are used | lower resolution, fewer ops, subsampling | not a loader optimization: only on the user's explicit decision |
 
 Ask which tiers are allowed when the request does not say. "Without changing what it trains on" usually allows
@@ -175,9 +175,9 @@ with `pipe.tradeoffs()` first.
   shuffled order, or a smaller `k` / `b`. A block shuffle merges reads only up to a quarter of the read arena:
   keep `b x w x` the mean item size under `read_arena_mb / 4` (256 MiB by default) or raise
   `forebay.tuning.IO(read_arena_mb=)`. Past it, `Blocks(256, 16)` on ImageNet fell from 4.9k to 2.8k/s.
-- **Window plans** (`Plan(window=forebay.Window(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
+- **Window plans** (`Plan(window=forebay.StorageWindow(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
   and serve several uses from one read, for oversampled data and rules over remote data. On data stored in a
-  random order they read the fewest requests of any in-place plan: `Window(reuse=1, pool_mb=256, block_mb=8)`
+  random order they read the fewest requests of any in-place plan: `StorageWindow(reuse=1, pool_mb=256, block_mb=8)`
   ran ImageNet from S3 at 4x a global shuffle with the same batch mix.
 - **Sweep the read shape on a slow store.** The sizes matter and `tradeoffs()` only ranks them (its rates ran 1.1
   to 2 times high over S3). Shortlist 3 or 4 candidates with it, then measure each with the training step, in

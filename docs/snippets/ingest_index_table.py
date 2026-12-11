@@ -27,7 +27,7 @@ forebay.index.table(
 ds = forebay.Dataset(root)
 print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0, shuffle=forebay.Shuffle.NONE))
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE))
     .tensor("img", forebay.DType.FLOAT32, (4, 4))
     .tensor("flow", forebay.DType.FLOAT32, (4, 4))
     .to_torch("cuda:0")

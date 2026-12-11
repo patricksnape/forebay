@@ -11,11 +11,11 @@ import forebay
 def pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset(uri),
-        batch=batch,
+        global_batch_size=batch,
         seed=seed,
         weights=forebay.RepeatFactor("cats", thresh=thresh),
         rule=forebay.Homogeneous("orient"),
-        window=forebay.Window(reuse=8, pool_mb=128, block_mb=8),
+        window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
     return forebay.Pipeline(plan).image().transform(forebay.Resize((512, 512)))
 
@@ -29,11 +29,11 @@ def train_pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -
     """
     plan = forebay.Plan(
         forebay.Dataset(uri),
-        batch=batch,
+        global_batch_size=batch,
         seed=seed,
         weights=forebay.RepeatFactor("cats", thresh=thresh),
         rule=forebay.Homogeneous("orient"),
-        window=forebay.Window(reuse=8, pool_mb=128, block_mb=8),
+        window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
     return (
         forebay.Pipeline(plan)

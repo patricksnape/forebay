@@ -69,7 +69,7 @@ host memory for repeated rows. It is off by default.
 For ASR you want batches that hold about the same amount of audio, not the same number of clips. Twenty
 2 s utterances should make one batch, and so should four 30 s ones. [`forebay.Budget`][forebay.Budget]
 does what Lhotse's `DynamicBucketingSampler` does. Each batch holds clips of one duration bucket, as many
-as fit in the budget's seconds, up to `Plan.batch` clips.
+as fit in the budget's seconds, up to `Plan.local_batch_size` clips.
 
 ```python
 --8<-- "snippets/audio_budget.py"

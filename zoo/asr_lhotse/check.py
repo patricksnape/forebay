@@ -20,7 +20,7 @@ import reference as R  # noqa: E402
 
 uri = sys.argv[1]
 r = Report("asr_lhotse")
-d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).audio().attributes().values["duration"])
+d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).audio().attributes().values["duration"])
 n = len(d)
 edges = R.edges(d, 10)
 MAXD = 200.0

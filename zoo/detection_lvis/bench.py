@@ -79,7 +79,7 @@ def canonical(workers):
     meta = json.load(open(os.path.join(uri, "lvis_meta.json")))
     import forebay
 
-    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
+    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
     landscape = np.asarray([a.names["orient"][c] == "landscape" for c in a["orient"]])
     paths = _bench.source_paths(uri)
     dl = torch.utils.data.DataLoader(Mapper(paths), batch_sampler=GroupedRFS(meta["cats"], landscape),

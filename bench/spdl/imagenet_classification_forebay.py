@@ -27,7 +27,7 @@ import forebay as fb  # noqa: E402
 
 
 def forebay_loader(uri, batch_size, threads, device_index, channels_last, dct, letterbox=True):
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch_size, shuffle=fb.Shuffle.NONE))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=batch_size, shuffle=fb.Shuffle.NONE))
             .image(dct_scaling=dct)
             .transform(fb.Resize((256, 256), fit=fb.Fit.CONTAIN if letterbox else fb.Fit.SQUASH), fb.CenterCrop(224))
             .to_torch(f"cuda:{device_index}", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads))))

@@ -32,11 +32,11 @@ def timm():
 
 
 def image():
-    return forebay.Pipeline(forebay.Plan(forebay.Dataset(IN500), batch=256, seed=0)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch("cuda:0")
+    return forebay.Pipeline(forebay.Plan(forebay.Dataset(IN500), global_batch_size=256, seed=0)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch("cuda:0")
 
 
 def video():
-    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(K400), batch=8, seed=0)).video(frames=16).transform(forebay.Resize((224, 224)))
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(K400), global_batch_size=8, seed=0)).video(frames=16).transform(forebay.Resize((224, 224)))
             .to_torch("cuda:0"))
 
 

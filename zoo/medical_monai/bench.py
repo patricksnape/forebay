@@ -50,8 +50,8 @@ def canonical(workers):
 def pipeline(window):
     if not window:
         return L.pipeline(os.path.join(vols, "spleen8-thr"), batch=B)
-    plan = forebay.Plan(forebay.Dataset(os.path.join(vols, "spleen8-thr")), batch=B, seed=0,
-                   window=forebay.Window(reuse=4, pool_mb=1024, block_mb=64))
+    plan = forebay.Plan(forebay.Dataset(os.path.join(vols, "spleen8-thr")), global_batch_size=B, seed=0,
+                   window=forebay.StorageWindow(reuse=4, pool_mb=1024, block_mb=64))
     return forebay.Pipeline(plan).patches(size=(96, 96, 96), samples=4, pos=1.0, neg=1.0, intensity=(-57.0, 164.0, 0.0, 1.0))
 
 

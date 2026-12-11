@@ -13,7 +13,7 @@ and 1 GPU or 8 see the same samples in the same order.
 ```python
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip()).to_torch("cuda:0")
 ```
 
@@ -54,7 +54,7 @@ steps before. Step `s` can be planned without planning steps `0 .. s-1`, so resu
 step `s`. [`Pipeline.state_dict`][forebay.Pipeline.state_dict] returns a small dict. It holds the step, the
 position in this rank's item stream, and the data-parallel layout that the position belongs to.
 [`Pipeline.load_state_dict`][forebay.Pipeline.load_state_dict] continues from that dict, and
-[`Pipeline.iter`][forebay.Pipeline.iter] can start at a given step:
+[`Pipeline.steps`][forebay.Pipeline.steps] can start at a given step:
 
 ```python
 --8<-- "snippets/model_resume.py"
@@ -63,7 +63,7 @@ position in this rank's item stream, and the data-parallel layout that the posit
 ```text
 {'step': 3, 'position': 192, 'ranks': 1, 'rank': 0, 'plan': 'bdd2441dfda2d9f9'}
 resumed run == uninterrupted run: True
-iter(start_step=3):              True
+steps(start_step=3):             True
 ```
 
 The state names the *next* step, and carries a fingerprint of the plan: `load_state_dict` raises `ValueError`,
@@ -75,7 +75,7 @@ matter when you checkpoint:
   saved step, and so does the `pipe.epoch(e)` whose epoch holds it. A fresh iteration otherwise starts at its
   resume point, step 0 or the state loaded, not where an earlier iteration of the same object stopped, and so
   does a pipeline derived from it by a builder call.
-- `position` is a position in *this rank's* item stream. It equals `step * local_batch` unless unreadable
+- `position` is a position in *this rank's* item stream. It equals `step * local_batch_size` unless unreadable
   items were skipped ([below](#samples-that-cannot-be-read)). `load_state_dict` uses it only when the state
   was saved under the same data-parallel layout (`ranks` and `rank`). Under any other layout it resumes at
   the step, so the whole state can be saved and loaded on any number of GPUs.
@@ -86,7 +86,7 @@ The same rule covers the augmentation. A sample's crop, flip and other random dr
 sample, not from anything the run has done, so you can see exactly how an example will look wherever it
 appears, even in the last epoch. Two indices address what training receives: a sample's **position**, its
 absolute index in the plan's stream of samples (`batch["position"]`), and a batch's **step**,
-`position // plan.batch`.
+`position // plan.global_batch_size`.
 
 - [`Pipeline.positions_of(row, epochs=)`][forebay.Pipeline.positions_of] gives the positions at which a dataset
   row is delivered. They come from inverting the plan's shuffle and weights, so finding a row in epoch 89 does not
@@ -108,7 +108,7 @@ the same pixels when asked again: True
 This helps to check an augmentation policy on the examples you care about, to look at what a model is shown
 late in training, or to reproduce the exact batch behind a loss spike from the step in a log. `item_at` and
 `batch_at` start the lanes for one batch, so each costs a lane start-up; to look at many steps, iterate
-`Pipeline.iter(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
+`Pipeline.steps(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
 CPU and GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples
 after it in its batch; `item_at` finds the sample by its position. A `.map` or `.python` function that draws its
 own random numbers is outside the rule unless it draws them from the batch's `position`.
@@ -150,8 +150,8 @@ same plan see the same samples in the same global order, and a run stopped on 8 
 The loop over ranks stands in for separate processes. Each rank of the 2-GPU run loads the same state and
 starts at step 3; the position is ignored, because it counts items in an 8-GPU rank's stream.
 
-The plan's batch size is the *global* batch. Passing `rank=(size, r)` to the plan makes this process
-rank `r` of `size`. Each rank reads its own contiguous slice of `batch // size` items from every global
+The plan's batch size is the *global* batch. Passing `world_size=size, rank=r` to the plan makes this process
+rank `r` of `size`. Each rank reads its own contiguous slice of `global_batch_size // world_size` items from every global
 batch, so the batch must be divisible by `size`. The ranks' slices concatenate to the same global batch
 whatever `size` is, as the first example on this page checks for 2 and 4 ranks.
 
@@ -202,7 +202,7 @@ bucket's items wait for the bucket to fill.
 ```
 
 ```text
-len(pipe) = 3 ; epoch bounds: [(0, 3), (3, 6), (6, 8)]
+steps_per_epoch(0) = 3 ; epoch bounds: [(0, 3), (3, 6), (6, 8)]
 step 0 items per epoch: [100, 0]
 step 1 items per epoch: [100, 0]
 step 2 items per epoch: [56, 44]
@@ -216,7 +216,7 @@ forebay.Last.PARTIAL epoch bounds: [(0, 3), (3, 6)] batch sizes of epoch 0: [100
 | call | gives |
 |---|---|
 | [`pipe.epoch_bounds(e)`][forebay.Pipeline.epoch_bounds] | the `[first, end)` global steps of epoch `e` |
-| [`pipe.steps_per_epoch(e)`][forebay.Pipeline.steps_per_epoch], `len(pipe)` | the steps of epoch `e` (of epoch 0 for `len`) |
+| [`pipe.steps_per_epoch(e)`][forebay.Pipeline.steps_per_epoch] | the steps of epoch `e` (of epoch 0 for `len`) |
 | [`pipe.epoch(e)`][forebay.Pipeline.epoch] | iterates exactly those steps, then stops |
 | `for step, batch in pipe` | the continuous stream, forever |
 
@@ -227,7 +227,7 @@ rather than assuming one length.
 
 !!! warning "Budget batching"
     [`forebay.Budget`][forebay.Budget] sizes batches by a budget instead of a count. Under it,
-    `epoch_bounds`, `steps_per_epoch` and `len(pipe)` count steps of the full `Plan.batch` size, not the
+    `epoch_bounds` and `steps_per_epoch` count steps of the full `Plan.global_batch_size` size, not the
     variable batches, so their counts are far too small. Count steps with `plan_view` instead
     ([Sampling and balance](sampling.md#budget-batching)).
 
@@ -293,7 +293,7 @@ keeps going and counts what it could not read.
 - A sample whose bytes cannot be read or decoded is replaced by another sample of the same batch. It is
   counted in `batch["failures"]`.
 - An item the plan cannot read at all is skipped, and the batch is filled from the items after it. It is
-  counted in `batch["skipped"]`. This is the one case where `position` falls behind `step * local_batch`.
+  counted in `batch["skipped"]`. This is the one case where `position` falls behind `step * local_batch_size`.
 
 The batch size never changes. To stop a run that is consuming bad data, set a failure limit on the output.
 `max_failures` limits the total, and `max_failure_rate` limits the share of delivered samples, checked once

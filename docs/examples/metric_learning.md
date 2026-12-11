@@ -13,7 +13,7 @@ An epoch is long enough to cover the largest class.
 ```
 
 - [`forebay.Balance`][forebay.Balance] makes every class equally frequent.
-- [`forebay.PerBatch`][forebay.PerBatch] composes each batch of `batch / m` classes with `m` distinct rows each. A rule like this needs a window plan, so the plan carries a [`forebay.Window`][forebay.Window].
+- [`forebay.PerBatch`][forebay.PerBatch] composes each batch of `batch / m` classes with `m` distinct rows each. A rule like this needs a window plan, so the plan carries a [`forebay.StorageWindow`][forebay.StorageWindow].
 - The plan's epoch size follows MPerClassSampler's rule: enough batches to cover the largest class.
 - [`Pipeline.image`][forebay.Pipeline.image] decodes and crops on the GPU.
 

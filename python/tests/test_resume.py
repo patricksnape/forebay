@@ -1,4 +1,4 @@
-"""Resume semantics: the resume point (load_state_dict / iter(start_step)) is configuration and is
+"""Resume semantics: the resume point (load_state_dict) is configuration and is
 kept by derived pipelines; iteration progress and caches are per pipeline, so a pipeline derived
 from an iterated one starts at the resume point, not at the parent's progress; every iteration of a
 pipeline starts at its resume point. CPU only (Python stage)."""
@@ -22,7 +22,7 @@ def ds(tmp_path):
 
 
 def pipe(ds):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), batch=4, seed=3))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3))
             .python(lambda s: {"row": np.int64(s["row"])}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
 
 
@@ -68,16 +68,16 @@ def test_loaded_resume_point_is_kept_by_derived(ds):
 def test_iter_start_step(ds):
     full = rows(pipe(ds), 6)
     p = pipe(ds)
-    assert rows(p, 2, p.iter(start_step=4)) == full[4:]
+    assert rows(p, 2, p.steps(start_step=4)) == full[4:]
 
 
 def test_plan_pickles_and_refuses_functions(ds):
     import pickle
 
-    plan = fb.Plan(fb.Dataset(ds), batch=4, seed=3, shuffle=fb.Blocks(4, 2), where="label == 1")
+    plan = fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3, shuffle=fb.Blocks(4, 2), where="label == 1")
     assert pickle.loads(pickle.dumps(plan)) == plan
     with pytest.raises(TypeError, match="does not serialize Python functions"):
-        pickle.dumps(fb.Plan(fb.Dataset(ds), batch=4, order=fb.Order(lambda e, rng, a: [0, 1, 2, 3])))
+        pickle.dumps(fb.Plan(fb.Dataset(ds), global_batch_size=4, order=fb.Order(lambda e, rng, a: [0, 1, 2, 3])))
 
 
 def test_state_checks_the_plan(ds, tmp_path):
@@ -90,10 +90,10 @@ def test_state_checks_the_plan(ds, tmp_path):
     pipe(ds).load_state_dict(state)                          # the same plan
     moved = str(tmp_path.parent / (tmp_path.name + "-moved"))
     shutil.copytree(ds, moved)
-    q = fb.Pipeline(fb.Plan(fb.Dataset(moved), batch=4, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
+    q = fb.Pipeline(fb.Plan(fb.Dataset(moved), global_batch_size=4, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
     q.load_state_dict(state)                                 # the same rows, elsewhere
-    other = fb.Pipeline(fb.Plan(fb.Dataset(ds), batch=8, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
-    with pytest.raises(ValueError, match=r"batch: 4 -> 8"):
+    other = fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
+    with pytest.raises(ValueError, match=r"global_batch_size: 4 -> 8"):
         other.load_state_dict(state)
     other.load_state_dict({k: v for k, v in state.items() if k not in ("plan", "plan_fields")})   # explicit override
     assert other.state_dict()["step"] == 3

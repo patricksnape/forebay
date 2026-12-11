@@ -6,7 +6,6 @@
 
 ::: forebay.lance.index
 
-::: forebay.lance.Indexed
 
 ::: forebay.lance.legacy_binary_ranges
 

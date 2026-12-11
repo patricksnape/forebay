@@ -10,7 +10,7 @@ a = forebay.attributes(ds)
 print(a.rows, "rows;", sorted(a.keys()), a.names["dataset"])
 plan = forebay.Plan(
     ds,
-    batch=32,
+    global_batch_size=32,
     seed=0,
     weights=forebay.Mixture("dataset", proportion={"cats": 0.75, "dogs": 0.25}),
 )

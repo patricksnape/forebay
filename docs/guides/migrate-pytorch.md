@@ -19,7 +19,7 @@ what has no counterpart. A coding agent can do the conversion for you and check 
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
 | `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
 | a `DataLoader` handed to a trainer (`len`, `set_epoch`, iterated once per epoch) | [`forebay.Epochs(pipe)`][forebay.Epochs], with the epoch and position as checkpoint state ([Training frameworks](trainers.md)) |
-| `batch_size`, `collate_fn` | `Plan(batch=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
+| `batch_size`, `collate_fn` | `Plan(global_batch_size=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
 | `num_workers`, `prefetch_factor`, `pin_memory`, `persistent_workers` | native threads: [`forebay.tuning.Loader(threads=, lookahead=, max_batches_out=, prefetch=)`][forebay.tuning.Loader] in a [`forebay.Tuning`][forebay.Tuning] |
 | `transforms` (torchvision v2, timm, albumentations) | [`.transform`][forebay.Pipeline.transform], one chain in the same order ([table below](#transforms)) |
 | mid-epoch resume | `pipe.state_dict()` / `load_state_dict()` |
@@ -67,7 +67,7 @@ What corresponds to what:
   forebay draws each sample's crop and jitter from the seed and the sample's position in the stream. A seed
   gives the same augmented batches in every run, on any machine and thread count, but not the batches torch
   would give for that seed.
-- There is no epoch loop. `len(pipe)` is the number of steps in epoch 0, and `pipe.epoch(e)` iterates one
+- There is no epoch loop. `pipe.steps_per_epoch(e)` is the number of steps in epoch `e`, and `pipe.epoch(e)` iterates one
   epoch's steps. The plan's `last=` setting replaces `drop_last` ([below](#samplers-shuffling-epochs)).
 - A batch is a `dict`, not a tuple. It holds `batch["image"]` and `batch["label"]`, both already on the
   device and ready on your current CUDA stream. It also holds `row`, the dataset row of each sample, which
@@ -83,7 +83,7 @@ What corresponds to what:
 | `DataLoader(...)` | forebay | notes |
 |---|---|---|
 | `dataset` | `Plan(source)` | a [`Dataset`][forebay.Dataset] (manifest, Lance, S3) or [`Pack`][forebay.Pack] |
-| `batch_size` | `Plan(batch=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
+| `batch_size` | `Plan(global_batch_size=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
 | `shuffle=True` | `Plan(shuffle=forebay.Shuffle.GLOBAL)` (default) | `shuffle=False` is `forebay.Shuffle.NONE`; the others trade randomness for fewer reads ([Shuffling and IO cost](../concepts/shuffle.md)) |
 | `sampler`, `batch_sampler` | `Plan(where=, weights=, rule=, window=, units=, epoch_size=)` | declarative, not a Python object: see [Sampling and balance](../concepts/sampling.md) |
 | `num_workers` | `forebay.tuning.Loader(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
@@ -153,10 +153,10 @@ correspondence is:
 |---|---|
 | `shuffle=True`, a new order per epoch via `sampler.set_epoch(e)` | the default; every epoch is another permutation, a function of `(seed, epoch)`: nothing to call |
 | `shuffle=False` | `Plan(shuffle=forebay.Shuffle.NONE)`: storage order every epoch |
-| `DistributedSampler(num_replicas, rank)` | `Plan(rank=(size, rank))`; each rank reads a contiguous `batch // size` slice of every global batch ([Multi-GPU](multi-gpu.md)) |
+| `DistributedSampler(num_replicas, rank)` | `Plan(world_size=size, rank=rank)`; each rank reads a contiguous `global_batch_size // world_size` slice of every global batch ([Multi-GPU](multi-gpu.md)) |
 | `Subset`, `random_split`, filtering | `Plan(where="split == 'train'")` over a column, or index separate datasets |
 | a seeded `Generator` | `Plan(seed=)` |
-| `len(loader)` | `len(pipe)` (epoch 0); `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)` |
+| `len(loader)` | `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)`; `len(forebay.Epochs(pipe))` |
 | one pass over the data | `for step, batch in pipe.epoch(e)` |
 | `for images, labels in loader` | `for step, batch in pipe.epoch(e)`, then `batch["image"]`, `batch["label"]` |
 | `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |

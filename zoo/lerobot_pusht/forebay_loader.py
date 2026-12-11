@@ -54,7 +54,9 @@ def pipeline(
     )
     return (
         forebay.Pipeline(
-            forebay.Plan(forebay.Dataset(index_uri), batch=batch, seed=seed, units=units)
+            forebay.Plan(
+                forebay.Dataset(index_uri), global_batch_size=batch, seed=seed, units=units
+            )
         )
         .video(frames=len(img), offsets=img, decode=decode)
         .transform(forebay.Resize((96, 96)))

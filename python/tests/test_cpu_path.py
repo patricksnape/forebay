@@ -40,7 +40,7 @@ def root(tmp_path_factory):
 
 
 def _pipe(root, batch=8, ops=(fb.RandomResizedCrop(48), fb.HFlip()), **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=batch, seed=3)).image(**kw).transform(*ops)
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=3)).image(**kw).transform(*ops)
 
 
 def _take(p, n=3):
@@ -67,7 +67,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
         it = iter(p)
         _, b = next(it)
         x = b["image"]
@@ -175,7 +175,7 @@ def test_gpu_only_options_raise_on_cpu(root):
     for kw, msg in cases:
         with pytest.raises(RuntimeError, match=msg):
             _take(_pipe(root, **kw), 1)
-    plan = fb.Plan(fb.Dataset(root), batch=8, seed=3, window=fb.Window())
+    plan = fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3, window=fb.StorageWindow())
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
         _take(fb.Pipeline(plan).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).tuned(fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=4096))), 1)
     # The engine rejects them too (named), never falls back.
@@ -201,7 +201,7 @@ def test_cuda_device_without_gpu_raises(root):
     # Asking for a GPU where none is visible is an error, not a silent CPU fallback (and not a panic).
     out = _run(f"""
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
         try:
             next(iter(p))
         except RuntimeError as e:
@@ -233,7 +233,7 @@ def test_cpu_normalize_map(tmp_path):
         import forebay as fb
         os.chdir({str(tmp_path)!r})
         fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.PARENT)
-        plan = fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)
+        plan = fb.Plan(fb.Dataset("data/ds"), global_batch_size=64, seed=0)
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255
         pipe = (fb.Pipeline(plan)
@@ -332,9 +332,9 @@ def clipds(tmp_path_factory):
 
 def _sized(sized, mode, batch=8, **kw):
     image_kw, ops = _MODES[mode]
-    window = fb.Window(reuse=2, block_mb=1) if image_kw.get("window") else None
+    window = fb.StorageWindow(reuse=2, block_mb=1) if image_kw.get("window") else None
     kw.update({k: v for k, v in image_kw.items() if k != "window"})
-    return fb.Pipeline(fb.Plan(fb.Dataset(sized), batch=batch, seed=4, window=window)).image(**kw).transform(*ops)
+    return fb.Pipeline(fb.Plan(fb.Dataset(sized), global_batch_size=batch, seed=4, window=window)).image(**kw).transform(*ops)
 
 
 _BUCKETS = [(32, 64), (48, 48), (64, 32)]
@@ -357,7 +357,7 @@ def _units():
 
 def _clips(clipds, extra=None, **kw):
     clips = fb.Clips(4, _units(), jitter=(0.1, 0.05), extra=extra)
-    return (fb.Pipeline(fb.Plan(fb.Dataset(clipds), batch=3, seed=2)).image(clips=clips, **kw)
+    return (fb.Pipeline(fb.Plan(fb.Dataset(clipds), global_batch_size=3, seed=2)).image(clips=clips, **kw)
             .transform(fb.Resize((32, 40))))
 
 

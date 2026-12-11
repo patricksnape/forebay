@@ -44,7 +44,7 @@ def ds(tmp_path_factory):
 
 
 def _pipe(ds, **transform):
-    p = (fb.Pipeline(fb.Plan(ds, batch=8, seed=3))
+    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=3))
          .image().image(column="mask_png")
          .tensor("mask", fb.DType.UINT8, (S, S)).tensor("pts", fb.DType.FLOAT32, (4, 2))
          .tensor("box", fb.DType.FLOAT32, (1, 4)))
@@ -109,7 +109,7 @@ def test_a_mask_stored_at_another_size_is_refused(tmp_path):
         masks.append(str(tmp_path / f"{i}_m.png"))
     root = str(tmp_path / "ds")
     fb.index.table(root, {"image": paths, "m": masks}, files={"image": fb.index.File(), "m": fb.index.File()})
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=2, seed=0)).image().image(column="m")
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0)).image().image(column="m")
          .transform(fb.RandomResizedCrop(8), targets={"m": fb.Role.MASK}))
     with pytest.raises(ValueError, match="stored at the same size"):
         next(iter(p.to_numpy()))

@@ -182,7 +182,7 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None,
             units = forebay.UnitTable(video=tuple(at[int(ut.video[k])] for k in keep), start=tuple(ut.start[k] for k in keep),
                                  end=tuple(ut.end[k] for k in keep),
                                  box=None if ut.box is None else tuple(ut.box[k] for k in keep))
-    p2 = forebay.Plan(forebay.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
+    p2 = forebay.Plan(forebay.Dataset(uri), global_batch_size=plan.global_batch_size, seed=plan.seed, units=units)
     src = _video_spec(pipe, column)
     # (the sample's column: ingest_video layout; the decode is what is measured: per-video boxes and buckets, which
     # are keyed by the source's rows, and the tensor columns, which the sample does not have, are dropped)
@@ -451,7 +451,7 @@ def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float,
            rows: Sequence[int] | None = None, column: str | None = None) -> tuple[NDArray, NDArray]:
     """Per probe-dataset row: mean NVDEC ms per clip of `pipe`'s clips over it (exact counts)."""
     p2 = _sample_pipe(pipe, ds, rows, column)
-    steps = max(1, -(-n * clips_per_video // p2.plan.batch))
+    steps = max(1, -(-n * clips_per_video // p2.plan.global_batch_size))
     s = p2.plan_view(steps=steps, resolve=True, media_sample=1 << 30).samples
     ok = s["ok"]
     cost = s["decoded"].astype(float) * (s["width"].astype(float) * s["height"].astype(float) + picture_px) / unit * 1e3

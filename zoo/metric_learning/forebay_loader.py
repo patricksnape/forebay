@@ -13,12 +13,12 @@ def pipeline(
 ) -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset(uri),
-        batch=batch,
+        global_batch_size=batch,
         seed=seed,
         weights=forebay.Balance("label"),
         rule=forebay.PerBatch("label", k=m),
         epoch_size=epoch_batches * batch,
-        window=forebay.Window(reuse=8, pool_mb=256, block_mb=16),
+        window=forebay.StorageWindow(reuse=8, pool_mb=256, block_mb=16),
     )
     return (
         forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(size), forebay.HFlip())

@@ -15,7 +15,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or no
 
 
 def _pipe(root, size, rank):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3, rank=(size, rank))).image().transform(fb.RandomResizedCrop(32), fb.HFlip())
+    return (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3, world_size=size, rank=rank)).image().transform(fb.RandomResizedCrop(32), fb.HFlip())
             .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
 
 
@@ -40,8 +40,8 @@ def test_resume_on_another_world_size(tmp_path):
         moved = _pipe(root, 2, r)
         moved.load_state_dict(state)                   # saved on 1 GPU, loaded on 2
         ref = _pipe(root, 2, r)
-        assert _rows(moved, 2) == _rows(ref, 2, ref.iter(start_step=state["step"]))
+        assert _rows(moved, 2) == _rows(ref, 2, ref.steps(start_step=state["step"]))
     same = _pipe(root, 1, 0)
     same.load_state_dict(state)
     ref = _pipe(root, 1, 0)
-    assert _rows(same, 2) == _rows(ref, 2, ref.iter(start_step=state["step"]))
+    assert _rows(same, 2) == _rows(ref, 2, ref.steps(start_step=state["step"]))

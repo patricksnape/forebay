@@ -42,7 +42,7 @@ def get(sample: dict[str, Any]) -> dict[str, Any]:
 
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, batch=32, seed=0))
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=32, seed=0))
     .fields("label")  # the attributes the sample dict carries
     .python(get, columns=["image"], device="cuda:0")
     .tuned(forebay.Tuning(python=forebay.tuning.Python(threads=4)))

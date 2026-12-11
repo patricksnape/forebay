@@ -19,7 +19,7 @@ def ds(tmp_path):
 
 
 def _view(ds, batch, policy):
-    plan = fb.Plan(fb.Dataset(ds), batch=batch, seed=0, window=fb.Window(),
+    plan = fb.Plan(fb.Dataset(ds), global_batch_size=batch, seed=0, window=fb.StorageWindow(),
                    rule=fb.Distinct("group", policy=policy))
     return fb.Pipeline(plan).python(lambda s: s).plan_view(steps=2)
 
@@ -39,6 +39,6 @@ def test_feasible_rule_is_quiet(ds):
 
 
 def test_infeasible_rule_over_labels_raises(ds):
-    plan = fb.Plan(fb.Dataset(ds), batch=8, seed=0, window=fb.Window(), rule=fb.Distinct(policy=fb.RulePolicy.STRICT))
+    plan = fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=0, window=fb.StorageWindow(), rule=fb.Distinct(policy=fb.RulePolicy.STRICT))
     with pytest.raises(ValueError, match="needs 8 distinct values per batch of 8, but the kept rows have 4"):
         fb.Pipeline(plan).python(lambda s: s).plan_view(steps=2)

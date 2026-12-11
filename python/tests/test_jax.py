@@ -27,7 +27,7 @@ def ds(tmp_path):
 
 
 def pipe(ds):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), batch=8, seed=3)).image()
+    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3)).image()
             .transform(fb.RandomResizedCrop(64), fb.HFlip(), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize(), fb.RandomErasing(0.5))
             .mixup(fb.Mixup(num_classes=10)))
 

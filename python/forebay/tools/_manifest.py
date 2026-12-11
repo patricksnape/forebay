@@ -25,6 +25,7 @@ from forebay import _forebay, _table
 from forebay._typing import JSON
 
 if TYPE_CHECKING:
+    from forebay.tools._indexed import Indexed
     from forebay.kinds import Kind
 
 
@@ -870,6 +871,21 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     Returns the published penstock's URI."""
     return publish(stage_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds,
                                   dataset_version, group_rows))
+
+
+def write_indexed(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+                  scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
+                  out: str | None = None, endpoint: str | None = None,
+                  kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
+                  rows: int | None = None) -> "Indexed":
+    """`write_manifest`, returning what an indexer gives its caller: the dataset and the published version."""
+    from forebay.tools._indexed import indexed
+
+    path = write_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds, dataset_version)
+    if rows is None:
+        first = next(iter(blobs.values()), None)
+        rows = len(first[0]) if first is not None else len(next(iter(scalars.values()), []))
+    return indexed(dataset_uri, path, rows, tuple(blobs) + tuple(scalars), out, endpoint)
 
 
 def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],

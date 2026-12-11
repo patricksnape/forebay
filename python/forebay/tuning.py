@@ -83,7 +83,7 @@ class IO:
         read_arena_mb: Each lane's read arena, in MiB: the host memory the bytes of reads in flight land in, taken in
             full when the lane starts. By default the image and audio lanes size it from the batches in flight
             (twice their bytes, 32 to 256 MiB, for local item reads), and the other lanes and remote reads use
-            256 MiB (the Python stage 512 MiB); window plans use at least `Window.memory_mb`. On a GPU the tensor
+            256 MiB (the Python stage 512 MiB); window plans use at least `StorageWindow.memory_mb`. On a GPU the tensor
             lane's arena is pinned. Lower it when host memory is short; raise it when many large items are in
             flight.
         cache_mb: A local cache of a remote dataset's reads, in MiB (default 0, off). A later epoch or run reads
@@ -664,7 +664,7 @@ def measure(pipe: "Pipeline", tuning: Tuning | None, batches: int = 100, warmup:
             if i == warmup:
                 lib.synchronize()
                 t0, n, nb = time.perf_counter(), 0, 0
-            n += pipe.plan.local_batch
+            n += pipe.plan.local_batch_size
             nb += _nbytes(b, lib)
             if i >= warmup + batches - 1 and t0 is not None and time.perf_counter() - t0 >= min_seconds:
                 break

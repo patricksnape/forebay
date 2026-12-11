@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import IO, Any
 
 from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
 
 def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
                    features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None, out: str | None = None,
-                   endpoint: str | None = None) -> str:
+                   endpoint: str | None = None) -> Indexed:
     """Index TFRecord files in place, with one row per record.
 
     Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte ranges of its
@@ -183,7 +184,8 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
         endpoint: The object-store endpoint for `s3://` paths.
 
     Returns:
-        The directory of the manifest version written.
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
+        `.manifest_path`.
 
     Raises:
         ValueError: No files match `files`, a file is GZIP-compressed, or a `FloatList` feature is not packed or
@@ -271,12 +273,12 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
             kinds[spec.name] = Kind(Codec.RAW, Role.NONE, DType.FLOAT32, spec.shape)
     if features is None:
         kinds["record"] = Kind(Codec.OPAQUE)
-    return M.write_manifest(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
+    return M.write_indexed(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
                             "forebay.tools.index_records", out, endpoint, kinds)
 
 
 def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
-                out: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> str:
+                out: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> Indexed:
     """Index text or JSONL files in place, with one row per line.
 
     Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in `fields` are parsed
@@ -291,7 +293,8 @@ def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fiel
         skip_header: Skip the first line of each file.
 
     Returns:
-        The directory of the manifest version written."""
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
+        `.manifest_path`."""
     from forebay.tools.index_files import _paths
 
     uris = _paths(files, endpoint)
@@ -320,5 +323,5 @@ def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fiel
     from forebay.kinds import Kind
     from forebay.options import Codec
 
-    return M.write_manifest(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
+    return M.write_indexed(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
                             "forebay.tools.index_records", out, endpoint, {"line": Kind(Codec.UTF8)})

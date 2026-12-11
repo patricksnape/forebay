@@ -41,9 +41,10 @@ def train(resume: str | None) -> list[np.ndarray]:
     model, opt = accelerator.prepare(net, torch.optim.AdamW(net.parameters(), lr=3e-3))
     plan = forebay.Plan(
         forebay.Dataset("data/ac_train"),
-        batch=32,
+        global_batch_size=32,
         seed=0,
-        rank=(accelerator.num_processes, accelerator.process_index),
+        world_size=accelerator.num_processes,
+        rank=accelerator.process_index,
     )
     pipe = (
         forebay.Pipeline(plan)

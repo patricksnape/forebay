@@ -4,7 +4,7 @@
 def forebay(uri: str, batch: int = 8, endpoint: str | None = None):
     import forebay as fb
 
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch))
             .tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104)).tensor("text", fb.DType.BFLOAT16, (512, 4096))
             .to_torch("cuda:0"))
     for _, b in pipe:

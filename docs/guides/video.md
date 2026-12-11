@@ -325,7 +325,7 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
 - **[`forebay.UnitTable(video, start, end, box=None, clamp=None)`][forebay.UnitTable]** holds your own
   units: scenes, events, captions, face tracks (with a box, for `forebay.VideoCrop.UNITS`) or episodes
   (with a clamp span, described below).
-- **[`forebay.Intervals`][forebay.Intervals] and [`forebay.Windows`][forebay.Windows]** make units from
+- **[`forebay.Intervals`][forebay.Intervals] and [`forebay.TimeWindows`][forebay.TimeWindows]** make units from
   [annotations](annotations.md).
 - **[`UnitTable.chunks(ds, frames, where=None)`][forebay.UnitTable.chunks]** makes back-to-back chunks that
   cover every frame of every video once ([below](#every-frame-of-every-video-evaluation)).
@@ -334,7 +334,7 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
   places `clips` clips at the centres of equal parts of each video, each with `crops` square boxes. With 3
   crops the boxes are first, last and centre along the long side; with 1 crop the box is central. Units
   run in video order and each is exactly one clip long, with no slack to draw a start in. A plan with
-  `Plan(shuffle=forebay.Shuffle.NONE, batch=k * clips * crops)` therefore puts the views of `k` videos in
+  `Plan(shuffle=forebay.Shuffle.NONE, global_batch_size=k * clips * crops)` therefore puts the views of `k` videos in
   one batch, and `batch["row"]` groups them. Clips past a video's end repeat the last frame, whereas
   mmaction loops. `zoo/video_multiview` checks this against mmaction2: frame indices and crop boxes are
   equal for 300 of 300 views, and pixels are within 1.3 levels (mean).
@@ -471,7 +471,7 @@ value shared by every clip from the video, such as a caption embedding.
 
 ```python
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0))
     .video(frames=81, fps=16).transform(forebay.Resize((480, 832)))
     .audio(rate=16000)
     .tensor("wav2vec", forebay.DType.FLOAT16, (1024,), rate=50)

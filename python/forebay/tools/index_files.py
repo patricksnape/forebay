@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location
 
@@ -70,7 +71,7 @@ def _resolve(v: str, root: str) -> str:
 
 def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]", files: Mapping[str, File],
                 scalars: Sequence[str] | None = None, out: str | None = None, endpoint: str | None = None,
-                key: str | None = None) -> str:
+                key: str | None = None) -> Indexed:
     """Index a table whose columns are files or byte ranges, and write its manifest.
 
     The `files` columns become blob columns; the other columns become scalar columns (attributes:
@@ -95,7 +96,8 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         key: The row-key column. `None`: the first file column's paths, as `source`.
 
     Returns:
-        The directory of the manifest version written.
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
+        `.manifest_path`.
 
     Raises:
         ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
@@ -207,7 +209,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         first_ref = next((r for r in refs[c] if r is not None), None)
         maybe_kinds[c] = spec.kind if spec.kind is not None else (infer(first_ref[0], first_ref[1]) if first_ref else None)
     kinds = {c: k for c, k in maybe_kinds.items() if k is not None}
-    return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
+    return M.write_indexed(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
 
 
 def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
@@ -223,7 +225,7 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
 
 
 def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], column: str = "image",
-                path: Template | None = None, out: str | None = None, endpoint: str | None = None) -> str:
+                path: Template | None = None, out: str | None = None, endpoint: str | None = None) -> Indexed:
     """Index files as rows with one blob column, and write the manifest.
 
     Relative paths resolve against the dataset. See
@@ -251,7 +253,8 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
         endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
 
     Returns:
-        The directory of the manifest version written.
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
+        `.manifest_path`.
 
     Raises:
         ValueError: No files matched, `files` is not a glob / list file / list, or `label` is
@@ -359,7 +362,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         presets = {"image-folder": IMAGE_FOLDER, "parent": PARENT}
         tpl = presets.get(a.path) if a.path in presets else (Template(a.path, label=a.label) if a.path else None)
         out = index_files(a.dataset, a.files, a.column, tpl, a.out, a.endpoint)
-    print(f"manifest: {out}")
+    print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 
 
 if __name__ == "__main__":

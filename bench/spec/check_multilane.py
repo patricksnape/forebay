@@ -34,7 +34,7 @@ def take(p, k):
 
 
 def base():
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3))
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3))
 
 
 SZ = (fb.Resize(110), fb.CenterCrop(96))
@@ -53,7 +53,7 @@ print(f"multi-lane: keys {sorted(k for k in multi[0] if torch.is_tensor(multi[0]
 # lanes, so they plan identical windows; each lane == that lane alone under the same block sizes.
 from dataclasses import replace  # noqa: E402
 
-wplan = dict(batch=16, seed=3, window=fb.Window(reuse=2, pool_mb=2, block_mb=1), rule=fb.PerBatch("label", k=4))
+wplan = dict(batch=16, seed=3, window=fb.StorageWindow(reuse=2, pool_mb=2, block_mb=1), rule=fb.PerBatch("label", k=4))
 mp = (fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1").transform(*SZ, columns=["img1"]).image(column="img2").transform(*SZ, columns=["img2"])
       .tensor("vec", fb.DType.FLOAT32, (16,)).fields("label").to_torch("cuda:0"))
 wl = mp._multi_window_lens([mp._image, *mp._more_images])

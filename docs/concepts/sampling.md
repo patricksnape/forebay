@@ -34,7 +34,7 @@ one video, so which *clips* are drawn is a second question. The plan's `units` a
 | [`forebay.Segments(len, stride)`][forebay.Segments] | a `len`-second span every `stride` seconds of every video | long videos weigh more |
 | [`forebay.UnitTable`][forebay.UnitTable] | an explicit `(video, start, end)` | scenes, events, test-time multi-view ([`UnitTable.multiview`][forebay.UnitTable.multiview]) |
 | [`forebay.Intervals(set)`][forebay.Intervals] | an interval of an annotation set | captions, actions, tracks |
-| [`forebay.Windows(seconds, stride, within=)`][forebay.Windows] | fixed windows over each video, or over each interval of a set | windows of annotated actions |
+| [`forebay.TimeWindows(seconds, stride, within=)`][forebay.TimeWindows] | fixed windows over each video, or over each interval of a set | windows of annotated actions |
 
 With units, `where`, `weights` and `rule` apply to *units*. A unit has its video's attributes, its
 interval's columns, `seconds` (its length) and `row` (its video, as a category). For example,
@@ -334,7 +334,7 @@ The entries are rows: positions in the manifest, as `batch["row"]` and the plan 
 names no row raises `KeyError`.
 
 On a plan with units, the entries are unit ids. They index into a [`UnitTable`][forebay.UnitTable] or into
-the units of `Intervals` or `Windows`. For a `UnitTable`, `attrs` holds each unit's video attributes and
+the units of `Intervals` or `TimeWindows`. For a `UnitTable`, `attrs` holds each unit's video attributes and
 the table's `row`, `start` and `end`. An order does not combine with window plans, rules, `Segments` or
 bucketed batches, because those reorder units themselves.
 
@@ -383,7 +383,7 @@ A fixed batch size is the wrong choice when items differ greatly in cost, as spe
 do. [`forebay.Budget`][forebay.Budget] sizes each batch by a budget instead, like Lhotse's
 `DynamicBucketingSampler` and NeMo. Pass it to the audio lane ([`Pipeline.audio`][forebay.Pipeline.audio]).
 Every batch then holds as many clips of one duration bucket as fit in the budget's `seconds`, and
-`Plan.batch` becomes the cap on clips per batch.
+`Plan.local_batch_size` becomes the cap on clips per batch.
 
 ```python
 --8<-- "snippets/make_toy_audio.py"
@@ -398,7 +398,7 @@ batch of 64   clips per step [64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64]
               clips x longest clip, seconds: [766.1, 572.2, 380.8, 187.5, 766.1, 572.2, 766.1, 380.8, 187.5, 766.1, 572.2, 380.8]
 Budget(60 s)  clips per step [5, 5, 5, 6, 5, 7, 5, 10, 5, 7, 5, 10]
               clips x longest clip, seconds: [58.9, 56.8, 57.6, 53.6, 57.5, 59.8, 58.9, 56.8, 58.5, 58.7, 59.9, 56.5]
-steps that hold epoch 0: 19 ; len(pipe): 2
+steps that hold epoch 0: 19 ; steps_per_epoch(0): 19
 0 (5, 94320) lengths [94320, 77280, 93200, 74720, 77120]
 1 (5, 90880) lengths [90880, 82000, 79760, 89600, 85120]
 2 (5, 92240) lengths [86240, 92240, 79600, 72640, 89760]
@@ -419,7 +419,6 @@ deterministic and resumable as any other. The budget is a hard ceiling, which ma
 Lhotse can overshoot when the last clip added is the longest, and forebay does not.
 [asr_lhotse](../examples/asr_lhotse.md) checks the result against Lhotse's own sampler.
 
-Budgets have two limits. They are audio-only, because the image and video lanes have a fixed batch. And
-**`epoch_bounds`, `steps_per_epoch`, `len(pipe)` and `pipe.epoch(e)` do not know about them**. The output
-above has 19 steps in epoch 0, but `len(pipe)` says 2, because it divides the epoch by `Plan.batch`. Use
-the plan view to count steps.
+Budgets are audio-only, because the image and video lanes have a fixed batch. `epoch_bounds`,
+`steps_per_epoch` and `pipe.epoch(e)` follow the batches the budget packs: the plan view's 19 steps of epoch 0
+are the 19 that `steps_per_epoch(0)` counts.

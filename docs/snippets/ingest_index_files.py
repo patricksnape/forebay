@@ -3,8 +3,10 @@ import os
 import forebay
 
 # A glob, labelled by parent directory. The labels are codes of the sorted directory names.
-forebay.index.files("data/ing_glob", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
-ds = forebay.Dataset("data/ing_glob")
+indexed = forebay.index.files(
+    "data/ing_glob", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
+)
+ds = indexed.dataset  # (forebay.Dataset("data/ing_glob"), ready for forebay.Plan)
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
 print(forebay.kinds.kinds(ds))
@@ -15,7 +17,7 @@ print(a.label("class", int(a["label"][0])), "<- name of the first row's class")
 paths = [os.path.abspath(f"data/images/cat/{i:03d}.jpg") for i in range(8)]
 forebay.index.files("data/ing_list", paths, column="photo")
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ing_list"), batch=4, seed=0))
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ing_list"), global_batch_size=4, seed=0))
     .image(column="photo")
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), columns=["photo"])
     .to_numpy(0)

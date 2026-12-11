@@ -150,7 +150,7 @@ def video_attrs():
 
 
 def test_unit_attributes():
-    from forebay.spec import Intervals, Windows, unit_attributes
+    from forebay.spec import Intervals, TimeWindows, unit_attributes
 
     a = video_attrs()
     u = unit_attributes(a, Intervals("ev"))
@@ -163,18 +163,18 @@ def test_unit_attributes():
     assert rule_groups(u, PerBatch("row", k=2)).tolist() == [0, 0, 2, 1]
 
     # Windows within intervals: 2 s every 1 s; a short interval is one unit; tails (>= 1 s) end at the span's end.
-    u = unit_attributes(a, Windows(2.0, stride=1.0, within="ev"))
+    u = unit_attributes(a, TimeWindows(2.0, stride=1.0, within="ev"))
     spans = list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist()))
     assert spans[:2] == [(0, 1.0, 3.0), (0, 2.0, 4.0)]
     # [1, 4]: 1-3, 2-4; [5, 9.5]: 5-7, 6-8, 7-9; [0, 7.5]: 0-2 .. 5-7 (0.5 s tails < 1 s: none); [0.5, 1.5]: one.
     assert spans[2:5] == [(0, 5.0, 7.0), (0, 6.0, 8.0), (0, 7.0, 9.0)] and spans[10] == (2, 5.0, 7.0)
     assert spans[-1] == (1, 0.5, 1.5) and len(spans) == 12
     assert u["action"].tolist() == [0, 0] + [1] * 9 + [0]
-    u = unit_attributes(a, Windows(2.0, stride=1.0, within="ev", min_tail=0.5))
+    u = unit_attributes(a, TimeWindows(2.0, stride=1.0, within="ev", min_tail=0.5))
     assert (0, 7.5, 9.5) in list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist())) and u.rows == 14
 
     # Whole videos follow the Segments rule (len 4, back to back, min tail 2).
-    u = unit_attributes(a, Windows(4.0))
+    u = unit_attributes(a, TimeWindows(4.0))
     assert list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist())) == [
         (0, 0.0, 4.0), (0, 4.0, 8.0), (0, 6.0, 10.0), (1, 0.0, 3.0), (2, 0.0, 4.0), (2, 3.5, 7.5)]
     with pytest.raises(ValueError):

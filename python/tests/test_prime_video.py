@@ -24,7 +24,7 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
                         "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
     fb.index.table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
                 files={"front": fb.index.File()})
-    p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), batch=2, seed=0)).video(frames=4, column="front").transform(fb.Resize((64, 64)), columns=['front'])
+    p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=2, seed=0)).video(frames=4, column="front").transform(fb.Resize((64, 64)), columns=['front'])
     specs, _, _ = fb.priming.plan_prime(p)
     assert list(specs) == ["front"]
     r = fb.priming.prime_for(p, "primed", verify=0)  # (testsrc patterns fall under the PSNR floor)
@@ -56,7 +56,7 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
     r2 = fb.prime(fb.Dataset("ds"), "primed2", transcode={"video": fb.gop.Video(gop=gops)}, verify=3, file_mb=0,
                   group_rows=1, passes=2)
     assert all(v["ok"] for v in (r2.verify or {}).values())
-    p = fb.Pipeline(fb.Plan(fb.Dataset("primed"), batch=3, seed=0, shuffle=fb.Shuffle.NONE)).video(frames=4, column="video").transform(fb.Resize((64, 64)))
+    p = fb.Pipeline(fb.Plan(fb.Dataset("primed"), global_batch_size=3, seed=0, shuffle=fb.Shuffle.NONE)).video(frames=4, column="video").transform(fb.Resize((64, 64)))
     it = iter(p.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     _, b = next(it)
     it.close()
@@ -82,7 +82,7 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
     shapes, buckets = [(4, 48, 64), (4, 64, 48)], [0, 1, 0]
     boxes = [(16.0, 12.0, 144.0, 108.0), (0.0, 0.0, 96.0, 128.0), (8.0, 6.0, 120.0, 90.0)]
     units = fb.UnitTable(video=(2, 0, 0, 1), start=(0.0, 0.5, 1.5, 0.25), end=(1.0, 1.5, 2.5, 1.25))
-    p = (fb.Pipeline(fb.Plan(fb.Dataset("ds"), batch=1, seed=3, units=units))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=1, seed=3, units=units))
          .video(frames=4, fps=8, buckets=shapes, bucket_of=buckets, crop=boxes))
     specs, _, notes = fb.priming.plan_prime(p)
     assert specs["media"].short_side is not None and specs["media"].short_side < 96, notes  # (a downscale)

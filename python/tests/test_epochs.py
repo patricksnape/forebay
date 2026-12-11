@@ -16,7 +16,7 @@ def pipe(tmp_path_factory):
         Image.fromarray(np.random.default_rng(i).integers(0, 255, (12, 12, 3), np.uint8)).save(p)
         paths.append(str(p))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [0] * 20}, files={"image": forebay.index.File()})
-    plan = forebay.Plan(forebay.Dataset(str(d / "ds")), batch=4, seed=0)
+    plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=4, seed=0)
     return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(8)).to_numpy()
 
 

@@ -13,8 +13,8 @@ for the torch DataLoader and FFCV), so each simulated node has its own CPU budge
 `--gpu-ids[(k * G + g) % len(gpu-ids)]`, so ranks can share a GPU for a dry run on one card.
 
 Modes:
-- `procs`: one process per rank (torchrun's layout, and FFCV's), each with `Plan(rank=(N, r))`.
-- `devices`: one process per node, `Plan(rank=(K, k))` with `to_torch(device=[...its G GPUs])`.
+- `procs`: one process per rank (torchrun's layout, and FFCV's), each with `Plan(world_size=N, rank=r)`.
+- `devices`: one process per node, `Plan(world_size=K, rank=k)` with `to_torch(device=[...its G GPUs])`.
 
 Per step each rank does: wait for its batch (host time blocked: `wait_ms`), the training step (`--arch`, or
 `--compute-ms` of GPU busy work as a stand-in, or nothing), then `--sync`:
@@ -89,7 +89,7 @@ def _rank_main(a: argparse.Namespace) -> None:
             if not a.auto_cores:   # (else forebay divides the cores it detects among the GPUs it sees itself)
                 forebay.host.limits(cores=cores)
             rank = (K, node) if a.mode == "devices" else (N, a.rank)
-            p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), batch=a.batch, seed=0, rank=rank))
+            p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0, rank=rank))
                  .image(jpeg=forebay.Jpeg(a.jpeg)).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)), forebay.HFlip()))
             if a.loader == "forebay_primed":
                 from forebay.priming import primed_pipeline
@@ -363,10 +363,10 @@ def check(a: argparse.Namespace) -> int:
 
     import forebay
 
-    plan = forebay.Plan(forebay.Dataset(a.index), batch=a.batch, seed=0)
+    plan = forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0)
 
     def view(n, r, steps):
-        p = forebay.Pipeline(dataclasses.replace(plan, rank=(n, r))).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r)).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         sm = p.plan_view(steps=steps).samples
         return [sm["row"][sm["step"] == s].tolist() for s in range(steps)]
 
@@ -379,7 +379,7 @@ def check(a: argparse.Namespace) -> int:
         ok &= same
 
     def rows(n, r, k, state=None):
-        p = forebay.Pipeline(dataclasses.replace(plan, rank=(n, r))).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
+        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
         if state is not None:
             p.load_state_dict(state)
         it = iter(p)

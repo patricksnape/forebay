@@ -18,7 +18,7 @@ weights = np.ones(n)
 
 for epoch in range(4):
     plan = forebay.Plan(
-        ds, batch=50, seed=epoch, weights=weights.tolist(), last=forebay.Last.PARTIAL
+        ds, global_batch_size=50, seed=epoch, weights=weights.tolist(), last=forebay.Last.PARTIAL
     )
     pipe = (
         forebay.Pipeline(plan)
