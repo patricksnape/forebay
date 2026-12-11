@@ -98,8 +98,10 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | job | artefact |
 |---|---|
 | `sdist` | the source distribution |
-| `wheels` | one abi3 wheel per platform, built by [cibuildwheel](https://cibuildwheel.pypa.io) |
-| `wheels-windows` | the Windows wheel, built after `wheels` because it embeds the Triton PTX from the Linux x86_64 job |
+| `triton-baseline` | the built-in Triton kernels compiled once to compute 7.5 PTX, which the Linux and Windows wheels embed |
+| `wheels` | the Linux wheels (x86_64, aarch64), built by [cibuildwheel](https://cibuildwheel.pypa.io) after `triton-baseline` |
+| `wheels-macos` | the macOS arm64 wheel, which embeds no PTX and starts at once |
+| `wheels-windows` | the Windows x64 wheel, built after `triton-baseline` |
 | `pypi` | uploads the wheels and sdist, with trusted publishing, skipping files already on PyPI so that a rerun finishes an interrupted upload |
 | `crates` | the workspace crates in dependency order (`ci/release/publish_crates.py`, which skips versions already published, so a rerun finishes an interrupted release), with trusted publishing |
 | `github` | a draft GitHub release with every artefact attached and the version's `CHANGELOG.md` section as its notes, marked as a pre-release for a pre tag |
@@ -107,8 +109,12 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | wheel | build | image |
 |---|---|---|
 | Linux x86_64, aarch64 | CUDA loaded at run time | `manylinux_2_28` (glibc 2.28) |
-| TimeWindows x64 | CUDA loaded at run time | `windows-2022`, MSVC |
+| Windows x64 | CUDA loaded at run time | `windows-2022`, MSVC |
 | macOS arm64 | the same, running the CPU paths since macOS has no NVIDIA driver | macOS 11+ |
+
+Each wheel is tagged `cp312-abi3`: it installs on CPython 3.12 and every later version. It serves CUDA 12,
+CUDA 13 and machines without a GPU, because CUDA's libraries are loaded at run time; the `cu12` and `cu13`
+extras choose NVIDIA's runtime wheels. Four wheels cover the whole matrix.
 
 cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml` and runs every Linux build in its
 pinned `manylinux_2_28` image. The setting `dependency-versions = "pinned"` fixes the image digest for each
@@ -118,8 +124,10 @@ cibuildwheel release. Each Linux wheel goes through five steps.
    with `ci/release/build-deps.sh`: dav1d, libjpeg-turbo, and an LGPL FFmpeg with only libavcodec,
    libavutil and the H.264, HEVC and dav1d decoders. It copies their licence texts into the package. It
    installs Rust and the build-time parts of the CUDA toolkit, which are `nvcc` for version detection and
-   the NVTX and NVRTC headers. It then builds and installs a first forebay, which compiles the built-in
-   Triton kernels to compute 7.5 PTX. This needs no GPU, because PTX does not depend on the host.
+   the NVTX and NVRTC headers. The `triton-baseline` job runs the same script in the same image, where it
+   also builds and installs an unoptimised forebay, which compiles the built-in Triton kernels to compute 7.5
+   PTX. This needs no GPU, because PTX does not depend on the host. The wheel jobs receive that PTX, and the
+   script skips the step.
 2. maturin builds the CUDA extension with that PTX embedded through `FOREBAY_TRITON_BASELINE`, and strips
    it.
 3. `auditwheel repair` bundles the native dependencies into `forebay.libs` and tags the wheel
@@ -132,8 +140,11 @@ cibuildwheel release. Each Linux wheel goes through five steps.
 
 The Windows wheel follows the same steps. `ci/release/before-all-windows.ps1` installs protoc and NASM and
 runs `build-deps.sh` in MSYS2 with MSVC, through `ci/release/build-deps-windows.ps1`, with the same sources
-and configuration. The Linux x86_64 job hands over its Triton PTX as `triton-baseline.tar.gz`, and
-`delvewheel repair` bundles the DLLs into `forebay.libs`.
+and configuration. It embeds the `triton-baseline` job's PTX, and `delvewheel repair` bundles the DLLs into
+`forebay.libs`.
+
+The macOS and Windows jobs compile through [sccache](https://github.com/mozilla/sccache), which keeps compiled
+dependencies in the Actions cache between runs, so a release rebuilds only what changed and the final link.
 
 Every action is pinned to a commit SHA, and `dependency-versions = "pinned"` pins cibuildwheel's own tools.
 

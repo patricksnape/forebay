@@ -10,7 +10,7 @@ a release candidate. Omit `--pre` when installing a final release. The base pack
 |---|---|
 | Linux x86_64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | everything: GPU decode and augmentation, and every CPU path |
 | Linux aarch64 (glibc 2.28+: Grace Hopper, Grace Blackwell, Arm servers with NVIDIA GPUs) | everything: GPU decode and augmentation, and every CPU path |
-| TimeWindows x86_64 | everything: GPU decode and augmentation, and every CPU path |
+| Windows x86_64 | everything: GPU decode and augmentation, and every CPU path |
 | macOS arm64 | every CPU path, since macOS has no NVIDIA driver |
 
 forebay loads CUDA lazily. The first time a pipeline uses a GPU, it loads the NVIDIA driver for CUDA 12
@@ -25,10 +25,10 @@ separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
   the result.
 - An NVIDIA driver for CUDA 12 or 13.
 - Video decode uses the GPU's NVDEC engine. It is part of the driver, so there is nothing to install.
-- GPU JPEG decode (`forebay.Jpeg.GPU` and `forebay.Jpeg.HARDWARE`) and GPU decompression
-  (`forebay.Decompress.GPU`) use NVIDIA's nvJPEG and nvCOMP. The `cu12` or `cu13` extra in the command
-  above installs them for your driver. PyTorch or JAX built for CUDA also bring the same libraries in their
-  NVIDIA wheels.
+- GPU JPEG decode (`forebay.Jpeg.GPU` and `forebay.Jpeg.HARDWARE`), GPU JPEG 2000 and TIFF decode
+  (`forebay.Jpeg2000.GPU`, `forebay.Tiff.GPU`) and GPU decompression (`forebay.Decompress.GPU`) use NVIDIA's
+  nvJPEG, nvJPEG2000, nvTIFF and nvCOMP. The `cu12` or `cu13` extra in the command above installs them for
+  your driver. PyTorch or JAX built for CUDA also bring nvJPEG in their NVIDIA wheels.
 - Re-encoding video on the GPU when [priming](../concepts/priming.md) needs a GPU with the NVENC encoder. You
   choose it with `forebay.gop.Video(encoder=forebay.options.Encoder.NVENC)`. GeForce and RTX cards, T4, A10, A40, L4
   and L40 have NVENC. The A100 and H100 do not, so on those re-encode with x264, which is the default.

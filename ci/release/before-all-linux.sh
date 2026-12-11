@@ -6,8 +6,9 @@
 #      CUDA itself (driver, NVDEC, nvJPEG, nvCOMP) is loaded at run time: the wheel needs a driver, not a toolkit;
 #   3. Rust (rustup, stable) and protoc (Lance's build scripts compile protobuf schemas; the image has none);
 #   4. the built-in Triton kernels compiled to compute 7.5 PTX (no GPU needed; PTX does not depend on the host),
-#      into $FOREBAY_TRITON_BASELINE for the wheel build to embed: a first build of forebay compiles them (also
-#      into the output dir as triton-baseline.tar.gz, for the Windows wheel).
+#      into $FOREBAY_TRITON_BASELINE for the wheel build to embed, unless it holds them already (the release
+#      workflow's triton-baseline job compiles them once for every wheel): a quick unoptimised build of forebay
+#      compiles them, and they also go into the output dir as triton-baseline.tar.gz.
 # Environment for the build itself: [tool.cibuildwheel.linux.environment] in python/pyproject.toml.
 set -euo pipefail
 PROJECT=${1:-/project}
@@ -40,15 +41,20 @@ fetch "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_V
     /tmp/protoc.zip
 mkdir -p /opt/protoc && (cd /opt/protoc && python3 -m zipfile -e /tmp/protoc.zip .) && chmod +x /opt/protoc/bin/protoc
 
-# 4. The kernels' baseline: build and install a first forebay (without a baseline), compile the kernels with Triton.
+# 4. The kernels' baseline: build and install a first forebay (without a baseline, unoptimised: the PTX comes from
+#    Triton, not from the extension), compile the kernels with Triton.
 export PATH="$HOME/.cargo/bin:/usr/local/cuda/bin:/opt/protoc/bin:$PATH" PROTOC=/opt/protoc/bin/protoc \
     CUDA_PATH=/usr/local/cuda \
     PKG_CONFIG_PATH=/opt/forebay-deps/lib/pkgconfig LD_LIBRARY_PATH=/opt/forebay-deps/lib
 BASELINE=${FOREBAY_TRITON_BASELINE:-$PROJECT/.triton-baseline}
+if compgen -G "$BASELINE/*.ptx" > /dev/null; then
+    echo "baseline: $(ls "$BASELINE"/*.ptx | wc -l) kernels in $BASELINE (given)"
+    exit 0
+fi
 PY=/opt/python/cp312-cp312/bin/python
 "$PY" -m pip install -q "maturin>=1.16,<2" numpy "triton==${TRITON_VERSION:-3.8.0}"
-(cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE "$PY" -m maturin build --profile wheel \
-    --auditwheel skip -o /tmp/forebay-first)
+(cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE CARGO_PROFILE_DEV_DEBUG=0 "$PY" -m maturin build \
+    --profile dev --auditwheel skip -o /tmp/forebay-first)
 "$PY" -m pip install -q /tmp/forebay-first/forebay-*.whl
 (cd / && "$PY" -m forebay.kernels.aot --baseline "$BASELINE")
 "$PY" -m pip uninstall -q -y forebay

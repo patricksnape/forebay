@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- CPython 3.15: the abi3 wheels (one per platform, for CPython 3.12 and later) are tested on it.
+- The `cu12` and `cu13` extras install nvJPEG2000 and nvTIFF too, for `forebay.Jpeg2000.GPU` and
+  `forebay.Tiff.GPU`.
 - `.image(tiff=forebay.Tiff.GPU)` decodes TIFF with nvTIFF (`nvidia-nvtiff-cu13`; deflate with
   `nvidia-libnvcomp-cu13`) in the same way. RTX 2060 SUPER, 16-bit: 2048 px single-band deflate 143 -> 232
   images/s, 1024 px 4-band LZW 88 -> 650.

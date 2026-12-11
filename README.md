@@ -78,7 +78,7 @@ one.
 
 ```sh
 pip install --pre forebay              # a wheel for Linux (x86_64, aarch64), macOS (arm64) or Windows (x64)
-pip install --pre "forebay[cu12]"      # with NVIDIA's nvJPEG and nvCOMP runtime wheels (CUDA 12; cu13 for CUDA 13)
+pip install --pre "forebay[cu12]"      # with NVIDIA's GPU decode and nvCOMP runtime wheels (CUDA 12; cu13 for CUDA 13)
 ```
 
 CPython 3.12 or newer. The wheels bundle FFmpeg and libjpeg-turbo; the GPU paths need an NVIDIA driver on Linux or

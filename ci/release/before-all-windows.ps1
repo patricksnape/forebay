@@ -4,7 +4,7 @@
 #   2. forebay's native dependencies from source (build-deps.sh through build-deps-windows.ps1: LGPL FFmpeg with
 #      only forebay's decoders, dav1d, libjpeg-turbo) into C:\forebay-deps, plus their licence texts into the
 #      package (forebay/_bundled_licenses: the wheel ships them).
-# The Triton kernels' baseline PTX comes from the Linux x86_64 job (PTX does not depend on the host).
+# The Triton kernels' baseline PTX comes from release.yml's triton-baseline job (PTX does not depend on the host).
 # Environment for the build itself: [tool.cibuildwheel.windows.environment] in python/pyproject.toml.
 param([string]$Project = (Resolve-Path "$PSScriptRoot\..\.."))
 $ErrorActionPreference = "Stop"

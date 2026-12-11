@@ -12,7 +12,7 @@ dynamic = ["version"]
 dependencies = ["numpy"]
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: Implementation :: CPython",
                "Programming Language :: Python :: 3.12", "Programming Language :: Python :: 3.13",
-               "Programming Language :: Python :: 3.14"]
+               "Programming Language :: Python :: 3.14", "Programming Language :: Python :: 3.15"]
 
 
 [project.urls]
@@ -26,10 +26,11 @@ test = ["pytest"]
 lance = ["pylance>=14", "pyarrow>=14"]
 # Type checking (CI: mypy --strict + stubtest of the extension).
 typecheck = ["mypy>=2.4"]
-# NVIDIA's run-time libraries for GPU JPEG decode (nvJPEG) and GPU decompression (nvCOMP), per CUDA major version
-# of the driver. (forebay finds them in these wheels; the CUDA wheels of PyTorch / JAX provide the same.)
-cu12 = ["nvidia-nvjpeg-cu12>=12.4", "nvidia-libnvcomp-cu12>=6"]
-cu13 = ["nvidia-nvjpeg>=13,<14", "nvidia-libnvcomp-cu13>=6"]
+# NVIDIA's run-time libraries for GPU image decode (nvJPEG, nvJPEG2000, nvTIFF) and GPU decompression (nvCOMP), per
+# CUDA major version of the driver. (forebay finds them in these wheels; the CUDA wheels of PyTorch / JAX provide
+# nvJPEG.)
+cu12 = ["nvidia-nvjpeg-cu12>=12.4", "nvidia-libnvcomp-cu12>=6", "nvidia-nvjpeg2k-cu12>=0.9", "nvidia-nvtiff-cu12>=0.5"]
+cu13 = ["nvidia-nvjpeg>=13,<14", "nvidia-libnvcomp-cu13>=6", "nvidia-nvjpeg2k-cu13>=0.9", "nvidia-nvtiff-cu13>=0.5"]
 
 [tool.maturin]
 module-name = "forebay._forebay"
@@ -101,7 +102,7 @@ convention = "google"
 #   protoc (Lance's build compiles protobuf schemas) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE),
 #   all made in the container by ci/release/before-all-linux.sh;
 #   Windows x64: with the same LGPL FFmpeg + dav1d + libjpeg-turbo built with MSVC
-#   (ci/release/before-all-windows.ps1) and the Linux x86_64 job's Triton baseline PTX; delvewheel bundles the DLLs;
+#   (ci/release/before-all-windows.ps1) and the release's Triton baseline PTX; delvewheel bundles the DLLs;
 #   macOS arm64: the same build (no NVIDIA driver there: the CPU paths), with the same LGPL FFmpeg (no NVENC) +
 #   dav1d + libjpeg-turbo (ci/release/before-all-macos.sh); delocate bundles them.
 # Every wheel is checked (ci/release/check_wheel.py: licences, bundled libraries, size) and smoke-tested installed
@@ -167,5 +168,5 @@ TURBOJPEG_DYNAMIC = "1"
 TURBOJPEG_LIB_DIR = "C:/forebay-deps/lib"
 TURBOJPEG_INCLUDE_DIR = "C:/forebay-deps/include"
 MATURIN_PEP517_ARGS = "--strip"
-# The Linux x86_64 job's baseline PTX (release.yml downloads it into the checkout).
+# The baseline PTX (release.yml's triton-baseline job; downloaded into the checkout).
 FOREBAY_TRITON_BASELINE = "$GITHUB_WORKSPACE/.triton-baseline"
