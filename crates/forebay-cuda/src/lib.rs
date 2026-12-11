@@ -12,6 +12,7 @@ pub mod nvcomp;
 pub mod nvcuvid;
 pub mod nvjpeg;
 pub mod nvjpeg2k;
+pub mod nvtiff;
 pub mod nvtx;
 pub mod pinned;
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]

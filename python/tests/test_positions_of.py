@@ -123,13 +123,15 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
     os.remove(paths[0])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4, seed=0, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(16)).to_numpy()
-    live, cursors = {}, {}
+    live, cursors, positions, images = {}, {}, {}, {}
     import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         for step, b in pipe.iter(start_step=0):
             live[step] = np.asarray(b["row"]).tolist()
+            positions[step] = np.asarray(b["position"]).tolist()
+            images[step] = np.array(b["image"])
             cursors[step + 1] = pipe.state_dict()["position"]
             if step == 1:
                 break
@@ -138,6 +140,12 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
         assert np.asarray(pipe.batch_at(1, start_position=cursors[1])["row"]).tolist() == live[1]
         with pytest.raises(ValueError, match="does not hold it"):
             pipe.item_at(0)  # (row 0 is never delivered: replaced)
+        # From the saved state, every sample of step 1 comes back with its step and its pixels.
+        for slot, p in enumerate(positions[1]):
+            item = pipe.item_at(p, start_step=1, start_position=cursors[1])
+            assert item["step"] == 1 and np.array_equal(np.asarray(item["image"]), images[1][slot])
+        with pytest.raises(ValueError, match="start_step"):
+            pipe.item_at(positions[1][0], start_position=cursors[1])
 
 
 @pytest.fixture(scope="module")
@@ -174,3 +182,21 @@ def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs
         for _, b in batches[:3]:
             for p in np.asarray(b["position"])[:2]:
                 assert pipe.item_at(int(p))["position"] == p
+
+
+def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
+    """Ranks run the same steps; a rank whose share of the last step is past the epoch gets an empty batch."""
+    rows, steps = [], []
+    for rank in (0, 1):
+        plan = forebay.Plan(forebay.Dataset(wavs), batch=12, seed=1, rank=(2, rank))
+        pipe = forebay.Pipeline(plan).audio(
+            rate=8000, max_seconds=0.25, budget=forebay.Budget(seconds=0.5, flush_epochs=True)).to_numpy()
+        batches = list(pipe.epoch(0))
+        steps.append(len(batches))
+        for _, b in batches:
+            assert (np.asarray(b["epoch"]) == 0).all()
+            rows += np.asarray(b["row"]).tolist()
+            for p in np.asarray(b["position"]).tolist():
+                assert pipe.item_at(int(p))["position"] == p
+    assert steps[0] == steps[1]
+    assert sorted(rows) == list(range(12))  # (every clip exactly once across the ranks)

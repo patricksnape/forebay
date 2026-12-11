@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `.image(tiff=forebay.Tiff.GPU)` decodes TIFF with nvTIFF (`nvidia-nvtiff-cu13`; deflate with
+  `nvidia-libnvcomp-cu13`) in the same way. RTX 2060 SUPER, 16-bit: 2048 px single-band deflate 143 -> 232
+  images/s, 1024 px 4-band LZW 88 -> 650.
 - `.image(jpeg2000=forebay.Jpeg2000.GPU)` decodes JPEG 2000 with nvJPEG2000 (`nvidia-nvjpeg2k-cu13`), only a random
   resized crop's region, into the lane's pixels; other images fall back to the CPU decoder. RTX 2060 SUPER, 12
   threads: 1 MP RGB 60 -> 640 images/s, 512 px 16-bit grey 140 -> 320.
@@ -45,7 +48,9 @@ All notable changes to forebay are recorded here. The format follows
 - `Pipeline.positions_of(row, epochs=)` gives the positions (absolute indices in the plan's stream) at which a
   dataset row is delivered, by inverting the plan's shuffle and weights; `Pipeline.item_at(position)` and
   `Pipeline.batch_at(step)` make the sample or the batch there as training will receive it. You can see how an
-  example will be augmented wherever it appears, the last epoch included, before the run gets there.
+  example will be augmented wherever it appears, the last epoch included, before the run gets there. After failed
+  reads, `batch_at(step, start_position=)` and `item_at(position, start_step=, start_position=)` start from a
+  run's saved state and reproduce what it delivered.
 - `Pipeline.resources()`: what a pipeline will hold while it trains, before it starts. It lists every allocation
   of every lane (read arenas, staging regions, output batches, decoded and window pools, the cache), where it lives
   (host, pinned host, GPU, disk), whether it is taken up front, and the setting that sizes it. The lanes report
@@ -253,6 +258,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- With several ranks, `Budget(flush_epochs=True)` no longer gives a rank the next epoch's clips in an epoch's last
+  step: a rank left without a batch there gets an empty one, so each clip is delivered once and `item_at` finds
+  every delivered position.
+- The image lane no longer stalls when a batch's reads outgrow the read arena (large images, such as batches of
+  2048 px 16-bit TIFFs, or a small `forebay.tuning.IO(read_arena_mb=)`): the arena holds at least four batches of
+  reads, and the read budget is a share of the arena actually allocated.
 - A finite audio epoch with duration buckets or a budget (`pipe.epoch(e)`, `epoch_bounds`, `steps_per_epoch`)
   ended before its last batches: its bounds counted the plan's steps, not the batches the budget packs. They now
   follow the batches emitted.

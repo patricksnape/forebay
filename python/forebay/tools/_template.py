@@ -1,6 +1,7 @@
 """Path templates: fields read from where a file sits (`forebay.index.Template`)."""
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -83,20 +84,27 @@ class Template:
         named = [k for k in self._kinds if k != self.label]
         return (["label", "class"] if self.label is not None else []) + named
 
-    def columns(self, paths: Sequence[str], root: str) -> dict[str, list[Any]]:
+    def columns(self, paths: Sequence[str], root: str, keys: bool = False) -> dict[str, list[Any]]:
         """Return the fields of `paths` (relative to `root`, or this template's own root) as columns.
 
         Args:
-            paths: The files' paths or URLs.
+            paths: The files' paths (local ones absolute, as `canonical` gives them) or URLs.
             root: The default root (the glob's prefix, or the paths' common directory).
+            keys: The paths are keys inside shards, not files: the root is taken as written, not made absolute.
 
         Raises:
             ValueError: A path does not match, or a label is outside `classes`."""
         base = root if self.root is None else self.root
+        # (a directory: "" matches whole paths; a root matches the paths in it, by whole components)
+        base = (base if keys else canonical(base)).rstrip("/") + "/" if base else ""
         values: dict[str, list[Any]] = {k: [] for k in self._kinds}
         bad: list[str] = []
+        outside: list[str] = []
         for p in paths:
-            rel = p[len(base):].lstrip("/") if base and p.startswith(base) else p
+            if base and not p.startswith(base):
+                outside.append(p)
+                continue
+            rel = p[len(base):]
             m = self._regex.fullmatch(rel)
             if m is None:
                 bad.append(rel)
@@ -104,6 +112,9 @@ class Template:
             for k, kind in self._kinds.items():
                 v = m.group(k)
                 values[k].append(int(v) if kind == "int" else float(v) if kind == "float" else v)
+        if outside:
+            raise ValueError(f"Template({self.pattern!r}): {len(outside)} of {len(paths)} paths are not in the root "
+                             f"{base!r}, for example {outside[:3]}; pass the directory they are in as root=")
         if bad:
             where = f"below {base!r}" if base else "(whole paths)"
             raise ValueError(f"Template({self.pattern!r}): {len(bad)} of {len(paths)} paths {where} do not match, "
@@ -118,6 +129,13 @@ class Template:
             raise ValueError(f"Template({self.pattern!r}): classes {unknown[:5]} are not in classes= "
                              f"({len(order)} names)")
         return {"label": [code[c] for c in names], "class": names, **values}
+
+
+def canonical(p: str) -> str:
+    """A path as templates match it: a URL as it is, a local path absolute with `/` separators."""
+    if "://" in p:
+        return p
+    return os.path.abspath(p).replace(os.sep, "/")
 
 
 def common_dir(paths: Sequence[str]) -> str:

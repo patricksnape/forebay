@@ -21,6 +21,13 @@ pub const NVJPEG2K: &[&str] = if cfg!(windows) {
     &["libnvjpeg2k.so.0", "libnvjpeg2k.so"]
 };
 
+/// nvTIFF 0.x, by the platform's names (NVIDIA's wheel or the loader's path).
+pub const NVTIFF: &[&str] = if cfg!(windows) {
+    &["nvtiff_0.dll"]
+} else {
+    &["libnvtiff.so.0", "libnvtiff.so"]
+};
+
 /// nvCOMP 6, by the platform's name.
 pub const NVCOMP: &str = if cfg!(windows) {
     "nvcomp64_6.dll"

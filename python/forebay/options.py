@@ -379,6 +379,16 @@ class Jpeg2000(Option):
     it cannot write in that layout are decoded on the CPU."""
 
 
+class Tiff(Option):
+    """Where `Pipeline.image` decodes TIFF images (`tiff=`)."""
+    CPU = "cpu"
+    """The decode threads decode the whole image (the tiff crate)."""
+    GPU = "gpu"
+    """nvTIFF per image (LZW, deflate, PackBits or uncompressed strips and tiles), straight into the lane's sample
+    layout and only a random resized crop's region; images it cannot write in that layout are decoded on the
+    CPU."""
+
+
 class Interpolation(Option):
     """The resampling filter of the sizing transforms (`forebay.Resize(interpolation=)` and the others)."""
     BILINEAR = "bilinear"

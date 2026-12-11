@@ -1167,6 +1167,8 @@ class ImageLane:
         pixels: tuple[int, str] | None = ...,
         jpeg2000: str = ...,
         nvjpeg2k_lib: str | None = ...,
+        tiff: str = ...,
+        nvtiff_lib: str | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

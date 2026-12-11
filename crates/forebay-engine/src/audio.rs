@@ -139,7 +139,7 @@ fn pool_uses(
         })),
         None => Box::new(
             step_items(plan, bucketed, budget, rank, start)
-                .map(move |(_, items)| items.iter().map(|&(r, _, _)| (r, size(r))).collect()),
+                .map(move |(_, items, _)| items.iter().map(|&(r, _, _)| (r, size(r))).collect()),
         ),
     }
 }
@@ -212,6 +212,9 @@ pub struct AudioStats {
 
 struct Batch {
     step: u64,
+    /// This rank's real items: all of them, or 0 for a budgeted epoch's last step that has no batch left for this
+    /// rank (forebay_plan::BudgetBatch::filler: the items repeat another rank's, to be cut).
+    real: u64,
     bucket: u32,
     rows: Vec<u64>,
     positions: Vec<u64>,
@@ -587,7 +590,7 @@ fn step_items(
     budget: Option<Arc<forebay_plan::BatchBudget>>,
     rank: crate::Rank,
     start: u64,
-) -> impl Iterator<Item = (u64, Vec<(u64, u64, u32)>)> + Send + 'static {
+) -> impl Iterator<Item = (u64, Vec<(u64, u64, u32)>, u64)> + Send + 'static {
     let mut bcur = budget
         .as_ref()
         .map(|b| plan.budget_cursor_at(start, b, rank.size));
@@ -595,15 +598,17 @@ fn step_items(
     (start..).map(move |s| {
         if let (Some(cur), Some(bg)) = (&mut bcur, &budget) {
             let (bb, items) = plan.rank_budget_batch(cur, bg, rank.size, rank.rank);
+            let real = if bb.filler { 0 } else { items.len() as u64 };
             return (
                 s,
                 items
                     .iter()
                     .map(|it| (it.unit, it.position, bb.bucket))
                     .collect(),
+                real,
             );
         }
-        let items = match &mut cursor {
+        let items: Vec<(u64, u64, u32)> = match &mut cursor {
             Some(cur) => {
                 let bb = plan.next_bucket_batch(cur);
                 let local = bb.positions.len() / rank.size as usize;
@@ -618,7 +623,8 @@ fn step_items(
                 .map(|it| (it.unit, it.position, 0))
                 .collect(),
         };
-        (s, items)
+        let real = items.len() as u64;
+        (s, items, real)
     })
 }
 
@@ -825,13 +831,13 @@ impl AudioPlanner {
                 rank: 0,
             };
             let next = step_items(m.plan.clone(), m.bucketed, m.budget.clone(), rank0, s0)
-                .take_while(|(s, _)| s - s0 < MAX_STEPS)
-                .find(|(_, items)| {
+                .take_while(|(s, _, _)| s - s0 < MAX_STEPS)
+                .find(|(_, items, _)| {
                     items
                         .first()
                         .is_some_and(|&(_, p, _)| m.plan.epoch_of(p) > k)
                 })
-                .map_or(u64::MAX, |(s, _)| s);
+                .map_or(u64::MAX, |(s, _, _)| s);
             starts.push(next);
         }
         starts[e as usize]
@@ -1014,7 +1020,7 @@ impl AudioPlanner {
             cfg.decoded_pool_bytes as u64,
             Some(uses),
         );
-        for (s, items) in step_items(plan.clone(), m.bucketed, m.budget.clone(), cfg.rank, s0)
+        for (s, items, _) in step_items(plan.clone(), m.bucketed, m.budget.clone(), cfg.rank, s0)
             .take(steps as usize)
         {
             let reqs: Vec<Read> = items
@@ -1252,8 +1258,8 @@ impl AudioLane {
             );
             let from: crate::plan_cache::ReadsFrom = Arc::new(move |s0| {
                 let (lc, ob) = (lc.clone(), ob.clone());
-                Box::new(
-                    step_items(p.clone(), bk, bg.clone(), rank, s0).map(move |(_, items)| {
+                Box::new(step_items(p.clone(), bk, bg.clone(), rank, s0).map(
+                    move |(_, items, _)| {
                         items
                             .iter()
                             .map(|&(row, _, _)| {
@@ -1261,8 +1267,8 @@ impl AudioLane {
                                 Read::new(ob[o as usize].clone(), off..off + len as u64)
                             })
                             .collect()
-                    }),
-                )
+                    },
+                ))
             });
             let steps = plan.epoch_len(0) / (cfg.batch as u64 * rank.size).max(1);
             // (fetched ahead from past the steps the lane reads at once)
@@ -1276,6 +1282,7 @@ impl AudioLane {
             type Step = (
                 u64,
                 Vec<(u64, u64, u32)>,
+                u64,
                 Vec<Option<Buf>>,
                 Option<String>,
                 Option<tokio::sync::OwnedSemaphorePermit>,
@@ -1311,7 +1318,8 @@ impl AudioLane {
                             .iter()
                             .all(|b| b.is_none())
                             .then(|| "unreadable".to_string());
-                        Some(((s, items, bufs, err, None), (reader, s + 1)))
+                        let real = items.len() as u64;
+                        Some(((s, items, real, bufs, err, None), (reader, s + 1)))
                     }
                 })
                 .boxed()
@@ -1320,7 +1328,7 @@ impl AudioLane {
                 let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
                 let planned =
                     futures::stream::iter(step_items(plan, bucketed, batch_budget, rank, start))
-                        .then(move |(s, items)| {
+                        .then(move |(s, items, real)| {
                             let (locs, objects, budget) =
                                 (locs.clone(), objects.clone(), budget.clone());
                             // (past the planned steps: a read's next use is one after them)
@@ -1342,11 +1350,11 @@ impl AudioLane {
                                 let units =
                                     (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                                 let permit = budget.acquire_many_owned(units).await.ok();
-                                (s, items, reqs, permit)
+                                (s, items, real, reqs, permit)
                             }
                         });
                 let reads = planned
-                    .map(move |(s, items, reqs, permit)| {
+                    .map(move |(s, items, real, reqs, permit)| {
                         let sched = sched3.clone();
                         async move {
                             let got = sched.read_many(reqs).await;
@@ -1354,14 +1362,14 @@ impl AudioLane {
                                 .iter()
                                 .find_map(|b| b.as_ref().err().map(|e| e.to_string()));
                             let bufs: Vec<Option<Buf>> = got.into_iter().map(|b| b.ok()).collect();
-                            (s, items, bufs, err, permit)
+                            (s, items, real, bufs, err, permit)
                         }
                     })
                     .buffered(lookahead);
                 reads.boxed()
             };
             futures::pin_mut!(reads);
-            while let Some((s, items, bufs, err, permit)) = reads.next().await {
+            while let Some((s, items, real, bufs, err, permit)) = reads.next().await {
                 if !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
                     *fatal_io.lock().unwrap() = Some(format!(
                         "every read of step {s} failed ({} reads), e.g. {}",
@@ -1391,6 +1399,7 @@ impl AudioLane {
                 }
                 let b = Arc::new(Batch {
                     step: s,
+                    real,
                     bucket: items.first().map_or(0, |i| i.2),
                     rows,
                     positions: items.iter().map(|i| i.1).collect(),
@@ -1628,7 +1637,11 @@ impl AudioLane {
             epochs: self.epochs.epochs(&b.positions),
             valid: {
                 self.epochs.delivered(b.step);
-                self.epochs.valid(b.step)
+                if self.cfg.budget.is_some() {
+                    b.real
+                } else {
+                    self.epochs.valid(b.step)
+                }
             },
             positions: b.positions.clone(),
             bucket: b.bucket,

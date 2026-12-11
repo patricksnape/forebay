@@ -176,7 +176,7 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
         else:
             scalars[e] = vals
     if key is not None:
-        for k, v in key.columns([k for _, k in order], "").items():
+        for k, v in key.columns([k for _, k in order], "", keys=True).items():
             if k in scalars:
                 raise ValueError(f"key: its field {k!r} is already a column of the shards' samples")
             scalars[k] = v

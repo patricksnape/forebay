@@ -215,3 +215,28 @@ def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
     _, b = next(iter(pipe))
     x = b["image"].cpu().numpy()
     assert np.array_equal(x, np.repeat(np.stack(grey)[:, None], 3, 1)) and int(b["failures"]) == 0
+
+
+@pytest.mark.skipif(not GPU, reason="GPU test")
+@pytest.mark.parametrize("bands", [1, 4])
+def test_gpu_tiff_matches_the_cpu_decoder(tmp_path, bands):
+    pytest.importorskip("nvidia.nvtiff")
+    pytest.importorskip("torch")
+    shape = (50, 70) if bands == 1 else (50, 70, 4)
+    images = [RNG.integers(0, 65536, shape, dtype=np.uint16) for _ in range(6)]
+    root = _dataset(tmp_path, images, "tif", _tiff)
+    px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+
+    def run(tiff, *ops):
+        plan = forebay.Plan(forebay.Dataset(root), batch=6, shuffle=forebay.Shuffle.NONE, seed=3)
+        pipe = forebay.Pipeline(plan).image(pixels=px, tiff=tiff).transform(*ops).to_torch("cuda:0")
+        _, b = next(iter(pipe))
+        gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
+        return b["image"].cpu().numpy().astype(np.int64), gpu
+
+    a, _ = run(forebay.Tiff.CPU, forebay.Resize((50, 70)))
+    b, gpu = run(forebay.Tiff.GPU, forebay.Resize((50, 70)))
+    assert gpu >= 6 and np.array_equal(a, b)
+    a, _ = run(forebay.Tiff.CPU, forebay.RandomResizedCrop(32), forebay.HFlip())
+    b, _ = run(forebay.Tiff.GPU, forebay.RandomResizedCrop(32), forebay.HFlip())
+    assert np.abs(a - b).max() <= 1

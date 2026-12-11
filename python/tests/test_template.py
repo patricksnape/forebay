@@ -90,3 +90,22 @@ def test_table_file_columns_and_shard_keys_take_templates(tmp_path):
     out = forebay.index.shards(str(tmp_path), key=forebay.index.Template("{split}/{id:d}"))
     rows = _rows(os.path.dirname(os.path.dirname(out)))
     assert [(r["split"], r["id"]) for r in rows] == [("train", 7), ("val", 9)]
+
+
+def test_a_root_matches_whole_directories(tmp_path):
+    """A root is a directory: its sibling with a longer name is outside it, and a relative root is resolved."""
+    for d in ("root/ant", "root/zebra", "root2/zebra"):
+        (tmp_path / d).mkdir(parents=True)
+        (tmp_path / d / "a.jpg").write_bytes(b"")
+    t = forebay.index.Template("{class}/{_}", label="class", root=str(tmp_path / "root"))
+    inside = [(tmp_path / "root" / c / "a.jpg").as_posix() for c in ("ant", "zebra")]
+    assert t.columns(inside, "")["class"] == ["ant", "zebra"]
+    with pytest.raises(ValueError, match="not in the root"):
+        t.columns(inside + [(tmp_path / "root2" / "zebra" / "a.jpg").as_posix()], "")
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        rel = forebay.index.Template("{class}/{_}", label="class", root="root")
+        assert rel.columns(inside, "")["class"] == ["ant", "zebra"]
+    finally:
+        os.chdir(cwd)

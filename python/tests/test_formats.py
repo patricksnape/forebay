@@ -84,3 +84,21 @@ def test_sixteen_bit_and_grey_tiffs_decode_as_8_bit_rgb(tmp_path):
     got = _decode(root, "cpu", 2)
     want = np.repeat((grey16 >> 8).astype(np.uint8)[..., None], 3, -1)
     assert np.array_equal(got[0], want) and np.array_equal(got[1], want)
+
+
+def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
+    """A batch's reads stay resident until it decodes: the arena holds them however small it is configured."""
+    rng = np.random.default_rng(1)
+    d = tmp_path / "big" / "a"
+    d.mkdir(parents=True)
+    for i in range(8):  # (noise: ~0.8 MB each, incompressible)
+        PIL.fromarray(rng.integers(0, 256, (512, 512, 3), dtype=np.uint8)).save(d / f"{i}.png")
+    root = str(tmp_path / "big_ds")
+    forebay.index.files(root, str(tmp_path / "big" / "**" / "*.png"), path=forebay.index.IMAGE_FOLDER)
+    plan = forebay.Plan(forebay.Dataset(root), batch=8, seed=0)
+    tuning = forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=1))
+    pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(32)).to_numpy(tuning=tuning)
+    it = iter(pipe)
+    for _ in range(3):
+        _, b = next(it)
+        assert b["image"].shape == (8, 3, 32, 32)

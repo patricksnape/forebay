@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
-from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, common_dir, glob_root
+from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location
 
 if TYPE_CHECKING:
@@ -120,7 +120,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     # Path templates: each file column's fields from its paths (as resolved), as columns.
     for c, spec in files.items():
         if spec.path is not None:
-            canon = [_canonical(_resolve(v if isinstance(v, str) else v[0], spec.root or dataset_uri))
+            canon = [canonical(_resolve(v if isinstance(v, str) else v[0], spec.root or dataset_uri))
                      for v in cols[c]]
             for k, v in spec.path.columns(canon, common_dir(canon)).items():
                 if k in cols:
@@ -210,13 +210,6 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
 
 
-def _canonical(p: str) -> str:
-    """A path as templates match it: a URL as it is, a local path absolute with `/` separators."""
-    if "://" in p:
-        return p
-    return os.path.abspath(p).replace(os.sep, "/")
-
-
 def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
     if isinstance(files, (list, tuple)):
         return [str(f) for f in files]
@@ -270,10 +263,10 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if path is not None:
-        canon = [_canonical(p) for p in paths]
+        canon = [canonical(p) for p in paths]
         glob = isinstance(files, str) and any(c in files for c in "*?[")
         # (a local glob in `/` form first: its fixed part ends at a separator, whatever the platform's)
-        root = (_canonical(glob_root(files if "://" in files else files.replace(os.sep, "/"))) + "/"
+        root = (canonical(glob_root(files if "://" in files else files.replace(os.sep, "/"))) + "/"
                 if glob and isinstance(files, str) else common_dir(canon))
         rows.update(path.columns(canon, root.rstrip("/") + "/" if root else ""))
     return index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint)

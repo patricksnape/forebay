@@ -49,8 +49,9 @@ This is the toy data on a workstation with an RTX 2060 SUPER.
 ## Positions and steps
 
 Two indices address what training receives. A sample's **position** is its absolute index in the plan's stream
-of samples, all ranks together: `batch["position"]`, and what `state_dict()` saves. A batch's **step** is
-`position // plan.batch`. `positions_of(row, epochs=)` returns positions, `item_at(position)` takes one, and
+of samples, all ranks together: `batch["position"]`, and what `state_dict()` saves. A batch's **step** is its
+index. In a plain plan, while no read has failed, a position's step is `position // plan.batch`; duration buckets
+and budgets regroup positions, and failed reads move them on. `positions_of(row, epochs=)` returns positions, `item_at(position)` takes one, and
 `batch_at(step)` takes a step. With several ranks, `batch_at` gives this rank's part of the batch, and `item_at`
 names the rank that delivers a position another rank holds.
 
@@ -66,8 +67,10 @@ A sample is the same wherever you ask for it, with three exceptions:
 
 - **A failed read.** A run replaces an unreadable sample with the next one (`batch["skipped"]` counts them),
   which moves every later sample one position on. A step alone is exact while no read failed before it. To
-  rebuild a step after failures exactly as the run delivered it, pass the cursor the run saved before the step,
-  its `state_dict()["position"]`: `batch_at(step, start_position=)` and `item_at(position, start_position=)`.
+  rebuild what the run delivered after failures exactly, start from a state it saved before:
+  `batch_at(step, start_position=)` with the cursor saved before that step (`state_dict()["position"]`), and
+  `item_at(position, start_step=, start_position=)` with a saved state's step and cursor, from which the batches
+  are made in turn until one holds the position.
 - **CPU and GPU decoding.** Pixels can differ slightly between them, so ask the pipeline that trains, with its
   output call.
 - **User randomness.** A `.map` or `.python` function that draws its own random numbers is outside the rule unless

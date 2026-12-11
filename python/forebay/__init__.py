@@ -36,7 +36,7 @@ from numpy.typing import ArrayLike
 from forebay import _forebay
 from forebay import options as _options
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
-                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, MixupMode, Multi, OnError, Reads,
+                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
@@ -158,7 +158,7 @@ __all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "d
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "Windows", "Clips", "ClipUnits",
            "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi",
-           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
+           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads"]
 
@@ -418,18 +418,18 @@ def _device_index(device: _DeviceArg | None) -> int | None:
     return getattr(device, "index", None) or 0
 
 
-def _nvjpeg2k_path() -> str | None:
-    """Libnvjpeg2k from NVIDIA's wheel, or None (the loader's path).
+def _nvidia_lib(name: str) -> str | None:
+    """Library `name` (nvjpeg2k, nvtiff) from NVIDIA's wheel, or None (the loader's path).
 
-    The wheel is nvidia-nvjpeg2k-cu13: nvidia/nvjpeg2k/lib (Windows: bin)."""
+    The wheels (nvidia-nvjpeg2k-cu13, nvidia-nvtiff-cu13) hold it in nvidia/NAME/lib (Windows: bin)."""
     import glob
     import importlib.util
     import os
     import sys
 
-    sub, pattern = ("bin", "nvjpeg2k_*.dll") if sys.platform == "win32" else ("lib", "libnvjpeg2k.so.*")
+    sub, pattern = ("bin", f"{name}_*.dll") if sys.platform == "win32" else ("lib", f"lib{name}.so.*")
     try:
-        spec = importlib.util.find_spec("nvidia.nvjpeg2k")
+        spec = importlib.util.find_spec(f"nvidia.{name}")
     except (ImportError, ValueError):
         spec = None
     for root in (spec.submodule_search_locations or []) if spec is not None else []:
@@ -1226,6 +1226,7 @@ class _Image:
     stored_crop: bool = False
     pixels: Pixels = Pixels()
     jpeg2000: Jpeg2000 = Jpeg2000.CPU
+    tiff: Tiff = Tiff.CPU
 
 
 @dataclass(frozen=True)
@@ -1245,7 +1246,9 @@ class Budget:
             long clips, as attention costs grow quadratically.
         bucket_seconds: A budget for each bucket, used instead of `seconds`.
         flush_epochs: At the end of an epoch, deliver the leftover clips of each bucket as partial batches, as kohya's
-            sd-scripts does, instead of keeping them until their bucket fills.
+            sd-scripts does, instead of keeping them until their bucket fills. With several ranks a step then never
+            spans two epochs: a rank whose share of an epoch's last step runs past the epoch gets an empty batch,
+            so every rank runs every step and each clip is delivered once.
         padded: Cost a batch as its clips times its longest clip (`True`), or as its summed seconds (`False`)."""
 
     seconds: float
@@ -1414,7 +1417,7 @@ class Pipeline:
               resize_on: ResizeOn = ResizeOn.AUTO, dct_scaling: bool = True, clips: Clips | None = None,
               buckets: Sequence[Sequence[int]] | None = None,
               bucket_of: Sequence[int] | NDArray | str | None = None, pixels: Pixels | None = None,
-              jpeg2000: Jpeg2000 = Jpeg2000.CPU) -> Pipeline:
+              jpeg2000: Jpeg2000 = Jpeg2000.CPU, tiff: Tiff = Tiff.CPU) -> Pipeline:
         """Read an image column and add its decoded images to each batch.
 
         Each batch holds an array of shape `(B, C, H, W)` in `batch[column]`, where `B` is the number of images on
@@ -1452,6 +1455,10 @@ class Pipeline:
             jpeg2000: `Jpeg2000.CPU` decodes JPEG 2000 images on the decode threads. `GPU` uses nvJPEG2000 (from
                 `pip install nvidia-nvjpeg2k-cu13`), decoding only a random resized crop's region; it needs a CUDA
                 device and GPU resampling, and images it cannot write in the lane's pixels go to the CPU.
+            tiff: `Tiff.CPU` decodes TIFF images on the decode threads. `GPU` uses nvTIFF (from
+                `pip install nvidia-nvtiff-cu13 nvidia-libnvcomp-cu13`) for LZW, deflate, PackBits and uncompressed
+                images, decoding only a random resized crop's region, with the same requirements and fallback as
+                `jpeg2000`.
 
         Returns:
             A pipeline that reads the selected image column.
@@ -1466,8 +1473,10 @@ class Pipeline:
         decompress = Decompress.of(decompress, "Pipeline.image(decompress=)")
         jpeg = Jpeg.of(jpeg, "Pipeline.image(jpeg=)")
         jpeg2000 = Jpeg2000.of(jpeg2000, "Pipeline.image(jpeg2000=)")
-        if jpeg2000 is Jpeg2000.GPU and resize_on is ResizeOn.CPU:
-            raise ValueError("jpeg2000=forebay.Jpeg2000.GPU needs resize_on=forebay.ResizeOn.GPU")
+        tiff = Tiff.of(tiff, "Pipeline.image(tiff=)")
+        for gpu, what in ((jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"), (tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU")):
+            if gpu and resize_on is ResizeOn.CPU:
+                raise ValueError(f"{what} needs resize_on=forebay.ResizeOn.GPU")
         if not 0.0 <= jpeg_share <= 1.0:
             raise ValueError("jpeg_share: a fraction in [0, 1]")
         if jpeg is not Jpeg.CPU and resize_on is ResizeOn.CPU:
@@ -1489,7 +1498,7 @@ class Pipeline:
         size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
         spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
                       Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
-                      float(jpeg_share), pixels=pixels, jpeg2000=jpeg2000)
+                      float(jpeg_share), pixels=pixels, jpeg2000=jpeg2000, tiff=tiff)
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
@@ -3122,10 +3131,7 @@ class Pipeline:
 
         Returns:
             The batch: the same dict the training loop gets, on the same device."""
-        sub = replace(self)
-        it = sub.iter(start_step=step)
-        if start_position is not None:
-            object.__setattr__(sub, "_start_position", int(start_position))
+        it = self._iter_from(step, start_position)
         try:
             got, batch = next(it)
         finally:
@@ -3133,6 +3139,16 @@ class Pipeline:
         if got != step:
             raise RuntimeError(f"batch_at({step}): the pipeline delivered step {got}")
         return cast(Batch, batch)
+
+    def _iter_from(self, step: int, start_position: int | None) -> _Gen:
+        """Iterate a copy of this pipeline from `step`, at stream position `start_position` when given.
+
+        The pipeline's own resume point is unchanged."""
+        sub = replace(self)
+        it = sub.iter(start_step=step)
+        if start_position is not None:
+            object.__setattr__(sub, "_start_position", int(start_position))
+        return it
 
     def _step_of(self, position: int) -> int:
         """The step whose batch holds `position` on this rank, from the plan.
@@ -3155,26 +3171,31 @@ class Pipeline:
         raise ValueError(f"item_at({position}): no step of epochs {e} and {e + 1} delivers position {position} on "
                          f"rank {self.plan.rank[1]} of {self.plan.rank[0]}")
 
-    def item_at(self, position: int, start_position: int | None = None) -> dict[str, Any]:
+    def item_at(self, position: int, start_step: int | None = None,
+                start_position: int | None = None) -> dict[str, Any]:
         """Return the sample at `position` (its absolute index in the plan's stream), as training will receive it.
 
         The sample's entries of its step's batch (`batch_at`): its tensors (`image`, `label`, ...) on the output
         device and its metadata (`row`, `position`, `epoch`), with the step added. `positions_of(row)` gives the
         positions of a dataset row, so `item_at(positions_of(row, epochs=[89])[0])` shows how that row will be
         augmented in epoch 89. The step comes from the plan (duration buckets and budgets regroup positions), and
-        the sample is found in it by its position. As for `batch_at`, `start_position` reproduces a run whose reads
-        failed before the step.
+        the sample is found in it by its position: exact while no read failed before it in the run. A failed read is
+        replaced by the next sample, which moves every later sample on, possibly into a later step. To reproduce a
+        run after that exactly, pass a saved state's step and position (`state_dict()["step"]` and
+        `["position"]`, from before the position): the batches from there are made in turn until one holds it.
 
         Args:
             position: The position.
-            start_position: The stream position the step starts at in the run (`batch_at`).
+            start_step: The step of a saved state at or before the position's step.
+            start_position: The stream position at `start_step` in that state (with `start_step`).
 
         Returns:
             The sample's entries, by key.
 
         Raises:
-            ValueError: Another rank delivers the position, or its batch does not hold it: a read failed (the
-                sample was replaced), or one before it moved it to the next step (pass `start_position`)."""
+            ValueError: Another rank delivers the position; `start_position` is given without `start_step`; or no
+                batch holds the position: its read failed (the sample was replaced), or, without a saved state,
+                one before it moved it to the next step."""
         import numpy as np
 
         p = self.plan
@@ -3184,19 +3205,48 @@ class Pipeline:
             if i // p.local_batch != rank:
                 raise ValueError(f"item_at({position}): rank {i // p.local_batch} of {size} delivers it, not "
                                  f"rank {rank}")
-        step = self._step_of(position)
-        batch = self.batch_at(step, start_position)
-        hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
-        if not len(hit):
-            raise ValueError(f"item_at({position}): step {step}'s batch does not hold it: its read failed and was "
-                             "replaced, or a failed read before it moved it on (pass start_position, the run's saved "
-                             "state_dict()['position'] before the step)")
+        if start_position is not None and start_step is None:
+            raise ValueError(f"item_at({position}): start_position is a position at a step: pass that state's "
+                             "start_step too")
+        if start_step is None:
+            step = self._step_of(position)
+            batch = self.batch_at(step)
+            hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
+            if not len(hit):
+                raise ValueError(f"item_at({position}): step {step}'s batch does not hold it: its read failed and was "
+                                 "replaced, or a failed read before it moved it on (pass a saved state's start_step "
+                                 "and start_position)")
+        else:
+            step, batch, hit = self._find(position, start_step, start_position)
         slot = int(hit[0])
         n = len(batch["position"])
         item = {k: v[slot] for k, v in batch.items()
                 if not isinstance(v, (str, bytes, int, float)) and hasattr(v, "__len__") and len(v) == n}
         item["step"] = step
         return item
+
+    def _find(self, position: int, start_step: int, start_position: int | None) -> tuple[int, Batch, Any]:
+        """The step and batch holding `position` in a run resumed at (`start_step`, `start_position`), and its slots.
+
+        Raises:
+            ValueError: The batches pass the position without holding it (its read failed), or it lies before the
+                state, or beyond the epoch after its own."""
+        import numpy as np
+
+        _, end = self.epoch_bounds(int(self._planner().epochs_of([position])[0]) + 1)
+        it = self._iter_from(start_step, start_position)
+        try:
+            for step, batch in it:
+                pos = np.asarray(batch.get("position", []))
+                hit = np.flatnonzero(pos == position)
+                if len(hit):
+                    return step, batch, hit
+                if len(pos) and int(pos.min()) > position or step + 1 >= end:
+                    break
+        finally:
+            it.close()
+        raise ValueError(f"item_at({position}): no batch from step {start_step} (at position {start_position}) holds "
+                         "it: its read failed and it was replaced, or it lies before that state")
 
     def iter(self, start_step: int | None = None) -> _Gen:
         """Iterate the pipeline from `start_step`.
@@ -3341,8 +3391,9 @@ class Pipeline:
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
         """What every delivered batch gets from the plan.
 
-        Its items' `epoch` and, at a `Last.PARTIAL` epoch's end, only its real items (each per-item value cut
-        to them: views, no copies).
+        Its items' `epoch` and only its real items (each per-item value cut to them: views, no copies): at a
+        `Last.PARTIAL` epoch's end, and wherever a lane reports fewer than it holds (a budgeted epoch's last step
+        for a rank it has no batch left for).
 
         None for a pipeline of device sub-pipelines (theirs did it)."""
         if self._devices and len(self._devices) > 1:
@@ -3387,7 +3438,10 @@ class Pipeline:
                 if e != seen_epoch[0]:
                     seen_epoch[0] = e
                     order.prefetch(e + 1)
-            if partial:
+            held = len(b["position"]) if "position" in b else local
+            if valid is not None and valid < held:  # (a lane's batch with fewer real items: a budget's filler)
+                b = _narrow(b, valid, held)
+            elif partial:
                 n = valid if valid is not None else get().valid(step)
                 if n < local:
                     b = _narrow(b, n, local)
@@ -4052,8 +4106,9 @@ class Pipeline:
             pixels=self._pixels_wire(im),
             **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
                if gpu and im.jpeg is not Jpeg.CPU else {}),
-            **({"jpeg2000": im.jpeg2000.value, "nvjpeg2k_lib": _nvjpeg2k_path()}
-               if gpu and im.jpeg2000 is not Jpeg2000.CPU else {}))
+            **({"jpeg2000": im.jpeg2000.value, "nvjpeg2k_lib": _nvidia_lib("nvjpeg2k")}
+               if gpu and im.jpeg2000 is not Jpeg2000.CPU else {}),
+            **({"tiff": im.tiff.value, "nvtiff_lib": _nvidia_lib("nvtiff")} if gpu and im.tiff is not Tiff.CPU else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")

@@ -69,9 +69,11 @@ for step, batch in pipe.epoch(0):                                         # batc
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
   change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
 - Any sample can be seen before training reaches it. A sample's position is its absolute index in the plan's
-  stream (`batch["position"]`) and its step is `position // plan.batch`: `pipe.positions_of(row, epochs=)` says
-  where a row is delivered, and `pipe.item_at(position)` / `pipe.batch_at(step)` make the sample or batch exactly
-  as training will get it (same samples, same random draws), the last epoch included.
+  stream (`batch["position"]`); in a plain plan with no failed reads its step is `position // plan.batch`.
+  `pipe.positions_of(row, epochs=)` says where a row is delivered, and `pipe.item_at(position)` /
+  `pipe.batch_at(step)` make the sample or batch exactly as training will get it (same samples, same random
+  draws), the last epoch included. After failed reads, pass a saved state: `item_at(position, start_step=,
+  start_position=)`.
 - `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
   the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
   (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.

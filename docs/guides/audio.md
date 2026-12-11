@@ -94,7 +94,7 @@ overshoot when the last clip is the longest. `Budget` has these fields:
 | `padded` | `True` (default): the number of clips times the longest clip (Lhotse `TimeConstraint`); `False`: the summed seconds |
 | `quadratic` | a clip of `d` seconds counts as `d + d² / quadratic` |
 | `bucket_seconds` | one budget per bucket instead of `seconds` |
-| `flush_epochs` | turns an epoch's leftover queues into partial batches instead of waiting for them to fill |
+| `flush_epochs` | turns an epoch's leftover queues into partial batches instead of waiting for them to fill; with several ranks, a rank left without a batch in an epoch's last step gets an empty one, so distributed metrics count each clip once |
 
 Batches are deterministic and resumable, like any plan. Each rank takes its own batch of a step, so the
 global batch size varies. Per `zoo/asr_lhotse`, budget batching is implemented on the audio lane, and the

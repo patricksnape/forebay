@@ -10,8 +10,12 @@
 //! wait for their bucket to fill, as fixed-size buckets do.
 //!
 //! Data parallel: a step is `dp` consecutive emitted batches; rank r trains on the r-th (each rank
-//! its own batch size, as Lhotse gives each rank its own batches). The scan is deterministic, so a
-//! [`crate::BucketCursor`] (saved with the checkpoint, or replayed) resumes it exactly.
+//! its own batch size, as Lhotse gives each rank its own batches). With `flush_epochs` a step never
+//! spans two epochs: when an epoch's batches run out partway through a step, the ranks left get a
+//! filler batch (another rank's items again, marked [`BudgetBatch::filler`]: no real items), so
+//! every rank runs every step and each epoch's items are delivered exactly once. The scan is
+//! deterministic, so a [`crate::BucketCursor`] (saved with the checkpoint, or replayed) resumes it
+//! exactly.
 use crate::bucket::BucketCursor;
 use crate::items::Units;
 use crate::plan::{Item, Plan};
@@ -54,6 +58,9 @@ pub struct BudgetBatch {
     pub bucket: u32,
     pub positions: Vec<u64>,
     pub partial: bool,
+    /// No real items: a rank's share of an epoch's last step when the epoch's batches ran out (its
+    /// `positions` repeat the step's previous batch, for the lanes to decode and the caller to cut).
+    pub filler: bool,
 }
 
 impl<U: Units> Plan<U> {
@@ -112,6 +119,7 @@ impl<U: Units> Plan<U> {
             bucket,
             positions,
             partial,
+            filler: false,
         }
     }
 
@@ -125,22 +133,43 @@ impl<U: Units> Plan<U> {
         dp_rank: u64,
     ) -> (BudgetBatch, Vec<Item>) {
         let mut mine = None;
+        let mut last: Option<BudgetBatch> = None;
         for r in 0..dp_size {
-            let b = self.next_budget_batch(cur, budget);
+            let b = match &last {
+                Some(prev) if budget.flush_epochs && self.epoch_done(cur) => {
+                    // (the epoch's batches ran out partway through the step)
+                    let index = cur.step;
+                    cur.step += 1;
+                    BudgetBatch {
+                        index,
+                        filler: true,
+                        partial: true,
+                        ..prev.clone()
+                    }
+                }
+                _ => self.next_budget_batch(cur, budget),
+            };
             if r == dp_rank {
-                mine = Some(b);
+                mine = Some(b.clone());
             }
+            last = Some(b);
         }
         let b = mine.expect("dp_rank < dp_size");
         let items = b.positions.iter().map(|&p| self.item(p)).collect();
         (b, items)
     }
 
+    /// Whether the scan is at an epoch's start with nothing of the epoch before it left (with
+    /// `flush_epochs`: the next batch would be the next epoch's).
+    fn epoch_done(&self, cur: &BucketCursor) -> bool {
+        cur.next > 0 && self.locate_stream(cur.next).1 == 0 && cur.oldest_pending().is_none()
+    }
+
     /// The cursor at step `step` (dp_size batches per step), by replaying the scan.
     pub fn budget_cursor_at(&self, step: u64, budget: &BatchBudget, dp_size: u64) -> BucketCursor {
         let mut cur = self.bucket_cursor();
         while cur.step < step * dp_size {
-            self.next_budget_batch(&mut cur, budget);
+            self.rank_budget_batch(&mut cur, budget, dp_size, 0);
         }
         cur
     }
@@ -270,6 +299,48 @@ mod tests {
             assert_eq!(
                 p.next_budget_batch(&mut back, &bg),
                 p.next_budget_batch(&mut c, &bg)
+            );
+        }
+    }
+
+    #[test]
+    fn flushed_steps_stay_in_their_epoch_and_cover_it_once_across_ranks() {
+        for (n, dp) in [(97u64, 2u64), (60, 3), (31, 2)] {
+            let p = plan(n, 3);
+            let bg = budget(n, true);
+            let mut cur = p.bucket_cursor();
+            let mut seen: std::collections::BTreeMap<u32, Vec<u64>> = Default::default();
+            let mut fillers = 0;
+            for step in 0..150u64 {
+                assert_eq!(cur.step, step * dp, "a step is dp batches");
+                let at = p.budget_cursor_at(step, &bg, dp);
+                assert_eq!(at.step, cur.step, "the replayed cursor agrees");
+                let mut epochs = std::collections::BTreeSet::new();
+                for r in 0..dp {
+                    let mut c = cur.clone();
+                    let (b, _) = p.rank_budget_batch(&mut c, &bg, dp, r);
+                    if b.filler {
+                        fillers += 1;
+                        continue;
+                    }
+                    let e = p.locate_stream(b.positions[0]).0;
+                    assert!(b.positions.iter().all(|&q| p.locate_stream(q).0 == e));
+                    epochs.insert(e);
+                    seen.entry(e).or_default().extend(&b.positions);
+                }
+                assert!(epochs.len() <= 1, "step {step} spans epochs {epochs:?}");
+                p.rank_budget_batch(&mut cur, &bg, dp, 0);
+            }
+            // Every whole epoch's items exactly once (the last one seen may be cut short).
+            let last = *seen.keys().last().unwrap();
+            for (e, mut ps) in seen.into_iter().filter(|(e, _)| *e < last) {
+                ps.sort();
+                let (a, b) = (e as u64 * n, (e as u64 + 1) * n);
+                assert_eq!(ps, (a..b).collect::<Vec<_>>(), "epoch {e}, n {n}, dp {dp}");
+            }
+            assert!(
+                fillers > 0,
+                "n {n} dp {dp}: some epoch ends partway through a step"
             );
         }
     }
