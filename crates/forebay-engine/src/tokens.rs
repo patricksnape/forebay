@@ -476,6 +476,9 @@ struct Worker {
 
 type ChunkTask = tokio::task::JoinHandle<Result<Arc<Chunk>>>;
 
+/// The most steps a worker plans ahead of the one it assembles.
+const MAX_AHEAD: usize = 4096;
+
 impl Worker {
     /// Step `t`'s windows for this rank: `(position, window)`.
     fn step_windows(&self, t: u64) -> Vec<(u64, forebay_plan::tokens::Window)> {
@@ -519,8 +522,16 @@ impl Worker {
         let mut next_plan = self.cfg.start_step;
         let mut step = self.cfg.start_step;
         while !self.stop.load(Ordering::Relaxed) {
-            // Plan the steps ahead and start their chunks' reads.
-            while ahead.len() <= self.cfg.lookahead {
+            // Plan the steps ahead and start their chunks' reads: at least `lookahead` steps, and further while the
+            // chunks read or held stay within a pool per source and two rounds of reads (the scheduler runs
+            // `io_limit` at once), so a new pool's chunks are read before its first step needs them.
+            let budget = self.cfg.pool as usize * self.rows_of.len() + 2 * self.cfg.io_limit;
+            loop {
+                let more = ahead.len() <= self.cfg.lookahead
+                    || (tasks.len() + chunks.len() < budget && ahead.len() < MAX_AHEAD);
+                if !more {
+                    break;
+                }
                 let ws = self.step_windows(next_plan);
                 for (_, w) in &ws {
                     let k = (w.source, w.epoch, w.chunk);
