@@ -428,11 +428,11 @@ fn penstock_index(
     py: Python<'_>,
     uri: &str,
     endpoint: Option<&str>,
-) -> PyResult<Vec<(String, u64, u64)>> {
+) -> PyResult<Vec<(String, u64, u64, u32)>> {
     let (_, entries) = penstock_at(py, uri, endpoint)?;
     Ok(entries
         .iter()
-        .map(|e| (e.name.clone(), e.offset, e.len))
+        .map(|e| (e.name.clone(), e.offset, e.len, e.crc32))
         .collect())
 }
 

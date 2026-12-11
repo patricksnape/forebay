@@ -695,7 +695,7 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
     out: dict[str, dict[int, str]] = {}
     for v in M.versions(base, ep):
         pen = M.version_path(base, v)
-        for name, _, _ in _forebay.penstock_index(pen, ep):
+        for name, _, _, _ in _forebay.penstock_index(pen, ep):
             parts = name.split("/")
             if len(parts) == 4 and parts[0] + "/" == SETS and parts[3] == "meta.arrow" and parts[2][1:].isdigit():
                 out.setdefault(parts[1], {})[int(parts[2][1:])] = pen  # (later versions overwrite earlier)
@@ -729,7 +729,7 @@ def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> d
     from forebay import _forebay
     from forebay.tools import _manifest as M
 
-    names = [n for n, _, _ in _forebay.penstock_index(version, endpoint)]
+    names = [n for n, _, _, _ in _forebay.penstock_index(version, endpoint)]
     out: dict[str, bytes] = {}
     if M.KINDS_FILE in names:
         out[M.KINDS_FILE] = _table.get(f"{version}/{M.KINDS_FILE}", endpoint)

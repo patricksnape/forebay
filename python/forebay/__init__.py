@@ -2787,8 +2787,12 @@ class Pipeline:
         every batch carries its step / position, restored when the consumer takes it, so
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
         prefetch = self._prefetch_depth()
+        post = self._epoch_post()
+        # Each step's failed samples, counted from the lane's batch before any map or collate can reshape it
+        # (_timed_loop takes them in step order; the python stage adds its own).
+        self._state["_fails"] = collections.deque()
         if prefetch <= 0:
-            yield from self._mapped(make_src(self))
+            yield from self._mapped(self._per_step(make_src(self), post))
             return
         import copy
         import queue
@@ -2880,7 +2884,7 @@ class Pipeline:
 
         def mapper() -> None:
             with side_stream():
-                g = pm._mapped(gathered())
+                g = pm._mapped(pm._per_step(gathered(), post))
                 try:
                     for item in g:
                         ev = None
@@ -2937,6 +2941,22 @@ class Pipeline:
             lib.synchronize()
             stop_g.set()
             threads[0].join(timeout=30)
+
+    def _per_step(self, gen: _Gen, post: Callable[[_Step], _Step] | None) -> _Gen:
+        """Give every lane batch the plan's per-step work, before the maps.
+
+        That is `_epoch_post` (a partial epoch's padding trimmed, epochs, draw keys) and its failed samples counted
+        into `_state["_fails"]`, so a map or a custom collate that returns another structure can neither see the
+        padding nor hide a failure."""
+        fails: collections.deque[int] = self._state["_fails"]
+        own = self._python is not None  # (the python stage counts its own: its output may not be a dict)
+        for item in gen:
+            if post is not None:
+                item = post(item)
+            b = item[1]
+            if not own and isinstance(b, dict):
+                fails.append(_count(b.get("failures")) + _count(b.get("skipped")))
+            yield item
 
     def _mapped(self, gen: _Gen) -> _Gen:
         """Apply self._maps to the batches of gen (see .map)."""
@@ -3053,6 +3073,25 @@ class Pipeline:
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
 
+    def _pin_fingerprint(self) -> None:
+        """Fingerprint the plan as this iteration opens its dataset, for the checkpoints it saves.
+
+        A manifest is versioned and can be re-published while an iterator reads the version it opened: the
+        fingerprint taken at the first `state_dict()` would then name the new version's rows. Taken here, a
+        checkpoint names what the iterator reads, and resuming on another version reports the difference. (Other
+        sources hash their keys, which is costly: they keep the fingerprint taken once.)"""
+        src = self.plan.source
+        if not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):
+            return
+        from forebay import _resume
+
+        self._state.setdefault("_plan_fingerprints", {}).pop(id(self.plan), None)
+        try:
+            self._plan_fingerprint()
+        except TypeError:  # (an Order of Python functions: its checkpoints carry no fingerprint)
+            pass
+        self._state["_data"] = _resume.data_identity(self.plan)
+
     def state_dict(self) -> ResumeState:
         """Return the information needed to resume at the next training step.
 
@@ -3071,7 +3110,15 @@ class Pipeline:
             d["ranks"], d["rank"] = int(self.plan.world_size), int(self.plan.rank)
         if not (self.plan.order is not None and callable(self.plan.order.source)):
             d["plan"], d["plan_fields"] = self._plan_fingerprint()
+        data = self._state["_data"] if "_data" in self._state else self._data_identity()
+        if data is not None:
+            d["data"] = data
         return d
+
+    def _data_identity(self) -> str | None:
+        from forebay import _resume
+
+        return _resume.data_identity(self.plan)
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Resume from `state`, saved by `state_dict()`, on this or any other number of GPUs.
@@ -3086,7 +3133,8 @@ class Pipeline:
             state: A dictionary from `state_dict()`.
 
         Raises:
-            ValueError: The state is from a different plan. The message names the fields that differ."""
+            ValueError: The state is from a different plan (the message names the fields that differ), or the
+                dataset's rows changed since it was saved (indexed again)."""
         if "plan" in state and not (self.plan.order is not None and callable(self.plan.order.source)):
             fp, fields = self._plan_fingerprint()
             if state["plan"] != fp:
@@ -3095,6 +3143,13 @@ class Pipeline:
                 raise ValueError("forebay: this state was saved from a different plan, so resuming here would train "
                                  "on another sequence of samples; build the same plan (" + "; ".join(diff or ["fields"])
                                  + "), or pass the state without its 'plan' key to resume at the step regardless")
+        if "data" in state:
+            now = self._data_identity()
+            if now is not None and now != state["data"]:
+                raise ValueError("forebay: the dataset was indexed again since this state was saved, and its rows' "
+                                 "data changed (the manifest's rows and locations differ), so resuming here would "
+                                 "train on other samples; resume against the version it was saved from, or pass the "
+                                 "state without its 'data' key to resume at the step regardless")
         layout = (state.get("ranks"), state.get("rank"))
         same = "position" in state and (layout == (None, None) or layout == (self.plan.world_size, self.plan.rank))
         position = int(state["position"]) if same else None
@@ -3395,7 +3450,6 @@ class Pipeline:
         import time
 
         lib = self._lib
-        post = self._epoch_post()
 
         while True:
             t = time.perf_counter()
@@ -3409,8 +3463,6 @@ class Pipeline:
                 rec("python.wait", w0, st["step_ns"])
             else:
                 item = next(gen)
-            if post is not None:
-                item = post(item)
             item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
             now = time.perf_counter()
             st["waits"].append(now - t)
@@ -3419,7 +3471,9 @@ class Pipeline:
             st["last"] = now
             if st["steps"] == 1:  # time to the first batch (planning, lane start-up)
                 st["first"], st["first_samples"] = now, st["samples"]
-            self._check_failures(st, item)
+            # (each step's failures, counted before the maps; absent for device sub-pipelines, whose batches count them)
+            fails = self._state.get("_fails")
+            self._check_failures(st, item, fails.popleft() if fails else None)
             yield item
 
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
@@ -3473,24 +3527,27 @@ class Pipeline:
                     seen_epoch[0] = e
                     order.prefetch(e + 1)
             held = len(b["position"]) if "position" in b else local
-            if valid is not None and valid < held:  # (a lane's batch with fewer real items: a budget's filler)
-                b = _narrow(b, valid, held)
+            if valid is not None:  # (a lane that reports its real items: a budget's filler, a trimmed tail)
+                if valid < held:
+                    b = _narrow(b, valid, held)
             elif partial:
-                n = valid if valid is not None else get().valid(step)
+                n = get().valid(step)
                 if n < local:
                     b = _narrow(b, n, local)
             return step, b
 
         return post
 
-    def _check_failures(self, st: _Stats, item: _Step) -> None:
+    def _check_failures(self, st: _Stats, item: _Step, counted: int | None = None) -> None:
         """Warn at the loop's first failed sample, and raise once the failure budget is exceeded.
 
-        The budget is `to_torch(max_failures=, max_failure_rate=)`."""
+        The budget is `to_torch(max_failures=, max_failure_rate=)`. `counted` is the step's failures counted
+        before the maps (`_per_step`); without it they are read from the batch (device sub-pipelines' dicts)."""
         bs = item[1] if isinstance(item[1], list) else [item[1]]
         # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
         # (the batch filled from the following ones).
-        new = sum(_count(b.get("failures")) + _count(b.get("skipped")) for b in bs if isinstance(b, dict))
+        new = counted if counted is not None else sum(
+            _count(b.get("failures")) + _count(b.get("skipped")) for b in bs if isinstance(b, dict))
         if not new:
             return
         before = st.get("failures", 0)
@@ -3609,6 +3666,7 @@ class Pipeline:
 
     def _iterate(self) -> _Gen:
         object.__setattr__(self, "_resume_step", None)  # (this iteration starts at the resume point itself)
+        self._pin_fingerprint()
         self._check_lanes()
         self._check_built_targets()
         if not self._state.get("_checked"):

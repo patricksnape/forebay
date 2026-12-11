@@ -1912,8 +1912,8 @@ def store_get_range(uri: str, offset: int, length: int, endpoint: str | None = .
 def penstock_encode(members: Sequence[tuple[str, bytes]]) -> bytes:
     """Return a penstock (forebay's one-file manifest version) of `members`, in order."""
 
-def penstock_index(uri: str, endpoint: str | None = ...) -> list[tuple[str, int, int]]:
-    """Return the members of the penstock at `uri`: `(name, offset of its data, length)`, in file order."""
+def penstock_index(uri: str, endpoint: str | None = ...) -> list[tuple[str, int, int, int]]:
+    """Return the members of the penstock at `uri`: `(name, offset of its data, length, CRC-32)`, in file order."""
 
 def store_list_modified(uri: str, endpoint: str | None = ...) -> list[tuple[str, int, int]]:
     """Return the objects under `uri`, recursively: `(relative path, size, modified ns since the epoch)`, sorted."""

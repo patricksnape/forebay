@@ -109,3 +109,36 @@ def test_state_survives_torch_load_weights_only(ds):
     torch.save({"data": p.state_dict()}, buf)
     buf.seek(0)
     assert torch.load(buf, weights_only=True)["data"] == p.state_dict()
+
+
+def test_a_state_names_the_data_its_iterator_read(tmp_path):
+    """Indexed again while an iterator reads (same names, same sizes, new pixels): the iterator's state names the
+    data it read, so resuming on the new index is refused; a state saved on the new index resumes."""
+    from PIL import Image
+
+    def write(base):
+        (tmp_path / "img").mkdir(exist_ok=True)
+        for i in range(8):
+            Image.fromarray(np.full((8, 8, 3), base + i, np.uint8)).save(tmp_path / "img" / f"{i}.png")
+        fb.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.png"))
+
+    def pipe():
+        plan = fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=fb.Shuffle.NONE)
+        return fb.Pipeline(plan).image().to_numpy()
+
+    write(0)
+    p = pipe()
+    it = p.steps()
+    next(it), next(it)
+    write(100)
+    state = p.state_dict()
+    it.close()
+    with pytest.raises(ValueError, match="indexed again"):
+        pipe().load_state_dict(state)
+    p2 = pipe()
+    it = p2.steps()
+    next(it)
+    fresh = p2.state_dict()
+    it.close()
+    pipe().load_state_dict(fresh)
+    pipe().load_state_dict({k: v for k, v in state.items() if k != "data"})  # (the override)

@@ -26,8 +26,9 @@ class ResumeState(TypedDict):
     Plain values, so `torch.save` / `torch.load(weights_only=True)` and the frameworks that checkpoint data
     loaders keep it as is. Keys: `step` (the next step), `position` (where this rank's item stream stands;
     absent before the first batch), `ranks` and `rank` (the data-parallel layout it was saved under), `plan`
-    (the plan's fingerprint) and `plan_fields` (a short form of each field, to name what changed when the
-    fingerprint differs)."""
+    (the plan's fingerprint), `plan_fields` (a short form of each field, to name what changed when the
+    fingerprint differs) and `data` (for a forebay manifest: the manifest version's rows and locations, as the
+    iterator that saved the state read them)."""
 
     step: int
     position: NotRequired[int]
@@ -35,6 +36,7 @@ class ResumeState(TypedDict):
     rank: NotRequired[int]
     plan: NotRequired[str]
     plan_fields: NotRequired[dict[str, str]]
+    data: NotRequired[str]
 
 
 def _canon(v: Any) -> Any:
@@ -152,6 +154,37 @@ def _sampling_identity(plan: Plan) -> str | None:
                 h.update(c.encode() + b"\0")
                 _values_digest(h, cols[c])
     return h.hexdigest()[:32]
+
+
+#: The members of a manifest version that say which bytes each row is (annotation sets and kind corrections are not).
+_DATA_MEMBERS = ("rows.arrow", "objects.arrow", "text.arrow", "fragments.arrow", "groups.arrow", "index.arrow")
+
+
+def data_identity(plan: Plan) -> str | None:
+    """The identity of the rows' data in the plan's current manifest version, or None for other sources.
+
+    A digest of the CRC-32 and length of each member that places the rows' bytes, as the version stores them,
+    and of the files' sizes and modification times the version recorded (a local dataset): equal for a copy, the
+    same version, or a later version that only added annotations; different after an index again over changed
+    files. Only the version's member index and metadata are read."""
+    from forebay import Dataset
+    from forebay import _forebay
+    from forebay.options import SourceKind
+    from forebay.tools import _manifest as M
+
+    src = plan.source
+    if not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):
+        return None
+    ep = src.endpoint
+    try:
+        version = M.manifest_path(src.uri.rstrip("/") + "/_forebay", ep)
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+    members = sorted(f"{n}:{size}:{crc:08x}" for n, _, size, crc in _forebay.penstock_index(version, ep)
+                     if n in _DATA_MEMBERS or n.startswith("index/"))
+    # (and the files the rows point at, when the version recorded them: rewritten in place, same names and sizes)
+    members.append(f"files:{M.read_meta(version, ep).get('files') or ''}")
+    return hashlib.sha256("\n".join(members).encode()).hexdigest()[:16]
 
 
 def fingerprint(plan: Plan) -> tuple[str, dict[str, str]]:

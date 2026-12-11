@@ -468,7 +468,8 @@ class OnError(Option):
     RAISE = "raise"
     """Raise the error."""
     REPLACE = "replace"
-    """Replace the failing sample with another of its batch."""
+    """Replace the failing sample with another of its batch (counted in `batch["failures"]`; the slot's `row` and
+    `position` are the sample it holds)."""
 
 
 class Blobs(Option):

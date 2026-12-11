@@ -74,3 +74,22 @@ def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
     for i, s in enumerate(("a", "b")):
         o, ln = rows["image.offset"][i], rows["image.len"][i]
         assert raw[s][o:o + ln] == imgs[s]
+
+
+def test_a_sample_with_two_image_extensions_is_named(tmp_path):
+    """An image and a PNG mask under one key are two fields: the index asks which is the image."""
+    import pytest
+
+    import forebay as fb
+
+    with tarfile.open(tmp_path / "a.tar", "w") as tf:
+        for i in range(3):
+            for ext in (("jpg", "png") if i == 1 else ("jpg",)):
+                b = os.urandom(50)
+                ti = tarfile.TarInfo(f"k{i}.{ext}")
+                ti.size = len(b)
+                tf.addfile(ti, io.BytesIO(b))
+    with pytest.raises(ValueError, match=r"sample 'k1' has \['jpg', 'png'\].*image_ext=\('jpg',\)"):
+        fb.index.shards(str(tmp_path))
+    out = fb.index.shards(str(tmp_path), image_ext=("jpg",))
+    assert {"image", "png"} <= set(out.columns)

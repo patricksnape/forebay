@@ -284,6 +284,16 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A `.python` function or a `.map` that returns a tuple (or any non-dict) no longer sees a `Last.PARTIAL`
+  epoch's padding, and its failures count against `to_torch(max_failures=)`: the plan trims each batch and counts
+  its failures before any map or collate runs.
+- With `on_error=forebay.OnError.REPLACE`, a replaced slot's `row` and `position` are the sample it holds.
+- `.python(...).to_torch("cpu")` delivers torch tensors, and `.python(device="cpu")` no longer needs CUDA.
+- A resume state names the data its iterator read (`state_dict()["data"]`): after the dataset is indexed again
+  with changed files, even the same names and sizes, `load_state_dict` raises instead of resuming on other
+  samples.
+- `forebay.index.shards` raises, naming the sample, when one sample holds several image extensions (an image and
+  a PNG mask) instead of keeping one of them as `image`; `image_ext=` chooses.
 - With several ranks, `Budget(flush_epochs=True)` no longer gives a rank the next epoch's clips in an epoch's last
   step: a rank left without a batch there gets an empty one, so each clip is delivered once and `item_at` finds
   every delivered position.

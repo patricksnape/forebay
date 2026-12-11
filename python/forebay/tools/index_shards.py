@@ -114,6 +114,9 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
 
     Shards: local, s3://; http(s):// with an explicit `shards` list.
     Reads headers only, read ahead.
+    `image_ext` lists the extensions read as the `image` column, whichever a sample has (some samples JPEG, others
+    PNG); a sample holding two of them (an image and a PNG mask) is an error naming it: pass the image's alone, and
+    the others become columns of their own.
     Returns an `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written
     as `.manifest_path`."""
     root = location(root)
@@ -163,7 +166,15 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
                 texts.setdefault(sk, {})[ext] = raw.decode("utf-8", "replace").strip()
     blob_ext = sorted({e for k in order for e in samples[k]})
     col = {e: ("image" if e in image_ext else e) for e in blob_ext}
-    # Several image extensions (jpg and png): the one `image` column takes whichever a sample has.
+    # Several image extensions (jpg and png): the one `image` column takes whichever a sample has. A sample with
+    # more than one is two fields (an image and its mask, say), not a choice: name the image one.
+    both = [(k, sorted(e for e in samples[sk] if e in image_ext)) for sk in order for k in (sk[1],)]
+    both = [(k, es) for k, es in both if len(es) > 1]
+    if both:
+        k, es = both[0]
+        raise ValueError(f"forebay.index.shards: {len(both)} sample(s) hold several image extensions, so the one "
+                         f"'image' column cannot choose; e.g. sample {k!r} has {es}. Pass image_ext=({es[0]!r},) "
+                         f"(the image; the others become columns of their own, as {es[1]!r})")
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     for n in sorted(set(col.values())):
         exts = [e for e in blob_ext if col[e] == n]

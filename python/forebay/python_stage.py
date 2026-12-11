@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 import numpy as np
 
 from forebay._typing import NDArray
-from forebay.options import Blobs, Lane, OnError
+from forebay.options import Blobs, Lane, Last, OnError
 
 if TYPE_CHECKING:
     import torch
@@ -113,10 +113,14 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
         return {k: _to_device(v, dev) for k, v in obj.items()}
     if isinstance(obj, tuple):
         return tuple(_to_device(v, dev) for v in obj)
+    cpu = dev.type == "cpu"  # (a CPU destination: no pinned staging, which needs CUDA)
     if isinstance(obj, np.ndarray) and obj.dtype != object:
-        return torch.from_numpy(obj).pin_memory().to(dev, non_blocking=True)
+        t = torch.from_numpy(obj)
+        return t if cpu else t.pin_memory().to(dev, non_blocking=True)
     if isinstance(obj, torch.Tensor):
-        return obj.pin_memory().to(dev, non_blocking=True) if obj.device.type == "cpu" else obj.to(dev)
+        if cpu or obj.device.type != "cpu":
+            return obj.to(dev)
+        return obj.pin_memory().to(dev, non_blocking=True)
     return obj
 
 
@@ -184,8 +188,16 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     n_ahead = max(1, steps_in_flight)
     rpool = ThreadPoolExecutor(max_workers=n_ahead, thread_name_prefix="forebay-python-io")
 
+    # (a Last.PARTIAL epoch's last step: only its real items reach the function and the collate)
+    partial = pipe.plan.last is Last.PARTIAL
+    planner = pipe._state.get("_planner") if partial else None
+    if partial and planner is None:
+        planner = pipe._state["_planner"] = pipe._planner()
+
     def read_step(s: int) -> _Item:
         uses = src.steps(s, 1)[0]
+        if planner is not None:
+            uses = uses[:int(planner.valid(s))]
         t = time.perf_counter()
         blobs = src.read([u[0] for u in uses], step=s, copy=copy)
         add_time("read_s", t)
@@ -237,10 +249,13 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     pool = ThreadPoolExecutor(max_workers=max(1, threads), thread_name_prefix="forebay-python")
     inflight: deque[tuple[int, list[_Use], list[Future[_Result]]]] = deque()
     dev = None
-    if spec.device is not None:
+    if spec.device is not None or pipe._library == "torch":
         import torch
 
-        dev = torch.device(spec.device)
+        # (no device of its own: the pipeline's output device, so to_torch("cpu") delivers torch tensors too)
+        dev = torch.device(spec.device if spec.device is not None
+                           else "cpu" if pipe._device is None else f"cuda:{pipe._device}")
+    fails_out = pipe._state.get("_fails")  # (each step's failures, beside the batch: any collate's output)
 
     def submit() -> None:
         item = q.get()
@@ -266,6 +281,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             submit()
             fails = [i for i, (_, e) in enumerate(results) if e is not None]
             outs = [r for r, _ in results]
+            delivered = list(uses)
             if fails:
                 good = [i for i in range(len(outs)) if i not in set(fails)]
                 if not good:
@@ -273,13 +289,16 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                                        f"{results[fails[0]][1]!r}") from results[fails[0]][1]
                 for k, i in enumerate(fails):  # replaced by another sample of the batch, counted
                     outs[i] = outs[good[k % len(good)]]
+                    delivered[i] = uses[good[k % len(good)]]  # (its identity: the sample the slot holds)
+            if fails_out is not None:
+                fails_out.append(len(fails))
             t = time.perf_counter()
             batch = (spec.collate or default_collate)(outs)
             if dev is not None:
                 batch = _to_device(batch, dev)
             add_time("collate_s", t)
             if isinstance(batch, dict):
-                rows, positions, epochs = np.asarray([u[:3] for u in uses], np.int64).reshape(-1, 3).T.copy()
+                rows, positions, epochs = np.asarray([u[:3] for u in delivered], np.int64).reshape(-1, 3).T.copy()
                 for name, v in (("row", rows), ("position", positions), ("epoch", epochs),
                                 ("failures", len(fails))):
                     batch.setdefault(name, v)

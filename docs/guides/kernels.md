@@ -161,7 +161,10 @@ Use `.python` for what has no lane: a format forebay does not decode, or a libra
 as OpenCV, a tokenizer or `pydicom`. Libraries that release the GIL, such as OpenCV, PIL decoding, NumPy and
 torchvision io, scale with the thread count. Pure-Python work does not, and `pipe.explain()` says so when
 the function's threads are saturated. `on_error=forebay.OnError.REPLACE` swaps a failing sample for another
-sample of its batch, and counts it in `batch["failures"]`.
+sample of its batch, and counts it in `batch["failures"]`. The slot's `row` and `position` are then those of the
+sample it holds, so a logged prediction leads back to the bytes the model saw. A partial epoch's last batch holds
+only its real samples, and `to_torch(max_failures=)` counts failures, whatever structure the function and its
+collate return.
 
 ## Which to use
 

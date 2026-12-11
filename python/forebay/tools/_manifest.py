@@ -375,12 +375,33 @@ def row_key_digest(columns: Mapping[str, Any]) -> str | None:
     return None
 
 
+def files_stamp(dataset_uri: str, objects: Sequence[str]) -> str | None:
+    """A digest of a local dataset's objects as they are now: each one's size and modification time.
+
+    Recorded with a manifest version, so a version written again over files rewritten in place (same names, same
+    sizes) is still told apart from the one before (`forebay._resume.data_identity`). None for other stores (an
+    object's size and time there would cost a request each)."""
+    import hashlib
+
+    if split(dataset_uri)[0] != "file" or not objects:
+        return None
+    h = hashlib.sha256()
+    for o in objects:
+        try:
+            st = os.stat(os.path.join(os.sep, o))
+        except OSError:
+            continue
+        h.update(f"{o}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()[:16]
+
+
 def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     """`(meta.arrow, columns.arrow)` of a manifest's metadata, the dict `read_meta` returns."""
     m = {"format_version": np.asarray([FORMAT_VERSION], np.uint32), "dataset_uri": [str(meta["dataset_uri"])],
          "dataset_version": np.asarray([int(meta.get("dataset_version", 0))], np.uint64),
          "rows": np.asarray([int(meta["rows"])], np.uint64), "builder": [str(meta.get("builder", ""))],
-         **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {})}
+         **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {}),
+         **({"files": [str(meta["files"])]} if meta.get("files") else {})}
     blobs, text = list(meta.get("blob_columns", [])), set(meta.get("text_columns", []))
     names = blobs + [c for c in meta.get("scalar_columns", []) if c not in blobs]
     roles = ["blob" if c in blobs else "text" if c in text else "scalar" for c in names]
@@ -487,7 +508,8 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
 
     Returns:
         `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
-        kinds, row_keys}` (`row_keys`: the rows' key digest, `row_key_digest`).
+        kinds, row_keys, files}` (`row_keys`: the rows' key digest, `row_key_digest`; `files`: the objects' sizes
+        and modification times when it was written, `files_stamp`, for a local dataset).
 
     Raises:
         FileNotFoundError: No manifest there."""
@@ -502,7 +524,8 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
             "scalar_columns": [n for n, r in zip(names, roles) if r != "blob"],
             "text_columns": [n for n, r in zip(names, roles) if r == "text"],
             "kinds": decode_kinds(c),
-            "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None}
+            "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None,
+            "files": _table.tolist(m["files"])[0] if "files" in m else None}
 
 
 #: Grouped location index (see `write_manifest(group_rows=)`): per group and blob column the chunk's object and base
@@ -755,7 +778,7 @@ def _place(staged: Staged, version: int) -> str:
 def version_members(version: str, endpoint: str | None = None) -> dict[str, bytes]:
     """A penstock version's members, `{name: bytes}` in file order (the marker left out)."""
     return {name: _table.get(f"{version}/{name}", endpoint)
-            for name, _, _ in _forebay.penstock_index(version, endpoint) if name != "penstock"}
+            for name, _, _, _ in _forebay.penstock_index(version, endpoint) if name != "penstock"}
 
 
 def _write_penstock(path: str, members: Mapping[str, bytes]) -> None:
@@ -967,7 +990,8 @@ def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Map
     meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
                   "dataset_version": int(dataset_version), "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
                   "text_columns": list(text), "builder": builder, "row_keys": row_key_digest({**scalars, **rows}),
-                  "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()}}
+                  "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()},
+                  "files": files_stamp(dataset_uri, objects)}
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)
     put(META_FILE, mb)

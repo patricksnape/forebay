@@ -1061,7 +1061,7 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
                               group_rows=spec.group_rows,
                               carry=M.manifest_path(spec.src_uri.rstrip("/") + "/_forebay", spec.endpoint),
                               carry_endpoint=spec.endpoint)
-    carried = sorted({n.split("/")[1] for n, _, _ in _forebay.penstock_index(staged.path)
+    carried = sorted({n.split("/")[1] for n, _, _, _ in _forebay.penstock_index(staged.path)
                       if n.startswith("annotations/") and n.endswith("/meta.arrow")})
     if carried:
         rep.notes.append(f"annotation sets carried: {', '.join(carried)} (re-joined by source key)")

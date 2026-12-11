@@ -67,8 +67,11 @@ steps(start_step=3):             True
 ```
 
 The state names the *next* step, and carries a fingerprint of the plan: `load_state_dict` raises `ValueError`,
-naming the fields that differ, if the pipeline's plan is not the one the state was saved from. Two points
-matter when you checkpoint:
+naming the fields that differ, if the pipeline's plan is not the one the state was saved from. For a forebay
+manifest it also names the data the iterator read: the version it opened, even when the dataset was indexed
+again while it ran. Resuming after another index changed the rows' data, the same file names with new contents
+included, raises `ValueError` too. A copy of the dataset, or a version that only added annotations, resumes. Two
+points matter when you checkpoint:
 
 - `state_dict()` reports the progress of the loop being consumed, `for step, batch in pipe.epoch(e)` included,
   so save it with the model at the checkpoint. After `load_state_dict()`, iterating the pipeline starts at the
