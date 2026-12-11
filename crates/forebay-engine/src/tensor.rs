@@ -149,18 +149,19 @@ pub struct TensorBatch {
 /// (object, offset, len) per tensor column, per row.
 use crate::rows::Locs;
 
-fn manifest_locs(
+/// The objects and each row's locations of the blob columns `names` (the tensor and token lanes).
+pub(crate) fn manifest_locs(
     dir: &std::path::Path,
-    specs: &[TensorSpec],
+    names: &[String],
     uri: &str,
 ) -> Result<(Vec<Arc<str>>, Locs)> {
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
-    let cols: Vec<usize> = specs
+    let cols: Vec<usize> = names
         .iter()
-        .map(|s| {
-            m.blob(&s.name)
-                .ok_or_else(|| Error::Other(format!("manifest has no blob column `{}`", s.name)))
+        .map(|n| {
+            m.blob(n)
+                .ok_or_else(|| Error::Other(format!("manifest has no blob column `{n}`")))
         })
         .collect::<Result<_>>()?;
     let objects: Vec<Arc<str>> = m.objects_at(uri);
@@ -186,7 +187,14 @@ fn open_tensors(
         cfg.manifest.as_ref(),
         rt,
     )?;
-    let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
+    let (objects, locs) = manifest_locs(
+        &manifest,
+        &cfg.tensors
+            .iter()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>(),
+        &cfg.uri,
+    )?;
     let labels = forebay_manifest::Manifest::open(&manifest)
         .ok()
         .and_then(|m| m.int_column("label"));

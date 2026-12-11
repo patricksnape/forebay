@@ -53,6 +53,8 @@ pub struct Window {
     pub chunk: u64,
     /// Its first token in the source's stream.
     pub token: u64,
+    /// The source-stream index where its pool ends (exclusive): its chunk is not read again before it.
+    pub pool_end: u64,
 }
 
 /// A token span in one shard: `(shard, first token in the shard, tokens)`.
@@ -214,6 +216,11 @@ impl TokenPlan {
         }
         let chunk = chunks.apply(first + j);
         let w = chunk * k + (within - start_of(j));
+        let end = if q + 1 < pools {
+            before(q + 1)
+        } else {
+            sp.windows
+        };
         Window {
             source: s,
             index: i,
@@ -221,6 +228,7 @@ impl TokenPlan {
             window: r,
             chunk,
             token: w * self.cfg.seq,
+            pool_end: epoch * sp.windows + end,
         }
     }
 

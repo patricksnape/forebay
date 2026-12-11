@@ -20,6 +20,7 @@ pub mod plan_cache;
 mod px_resize;
 pub mod rows;
 pub mod tensor;
+pub mod tokens;
 pub mod trace;
 pub mod tuning;
 pub mod video;
