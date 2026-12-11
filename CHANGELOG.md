@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `tools/gpu_check.py` runs the GPU suite at a pull request's head commit and posts a signed report, which
+  the `gpu-report` workflow turns into the commit status `gpu (self-reported)`.
 - CPython 3.15: the abi3 wheels (one per platform, for CPython 3.12 and later) are tested on it.
 - The `cu12` and `cu13` extras install nvJPEG2000 and nvTIFF too, for `forebay.Jpeg2000.GPU` and
   `forebay.Tiff.GPU`.

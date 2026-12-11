@@ -1,0 +1,27 @@
+name: gpu-report
+# A GPU test report posted on a pull request (tools/gpu_check.py --comment) becomes the commit status
+# `gpu (self-reported)` once tools/gpu_report.py has checked it: signed by one of the commenter's SSH keys on
+# GitHub, for this repository, this pull request and its head commit. It never checks out or runs the pull
+# request's code: the checkout is the default branch, and the comment is read from the event file as data.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  verify:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '<!-- forebay-gpu-report v1 -->')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/gpu_report.py
+          sparse-checkout-cone-mode: false
+      - run: python3 tools/gpu_report.py verify "$GITHUB_EVENT_PATH"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

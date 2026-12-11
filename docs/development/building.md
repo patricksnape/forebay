@@ -111,3 +111,25 @@ cargo test                                           # the Rust crates
 pip install pytest && pytest python/tests            # the Python suite (GPU tests skip)
 FOREBAY_GPU_TESTS=1 pytest python/tests              # with the GPU tests (an NVIDIA GPU, ffmpeg)
 ```
+
+## GPU tests on a pull request
+
+CI has no GPU, so the GPU tests run on a contributor's machine. `tools/gpu_check.py` checks out a pull
+request's head commit in its own worktree, builds it into a Python environment, runs the suite with
+`FOREBAY_GPU_TESTS=1`, and writes a report. The report records the commit, the counts, the failed and
+skipped tests, the GPU, the driver and the NVIDIA wheels. It is signed with your SSH key.
+
+```sh
+python tools/gpu_check.py --pr 123 --python ~/envs/forebay/bin/python --memory 28G --comment
+```
+
+The environment needs maturin, the test dependencies and the build's system dependencies listed above.
+`--memory` runs the suite in its own `systemd-run --user` unit with that memory cap, on Linux.
+`--comment` posts the report on the pull request through the `gh` CLI.
+
+The `gpu-report` workflow checks every report comment and sets the commit status
+`gpu (self-reported)` on the commit. The report has to be signed by one of the commenter's SSH keys on
+GitHub, either a signing key or an authentication key, and it has to be for the pull request's head commit.
+A new push therefore needs a new report. The status shows who ran the suite and on which GPU. It does not
+prove that the suite ran, so maintainers run the same tool with `--status`, which sets the `gpu` status
+directly and needs write access.
