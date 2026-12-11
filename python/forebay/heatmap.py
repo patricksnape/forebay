@@ -261,6 +261,10 @@ class HeatmapStage:
     def __init__(self, hm: Heatmaps) -> None:
         self.hm = hm
 
+    def writes(self) -> tuple[str, ...]:
+        """The keys the stage adds to the batch: the heatmaps."""
+        return (self.hm.out,)
+
     def __call__(self, batch: Batch) -> Batch:
         """Add the heatmaps to the batch.
 

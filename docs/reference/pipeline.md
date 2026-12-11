@@ -216,3 +216,10 @@ A custom Python collator can return its own batch type.
 ::: forebay.Budget
 
 ::: forebay.sizing.short_edge_sizes
+
+## Batch keys
+
+::: forebay.keys
+    options:
+      heading_level: 3
+      members: true

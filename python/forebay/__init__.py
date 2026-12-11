@@ -16,6 +16,8 @@ batch's ready event (no host synchronisation). Without a GPU, `.to_numpy()` (als
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 import inspect as _inspect
 import atexit
 import contextlib
@@ -36,6 +38,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
+from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
@@ -151,7 +154,7 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "Epochs", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
+__all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
            "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
            "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
            "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Pixels", "Dataset", "Pack",
@@ -1109,6 +1112,35 @@ class Plan:
 _NARROWABLE = tuple(getattr(_forebay, c) for c in ("GpuTensor", "HostTensor") if hasattr(_forebay, c))
 
 
+def _derived(key: str, declared: set[str]) -> bool:
+    """Whether a key is one lane's copy of a declared key, `<column>.<key>` (several cameras or image lanes)."""
+    column, dot, rest = key.rpartition(".")
+    return bool(dot) and rest in declared and (column in declared or column == "tensors")
+
+
+def _forebay_stage(f: object) -> bool:
+    """Whether a map stage is one of forebay's own (its keys are covered by forebay's tests, not checked per run)."""
+    mod = getattr(f, "__module__", None) or type(f).__module__
+    return mod == "forebay" or mod.startswith("forebay.")
+
+
+def _check_stage_keys(f: object, before: Mapping[str, object], out: object, owned: Mapping[str, str]) -> None:
+    """Raise when a user stage removed or replaced a key forebay wrote (its first batch).
+
+    Raises:
+        RuntimeError: The stage's batch lacks one of the keys, or holds another value under it."""
+    if not isinstance(out, dict):
+        return  # (a stage that returns another type ends the pipeline's dict batches: nothing to keep)
+    name = getattr(f, "__qualname__", type(f).__qualname__)
+    for k, v in before.items():
+        if k not in out:
+            raise RuntimeError(f"forebay: the map stage {name} removed batch[{k!r}], which forebay writes "
+                               f"({owned[k]}): keep it in the batch it returns")
+        if out[k] is not v:
+            raise RuntimeError(f"forebay: the map stage {name} replaced batch[{k!r}], which forebay writes "
+                               f"({owned[k]}): put its values under another key")
+
+
 def _narrow(b: dict[str, Any], n: int, local: int) -> dict[str, Any]:
     """`b` with every per-item value (leading dimension `local`) cut to its first `n` items (views)."""
     out: dict[str, Any] = {}
@@ -1795,6 +1827,76 @@ class Pipeline:
             return replace(im, size=hw)
         return replace(im, crop_resize=hw)  # (CenterCrop alone: the centre of the stored size, not resized)
 
+    def _reserved(self) -> dict[str, str]:
+        """The keys this pipeline's lanes write, each with what writes it (`forebay.keys`)."""
+        from forebay import keys as K
+
+        owned: dict[str, str] = {}
+
+        def add(enum: type[StrEnum]) -> None:
+            for m in enum:
+                owned.setdefault(m.value, f"forebay.keys.{enum.__name__}.{m.name}")
+
+        add(K.Meta)
+        if self._image is not None or self._more_images:
+            add(K.ImageKey)
+        if self._video is not None:
+            add(K.VideoKey)
+            for vd in (self._video, *self._more_videos):
+                for feat in vd.feats:
+                    owned.setdefault(K.length_of(feat[0]), f"the lengths of tensor {feat[0]!r} (forebay.keys.length_of)")
+        if self._audio is not None:
+            add(K.AudioKey)
+        if self._patches is not None:
+            add(K.PatchKey)
+        if self._tokens is not None:
+            add(K.TokenKey)
+        if self._python is not None:
+            add(K.SampleKey)
+        for name, _dt, _shape, ragged in self._tensors:
+            if ragged:
+                owned.setdefault(K.length_of(name), f"the lengths of tensor {name!r} (forebay.keys.length_of)")
+        return owned
+
+    def _named(self) -> list[tuple[str, str]]:
+        """The keys this pipeline's user-chosen names put in its batches: (key, what names it)."""
+        out: list[tuple[str, str]] = []
+        for im in ([self._image] if self._image is not None else []) + list(self._more_images):
+            out.append((im.column, "image column"))
+            if im.clips is not None and im.clips.extra is not None:
+                out.append((im.clips.extra.blob, "Clips(extra=) column"))
+        for vd in ([self._video] if self._video is not None else []) + list(self._more_videos):
+            if self._more_videos:
+                out.append((vd.column, "video column"))
+            out.extend((feat[0], "tensor column") for feat in vd.feats)
+        out.extend((t[0], "tensor column") for t in self._tensors)
+        if self._python is not None and self._python.columns is not None:
+            out.extend((c, "column") for c in self._python.columns)
+        out.extend((f, ".fields(...) name") for f in self._fields)
+        for f in self._maps:
+            writes = getattr(f, "writes", None)
+            if callable(writes):
+                out.extend((k, f"{type(f).__name__} output") for k in writes())
+        return out
+
+    def _check_names(self) -> None:
+        """Raise when a user-chosen name is a key the pipeline's lanes write.
+
+        Raises:
+            ValueError: A column, field or stage output has the name of a key forebay writes."""
+        from forebay.keys import ImageKey
+
+        owned = self._reserved()
+        # (the image and video lanes' label is the dataset's label column: .fields("label") names the same values)
+        same = {ImageKey.LABEL.value} if self._patches is None else set()
+        for key, what in self._named():
+            if key in same and what == ".fields(...) name":
+                continue
+            if key in owned:
+                raise ValueError(f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's batches "
+                                 f"({owned[key]}): give it another name (an index's or .fields' column, a stage's "
+                                 "out=)")
+
     def _check_lanes(self) -> None:
         """Raise unless one iterator delivers every requested input.
 
@@ -1806,6 +1908,7 @@ class Pipeline:
                                  ("tensor", bool(self._tensors)), ("video", self._video is not None),
                                  ("audio", self._audio is not None), ("patches", self._patches is not None),
                                  ("python", self._python is not None), ("tokens", self._tokens is not None)) if on]
+        self._check_names()
         if self._tokens is not None:
             self._check_token_plan()
         if self._fields and kinds in (["patches"], ["tokens"]):
@@ -2078,12 +2181,12 @@ class Pipeline:
             (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
              valid) = lane.next()
             img = lib.wrap(image)  # (float32 with intensity: mapped by the lane)
-            batch = {"image": img, "label": lib.wrap(label), "row": np.frombuffer(row_b, np.int64),
-                     "position": np.frombuffer(pos_b, np.int64), "epoch": np.frombuffer(epoch_b, np.int64),
-                     "class": lib.host(np.frombuffer(class_b, np.int64)),
-                     "centre": lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
-                     "start": lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
-                     "failures": failures, "_valid": valid}
+            batch = {PatchKey.IMAGE.value: img, PatchKey.LABEL.value: lib.wrap(label), Meta.ROW.value: np.frombuffer(row_b, np.int64),
+                     Meta.POSITION.value: np.frombuffer(pos_b, np.int64), Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+                     PatchKey.CLASS.value: lib.host(np.frombuffer(class_b, np.int64)),
+                     PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
+                     PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
+                     Meta.FAILURES.value: failures, "_valid": valid}
             self._state["step"] = step + 1
             yield step, batch
 
@@ -3060,13 +3163,20 @@ class Pipeline:
 
         import time as _time
 
+        owned = self._reserved()
+        unchecked = {id(f) for f in maps if not _forebay_stage(f)}  # (user stages: checked on their first batch)
+
         def run(f: Callable[[Batch], Batch], b: Batch) -> Batch:
             # Host time of each stage (its launches are asynchronous, so this is what it costs the
             # consumer's thread): summed per stage for explain(), and a trace span map.<Stage>.
             t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
             valid = b.pop("_valid", None)  # (the lane's real items, for _epoch_post: no stage sees it)
+            before = {k: v for k, v in b.items() if k in owned} if id(f) in unchecked else None
             with _nvtx_range(f"map.{type(f).__name__}"):
                 out = f(b)
+            if before is not None:
+                unchecked.discard(id(f))
+                _check_stage_keys(f, before, out, owned)
             if valid is not None and isinstance(out, dict):
                 out["_valid"] = valid
             t1 = _time.monotonic_ns()
@@ -3597,6 +3707,10 @@ class Pipeline:
         # find it cached and never wait for the GIL (made now, before the lanes copy the state).
         order = self._order_source() if p.order is not None else None
         seen_epoch = [-1]
+        # Every key a lane writes is declared: forebay.keys for the lanes, and the pipeline's own names. (A
+        # .python function's batches hold what it and its collate return.)
+        declared: set[str] | None = None if self._python is not None else (
+            set(self._reserved()) | {k for k, _ in self._named()})
 
         def post(item: _Step) -> _Step:
             if errors:
@@ -3605,10 +3719,16 @@ class Pipeline:
             if not isinstance(b, dict):
                 return item
             valid = b.pop("_valid", None)  # (a lane that reports its batch's real items)
-            if "epoch" not in b and "position" in b:
-                b["epoch"] = np.asarray(get().epochs_of(np.asarray(b["position"], np.int64).tolist()), np.int64)
-            if "draw" not in b and "position" in b:
-                b["draw"] = _draw_keys(p.draws, b)
+            if declared is not None:
+                undeclared = b.keys() - declared
+                if undeclared and not all(_derived(k, declared) for k in undeclared):
+                    raise RuntimeError(f"forebay: a lane wrote {sorted(undeclared)}, which forebay.keys does not "
+                                       "declare for this pipeline (a forebay bug: please report it)")
+            if Meta.EPOCH not in b and Meta.POSITION in b:
+                b[Meta.EPOCH.value] = np.asarray(get().epochs_of(np.asarray(b[Meta.POSITION], np.int64).tolist()),
+                                                 np.int64)
+            if Meta.DRAW not in b and Meta.POSITION in b:
+                b[Meta.DRAW.value] = _draw_keys(p.draws, b)
             if order is not None and b.get("epoch") is not None and len(b["epoch"]):
                 e = int(b["epoch"][-1])
                 if e != seen_epoch[0]:
@@ -3913,7 +4033,7 @@ class Pipeline:
                     elif k not in merged:
                         merged[k] = v
                     elif k not in shared:
-                        merged[f"{name}.{k}"] = v
+                        merged[camera_key(name, k)] = v
             self._state["step"] = step + 1
             yield step, merged
 
@@ -3932,9 +4052,9 @@ class Pipeline:
                 # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
                 own = isinstance(a, (_forebay.GpuTensor, _forebay.HostTensor))
                 a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if own else a[:, 0]
-            batch = {"audio": a, "length": lib.host(np.frombuffer(len_b, np.int64)),
-                     "row": np.frombuffer(row_b, np.int64), "position": np.frombuffer(pos_b, np.int64),
-                     "epoch": np.frombuffer(epoch_b, np.int64), "bucket": bucket, "failures": failures, "_valid": valid,
+            batch = {AudioKey.AUDIO.value: a, AudioKey.LENGTH.value: lib.host(np.frombuffer(len_b, np.int64)),
+                     Meta.ROW.value: np.frombuffer(row_b, np.int64), Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                     Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), AudioKey.BUCKET.value: bucket, Meta.FAILURES.value: failures, "_valid": valid,
                      **{n: lib.wrap(t) for n, t in field_ts}}
             self._state["step"] = step + 1
             yield step, batch
@@ -3952,13 +4072,14 @@ class Pipeline:
             step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs = lane.next()
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
-            batch.update(row=rows, position=np.frombuffer(pos_b, np.int64), epoch=np.frombuffer(epoch_b, np.int64),
-                         failures=failures, _valid=valid)
+            batch.update({Meta.ROW.value: rows, Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                          Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.FAILURES.value: failures,
+                          "_valid": valid})
             if fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             for (name, _dt, _shape, ragged), len_b in zip(self._tensors, len_bs):
                 if ragged:
-                    batch[name + "_len"] = lib.host(np.frombuffer(len_b, np.int64))
+                    batch[length_of(name)] = lib.host(np.frombuffer(len_b, np.int64))
             self._state["step"] = step + 1
             yield step, batch
 
@@ -4093,23 +4214,23 @@ class Pipeline:
         while True:
             step, tokens, pos_b, src_b, win_b, ep_b, row_b, (cu_b, max_seqlen, seg_b, pid_b, loss_b) = lane.next()
             positions = np.frombuffer(pos_b, np.int64)
-            batch = {"tokens": lib.wrap(tokens), "position": positions, "epoch": positions // per_epoch,
-                     "row": np.frombuffer(row_b, np.int64), "source": np.frombuffer(src_b, np.int64),
-                     "window": np.frombuffer(win_b, np.int64), "source_epoch": np.frombuffer(ep_b, np.int64),
-                     "failures": 0, "_valid": len(positions)}
+            batch = {TokenKey.TOKENS.value: lib.wrap(tokens), Meta.POSITION.value: positions, Meta.EPOCH.value: positions // per_epoch,
+                     Meta.ROW.value: np.frombuffer(row_b, np.int64), TokenKey.SOURCE.value: np.frombuffer(src_b, np.int64),
+                     TokenKey.WINDOW.value: np.frombuffer(win_b, np.int64), TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64),
+                     Meta.FAILURES.value: 0, "_valid": len(positions)}
             if tk.loss_mask:
-                batch["loss_mask"] = lib.device(np.frombuffer(loss_b, np.float32).reshape(len(positions), -1),
+                batch[TokenKey.LOSS_MASK.value] = lib.device(np.frombuffer(loss_b, np.float32).reshape(len(positions), -1),
                                                 "float32")
             docs = tk.documents
             if docs is not None:
                 n, seq = len(positions), tk.seq_len
                 if docs.cu_seqlens:
-                    batch["cu_seqlens"] = lib.device(np.frombuffer(cu_b, np.int32), "int32")
-                    batch["max_seqlen"] = int(max_seqlen)
+                    batch[TokenKey.CU_SEQLENS.value] = lib.device(np.frombuffer(cu_b, np.int32), "int32")
+                    batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
                 if docs.segment_ids:
-                    batch["segment_ids"] = lib.device(np.frombuffer(seg_b, np.int32).reshape(n, seq), "int32")
+                    batch[TokenKey.SEGMENT_IDS.value] = lib.device(np.frombuffer(seg_b, np.int32).reshape(n, seq), "int32")
                 if docs.position_ids:
-                    batch["position_ids"] = lib.device(np.frombuffer(pid_b, np.int32).reshape(n, seq), "int32")
+                    batch[TokenKey.POSITION_IDS.value] = lib.device(np.frombuffer(pid_b, np.int32).reshape(n, seq), "int32")
             self._state["step"] = step + 1
             yield step, batch
 
@@ -4142,10 +4263,10 @@ class Pipeline:
                     raise RuntimeError(f"forebay: video lanes disagree at step {step} ({name}): an item was skipped "
                                        f"in one camera; several cameras need every clip readable")
                 for k, v in b.items():
-                    if k == "video":
+                    if k == VideoKey.VIDEO:
                         merged[name] = v
                     elif k in own:
-                        merged[f"{name}.{k}"] = v
+                        merged[camera_key(name, k)] = v
                     elif k in ("failures", "skipped"):
                         merged[k] = merged.get(k, 0) + (v or 0)
                     elif k not in merged:
@@ -4170,22 +4291,22 @@ class Pipeline:
             rows = np.frombuffer(row_b, np.int64)
             units = np.frombuffer(unit_b, np.int64)
             batch = {
-                "video": lib.wrap(frames),
-                **({"audio": lib.wrap(audio)} if audio is not None else {}),
-                "label": (lib.wrap(label_t) if label_t is not None
+                VideoKey.VIDEO.value: lib.wrap(frames),
+                **({VideoKey.AUDIO.value: lib.wrap(audio)} if audio is not None else {}),
+                VideoKey.LABEL.value: (lib.wrap(label_t) if label_t is not None
                           else lib.device(np.frombuffer(label_b, np.int64), "int64")),
-                "row": rows,
-                "position": np.frombuffer(pos_b, np.int64),
-                "epoch": np.frombuffer(epoch_b, np.int64),
-                "start": np.frombuffer(start_b, np.float64),
-                "failures": failures,
-                "skipped": skipped,
-                "replaced": replaced,
-                "bucket": bucket,
-                "short": short,
-                "frame": lib.host(np.frombuffer(frame_b, np.int64).reshape(len(rows), -1)),
-                "crop": lib.host(np.frombuffer(crop_b, np.float32).reshape(-1, 4)),
-                "unit": units,
+                Meta.ROW.value: rows,
+                Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+                VideoKey.START.value: np.frombuffer(start_b, np.float64),
+                Meta.FAILURES.value: failures,
+                Meta.SKIPPED.value: skipped,
+                VideoKey.REPLACED.value: replaced,
+                VideoKey.BUCKET.value: bucket,
+                VideoKey.SHORT.value: short,
+                VideoKey.FRAME.value: lib.host(np.frombuffer(frame_b, np.int64).reshape(len(rows), -1)),
+                VideoKey.CROP.value: lib.host(np.frombuffer(crop_b, np.float32).reshape(-1, 4)),
+                VideoKey.UNIT.value: units,
                 "_valid": valid,
             }
             for (name, rate, _s, _d, shape), (t, n) in zip(vd.feats, feats):
@@ -4193,7 +4314,7 @@ class Pipeline:
                 if rate is None and len(shape) == 1:  # (a whole item of shape (n,): [B, n], not [B, n, 1])
                     ft = ft.reshape(len(rows), shape[0])
                 batch[name] = ft
-                batch[name + "_len"] = lib.host(np.frombuffer(n, np.int64))
+                batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
             if fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             self._state["step"] = step + 1
@@ -5048,25 +5169,25 @@ class Pipeline:
                 xt = lib.bytes_as(lib.wrap(extra), x.dtype.value, x.shape)
             batch: Batch = {
                 **({x.blob: xt} if x is not None and extra is not None else {}),
-                "crop": crops,
+                ImageKey.CROP.value: crops,
                 im.column: img,
-                "label": lib.wrap(label_t) if label_t is not None else lib.device(labels, "int64"),
-                "position": positions,
-                "row": rows,
-                **({"unit": units} if im.clips else {}),
-                **({"flip": flips} if flips is not None else {}),
-                "failures": failures,
-                "skipped": skipped,
-                "epoch": epochs,  # (one per position, as `position`)
-                "draw": draws,
+                ImageKey.LABEL.value: lib.wrap(label_t) if label_t is not None else lib.device(labels, "int64"),
+                Meta.POSITION.value: positions,
+                Meta.ROW.value: rows,
+                **({ImageKey.UNIT.value: units} if im.clips else {}),
+                **({ImageKey.FLIP.value: flips} if flips is not None else {}),
+                Meta.FAILURES.value: failures,
+                Meta.SKIPPED.value: skipped,
+                Meta.EPOCH.value: epochs,  # (one per position, as `position`)
+                Meta.DRAW.value: draws,
                 "_valid": valid,
             }
             if fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
             if im.buckets:
-                batch["bucket"] = int(self._image_buckets()[int(rows[0])])
+                batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
-                batch["image_size"] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))
+                batch[ImageKey.IMAGE_SIZE.value] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch

@@ -394,6 +394,10 @@ class MixupStage:
     def __init__(self, mx: Mixup, seed: int) -> None:
         self.mx, self.seed = mx, seed
 
+    def writes(self) -> tuple[str, ...]:
+        """The keys the stage adds to the batch: the mixed targets."""
+        return (self.mx.out,)
+
     def __call__(self, batch: Batch) -> Batch:
         """Mix the batch's image column and write the soft targets.
 

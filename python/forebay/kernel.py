@@ -635,6 +635,10 @@ class KernelStage:
         self._ready: dict[tuple[tuple[str, ...], int], F.KernelExec] = {}  # (input dtypes, device) -> executor
         self._kept = [o for o in self.outputs if o.keep]
 
+    def writes(self) -> tuple[str, ...]:
+        """The keys the stage adds to the batch: its delivered outputs."""
+        return tuple(o.column for o in self._kept)
+
     def _columns_of(self, b: object) -> list[str]:
         if isinstance(b, In):
             return [] if b.column in self._out_index else [b.column]

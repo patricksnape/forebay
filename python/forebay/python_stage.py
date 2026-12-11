@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 import numpy as np
 
 from forebay._typing import NDArray
+from forebay.keys import Meta, SampleKey
 from forebay.options import Blobs, Lane, Last, OnError
 
 if TYPE_CHECKING:
@@ -255,10 +256,10 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         g = getattr(local, "rng", None)
         if g is None:
             g = local.rng = np.random.Generator(np.random.PCG64(0))
-        seed = int(sample["seed"])
+        seed = int(sample[SampleKey.SEED.value])
         g.bit_generator.state = {"bit_generator": "PCG64", "has_uint32": 0, "uinteger": 0,
                                  "state": {"state": (seed << 64) | (seed ^ _SEED_MIX), "inc": _PCG_INC}}
-        sample["rng"] = g
+        sample[SampleKey.RNG.value] = g
         try:
             return spec.fn(sample), None
         except Exception as e:  # noqa: BLE001 (user code)
@@ -286,7 +287,8 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         s, uses, blobs, empty = item
         futs = []
         for (row, position, epoch, copy, seed), b in zip(uses, blobs):
-            smp = {"row": row, "position": position, "epoch": epoch, "copy": copy, "seed": seed, "read": read}
+            smp = {Meta.ROW.value: row, Meta.POSITION.value: position, Meta.EPOCH.value: epoch,
+                   SampleKey.COPY.value: copy, SampleKey.SEED.value: seed, SampleKey.READ.value: read}
             smp.update(zip(cols, b))
             if fields:
                 for k, (v, _) in fields.items():
@@ -325,9 +327,9 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             add_time("collate_s", t)
             if isinstance(batch, dict):
                 rows, positions, epochs = np.asarray([u[:3] for u in delivered], np.int64).reshape(-1, 3).T.copy()
-                for name, v in (("row", rows), ("position", positions), ("epoch", epochs),
-                                ("failures", len(fails))):
-                    batch.setdefault(name, v)
+                for name, v in ((Meta.ROW, rows), (Meta.POSITION, positions), (Meta.EPOCH, epochs),
+                                (Meta.FAILURES, len(fails))):
+                    batch.setdefault(name.value, v)
             pipe._state["step"] = s + 1
             yield s, batch
     finally:

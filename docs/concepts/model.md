@@ -239,8 +239,8 @@ rather than assuming one length.
 Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
 1. **The lane's outputs** are the decoded data, such as `image` for the image lane.
-2. **Dataset columns** come when you ask for them. `label` always comes with image, video and tensor
-   lanes, and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Numbers arrive as `float32`.
+2. **Dataset columns** come when you ask for them. `label` always comes with the image and video lanes,
+   and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Numbers arrive as `float32`.
    String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
    Codes number the sorted values, so they do not depend on row order: a dataset and its primed dataset
    code a class the same way.
@@ -274,6 +274,13 @@ position, so you can check a recipe before training. Data arrays are tensors of 
 `position`, `epoch`) stays on the host as int64 NumPy arrays, whatever the output library. Stages modify entries or add them. For example, `.transform` changes
 `image`, `.mixup` mixes `image` and adds soft targets in `target`, `.heatmaps` adds `heatmap`, and `.text`
 can add tokens. The reference for each method lists what it adds.
+
+[`forebay.keys`][forebay.keys] lists every key forebay writes: the metadata every batch carries
+([`Meta`][forebay.keys.Meta]) and each lane's own keys ([`ImageKey`][forebay.keys.ImageKey],
+[`TokenKey`][forebay.keys.TokenKey], ...). The members are strings, so `batch["row"]` and
+`batch[forebay.keys.Meta.ROW]` are the same entry. A pipeline reserves the keys of its lanes: a dataset column,
+a `.fields(...)` name or a stage output with the same name is refused when the pipeline is built, and a `.map`
+may change data entries but fails on its first batch if it removes or replaces one of forebay's keys.
 
 `batch["row"]` is the key back to your own data: use it to index a side table.
 

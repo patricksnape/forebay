@@ -492,6 +492,10 @@ class Text:
             return torch.from_numpy(arr)
         return arr
 
+    def writes(self) -> tuple[str, ...]:
+        """The keys the stage adds to the batch: the tokens, with a tokenizer."""
+        return (self.out,) if self.tokenizer is not None else ()
+
     def __call__(self, batch: Batch) -> Batch:
         """Apply the ops (and tokenizer) to a batch.
 

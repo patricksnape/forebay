@@ -22,6 +22,7 @@ import numpy.typing as npt
 
 from forebay._typing import Batch, I64, NDArray
 from forebay.arrays import cuda_device, library, wrap_like
+from forebay.keys import is_pad_of
 
 if TYPE_CHECKING:
     from forebay import _forebay
@@ -126,6 +127,10 @@ class Offsets:
         d["_exec"] = None
         return d
 
+    def writes(self) -> tuple[str, ...]:
+        """The keys the stage adds to the batch: the values and their padding mask."""
+        return (self.out, is_pad_of(self.out))
+
     def __call__(self, batch: Batch) -> Batch:
         """Return `batch` with the gathered rows and their padding mask added.
 
@@ -142,11 +147,11 @@ class Offsets:
         dev = cuda_device(like) if like is not None else None
         if dev is not None and self.values.dtype.name in _DTYPES:
             dv, dpad = self._exec.device(anchors, dev)  # (gathered on the host, one pinned upload on the stage's stream)
-            out[self.out], out[f"{self.out}_is_pad"] = wrap_like(dv, like), wrap_like(dpad, like)
+            out[self.out], out[is_pad_of(self.out)] = wrap_like(dv, like), wrap_like(dpad, like)
             return out
         v, pad = _host(self._exec, self.values, anchors, len(self.deltas))
         out[self.out] = _as_like(v, like)
-        out[f"{self.out}_is_pad"] = _as_like(pad, like)
+        out[is_pad_of(self.out)] = _as_like(pad, like)
         return out
 
 

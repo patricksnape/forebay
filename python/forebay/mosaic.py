@@ -552,6 +552,10 @@ class MosaicStage:
     def __init__(self, m: Mosaic, seed: int) -> None:
         self.m, self.seed = m, seed
 
+    def writes(self) -> tuple[str, ...]:
+        """The keys the stage adds to the batch: none (it replaces the image, boxes and class columns)."""
+        return ()
+
     def __call__(self, batch: Batch) -> Batch:
         """Build the batch's mosaics.
 

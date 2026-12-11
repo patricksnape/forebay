@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.keys` lists every key forebay writes into batches: `Meta` (row, position, epoch, draw, failures,
+  skipped) and each lane's keys (`ImageKey`, `VideoKey`, `AudioKey`, `PatchKey`, `TokenKey`, `SampleKey`). A
+  dataset column, `.fields(...)` name or stage output with one of a pipeline's keys is refused when the pipeline is
+  built, where it used to overwrite forebay's value (or be overwritten) silently, and a `.map` that removes or
+  replaces one fails on its first batch.
 - Language-model pretraining: `Pipeline.tokens(seq_len)` delivers int64 `(B, seq_len + 1)` windows of a tokenized
   corpus, and `forebay.index.tokens` indexes Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` and raw token
   arrays in place. `Plan(shuffle=forebay.Blocks(block, window))` reads `block` windows at once and shuffles them
