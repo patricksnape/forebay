@@ -88,6 +88,21 @@ rwsa_train.patch_repo("<checkout of regression-without-softarg at b391d21>", "pr
 
 `python zoo/landmarks_rwsa/check.py ...` passes against it with no failures.
 
+## Token corpus (`tokbench/full`)
+
+The token-loader benchmark (`bench/tokens/bench.py`) reads a synthetic corpus: 2,147,483,648 uint16 ids (4 GiB)
+uniform over a 50,257-id vocabulary, in documents of log-normal length (median about 600 ids, each ending in id
+0), all from `numpy.random.default_rng(0)`. Loaders read bytes, so the values do not change the measurements;
+the sizes do. `bench/tokens/corpus.py` writes it as one Megatron shard (also nanoGPT's raw `.bin`), converts it
+for LitData (`litdata.optimize`, `TokensLoader`) and Mosaic Streaming (MDS samples of 2049 consecutive ids), and
+indexes it for forebay:
+
+```sh
+python bench/tokens/corpus.py ~/.cache/claude-scratch/tokbench/full     # (--tokens, --seq to change them)
+```
+
+The rebuild is exact: the same command writes the same bytes.
+
 ## Cold reads: `bench/cold.py`
 
 A dataset smaller than RAM ends up in the page cache, and a benchmark then measures memory instead of the disk.

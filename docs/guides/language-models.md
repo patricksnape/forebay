@@ -173,3 +173,27 @@ passes.
 A token plan takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle` and `weights`. It raises for
 `units`, `window`, `rule`, `where`, `order`, `epoch_size`, a `last` other than `Last.WRAP`, `draws`,
 `shuffle=forebay.Runs(...)`, and weights other than a `Mixture` with `proportion`.
+
+## Performance
+
+`bench/tokens/bench.py` measures windows of 2049 ids per second (`seq_len=2048`, batches of 32) delivered to the
+host by each loader in the way its project trains. The corpus is `bench/tokens/corpus.py`'s 4 GiB of uint16 ids
+(2.1 billion ids in 2.2 million documents), with each loader reading its own format. The torch loaders run 6
+workers. "Cold" evicts the corpus and caps the page cache at 1 GiB (`bench/cold.py`), as for a corpus larger than
+memory. Machine: AMD Ryzen 5 3600 (6 cores), 32 GB, Crucial MX500 SATA SSD under LUKS.
+
+| Loader | First batch | Warm windows/s | Cold windows/s |
+|---|---|---|---|
+| nanoGPT `get_batch` (`np.memmap`, random offsets) | 0.2 s | 26,750 | 147 |
+| Megatron-Core `GPTDataset` (no attention mask) | 2.9 s | 23,784 | 7,884 |
+| LitData `TokensLoader` | 1.2 s | 71,350 | 52,057 |
+| Mosaic Streaming (MDS samples) | 3.0 s | 21,753 | 14,837 |
+| forebay, `Shuffle.GLOBAL` | 0.5 s | 262,503 | 52,343 |
+| forebay, `Blocks(255, 64)` (1 MiB blocks) | 0.2 s | 261,046 | 95,529 |
+
+The loaders shuffle differently. nanoGPT draws random offsets, and Megatron and forebay's `Shuffle.GLOBAL`
+permute every window of the corpus. LitData shuffles its 64 MB chunks and the windows within the chunks that a
+worker holds, and Mosaic shuffles its shards and the samples within blocks of shards. forebay's `Blocks` shuffles
+the windows of 64 blocks of 1 MiB. A random window costs one small read, so the cold rates of the global
+shuffles depend on how many reads a loader keeps in flight: forebay's scheduler keeps the SSD's queue full, and
+nanoGPT's page faults come one at a time.
