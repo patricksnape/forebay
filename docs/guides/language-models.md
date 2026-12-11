@@ -1,7 +1,7 @@
 # Language models
 
 Language-model pretraining reads tokenized corpora: long arrays of token ids, cut into fixed-length windows.
-[`Pipeline.tokens`][forebay.Pipeline.tokens] delivers those windows as `int32` batches on the GPU. The corpus
+[`Pipeline.tokens`][forebay.Pipeline.tokens] delivers those windows as int64 batches on the GPU. The corpus
 stays in the files a tokenizer wrote (Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` or raw arrays), read
 in place from a local disk or an object store. The plan sets the order, blends corpora by weight and resumes
 exactly, as it does for images.
@@ -11,7 +11,7 @@ exactly, as it does for images.
 ```
 
 ```text
-(32, 1024) (32, 1024) torch.int32 cuda
+(32, 1024) (32, 1024) torch.int64 cuda
 code share: 0.300
 steps per epoch: 55
 ```
@@ -31,7 +31,8 @@ of the manifest is a piece of a file.
 | headerless arrays (OLMo and Dolma, nanoGPT's `.bin`) | `TokenFormat.RAW` | `dtype=` |
 
 The format follows the extension unless `format=` names it. Token ids are `uint16`, `uint32` or `int32`, and
-every batch holds them as `int32`.
+every batch holds them as int64, which PyTorch's embeddings and `cross_entropy` targets take.
+`.tokens(dtype=forebay.DType.INT32)` delivers int32 instead: half the bytes, and JAX's default integer.
 
 `path=forebay.index.Template(...)` reads fields from each file's path, such as the corpus in the example. They
 become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
@@ -72,7 +73,9 @@ counted ids: ['[EOS]', 'four', 'five']
 
 The loss is the cross-entropy of the targets, weighted by `loss_mask` and divided by its sum.
 
-datatrove's loss masks (`<file>.ds.loss`) are read the same way. A row without a mask counts every id.
+datatrove's loss masks (`<file>.ds.loss`) are read the same way. A row without a mask counts every id, so
+`loss_mask=True` also serves pretraining: with `documents=forebay.Documents(eos=...)`, a target whose input is
+the end-of-document id counts 0, as Megatron-LM's `--eod-mask-loss` does.
 
 Packing needs the documents' bounds, so the dataset needs a document index: Megatron `.idx` files, datatrove
 `.ds.index` files, or shards from `forebay.index.tokenize`. A document longer than a sample fills one of its

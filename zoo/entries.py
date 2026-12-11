@@ -46,6 +46,10 @@ ENTRIES: dict[str, list[str]] = {
     "av2_cbgs": ["{root}/datasets/zoo/av2-index"],
     "ava256": ["{root}/datasets/zoo/ava256/20230405--1635--AAN112/decoder", "{root}/datasets/zoo/ava256-index",
                "{root}/datasets/zoo/ava256-baked"],
+    # language models (their own environment: zoo/requirements-llm.txt)
+    "lm_nanogpt": ["{root}/datasets/zoo/tinystories-gpt2"],
+    "lm_megatron": ["{root}/datasets/zoo/tinystories-gpt2"],
+    "sft_trl": ["{root}/datasets/zoo/tldr/tldr", "{root}/datasets/zoo/tldr/gpt2", "{root}/datasets/zoo/tldr-gpt2"],
 }
 
 PRIMED: dict[str, int] = {"image_cls_timm": 2, "clip_wds": 1, "metric_learning": 2, "cinic10_lance": 1,

@@ -1,0 +1,9 @@
+# The language-model entries (lm_nanogpt, lm_megatron, sft_trl), in an environment of their own: TRL needs
+# transformers 5, which the other entries' environment does not take. Install with CUDA torch and forebay:
+#   pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu130
+#   pip install -r zoo/requirements-llm.txt forebay
+megatron-core==0.20.1
+triton
+trl==1.20.0
+tiktoken
+pyarrow

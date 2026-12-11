@@ -13,7 +13,8 @@ Each entry `<domain>/`:
 - `check.py`: equivalence. Exact batches where both are deterministic; otherwise distribution
   tests (per-class rates, bucket histograms, crop statistics) at stated tolerances.
 
-Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives the data).
+Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives the data). The language-model
+entries need the packages in `requirements-llm.txt`, in an environment of their own.
 
 ## Entries
 | entry | canonical | forebay gaps found (fixed unless noted) |
@@ -36,6 +37,9 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | av2_cbgs | mmdet3d CBGS | Balance(multi=forebay.Multi.SUM); sweep point clouds open |
 | ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
 | detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |
+| lm_nanogpt | nanoGPT `get_batch` (TinyStories, GPT-2) | int64 ids by default (`cross_entropy` refuses int32 targets); unaligned window offsets not done (by design) |
+| lm_megatron | Megatron-Core `GPTDataset` | loss mask without mask files, 0 after the end-of-document id (`--eod-mask-loss`); shuffling documents before cutting samples open |
+| sft_trl | TRL `SFTTrainer` (BFD packing, completion-only loss) | padding-free batches (one concatenated row) open |
 
 ## Throughput (bench.py per entry)
 Every entry also measures three loaders delivering the same batch to the GPU (zoo/_bench.py):

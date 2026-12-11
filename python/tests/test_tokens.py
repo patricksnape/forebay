@@ -41,10 +41,10 @@ def test_megatron_windows_follow_the_plan_across_files(tmp_path: Path) -> None:
     seen = set()
     for step, b in pipe.epoch(0):
         t = np.asarray(b["tokens"])
-        assert t.shape == (8, 65) and t.dtype == np.int32
+        assert t.shape == (8, 65) and t.dtype == np.int64
         for row, w in zip(t, b["window"]):
             start = int(w) * 64
-            np.testing.assert_array_equal(row, ids[start:start + 65].astype(np.int32))
+            np.testing.assert_array_equal(row, ids[start:start + 65].astype(np.int64))
             seen.add(int(w))
     assert len(seen) >= windows - 8  # (every window once, bar the last step's carry into epoch 1)
 
@@ -325,3 +325,32 @@ def test_packing_needs_a_document_index(tmp_path: Path) -> None:
         16, packing=forebay.DocumentPacking()).to_numpy()
     with pytest.raises(ValueError, match="document index"):
         next(iter(pipe))
+
+
+def test_int32_ids_on_request(tmp_path: Path) -> None:
+    ids = _stream(5000, 3).astype(np.uint16)
+    np.save(tmp_path / "x.npy", ids)
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).tokens(16, dtype=forebay.DType.INT32).to_numpy()))
+    t = np.asarray(b["tokens"])
+    assert t.dtype == np.int32
+    np.testing.assert_array_equal(t, np.stack([ids[i * 16:i * 16 + 17] for i in range(4)]))
+    with pytest.raises(ValueError, match="INT64 or"):
+        forebay.Pipeline(plan).tokens(16, dtype=forebay.DType.FLOAT32)
+
+
+def test_loss_mask_without_files_masks_targets_after_eos(tmp_path: Path) -> None:
+    ids = _stream(6000, 11).astype(np.uint16)
+    ids[::37] = 0  # end-of-document ids
+    np.save(tmp_path / "x.npy", ids)
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=2)
+    for docs, eos_masked in ((None, False), (forebay.Documents(position_ids=True, eos=0), True)):
+        pipe = forebay.Pipeline(plan).tokens(32, loss_mask=True, documents=docs).to_numpy()
+        for step, b in pipe.steps():
+            t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
+            want = (t[:, :-1] != 0).astype(np.float32) if eos_masked else np.ones((4, 32), np.float32)
+            np.testing.assert_array_equal(lm, want)
+            if step == 20:
+                break

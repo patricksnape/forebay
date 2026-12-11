@@ -137,6 +137,8 @@ nav:
       - Read frame pairs and optical flow: examples/flow_raft.md
       - Classify images with timm: examples/image_cls_timm.md
       - Train a facial landmark detector: examples/landmarks_rwsa.md
+      - Pretrain a language model with Megatron samples: examples/lm_megatron.md
+      - Pretrain a language model with nanoGPT batches: examples/lm_nanogpt.md
       - Align robot observations and actions: examples/lerobot_pusht.md
       - Align speech and video for TalkVerse: examples/s2v_talkverse.md
       - Sample 3D medical image patches: examples/medical_monai.md
@@ -144,6 +146,7 @@ nav:
       - Read Flickr8k images and captions: examples/flickr8k_clip.md
       - Build batches for metric learning: examples/metric_learning.md
       - Bucket images for diffusion training: examples/sd_kohya.md
+      - Pack fine-tuning records with TRL: examples/sft_trl.md
       - Evaluate multiple views of a video: examples/video_multiview.md
   - Performance: performance/index.md
   - Help:

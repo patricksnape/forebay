@@ -40,6 +40,7 @@ fn token_cfg(
     fim: Option<Fim>,
     loss_mask: bool,
     packing: Option<i32>,
+    int64: bool,
 ) -> PyResult<TokenLaneConfig> {
     let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
     cfg.weights = weights;
@@ -65,6 +66,7 @@ fn token_cfg(
     cfg.docs = docs;
     cfg.loss_mask = loss_mask;
     cfg.packing = packing;
+    cfg.int64 = int64;
     cfg.fim = fim.map(
         |(rate, spm_rate, prefix, middle, suffix)| forebay_engine::tokens::FimSpec {
             rate,
@@ -102,7 +104,7 @@ type NextTokens<'py> = (
     ),
 );
 
-/// Token lane: windows of token shards as int32 [B, seq + 1] batches.
+/// Token lane: windows of token shards as int64 (or int32) [B, seq + 1] batches.
 #[pyclass(module = "forebay._forebay")]
 pub struct TokenLane {
     lane: Mutex<Lane>,
@@ -114,7 +116,7 @@ impl TokenLane {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false, packing=None))]
+        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -147,6 +149,7 @@ impl TokenLane {
         fim: Option<Fim>,
         loss_mask: bool,
         packing: Option<i32>,
+        int64: bool,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -183,6 +186,7 @@ impl TokenLane {
             fim,
             loss_mask,
             packing,
+            int64,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         Ok(TokenLane {
@@ -245,7 +249,7 @@ impl TokenPlanner {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false, packing=None))]
+        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -278,6 +282,7 @@ impl TokenPlanner {
         fim: Option<Fim>,
         loss_mask: bool,
         packing: Option<i32>,
+        int64: bool,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
             uri,
@@ -311,6 +316,7 @@ impl TokenPlanner {
             fim,
             loss_mask,
             packing,
+            int64,
         )?;
         let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
         Ok(TokenPlanner { planner })

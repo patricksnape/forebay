@@ -1317,6 +1317,7 @@ class _Tokens:
     fim: FIM | None = None
     loss_mask: bool = False
     packing: DocumentPacking | None = None
+    dtype: DType = DType.INT64
 
 
 @dataclass(frozen=True)
@@ -2088,13 +2089,14 @@ class Pipeline:
 
     def tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
                fim: FIM | None = None, loss_mask: bool = False,
-               packing: DocumentPacking | None = None) -> Pipeline:
+               packing: DocumentPacking | None = None, dtype: DType = DType.INT64) -> Pipeline:
         """Deliver windows of a tokenized corpus for language-model training.
 
         The dataset is token shards indexed with [`forebay.index.tokens`][forebay.index.tokens]:
         one stream of ids per source, in row order. Sample `j` of a source is its tokens
-        `[j * seq_len, j * seq_len + seq_len + 1)`, so `batch["tokens"]` is `int32 (B, seq_len + 1)`: the inputs
-        are `tokens[:, :-1]` and the next-token targets `tokens[:, 1:]`. A window can cross a document boundary.
+        `[j * seq_len, j * seq_len + seq_len + 1)`, so `batch["tokens"]` is int64 `(B, seq_len + 1)` (or `dtype`):
+        the inputs are `tokens[:, :-1]` and the next-token targets `tokens[:, 1:]`. A window can cross a document
+        boundary.
 
         The plan sets the order. `forebay.Shuffle.GLOBAL` permutes every source's windows each epoch, one read per
         window. `forebay.Blocks(block, window)` reads `block` consecutive windows at once (about 1 MiB of tokens is
@@ -2123,7 +2125,11 @@ class Pipeline:
             loss_mask: Deliver `batch["loss_mask"]`, float32 `(B, seq_len)`: 1 where the target `tokens[:, 1:]`
                 counts in the loss, from the loss masks beside the files (`forebay.index.tokenize(prompt=)` writes
                 them for supervised fine-tuning; datatrove's `.loss`). Rows without one count every id. With
-                `packing`, targets in the padding or in the next document count 0, with or without masks.
+                `packing`, targets in the padding or in the next document count 0, with or without masks; with
+                `Documents(eos=)`, so does a target whose input is the end-of-document id (Megatron's
+                `--eod-mask-loss`).
+            dtype: The ids' type in the batch: `forebay.DType.INT64` (what PyTorch's embeddings and
+                `cross_entropy` targets take) or `forebay.DType.INT32` (half the bytes; JAX's default integer).
             packing: Pack whole documents into each sample ([`forebay.DocumentPacking`][forebay.DocumentPacking])
                 instead of cutting windows from the stream. `batch["window"]` is then each sample's bin in its
                 source's epoch.
@@ -2133,7 +2139,8 @@ class Pipeline:
 
         Raises:
             ValueError: `seq_len` is not positive, `documents` and `fim` give different `eos` ids, `loss_mask` or
-                `packing` comes with `fim` (the rewrite moves the ids they cover)."""
+                `packing` comes with `fim` (the rewrite moves the ids they cover), or `dtype` is not an integer
+                type it delivers."""
         if int(seq_len) < 1:
             raise ValueError("Pipeline.tokens(seq_len=): a positive number of tokens")
         if (documents is not None and fim is not None and None not in (documents.eos, fim.eos)
@@ -2143,7 +2150,11 @@ class Pipeline:
             raise ValueError("Pipeline.tokens: loss_mask and fim together: the rewrite moves the ids the mask covers")
         if packing is not None and fim is not None:
             raise ValueError("Pipeline.tokens: packing and fim together: pack the documents, or rewrite them")
-        return replace(self, _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing))
+        dtype = dtype_of(dtype, "Pipeline.tokens(dtype=)")
+        if dtype not in (DType.INT64, DType.INT32):
+            raise ValueError("Pipeline.tokens(dtype=): forebay.DType.INT64 or forebay.DType.INT32")
+        return replace(self, _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing,
+                                             dtype))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
@@ -4059,6 +4070,8 @@ class Pipeline:
             kw.update(cu_seqlens=docs.cu_seqlens, segment_ids=docs.segment_ids, position_ids=docs.position_ids)
         if tk.loss_mask:
             kw["loss_mask"] = True
+        if tk.dtype is DType.INT32:
+            kw["int64"] = False
         if tk.packing is not None:
             if not any(c in kinds for c in ("doc_lengths", "doc_ends")):
                 raise ValueError("forebay: DocumentPacking needs a document index: index Megatron .bin/.idx or "

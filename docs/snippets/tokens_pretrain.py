@@ -28,7 +28,7 @@ pipe = forebay.Pipeline(plan).tokens(seq_len=1024).to_torch("cuda")
 names = forebay.attributes(indexed.dataset).names["corpus"]
 code = 0
 for step, batch in pipe.steps():
-    tokens = batch["tokens"]  # int32 (32, 1025) on the GPU
+    tokens = batch["tokens"]  # int64 (32, 1025) on the GPU
     inputs, targets = tokens[:, :-1], tokens[:, 1:]
     code += int((batch["source"] == names.index("code")).sum())
     if step == 99:

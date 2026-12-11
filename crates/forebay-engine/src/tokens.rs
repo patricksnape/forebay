@@ -63,6 +63,8 @@ pub struct TokenLaneConfig {
     /// Pack whole documents into each sample ([`forebay_plan::packing`]), padding with this id; `chunk` then counts
     /// documents and `pool` chunks (`u64::MAX`: the whole epoch). `None`: windows of the stream.
     pub packing: Option<i32>,
+    /// Deliver int64 ids (else int32).
+    pub int64: bool,
 }
 
 /// Which document boundaries a token batch carries, and where they come from: the dataset's document index (its
@@ -266,6 +268,15 @@ fn doc_starts(
 }
 
 impl TokenLaneConfig {
+    /// Bytes per delivered id.
+    pub fn id_bytes(&self) -> usize {
+        if self.int64 { 8 } else { 4 }
+    }
+
+    pub fn id_dtype(&self) -> DType {
+        if self.int64 { DType::I64 } else { DType::I32 }
+    }
+
     pub fn new(uri: impl Into<String>, batch: usize, seq: u64, sources: Vec<u32>) -> Self {
         let n = sources.iter().max().map_or(1, |&m| m as usize + 1);
         TokenLaneConfig {
@@ -295,6 +306,7 @@ impl TokenLaneConfig {
             fim: None,
             loss_mask: false,
             packing: None,
+            int64: true,
         }
     }
 
@@ -572,13 +584,10 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             let (_, l) =
                 crate::tensor::manifest_locs(&manifest, &["loss_mask".to_string()], &cfg.uri)?;
             Some(l)
-        } else if cfg.packing.is_some() {
-            // (packed documents: every target within a document counts)
-            None
         } else {
-            return Err(Error::Other(
-                "loss_mask: the dataset has no loss masks (index files with .loss masks beside them)".into(),
-            ));
+            // (no masks: every target counts, but those of packing's padding and next documents, and with an
+            // end-of-document id, those after it)
+            None
         }
     } else {
         None
@@ -681,7 +690,7 @@ impl TokenLane {
                 Some(ctx)
             }
         };
-        let batch_bytes = cfg.batch * (cfg.seq as usize + 1) * 4;
+        let batch_bytes = cfg.batch * (cfg.seq as usize + 1) * cfg.id_bytes();
         let arena = match &ctx {
             Some(c) => forebay_cuda::pinned::local_pinned_arena(c, 256 << 20)?,
             None => forebay_core::Arena::heap(256 << 20),
@@ -781,12 +790,12 @@ impl TokenLane {
                 let out = cu.pool.get(&cu.stream)?;
                 let dst = out.device_ptr(&cu.stream).0;
                 // SAFETY: the staging region holds b * t int32 (assembled by the worker, which is done with it); it
-                // stays alive (inflight) until the copy's event completes, and the pooled buffer holds b * t * 4 bytes.
+                // stays alive (inflight) until the copy's event completes, and the pooled buffer holds b * t ids.
                 unsafe {
                     sys::cuMemcpyHtoDAsync_v2(
                         dst,
                         st.region.as_ptr() as *const std::ffi::c_void,
-                        b * t * 4,
+                        b * t * self.cfg.id_bytes(),
                         cu.stream.cu_stream(),
                     )
                 };
@@ -800,7 +809,7 @@ impl TokenLane {
                     cu.pool.clone(),
                     cu.stream.clone(),
                     shape,
-                    DType::I32,
+                    self.cfg.id_dtype(),
                     ready,
                     cu.ctx.ordinal() as i32,
                 ))
@@ -809,7 +818,11 @@ impl TokenLane {
                 let out = free.take()?;
                 // SAFETY: both regions hold b * t int32; the output is ours alone until handed out.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(st.region.as_ptr(), out.as_ptr(), b * t * 4);
+                    std::ptr::copy_nonoverlapping(
+                        st.region.as_ptr(),
+                        out.as_ptr(),
+                        b * t * self.cfg.id_bytes(),
+                    );
                 }
                 let _ = self.free_tx.send(st.region.clone());
                 BatchTensor::Host(HostTensor::new(
@@ -817,7 +830,7 @@ impl TokenLane {
                     0,
                     Some(free.tx.clone()),
                     shape,
-                    DType::I32,
+                    self.cfg.id_dtype(),
                 )?)
             }
             (None, None) => unreachable!("an output on the host or the GPU"),
@@ -854,6 +867,19 @@ impl TokenLane {
 impl Drop for TokenLane {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// The first `n` int32 at `p` as int64 over the `8 * n` bytes there, in place (back to front: each int64 lands at or
+/// after the int32 it comes from).
+///
+/// # Safety
+/// `p` points to `8 * n` writable bytes, aligned for int64.
+unsafe fn widen_in_place(p: *mut i32, n: usize) {
+    let wide = p as *mut i64;
+    for i in (0..n).rev() {
+        // SAFETY: i < n, so both are inside the 8n bytes; reading i before writing 2i..2i+2 (2i >= i).
+        unsafe { wide.add(i).write(i64::from(p.add(i).read())) };
     }
 }
 
@@ -1141,6 +1167,10 @@ impl Worker {
                 out.push(slot, starts, mask);
             }
             out.finish(items.len());
+            if self.cfg.int64 {
+                // SAFETY: the region holds batch * t1 int64 (id_bytes), its first half the int32 ids just written.
+                unsafe { widen_in_place(dst, items.len() * t1) };
+            }
             // Window plans: chunks whose pool every later window has passed. (Packing plans drop a chunk once its
             // documents are used, in bin_into.)
             if self.docs_plan.is_none() {
@@ -1204,14 +1234,24 @@ impl Worker {
         let (c, _) = &chunks[&(w.source, w.epoch, w.chunk)];
         let at = (w.token - c.first) as usize;
         ids_into(row, &c.bytes[at * tb..(at + t1) * tb], tb);
-        let mask = if self.cfg.loss_mask {
+        let mut mask: Vec<f32> = if !self.cfg.loss_mask {
+            Vec::new()
+        } else if c.loss.is_empty() {
+            vec![1.0; t1 - 1]
+        } else {
             c.loss[at + 1..at + t1]
                 .iter()
                 .map(|&m| f32::from(u8::from(m != 0)))
                 .collect()
-        } else {
-            Vec::new()
         };
+        if let (Some(e), false) = (self.cfg.docs.eos, mask.is_empty()) {
+            // (the target after an end-of-document id starts the next document: Megatron's eod_mask_loss)
+            for (m, &id) in mask.iter_mut().zip(row.iter()) {
+                if id == e {
+                    *m = 0.0;
+                }
+            }
+        }
         let (docs, fim) = (&self.cfg.docs, self.cfg.fim.as_ref());
         if !(docs.any() || fim.is_some()) {
             return (Vec::new(), mask);
@@ -1338,6 +1378,7 @@ mod tests {
         let (dir, sources) = dataset("plan", &[(0, 700), (1, 400), (0, 300), (0, 500)]);
         let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 8, 16, sources);
         cfg.weights = vec![3.0, 1.0];
+        cfg.int64 = false;
         cfg.chunk = 4;
         cfg.pool = 3;
         cfg.block = 8;
