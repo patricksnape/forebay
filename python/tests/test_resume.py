@@ -127,14 +127,17 @@ def test_a_state_names_the_data_its_iterator_read(tmp_path):
         return fb.Pipeline(plan).image().to_numpy()
 
     write(0)
-    p = pipe()
-    it = p.steps()
-    next(it), next(it)
-    write(100)
-    state = p.state_dict()
-    it.close()
-    with pytest.raises(ValueError, match="indexed again"):
-        pipe().load_state_dict(state)
+    # (every public iterator: the step stream, a finite epoch, and the trainer-facing Epochs)
+    for iterate in (lambda q: q.steps(), lambda q: q.epoch(0), lambda q: iter(fb.Epochs(q))):
+        write(0)
+        p = pipe()
+        it = iterate(p)
+        next(it), next(it)
+        write(100)
+        state = p.state_dict()
+        it.close()
+        with pytest.raises(ValueError, match="indexed again"):
+            pipe().load_state_dict(state)
     p2 = pipe()
     it = p2.steps()
     next(it)

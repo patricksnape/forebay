@@ -52,7 +52,9 @@ Sample: TypeAlias = dict[str, Any]
 #: One planned use: (row, position, epoch, copy, seed).
 _Use: TypeAlias = tuple[int, int, int, int, int]
 #: A step's reads: (step, its uses, per use the blobs of the read columns; None: unreadable).
-_Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | None"]]]
+#: A step read: (step, its uses, their blobs, whether the batch is empty: its one use is padding, run only to give
+#: the empty batch its structure).
+_Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | None"]], bool]
 #: fn's result for one sample, and the error that replaced it (on_error=REPLACE).
 _Result: TypeAlias = tuple[Any, Exception | None]
 
@@ -104,6 +106,21 @@ def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of 
     except ImportError:
         pass
     return list(items)
+
+
+def _none_of(obj: Any) -> Any:
+    """Cut a collated batch to no items: each array, tensor and list along its first dimension.
+
+    Dicts and tuples are cut item by item."""
+    if isinstance(obj, dict):
+        return {k: _none_of(v) for k, v in obj.items()}
+    if isinstance(obj, tuple):
+        return tuple(_none_of(v) for v in obj)
+    if isinstance(obj, list):
+        return []
+    if getattr(obj, "ndim", 0) >= 1:  # (NumPy arrays, torch tensors)
+        return obj[:0]
+    return obj
 
 
 def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
@@ -196,12 +213,17 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
 
     def read_step(s: int) -> _Item:
         uses = src.steps(s, 1)[0]
+        empty = False
         if planner is not None:
-            uses = uses[:int(planner.valid(s))]
+            n = int(planner.valid(s))
+            # (a rank with no real items at a partial epoch's end still delivers a batch, empty, with the structure
+            # the function gives: one padding use runs for it, and the batch is cut to none)
+            empty = n == 0 and len(uses) > 0
+            uses = uses[:max(n, 1 if empty else 0)]
         t = time.perf_counter()
         blobs = src.read([u[0] for u in uses], step=s, copy=copy)
         add_time("read_s", t)
-        return s, uses, blobs
+        return s, uses, blobs, empty
 
     def reader() -> None:
         s = start
@@ -247,7 +269,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             add_time("fn_s", t)
 
     pool = ThreadPoolExecutor(max_workers=max(1, threads), thread_name_prefix="forebay-python")
-    inflight: deque[tuple[int, list[_Use], list[Future[_Result]]]] = deque()
+    inflight: deque[tuple[int, list[_Use], list[Future[_Result]], bool]] = deque()
     dev = None
     if spec.device is not None or pipe._library == "torch":
         import torch
@@ -261,7 +283,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         item = q.get()
         if isinstance(item, BaseException):
             raise item
-        s, uses, blobs = item
+        s, uses, blobs, empty = item
         futs = []
         for (row, position, epoch, copy, seed), b in zip(uses, blobs):
             smp = {"row": row, "position": position, "epoch": epoch, "copy": copy, "seed": seed, "read": read}
@@ -270,13 +292,13 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                 for k, (v, _) in fields.items():
                     smp[k] = v[row]
             futs.append(pool.submit(call, smp))
-        inflight.append((s, uses, futs))
+        inflight.append((s, uses, futs, empty))
 
     try:
         for _ in range(max(1, lookahead)):
             submit()
         while True:
-            s, uses, futs = inflight.popleft()
+            s, uses, futs, empty = inflight.popleft()
             results = [f.result() for f in futs]
             submit()
             fails = [i for i, (_, e) in enumerate(results) if e is not None]
@@ -290,10 +312,14 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                 for k, i in enumerate(fails):  # replaced by another sample of the batch, counted
                     outs[i] = outs[good[k % len(good)]]
                     delivered[i] = uses[good[k % len(good)]]  # (its identity: the sample the slot holds)
+            if empty:
+                fails, delivered = [], []  # (the padding use gave the structure; nothing of it is delivered)
             if fails_out is not None:
                 fails_out.append(len(fails))
             t = time.perf_counter()
             batch = (spec.collate or default_collate)(outs)
+            if empty:
+                batch = _none_of(batch)
             if dev is not None:
                 batch = _to_device(batch, dev)
             add_time("collate_s", t)

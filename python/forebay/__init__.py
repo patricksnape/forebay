@@ -4498,8 +4498,14 @@ class Pipeline:
         try:
             for _ in range(b - start):
                 item = next(it)
-                # The pipeline reports this iterator's progress, so its state_dict() resumes after this batch.
+                # The pipeline reports this iterator's progress, so its state_dict() resumes after this batch, and
+                # names the data and plan the iterator opened (a dataset indexed again since must not resume it).
                 self._state["step"] = sub._state.get("step", item[0] + 1)
+                if "_data" in sub._state:
+                    self._state["_data"] = sub._state["_data"]
+                    fps = sub._state.get("_plan_fingerprints", {})
+                    if id(self.plan) in fps:
+                        self._state.setdefault("_plan_fingerprints", {})[id(self.plan)] = fps[id(self.plan)]
                 if "position" in sub._state:
                     self._state["position"] = sub._state["position"]
                 else:

@@ -289,9 +289,11 @@ All notable changes to forebay are recorded here. The format follows
   its failures before any map or collate runs.
 - With `on_error=forebay.OnError.REPLACE`, a replaced slot's `row` and `position` are the sample it holds.
 - `.python(...).to_torch("cpu")` delivers torch tensors, and `.python(device="cpu")` no longer needs CUDA.
-- A resume state names the data its iterator read (`state_dict()["data"]`): after the dataset is indexed again
-  with changed files, even the same names and sizes, `load_state_dict` raises instead of resuming on other
-  samples.
+- A resume state names the data its iterator read (`state_dict()["data"]`), through `steps()`, `epoch(e)` and
+  `forebay.Epochs` alike: after the dataset is indexed again with changed files, even the same names and sizes,
+  `load_state_dict` raises instead of resuming on other samples.
+- A `.python` lane delivers an empty batch, with the function's structure, to a rank that has no items left at a
+  `Last.PARTIAL` epoch's end, so the ranks stay on the same step.
 - `forebay.index.shards` raises, naming the sample, when one sample holds several image extensions (an image and
   a PNG mask) instead of keeping one of them as `image`; `image_ext=` chooses.
 - With several ranks, `Budget(flush_epochs=True)` no longer gives a rank the next epoch's clips in an epoch's last
