@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import numbers
 import queue
+import itertools
 import threading
 import time
 from collections import deque
@@ -64,14 +65,30 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
 
 
 @dataclass(frozen=True)
+class Worker:
+    """One of the Python stage's worker threads, as `Pipeline.python(worker_init=)` receives it.
+
+    Attributes:
+        id: The thread's number, from 0.
+        count: How many worker threads the stage runs (`forebay.tuning.Python(threads=)`).
+    """
+
+    id: int
+    count: int
+
+
+@dataclass(frozen=True)
 class _Python:
-    fn: Callable[[Sample], Any]
+    #: fn(sample), or fn(sample, state) with worker_init.
+    fn: Callable[..., Any]
     columns: tuple[str, ...] | None = None
     #: Collates a step's results (fn's returns, in plan order) into a batch (default: default_collate).
     collate: Callable[[list[Any]], Any] | None = None
     device: _DeviceArg | None = None
     on_error: OnError = OnError.RAISE
     blobs: Blobs = Blobs.VIEW
+    #: Called once per worker thread, before its first sample: its return is fn's second argument on that thread.
+    worker_init: Callable[[Worker], Any] | None = None
 
 
 def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of whatever fn returns)
@@ -243,10 +260,25 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     th = threading.Thread(target=reader, name="forebay-python-read", daemon=True)
     th.start()
 
+    local = threading.local()
+    workers = itertools.count()
+    workers_lock = threading.Lock()
+
+    def state() -> Any:
+        # This thread's worker_init result, made on its first sample (a failing worker_init raises: no sample
+        # can run without it).
+        if not hasattr(local, "state"):
+            with workers_lock:
+                n = next(workers)
+            assert spec.worker_init is not None
+            local.state = spec.worker_init(Worker(n, max(1, threads)))
+        return local.state
+
     def call(sample: Sample) -> _Result:
         t = time.perf_counter()
+        st = state() if spec.worker_init is not None else None
         try:
-            return spec.fn(sample), None
+            return (spec.fn(sample) if spec.worker_init is None else spec.fn(sample, st)), None
         except Exception as e:  # noqa: BLE001 (user code)
             if spec.on_error is OnError.RAISE:
                 raise

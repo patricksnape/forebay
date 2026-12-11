@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `.python(fn, worker_init=)`: called once per worker thread with a `forebay.python_stage.Worker` (`id`,
+  `count`), like a torch DataLoader's `worker_init_fn`; its return value is `fn`'s second argument on that thread,
+  for objects each thread must own (an Albumentations `Compose` reseeded per sample).
 - `forebay.random.Random(batch["draw"])` (or a sample's `draw`) draws per-sample random numbers that repeat on
   any machine, thread count or rank layout, after a resume and in `item_at`: `uniform`, `normal`, `integers`,
   `choice`, `permutation`, and for other libraries `seed()`, `numpy()`, `torch()`, `jax()` and `seeded()` (the

@@ -81,6 +81,10 @@ the same draws on a second run: True
 | JAX keys | `r.jax()`: one key, or a key array for a batch | `jax.random.uniform(key)`, `jax.vmap` over a batch's keys |
 | the global generators | `with r.seeded():` | torchvision's random transforms, `torch.rand`, `numpy.random`, `random` |
 
+An object that keeps its own generator, such as an Albumentations `Compose`, is reseeded for every sample, so
+threads must not share one: build one per worker thread with
+[`.python(worker_init=)`][forebay.Pipeline.python], and `fn` receives its thread's object.
+
 `seeded()` seeds torch's generators (the CPU's, and every CUDA device's once CUDA is initialised), `numpy.random`'s
 and `random`'s from the sample's key, and restores them when the block ends. The global generators are shared by
 every thread, so the block holds a process-wide lock: on `.python`'s worker threads, seeded blocks run one at a

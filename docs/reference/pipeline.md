@@ -50,6 +50,10 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
+::: forebay.python_stage.Worker
+    options:
+      heading_level: 3
+
 ## Add attributes and transforms
 
 ::: forebay.Pipeline.fields

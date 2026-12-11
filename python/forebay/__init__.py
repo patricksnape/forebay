@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from forebay.check import CheckReport
     from forebay.explain import Report
     from forebay.plan_view import Ceiling, EstimateKw, PlanView
-    from forebay.python_stage import Sample, _Python
+    from forebay.python_stage import Sample, Worker, _Python
     from forebay.spec import UnitAttributes
     from forebay.tools.plan_metrics import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
@@ -2098,9 +2098,10 @@ class Pipeline:
                                                float(pad_value), None if intensity is None else tuple(intensity),
                                                decompress))
 
-    def python(self, fn: Callable[[Sample], Any], columns: Sequence[str] | None = None,
+    def python(self, fn: Callable[..., Any], columns: Sequence[str] | None = None,
                collate: Callable[[list[Any]], Any] | None = None, device: _DeviceArg | None = None,
-               on_error: OnError = OnError.RAISE, blobs: Blobs = Blobs.VIEW) -> Pipeline:
+               on_error: OnError = OnError.RAISE, blobs: Blobs = Blobs.VIEW,
+               worker_init: Callable[[Worker], Any] | None = None) -> Pipeline:
         """Call your own Python function on each sample, with Forebay planning and reading the data.
 
         Forebay plans every step as it does for its built-in lanes: the shuffle, filters, weights and batch rules,
@@ -2110,12 +2111,29 @@ class Pipeline:
         moved to `device` if one is given. See `forebay.python_stage` for the stage on its own.
 
         The `sample` passed to `fn` carries its row, position, epoch, copy number and draw key (`sample["draw"]`, the
-        `batch["draw"]` that a lane gives that use: draw from it with `forebay.random.uniform(draw, op, k)`), the
+        `batch["draw"]` that a lane gives that use: draw from it with `forebay.random.Random(sample["draw"])`), the
         bytes of each requested column, the row's attributes
         through `.fields(...)`, and `read(rows, columns)` for reading other rows.
 
+        `worker_init`, like a torch DataLoader's `worker_init_fn`, sets up each worker thread: it is called once per
+        thread, before the thread's first sample, with a [`Worker`][forebay.python_stage.Worker] (its `id` and the
+        `count` of threads), and its return value is `fn`'s second argument on that thread. Build objects there
+        that are expensive to make and change as they run, such as an Albumentations `Compose` that is reseeded for
+        every sample: each thread gets its own, so `fn` needs no locks.
+
+        ```python
+        def make_aug(worker):                       # once per worker thread
+            return A.Compose([A.RandomResizedCrop((224, 224)), A.HorizontalFlip()])
+
+        def augment(sample, aug):                   # forebay calls it for each sample, with its thread's aug
+            aug.set_random_seed(forebay.random.Random(sample["draw"]).seed())
+            return {"image": aug(image=decode(sample["image"]))["image"]}
+
+        pipe = forebay.Pipeline(plan).python(augment, worker_init=make_aug, columns=["image"])
+        ```
+
         Args:
-            fn: The function called with each sample.
+            fn: The function called with each sample: `fn(sample)`, or `fn(sample, state)` with `worker_init`.
             columns: The blob columns to read. `None` reads every column.
             collate: The function that combines a batch's results, in plan order. `None` stacks arrays key by key.
             device: Where to move each collated batch, for example `"cuda:0"`. `None` leaves it in host memory.
@@ -2125,6 +2143,8 @@ class Pipeline:
             blobs: `forebay.Blobs.VIEW`, the default, passes read-only views of Forebay's read buffers without a
                 copy. They support the buffer protocol, so `np.frombuffer`, `memoryview` and `cv2.imdecode`
                 accept them. `BYTES` copies each column into a `bytes` object.
+            worker_init: Called once per worker thread with its `Worker`; its return value is `fn`'s second
+                argument on that thread. `None`: `fn(sample)`.
 
         Returns:
             A pipeline with the Python lane."""
@@ -2133,7 +2153,7 @@ class Pipeline:
         on_error = OnError.of(on_error, "Pipeline.python(on_error=)")
         blobs = Blobs.of(blobs, "Pipeline.python(blobs=)")
         return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), collate,
-                                             device, on_error, blobs))
+                                             device, on_error, blobs, worker_init))
 
     def _patch_args(self) -> tuple[tuple[str, int, tuple[int, int, int]], _LaneKw]:
         """PatchLane / PatchPlanner arguments of this pipeline."""
