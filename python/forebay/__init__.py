@@ -1413,6 +1413,8 @@ class Pipeline:
     _patches: _Patches | None = None
     _python: _Python | None = None
     _tokens: _Tokens | None = None
+    #: .raw_bytes() columns: their own lane (as .python with BytesOf when alone; in lockstep with image / tensor lanes).
+    _bytes: tuple[str, ...] = ()
     #: Further image lanes (.image(column=...) on other blob columns), combined per step.
     _more_images: tuple[_Image, ...] = ()
     _manifest: str | None = None
@@ -1563,11 +1565,12 @@ class Pipeline:
         spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
                       Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
                       float(jpeg_share), pixels=pixels, jpeg2000=jpeg2000, tiff=tiff)
-        if self._image is not None and self._image.column != column:
-            if any(m.column == column for m in self._more_images):
-                return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
-            return replace(self, _more_images=self._more_images + (spec,))
-        return replace(self, _image=spec)
+        p = self._without_bytes_lane()
+        if p._image is not None and p._image.column != column:
+            if any(m.column == column for m in p._more_images):
+                return replace(p, _more_images=tuple(spec if m.column == column else m for m in p._more_images))
+            return replace(p, _more_images=p._more_images + (spec,))
+        return replace(p, _image=spec)
 
     def _sized(self, im: _Image, fused: Fused) -> _Image:
         """`im` with a transform chain's opening sizing run (forebay.sizing.fuse) as its decoder settings."""
@@ -1864,6 +1867,8 @@ class Pipeline:
         if self._python is not None and self._python.columns is not None:
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
+        if self._python is None:
+            out.extend((c, "Pipeline.raw_bytes column") for c in self._bytes)
         for f in self._maps:
             writes = getattr(f, "writes", None)
             if callable(writes):
@@ -1898,21 +1903,22 @@ class Pipeline:
         kinds = [k for k, on in (("image", self._image is not None or bool(self._more_images)),
                                  ("tensor", bool(self._tensors)), ("video", self._video is not None),
                                  ("audio", self._audio is not None), ("patches", self._patches is not None),
-                                 ("python", self._python is not None), ("tokens", self._tokens is not None)) if on]
+                                 ("python", self._python is not None), ("tokens", self._tokens is not None),
+                                 ("bytes", bool(self._bytes) and self._python is None)) if on]
         self._check_names()
         if self._tokens is not None:
             self._check_token_plan()
         if self._fields and kinds in (["patches"], ["tokens"]):
             raise ValueError(f"forebay: Pipeline.fields: the {kinds[0]} lane does not deliver dataset fields; read "
                              "them from forebay.attributes by batch['row'] in a .map")
-        if len(kinds) <= 1 or set(kinds) == {"image", "tensor"}:
+        if len(kinds) <= 1 or set(kinds) <= {"image", "tensor", "bytes"}:
             return
         hint = ""
         if "video" in kinds and ("tensor" in kinds or "audio" in kinds):
             hint = ("; after .video(), .tensor() and .audio() join each clip, so call them after .video() rather "
                     "than before it")
         raise ValueError(f"forebay: this pipeline reads {' + '.join(kinds)}, and no lane set delivers those together "
-                         f"(images with tensor columns, or a video's clips with their audio and tensor columns, do)"
+                         f"(images with tensor and bytes columns, or a video's clips with their audio and tensor columns, do)"
                          + hint)
 
     def _finalized(self) -> Pipeline:
@@ -2202,6 +2208,50 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
+    def raw_bytes(self, *columns: str) -> Pipeline:
+        """Deliver blob columns' bytes with each batch: `batch[column]` is a list of `bytes`, one per sample.
+
+        For data that no lane decodes, read in a `.map` that works on whole batches (a decoder of your own, a GPU
+        kernel that takes the batch's payloads). The columns are read ahead on the Python stage's threads, as for
+        [`python`][forebay.Pipeline.python], and the plan, resume and ranks apply as to every lane. With an image or
+        tensor lane, the bytes come with the same samples as that lane's batch.
+
+        ```python
+        pipe = forebay.Pipeline(plan).image().raw_bytes("annotation").map(parse_annotations)
+        ```
+
+        Args:
+            columns: The blob columns.
+
+        Returns:
+            A pipeline that delivers the columns' bytes.
+
+        Raises:
+            ValueError: No column is given."""
+        from forebay.python_stage import BytesOf, _Python
+
+        if not columns:
+            raise ValueError("Pipeline.raw_bytes: name at least one blob column")
+        cols = tuple(dict.fromkeys((*self._bytes, *columns)))
+        alone = self._image is None and not self._more_images and not self._tensors
+        python = _Python(BytesOf(cols), cols, None, None, OnError.RAISE, Blobs.BYTES) if alone else self._python
+        return replace(self, _bytes=cols, _python=python)
+
+    def _without_bytes_lane(self) -> Self:
+        """This pipeline with its bytes columns as a lane beside the others (not as the .python lane)."""
+        from forebay.python_stage import BytesOf
+
+        if self._python is not None and isinstance(self._python.fn, BytesOf):
+            return replace(self, _python=None)
+        return self
+
+    def _bytes_sub(self) -> Self:
+        """The one-lane pipeline of this pipeline's bytes columns (a lane of several)."""
+        from forebay.python_stage import BytesOf, _Python
+
+        return replace(self, _image=None, _more_images=(), _tensors=(), _fields=(), _maps=(),
+                       _python=_Python(BytesOf(self._bytes), self._bytes, None, None, OnError.RAISE, Blobs.BYTES))
+
     def tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
                fim: FIM | None = None, loss_mask: bool = False,
                packing: DocumentPacking | None = None, dtype: DType = DType.INT64) -> Pipeline:
@@ -2324,7 +2374,8 @@ class Pipeline:
             return replace(self, _video=replace(self._video, feats=self._video.feats + (entry,)))
         if rate is not None or seconds is not None:
             raise ValueError("Pipeline.tensor(rate=, seconds=) are for a window per clip: call .video() first")
-        return replace(self, _tensors=self._tensors + ((column, dtype, list(shape), bool(ragged)),))
+        p = self._without_bytes_lane()
+        return replace(p, _tensors=p._tensors + ((column, dtype, list(shape), bool(ragged)),))
 
     def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
                  max_failures: int | None = None, max_failure_rate: float | None = None,
@@ -3935,7 +3986,7 @@ class Pipeline:
             if isinstance(b, dict):
                 return len(b["row"] if "row" in b else b.get("position", []))
             return self.plan.local_batch_size  # a custom collate's non-dict batch
-        if self._more_images or (self._tensors and self._image is not None):
+        if self._more_images or (self._tensors and self._image is not None) or (self._bytes and self._python is None):
             yield from self._timed(self._pipelined(lambda p: p._iter_multi(lanes)), lanes, n_of)
             return
         if self._tensors:
@@ -3985,11 +4036,13 @@ class Pipeline:
         p = self.plan
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
-        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _fields=self._fields if i == 0 else (),
+        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _bytes=(), _fields=self._fields if i == 0 else (),
                                    _maps=(), _window_lens=wl)) for i, m in enumerate(specs)]
         if self._tensors:
             subs.append(("tensors", replace(self, _image=None, _more_images=(), _fields=(), _maps=(),
-                                            _window_lens=wl)))
+                                            _window_lens=wl, _bytes=())))
+        if self._bytes:
+            subs.append(("bytes", self._bytes_sub()))
         return subs
 
     def _plan_view_lanes(self, steps: int, start: int | None, shuffle: ShuffleSpec | None) -> PlanView:
@@ -4028,8 +4081,15 @@ class Pipeline:
         th = self._lane_threads(len(self._more_images) + (self._image is not None))
         subs = [(name, _checked(sub if name == "tensors" else replace(sub, _threads=th)))
                 for name, sub in self._lane_subs()]
-        gens = [sub._iter_tensors(lanes) if name == "tensors" else sub._iter_image(lanes) for name, sub in subs]
-        shared = {"row", "position", "epoch", "label", "_valid"}
+        from forebay.python_stage import iter_python
+
+        if self._bytes and (self.plan.window is not None or self.plan.rule is not None):
+            raise ValueError("Pipeline.raw_bytes beside other lanes takes no window plan or rule (the lanes would group "
+                             "their reads apart)")
+        gens = [sub._iter_tensors(lanes) if name == "tensors" else iter_python(sub, lanes) if name == "bytes"
+                else sub._iter_image(lanes) for name, sub in subs]
+        # (every lane plans the same samples: one copy of their keys; the draw keys are equal by construction)
+        shared = {"row", "position", "epoch", "draw", "label", "_valid"}
         while True:
             outs = [next(g) for g in gens]
             step = outs[0][0]

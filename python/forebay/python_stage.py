@@ -65,6 +65,20 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
 
 
 @dataclass(frozen=True)
+class BytesOf:
+    """The function of `Pipeline.raw_bytes`: a sample's columns, as `bytes`, collated into one list per column."""
+
+    columns: tuple[str, ...]
+
+    def __call__(self, sample: Sample) -> dict[str, bytes]:
+        """Return the sample's columns.
+
+        Args:
+            sample: The sample (read with `Blobs.BYTES`)."""
+        return {c: sample[c] for c in self.columns}
+
+
+@dataclass(frozen=True)
 class Worker:
     """One of the Python stage's worker threads, as `Pipeline.python(worker_init=)` receives it.
 

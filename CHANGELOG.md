@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.raw_bytes(*columns)` delivers blob columns as `batch[column]`, a list of `bytes` per batch, for a
+  `.map` that decodes data no lane reads. Alone, or beside image and tensor lanes, which deliver the same samples.
 - `forebay.index.from_loader(dataset, loader, schema)` writes an existing loader's samples (a map-style dataset or
   an iterable, dicts or named tuples) to a forebay dataset under a schema, after checking the first samples for
   randomness: a sample read twice (an iterable read from the start twice) must give the same values, and the
