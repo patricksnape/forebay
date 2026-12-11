@@ -17,7 +17,9 @@ and `k` below 256. The Rust engine (`forebay_plan::augment::uniform`) and the Tr
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from typing import Any, cast, overload
 
 import numpy as np
@@ -152,3 +154,241 @@ def normal(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: i
     u1 = np.maximum(uniform(draws, op, k), 1e-300)
     z = np.sqrt(-2.0 * np.log(u1)) * np.cos(2.0 * np.pi * uniform(draws, op, k + 1))
     return float(z) if np.ndim(z) == 0 else cast("F64", z)
+
+
+#: The first op id of a `Random`'s draws: its n-th draw is `uniform(draw, RANDOM_OP + n // 256, n % 256)`. Ids from
+#: 256 to `RANDOM_OP - 1` stay free for code that calls `uniform` itself.
+RANDOM_OP = 1 << 16
+
+#: Held while `Random.seeded` seeds and uses the process's global generators.
+_GLOBAL_RNG_LOCK = threading.Lock()
+
+
+def _bits(keys: npt.NDArray[np.uint64], start: int, count: int) -> npt.NDArray[np.uint64]:
+    """The raw 64 bits of draws `start .. start + count` of a `Random` per key: shape `(len(keys), count)`."""
+    n = np.arange(start, start + count, dtype=np.uint64)
+    opkeys = (np.uint64(RANDOM_OP << 8) + n) * np.uint64(0x632BE59BD9B4E019)  # ((op << 8) | k): wraps mod 2^64
+    return _mix(keys[:, None] ^ _mix(opkeys)[None, :])
+
+
+class Random:
+    """A sample's random draws, or a batch's (one row per sample), from its draw key.
+
+    `Random(batch["draw"])` in a `.map`, or `Random(sample["draw"])` in a `.python` function: the draws are a pure
+    function of the draw key and of how many draws came before on this object, so a sample draws the same values on
+    any machine, thread count or rank layout, after a resume, and in `item_at`. Each call takes the next draws:
+    two calls give different values.
+
+    ```python
+    def jitter(batch):
+        r = forebay.random.Random(batch["draw"])
+        batch["image"] = batch["image"] * r.uniform(0.8, 1.2)[:, None, None, None]  # one factor per sample
+        return batch
+    ```
+
+    For other libraries: [`seed`][forebay.random.Random.seed] gives an integer seed (Albumentations'
+    `set_random_seed`), [`numpy`][forebay.random.Random.numpy], [`torch`][forebay.random.Random.torch] and
+    [`jax`][forebay.random.Random.jax] give that library's generator or key, and
+    [`seeded`][forebay.random.Random.seeded] seeds the global generators (torchvision's transforms, `torch.rand`,
+    `numpy.random`, `random`) for one block.
+
+    Args:
+        draw: A draw key (an int: `sample["draw"]`) or the batch's keys (`batch["draw"]`).
+    """
+
+    def __init__(self, draw: int | np.integer[Any] | Sequence[int] | NDArray) -> None:
+        self._one = isinstance(draw, (int, np.integer)) or not np.ndim(draw)
+        keys = [int(cast("int", draw))] if self._one else draw
+        self._keys = _keys(cast("Sequence[int] | NDArray", keys))
+        self._n = 0
+
+    def _next(self, count: int) -> npt.NDArray[np.uint64]:
+        out = _bits(self._keys, self._n, count)
+        self._n += count
+        return out
+
+    def _shape(self, size: int | Sequence[int] | None) -> tuple[int, ...]:
+        return () if size is None else (int(size),) if isinstance(size, (int, np.integer)) else tuple(int(s) for s in size)
+
+    def _uniforms(self, shape: tuple[int, ...]) -> F64:
+        m = int(np.prod(shape, dtype=np.int64))
+        u = (self._next(m) >> _S11).astype(np.float64) / float(1 << 53)
+        return u.reshape((() if self._one else (len(self._keys),)) + shape)
+
+    def _out(self, x: NDArray) -> Any:
+        return x.item() if x.ndim == 0 else x
+
+    def uniform(self, low: float = 0.0, high: float = 1.0, size: int | Sequence[int] | None = None) -> Any:
+        """Draw uniform values in `[low, high)`.
+
+        Args:
+            low: The lower bound.
+            high: The upper bound (excluded).
+            size: The shape drawn per sample. `None`: one value.
+
+        Returns:
+            A float for one sample and `size=None`, else a float64 array: `size`, with a leading batch axis for a
+            batch."""
+        return self._out(low + (high - low) * self._uniforms(self._shape(size)))
+
+    def normal(self, loc: float = 0.0, scale: float = 1.0, size: int | Sequence[int] | None = None) -> Any:
+        """Draw normal values (Box-Muller of two uniforms each).
+
+        Args:
+            loc: The mean.
+            scale: The standard deviation.
+            size: The shape drawn per sample. `None`: one value.
+
+        Returns:
+            As [`uniform`][forebay.random.Random.uniform]."""
+        shape = self._shape(size)
+        u = self._uniforms(shape + (2,))
+        z = np.sqrt(-2.0 * np.log(np.maximum(u[..., 0], 1e-300))) * np.cos(2.0 * np.pi * u[..., 1])
+        return self._out(loc + scale * z)
+
+    def integers(self, low: int, high: int | None = None, size: int | Sequence[int] | None = None) -> Any:
+        """Draw integers in `[low, high)`, or `[0, low)` without `high`.
+
+        Args:
+            low: The lower bound, or the upper bound without `high`.
+            high: The upper bound (excluded).
+            size: The shape drawn per sample. `None`: one value.
+
+        Returns:
+            An int for one sample and `size=None`, else an int64 array shaped as `uniform`'s.
+
+        Raises:
+            ValueError: The range is empty."""
+        lo, hi = (0, int(low)) if high is None else (int(low), int(high))
+        if hi <= lo:
+            raise ValueError(f"Random.integers: an empty range [{lo}, {hi})")
+        x = lo + np.floor(self._uniforms(self._shape(size)) * (hi - lo)).astype(np.int64)
+        return self._out(np.minimum(x, hi - 1))
+
+    def choice(self, n: int, size: int | Sequence[int] | None = None) -> Any:
+        """Draw indices into `n` items, with replacement.
+
+        Args:
+            n: The number of items.
+            size: The shape drawn per sample. `None`: one index.
+
+        Returns:
+            As [`integers`][forebay.random.Random.integers]."""
+        return self.integers(n, size=size)
+
+    def permutation(self, n: int) -> Any:
+        """Draw a permutation of `range(n)`.
+
+        Args:
+            n: The length.
+
+        Returns:
+            An int64 array: `(n,)`, or `(B, n)` for a batch."""
+        return np.argsort(self._uniforms((int(n),)), axis=-1, kind="stable").astype(np.int64)
+
+    def seed(self, bits: int = 63) -> Any:
+        """Draw an integer seed for another library's generator.
+
+        Args:
+            bits: The seed's width: 63 (non-negative, for anything that takes a Python int: Albumentations,
+                `numpy.random.default_rng`, `torch.manual_seed`), or 32 for those that need it (`numpy.random.seed`,
+                OpenCV's `cv2.setRNGSeed`).
+
+        Returns:
+            An int for one sample, else an int64 array (one seed per sample).
+
+        Raises:
+            ValueError: `bits` is not between 1 and 63."""
+        if not 1 <= bits <= 63:
+            raise ValueError("Random.seed(bits=): between 1 and 63")
+        x = (self._next(1)[:, 0] >> np.uint64(64 - bits)).astype(np.int64)
+        return int(x[0]) if self._one else x
+
+    def _single(self, what: str) -> None:
+        if not self._one:
+            raise ValueError(f"Random.{what}: one generator per sample: use Random(sample's draw) for each, or "
+                             "Random(batch['draw']).seed() for one seed per sample")
+
+    def numpy(self) -> np.random.Generator:
+        """Return a NumPy `Generator` seeded from the next draw (one sample's).
+
+        Returns:
+            `numpy.random.default_rng(self.seed())`.
+
+        Raises:
+            ValueError: This `Random` holds a batch."""
+        self._single("numpy()")
+        return np.random.default_rng(self.seed())
+
+    def torch(self, device: Any = "cpu") -> Any:
+        """Return a `torch.Generator` on `device`, seeded from the next draw (one sample's).
+
+        Args:
+            device: The generator's device.
+
+        Returns:
+            The generator, for functions that take `generator=`.
+
+        Raises:
+            ValueError: This `Random` holds a batch."""
+        import torch
+
+        self._single("torch()")
+        g = torch.Generator(device=device)
+        g.manual_seed(self.seed())
+        return g
+
+    def jax(self) -> Any:
+        """Return JAX random keys from the next draw: one key, or a key array with one per sample of a batch.
+
+        The key's data is the draw's 64 bits (threefry2x32), so it needs no 64-bit JAX mode.
+
+        Returns:
+            A `jax.random` key, or a key array of shape `(B,)`."""
+        import jax
+        import jax.numpy as jnp
+
+        x = self._next(1)[:, 0]
+        data = np.stack([(x >> np.uint64(32)).astype(np.uint32), (x & np.uint64(0xFFFFFFFF)).astype(np.uint32)], -1)
+        keys = jax.random.wrap_key_data(jnp.asarray(data, jnp.uint32), impl="threefry2x32")
+        return keys[0] if self._one else keys
+
+    @contextmanager
+    def seeded(self) -> Generator[None]:
+        """Seed the process's global generators from the next draw for the block, then restore them.
+
+        Within the block, torch's generators (when torch is imported: CPU and every initialised CUDA device),
+        `numpy.random`'s and `random`'s draw from this sample's seed, so code that draws from them (torchvision's
+        random transforms, `torch.rand`, `np.random.*`) gives the same values for the sample on every run. The block
+        holds a process-wide lock, as the global generators are shared by every thread: blocks on worker threads
+        run one at a time.
+
+        Raises:
+            ValueError: This `Random` holds a batch."""
+        import random as _random
+        import sys
+
+        self._single("seeded()")
+        s = self.seed()
+        with _GLOBAL_RNG_LOCK:
+            torch = sys.modules.get("torch")
+            cuda = torch is not None and torch.cuda.is_initialized()
+            saved = (_random.getstate(), np.random.get_state(),
+                     torch.random.get_rng_state() if torch is not None else None,
+                     torch.cuda.get_rng_state_all() if torch is not None and cuda else None)
+            _random.seed(s)
+            np.random.seed(s & 0xFFFFFFFF)
+            if torch is not None:
+                # (the CPU generator, and CUDA's only once initialised: a seed queued for later would outlive the block)
+                torch.random.default_generator.manual_seed(s)
+                if cuda:
+                    torch.cuda.manual_seed_all(s)
+            try:
+                yield
+            finally:
+                _random.setstate(saved[0])
+                np.random.set_state(saved[1])
+                if torch is not None:
+                    torch.random.set_rng_state(saved[2])
+                    if saved[3] is not None:
+                        torch.cuda.set_rng_state_all(saved[3])

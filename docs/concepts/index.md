@@ -17,6 +17,8 @@ the why; the rest cover one topic each.
 - [Sampling and balance](sampling.md) covers which rows an epoch holds and how often (`where`, `Balance`,
   `Mixture`, `RepeatFactor`, `Weight`), what a batch may contain (`Distinct`, `Homogeneous`, `PerBatch`),
   and batches sized by a budget instead of a count.
+- [Randomness](randomness.md) explains the draw key every random choice comes from, which uses of a row look
+  the same, and how to draw your own random numbers, or seed another library, under the same rule.
 - [Priming](priming.md) rewrites a dataset in the order and at the resolution a pipeline reads it.
 - [Tuning](tuning.md) covers the runtime knobs that depend on the machine, and how to measure them.
 - [Explain and check](explain.md) shows where the time went and what to change.

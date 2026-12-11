@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.random.Random(batch["draw"])` (or a sample's `draw`) draws per-sample random numbers that repeat on
+  any machine, thread count or rank layout, after a resume and in `item_at`: `uniform`, `normal`, `integers`,
+  `choice`, `permutation`, and for other libraries `seed()`, `numpy()`, `torch()`, `jax()` and `seeded()` (the
+  global generators, under a lock, restored after). The "Randomness" concepts page explains the draw key and the
+  rules for your own code.
 - `forebay.keys` lists every key forebay writes into batches: `Meta` (row, position, epoch, draw, failures,
   skipped) and each lane's keys (`ImageKey`, `VideoKey`, `AudioKey`, `PatchKey`, `TokenKey`, `SampleKey`). A
   dataset column, `.fields(...)` name or stage output with one of a pipeline's keys is refused when the pipeline is

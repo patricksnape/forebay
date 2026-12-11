@@ -98,6 +98,7 @@ nav:
       - The manifest: concepts/manifest.md
       - Shuffling and IO cost: concepts/shuffle.md
       - Sampling and balance: concepts/sampling.md
+      - Randomness: concepts/randomness.md
       - Priming: concepts/priming.md
       - Tuning: concepts/tuning.md
       - Explain and check: concepts/explain.md

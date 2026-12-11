@@ -44,7 +44,7 @@ This is the toy data on a workstation with an RTX 2060 SUPER.
 - **Compare sampling plans by their numbers.** `plan_view` and `tradeoffs` show class balance, repeats, requests
   per sample and their cost for each candidate, before any of them reads a byte.
 - **Decide what repeats look like.** `Plan(draws=)` chooses whether a row's repeats are augmented afresh,
-  exact within an epoch, or exact in every epoch ([Which uses look the same](../concepts/model.md#which-uses-look-the-same)).
+  exact within an epoch, or exact in every epoch ([Which uses look the same](../concepts/randomness.md#which-uses-look-the-same)).
 
 ## From a loss spike back to its samples
 

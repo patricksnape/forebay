@@ -1,0 +1,29 @@
+import os
+
+import numpy as np
+
+import forebay
+from forebay import writer
+
+os.makedirs("data", exist_ok=True)
+vectors = np.arange(24, dtype=np.float32).reshape(8, 3)
+with writer.Writer("data/random-vectors2", {"x": writer.Blob()}, overwrite=True) as output:
+    output.write({"x": [row.tobytes() for row in vectors]})
+plan = forebay.Plan(forebay.Dataset("data/random-vectors2"), global_batch_size=4, seed=0)
+
+
+def augment(sample: dict) -> dict:  # forebay calls this once per sample, on its worker threads
+    r = forebay.random.Random(sample["draw"])
+    x = np.frombuffer(sample["x"], np.float32)
+    noise = r.numpy().normal(0.0, 0.1, size=3)  # a library that takes a generator
+    with r.seeded():  # code that draws from the global generators
+        flip = np.random.rand() < 0.5
+    return {"x": (x[::-1] if flip else x) + noise}
+
+
+def first_batch() -> np.ndarray:
+    pipe = forebay.Pipeline(plan).python(augment, columns=["x"]).to_numpy()
+    return next(iter(pipe))[1]["x"]
+
+
+print("the same draws on a second run:", np.array_equal(first_batch(), first_batch()))

@@ -26,7 +26,7 @@ own.
 
 Each use is augmented afresh by default: a repeat gets its own crop, flip and augmentation parameters.
 `Plan(draws=forebay.Draws.PER_EPOCH)` makes a row's repeats within an epoch exact, and `PER_ROW` keeps a row's
-augmentation the same in every epoch ([The model](model.md#which-uses-look-the-same)). Exact repeats are the
+augmentation the same in every epoch ([The model](randomness.md#which-uses-look-the-same)). Exact repeats are the
 same clip, so the video pool below serves them.
 
 ## A resident window: one read, several uses

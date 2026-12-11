@@ -115,27 +115,14 @@ late in training, or to reproduce the exact batch behind a loss spike from the s
 `Pipeline.steps(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
 CPU and GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples
 after it in its batch; `item_at` finds the sample by its position. A `.map` or `.python` function that draws its
-own random numbers is outside the rule unless it draws them from the sample's draw key (`forebay.random.uniform(draw, op, k)`).
+own random numbers is outside the rule unless it draws them from the sample's draw key with
+[`forebay.random.Random`][forebay.random.Random] ([Randomness](randomness.md)).
 
 ### Which uses look the same
 
-A row can be used several times: weights above 1 repeat it within an epoch, and every epoch uses it again.
-`Plan(draws=)` says which of those uses draw the same crop, flip and augmentation parameters:
-
-| `draws` | a row's repeats within an epoch | the same row in the next epoch |
-|---|---|---|
-| `forebay.Draws.PER_USE` (default) | augmented afresh | augmented afresh |
-| `forebay.Draws.PER_EPOCH` | exact | augmented afresh |
-| `forebay.Draws.PER_ROW` | exact | exact |
-
-`PER_EPOCH` oversamples a rare class without adding augmentation noise to its repeats. `PER_ROW` gives each row
-a fixed augmentation, as an augmented copy of the dataset made once would, without storing one. Every random
-draw keys on the sample's draw key, `batch["draw"]`: the plan seed folded with its position per use, otherwise with
-a key of its row shared by the uses that draw the same. That covers the lanes' crops and flips, video clip starts and every built-in stage;
-a user kernel takes the keys as `forebay.kernel.DRAWS`. Ops that combine samples, such as mixup, CutMix and
-mosaic, still pair each sample with others in its batch, so their outputs differ between repeats. Exact repeats
-also let the video decoded pool keep the clips needed soonest
-([Reuse](reuse.md#decoded-pools-one-decode-several-uses)).
+`Plan(draws=)` says which uses of a row draw the same crop, flip and augmentation parameters: every use afresh
+(the default), the repeats within an epoch alike, or every use of the row alike
+([Randomness](randomness.md#which-uses-look-the-same)).
 
 ### Any number of GPUs
 
