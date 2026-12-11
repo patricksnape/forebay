@@ -100,10 +100,17 @@ Several GPUs: `accelerate launch --multi_gpu --num_processes 4 trainer_accelerat
 ## Transformers `Trainer`
 
 A `Trainer` subclass returns the pipelines from `get_train_dataloader` and `get_eval_dataloader`, and
-computes the loss from forebay's batch dict. Three `TrainingArguments` matter:
+computes the loss from forebay's batch dict. On resume, the pipeline continues from its saved step, so the
+Trainer must not read and discard the epoch's batches up to the checkpoint:
 
-- `ignore_data_skip=True`. On resume the Trainer otherwise reads and discards the epoch's batches up to
-  the checkpoint. The pipeline continues from its saved step instead.
+- Transformers 5 counts the batches already trained and asks `get_resumed_dataloader` for a loader that
+  skips them. The subclass returns the pipeline as it is, already at that batch, after checking that the
+  two counts agree. The Trainer's own count of the epoch's batches then stays right, which decides where each
+  gradient accumulation step ends.
+- Transformers 4 has no such method. There, `ignore_data_skip=True` tells the Trainer there is nothing to skip.
+
+The example sets `ignore_data_skip` for whichever version is installed. Two more `TrainingArguments` matter:
+
 - `label_names=["label"]`, forebay's key, so evaluation goes through `compute_loss`.
 - `eval_dataset` must be set for evaluation during training. The pipeline serves as one.
 

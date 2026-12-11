@@ -278,6 +278,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- The Transformers `Trainer` example resumes with the same batches under Transformers 5: it returns the
+  resumed pipeline from `get_resumed_dataloader`, which keeps the Trainer's gradient accumulation steps aligned.
 - With several ranks, `Budget(flush_epochs=True)` no longer gives a rank the next epoch's clips in an epoch's last
   step: a rank left without a batch there gets an empty one, so each clip is delivered once and `item_at` finds
   every delivered position.

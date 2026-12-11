@@ -25,7 +25,9 @@ targs = TrainingArguments(
     save_steps=5,
     eval_strategy="steps",
     eval_steps=5,
-    ignore_data_skip=True,  # (on resume the pipeline continues from its saved step: nothing to skip)
+    # (on resume the pipeline continues from its saved step, so nothing is skipped: Transformers 5 counts the batches
+    # already trained and asks get_resumed_dataloader below for the rest; Transformers 4 is told there is nothing to skip)
+    ignore_data_skip=not hasattr(Trainer, "get_resumed_dataloader"),
     label_names=["label"],  # (forebay's key: evaluation then goes through compute_loss)
     use_cpu=args.cpu,
     report_to=[],
@@ -72,6 +74,13 @@ class ForebayTrainer(Trainer):
 
     def get_eval_dataloader(self, eval_dataset: Any = None) -> Any:
         return self.val_batches
+
+    def get_resumed_dataloader(self, dataloader: Any, num_batches: int) -> Any:
+        # The Trainer resumes num_batches into the epoch; the pipeline is already there (PipelineState loaded it).
+        pipe = dataloader.pipe
+        done = pipe.state_dict()["step"] - pipe.epoch_bounds(dataloader.epoch)[0]
+        assert done == num_batches, (done, num_batches)
+        return dataloader
 
     def compute_loss(
         self,
