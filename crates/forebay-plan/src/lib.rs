@@ -17,6 +17,7 @@ pub mod prime;
 pub mod sampler;
 pub mod shuffle;
 pub mod text;
+pub mod tokens;
 #[cfg(feature = "arrow")]
 pub mod trace;
 pub mod window;
