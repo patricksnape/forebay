@@ -132,7 +132,7 @@ def _area(img, box, size, pad):
         return m
     x, y, w, h = box
     ty, tx = taps(y, h / size, img.shape[0], size), taps(x, w / size, img.shape[1], size)
-    return np.einsum("ui,ijc,vj->uvc", ty, img.astype(np.float64), tx)
+    return np.einsum("ui,ijc,vj->uvc", ty, img.astype(np.float64), tx, optimize=True)  # (two matmuls, not a 4-deep loop)
 
 
 def test_area_reference_is_opencv_inter_area():
