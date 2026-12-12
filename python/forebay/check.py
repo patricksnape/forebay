@@ -8,6 +8,8 @@ Two levels:
   Python warnings, errors included) when iteration starts, and do not stop it.
 - plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the
   rule as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads, and patch padding.
+  For packed documents with a loss mask they also count the documents packing cuts and those that lose every
+  supervised target to the cut, which reads the document index and the cut documents' loss masks.
 
 Every finding carries a measured number and the change that addresses it. `check()` raises `CheckFailed` when it
 finds an error, unless `raise_on=None`.
@@ -246,6 +248,9 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
     if over is not None and over > 1.0:
         out.append(Issue(Severity.INFO, "reads fetch more than samples use",
                          f"fetched bytes are {over + 1:.1f}x the samples' bytes", "smaller blocks or clip windows"))
+    tk = pipe._tokens
+    if tk is not None and tk.packing is not None and tk.loss_mask:
+        out += _cut_issues(pipe, tk.seq_len)
     if pipe._patches is not None and "start_d" in sm:
         # Patches whose box leaves the volume (padded voxels).
         from forebay import _forebay
@@ -262,6 +267,26 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
                              f"{pad / len(sm['row']):.1%} of patches extend past their volume (padded with pad_value)",
                              "smaller patches or resample volumes at ingest"))
     return out
+
+
+def _cut_issues(pipe: Pipeline, seq_len: int) -> list[Issue]:
+    """The documents `DocumentPacking` cuts to a sample, and those left with no supervised target."""
+    from forebay import _forebay
+
+    planner = pipe._planner()
+    assert isinstance(planner, _forebay.TokenPlanner)
+    documents, cut, lost = planner.cuts()
+    if lost:
+        return [Issue(Severity.WARNING, "packing cuts away every supervised target",
+                      f"{lost} of {documents} documents are longer than a sample ({seq_len + 1} ids) and no target "
+                      f"they keep counts in the loss ({cut} documents are cut in all)",
+                      "a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the "
+                      "answer), or leave these documents out")]
+    if cut:
+        return [Issue(Severity.INFO, "packing cuts long documents",
+                      f"{cut} of {documents} documents are longer than a sample ({seq_len + 1} ids): their ids "
+                      "past it are never delivered", "a larger seq_len keeps them whole")]
+    return []
 
 
 class CheckFailed(Exception):

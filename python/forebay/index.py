@@ -35,6 +35,6 @@ from forebay.tools.index_shards import index as shards
 from forebay.tools.index_tokens import TokenFormat
 from forebay.tools.index_tokens import index_tokens as tokens
 from forebay.tools.from_loader import from_loader
-from forebay.tools.tokenize_corpus import tokenize
+from forebay.tools.tokenize_corpus import Chat, tokenize
 
-__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "tokens", "tokenize", "from_loader", "TokenFormat", "Bytes", "Str", "Int", "Float", "FloatList"]
+__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "tokens", "tokenize", "Chat", "from_loader", "TokenFormat", "Bytes", "Str", "Int", "Float", "FloatList"]

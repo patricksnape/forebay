@@ -12,6 +12,15 @@ All notable changes to forebay are recorded here. The format follows
 - The Claude Code plugin's `integrate-trainer` skill wires a forebay pipeline into an existing trainer (a plain
   loop, Lightning, Fabric, Accelerate, the Transformers `Trainer`, TRL, FSDP, DeepSpeed, Megatron-style loops,
   Keras, JAX) and checks sharding, resume, evaluation coverage and devices on one and two ranks.
+- `forebay.index.tokenize(column=forebay.index.Chat("messages", template))` tokenizes a column of chat
+  conversations (`{"role": ..., "content": ...}` messages) through the tokenizer's chat template, rendered with
+  transformers, with a loss mask that counts only the assistant turns and their end-of-turn tokens, as TRL's
+  `assistant_only_loss` does. A template with `{% generation %}` markers masks with transformers'
+  `return_assistant_tokens_mask`, and one without them by rendering each conversation's prefixes. The command
+  takes `--chat`.
+- `pipe.check()` on a `.tokens(packing=forebay.DocumentPacking(...), loss_mask=True)` pipeline counts the documents
+  that are longer than a sample and cut, and warns about those that lose every supervised target to the cut (a
+  long prompt that pushes the whole answer past it).
 - `forebay.Pipeline(plan).fields(...)` without another lane delivers the planned rows' attributes as the batch,
   with `row`, `position`, `epoch` and `draw`, and reads no blob: a loader of table columns alone. It holds no read
   buffers, window reads or disk cache, so it runs on a dataset whose media are gone and fetches nothing from a

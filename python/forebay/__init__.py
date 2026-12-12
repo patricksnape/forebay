@@ -3907,7 +3907,9 @@ class Pipeline:
 
         Rules the data cannot meet, oversampling without reuse, self-defeating windows, and with `plan` the
         planned share of batches that meet the rule (an error below the rule's `min_share`), GETs per sample and
-        padding over `steps` steps.
+        padding over `steps` steps. With `plan` on documents packed with a loss mask, the documents
+        `DocumentPacking` cuts to a sample and those that lose every supervised target to the cut (this reads the
+        document index and the cut documents' loss masks).
 
         Args:
             plan: Also plan `steps` steps and report on them.

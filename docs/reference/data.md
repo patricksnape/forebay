@@ -118,5 +118,7 @@
 
 ::: forebay.index.tokenize
 
+::: forebay.index.Chat
+
 ::: forebay.tools.union.union
 

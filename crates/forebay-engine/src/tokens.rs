@@ -739,6 +739,85 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
     })
 }
 
+/// What document packing cuts: a document longer than a sample fills one of its own and is cut to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cuts {
+    /// Documents in the plan's sources.
+    pub documents: u64,
+    /// Documents longer than a sample, cut to it.
+    pub cut: u64,
+    /// Cut documents with a counted target past the cut and none before it: their every supervised target is lost.
+    pub lost: u64,
+}
+
+/// Bytes of a loss mask read at once by [`cuts`].
+const CUT_READ: u64 = 1 << 20;
+
+/// The documents a packing plan cuts, and those that lose every supervised target to the cut. Reads the document
+/// index and the loss masks of the cut documents only; without masks every target counts, and none is lost.
+///
+/// A cut document keeps its first `seq + 1` ids, so its targets are its ids `1..=seq`.
+pub fn cuts(cfg: &TokenLaneConfig) -> Result<Cuts> {
+    if cfg.packing.is_none() {
+        return Err(Error::Other("cuts: a packing plan".into()));
+    }
+    let rt = cfg.tuning.runtime(1)?;
+    let cfg = &TokenLaneConfig {
+        docs: DocSpec::default(),
+        fim: None,
+        loss_mask: true,
+        ..cfg.clone()
+    };
+    let o = open(cfg, &rt)?;
+    let dp = o.docs_plan.as_ref().expect("a packing plan");
+    let cap = dp.config().capacity;
+    let sched = Scheduler::new(
+        o.transport.clone(),
+        forebay_core::Arena::heap(2 * CUT_READ as usize),
+        forebay_io::Config::default(),
+    );
+    // Whether any id of source `s`'s stream in `[first, end)` counts (a row without a mask counts every id).
+    let counts = |s: usize, first: u64, end: u64| -> Result<bool> {
+        let Some(l) = o.loss_locs.as_ref() else {
+            return Ok(true);
+        };
+        for (shard, off, n) in o.plan.spans(s as u32, first, end) {
+            let (obj, base, len) = l.at(o.rows_of[s][shard as usize], 0);
+            if len == 0 {
+                return Ok(true);
+            }
+            let mut at = base + off;
+            while at < base + off + n {
+                let to = (at + CUT_READ).min(base + off + n);
+                let r = Read::new(o.objects[obj as usize].clone(), at..to);
+                let b = rt
+                    .block_on(sched.read(r))
+                    .map_err(|e| Error::Read(e.to_string()))?;
+                if b.iter().any(|&m| m != 0) {
+                    return Ok(true);
+                }
+                at = to;
+            }
+        }
+        Ok(false)
+    };
+    let mut out = Cuts::default();
+    for (s, bounds) in dp.config().bounds.iter().enumerate() {
+        out.documents += bounds.len() as u64 - 1;
+        for w in bounds.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if b - a <= cap {
+                continue;
+            }
+            out.cut += 1;
+            if o.loss_locs.is_some() && !counts(s, a + 1, a + cap)? && counts(s, a + cap, b)? {
+                out.lost += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What a token lane will deliver, without reading tokens: its epochs and each position's window.
 pub struct TokenPlanner {
     pub opened: Opened,

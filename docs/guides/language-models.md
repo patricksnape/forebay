@@ -91,6 +91,54 @@ own and is cut to it. The plan's shuffle sets which documents are packed togethe
 
 As with windows, `Blocks` makes the reads large, so it is the faster choice on a slow disk or an object store.
 
+### Chat conversations
+
+`column=forebay.index.Chat(column, template)` reads a column of conversations: lists of `{"role": ..., "content":
+...}` messages, as Hugging Face datasets and TRL store them. `tokenize` renders each conversation through the
+tokenizer's chat template (or `template`, a Jinja chat template) with transformers, and writes it as one document.
+Its loss mask counts the assistant turns only, as TRL's `assistant_only_loss` does: in a conversation of two turns,
+the assistant's two answers and the end-of-turn token after each.
+
+The template decides how the mask is found:
+
+| Template | Mask |
+|---|---|
+| marks the assistant's output with `{% generation %}` ... `{% endgeneration %}` | transformers' `return_assistant_tokens_mask`: the ids rendered inside the blocks |
+| has no markers | each assistant message's ids, found by rendering the conversation up to it: its content and its end-of-turn tokens (whitespace after a special token that ends the turn, such as the newline after ChatML's end-of-turn token, does not count) |
+
+Without markers, each prefix of a conversation has to render as a prefix of the whole. A template that renders
+earlier turns differently from the last, such as one that drops earlier reasoning, raises a `ValueError`; give it
+the markers in `template=`. Rendering needs `transformers`. The tokenizer is a transformers fast tokenizer, a
+Hugging Face hub id or directory, or a `tokenizers.Tokenizer` with `template=`.
+
+A dataset that already holds rendered ids and masks, such as a split that TRL has processed into `input_ids` and
+`assistant_masks`, is written by [`forebay.index.from_loader`][forebay.index.from_loader] with a
+`writer.Tokens()` and a `writer.LossMask()` column. A sample names only the schema's columns, so select those
+columns first (`split.select_columns(["input_ids", "assistant_masks"])`).
+
+```python
+--8<-- "snippets/tokens_chat.py"
+```
+
+```text
+check: no problems found
+counted ids: ['hello', '[EOS]', 'goodbye', '[EOS]']
+same targets: True
+```
+
+### Documents cut by packing
+
+A document longer than a sample is cut to its first `seq_len + 1` ids. When a long prompt pushes the whole answer
+past the cut, no target of that document counts, and its sample trains on nothing. With `packing` and
+`loss_mask=True`, [`pipe.check()`](../concepts/explain.md) counts the documents that are cut and those that lose
+every supervised target, before training starts. It reads the document index and the loss masks of the cut
+documents:
+
+```text
+[warning] packing cuts away every supervised target: 2 of 33 documents are longer than a sample (17 ids) and no target they keep counts in the loss (3 documents are cut in all)
+    fix: a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the answer), or leave these documents out
+```
+
 ## Windows
 
 Each source is one stream of tokens. Window `j` of a source holds its tokens `[j * seq_len, j * seq_len +

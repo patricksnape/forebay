@@ -250,6 +250,7 @@ impl TokenLane {
 #[pyclass(module = "forebay._forebay")]
 pub struct TokenPlanner {
     planner: Planner,
+    cfg: TokenLaneConfig,
 }
 
 #[pymethods]
@@ -330,7 +331,17 @@ impl TokenPlanner {
             last,
         )?;
         let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
-        Ok(TokenPlanner { planner })
+        Ok(TokenPlanner { planner, cfg })
+    }
+
+    /// (documents, cut, lost) of a packing plan: its documents, those longer than a sample (cut to it), and the
+    /// cut ones that lose every supervised target to the cut (forebay_engine::tokens::cuts; reads the document
+    /// index and the cut documents' loss masks).
+    fn cuts(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
+        let c = py
+            .detach(|| forebay_engine::tokens::cuts(&self.cfg))
+            .map_err(err)?;
+        Ok((c.documents, c.cut, c.lost))
     }
 
     /// Windows of one epoch: every source's windows once.

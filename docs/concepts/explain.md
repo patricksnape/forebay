@@ -146,7 +146,10 @@ instant spec checks. The checks cover:
 - windows that defeat themselves: too few blocks, a GPU decoded pool smaller than a window or without
   reuse, and patches that re-read their volume;
 - with `plan=True`: the share of batches that meet the rule as planned, more than 0.5 GETs per sample on
-  remote sources, reads that fetch more than the samples use, and padded patches.
+  remote sources, reads that fetch more than the samples use, and padded patches;
+- with `plan=True`, for documents packed with a loss mask: the documents cut to a sample and those that lose every
+  supervised target to the cut (see [Language models](../guides/language-models.md#documents-cut-by-packing)).
+  This check reads the document index and the cut documents' loss masks.
 
 ## tradeoffs
 
