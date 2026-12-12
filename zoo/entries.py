@@ -46,6 +46,7 @@ ENTRIES: dict[str, list[str]] = {
     "av2_cbgs": ["{root}/datasets/zoo/av2-index"],
     "ava256": ["{root}/datasets/zoo/ava256/20230405--1635--AAN112/decoder", "{root}/datasets/zoo/ava256-index",
                "{root}/datasets/zoo/ava256-baked"],
+    "mnist_from_loader": ["{root}/datasets/zoo/mnist", "{root}/datasets/zoo/mnist-forebay"],
     # language models (their own environment: zoo/requirements-llm.txt)
     "lm_nanogpt": ["{root}/datasets/zoo/tinystories-gpt2"],
     "lm_megatron": ["{root}/datasets/zoo/tinystories-gpt2"],

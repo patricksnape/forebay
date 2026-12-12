@@ -20,6 +20,12 @@
 
 ::: forebay.writer.Image
 
+::: forebay.writer.Volume
+
+::: forebay.writer.Tokens
+
+::: forebay.writer.LossMask
+
 ::: forebay.writer.build_pack
 
 ::: forebay.UnitTable

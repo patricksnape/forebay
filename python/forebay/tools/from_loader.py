@@ -177,7 +177,10 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
         loader: The samples.
         schema: Each column's type ([`forebay.writer`][forebay.writer]): `writer.Tensor(dtype, shape)`,
             `writer.Image()`, `writer.Blob()` (bytes), `writer.List(dtype)`, a NumPy dtype or `str`. Values that do
-            not fit their column raise, naming the sample.
+            not fit their column raise, naming the sample. Two schemas write other layouts: an `image`
+            `writer.Volume()` and a `label` `writer.Volume(label=True)` write a volume dataset for
+            `Pipeline.patches`, and a `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a
+            document of Megatron shards for `Pipeline.tokens`.
         names: The columns of a tuple or list sample, in order.
         key: A column whose values name the samples: the rows' keys, and how two passes over an iterable are
             matched in the check.
@@ -202,12 +205,17 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
             _check_map(loader, len(loader), check, names, schema)
         else:
             _check_iter(loader, check, key, names, schema)
+    out = dataset_uri if "://" in dataset_uri else os.path.abspath(dataset_uri)
+    layouts = {type(t) for t in schema.values() if isinstance(t, writer._LAYOUT_TYPES)}
+    if layouts & {writer.Volume}:
+        return _write_volumes(out, loader, mapped, workers, names, schema, key)
+    if layouts:
+        return _write_tokens(out, loader, mapped, workers, names, schema)
     # (the samples are encoded here, one by one, so an error names its sample: the writer stores bytes)
     cols: dict[str, Any] = {c: writer.Blob() if isinstance(t, writer._BLOB_TYPES) else t for c, t in schema.items()}
     kinds = {c: k for c, t in schema.items() if (k := writer._kind_of(t)) is not None}
     if key is None:
         cols["id"] = str
-    out = dataset_uri if "://" in dataset_uri else os.path.abspath(dataset_uri)
     rows = 0
     with writer.Writer(out, cols, overwrite=overwrite, builder="forebay.index.from_loader", kinds=kinds) as w:
         batch: dict[str, list[Any]] = {c: [] for c in cols}
@@ -226,3 +234,70 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
     if rows == 0:
         raise ValueError("from_loader: the loader has no samples")
     return indexed(out, M.manifest_path(os.path.join(out, "_forebay")), rows, tuple(cols), None, None)
+
+
+def _layout_samples(loader: Any, mapped: bool, workers: int, names: Sequence[str] | None,
+                    schema: Mapping[str, Any]) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Each sample's index and values, checked against the schema."""
+    for i, s in enumerate(_samples(loader, mapped, workers)):
+        yield i, _encoded(_record(s, names, schema, f"sample {i}"), schema, f"sample {i}")
+
+
+def _write_volumes(out: str, loader: Any, mapped: bool, workers: int, names: Sequence[str] | None,
+                   schema: Mapping[str, Any], key: str | None) -> Indexed:
+    """Write a loader of volumes (`image` and `label` `writer.Volume` columns) as a patch dataset.
+
+    Raises:
+        ValueError: The schema is not an image and a label volume (and a key)."""
+    from forebay.tools import ingest_volumes
+
+    image, label = schema.get("image"), schema.get("label")
+    others = set(schema) - {"image", "label"} - ({key} if key is not None else set())
+    if not (isinstance(image, writer.Volume) and not image.label and isinstance(label, writer.Volume) and label.label
+            and not others):
+        raise ValueError("from_loader: a volume dataset is an 'image' writer.Volume() and a 'label' "
+                         f"writer.Volume(label=True) (and key=), not {dict(schema)}")
+    rows = [0]
+
+    def cases() -> Iterator[tuple[Any, Any, str]]:
+        for i, rec in _layout_samples(loader, mapped, workers, names, schema):
+            rows[0] = i + 1
+            yield rec["image"], rec["label"], str(rec[key]) if key is not None else f"case{i}"
+
+    ingest_volumes.ingest(out, cases(), chunk=image.chunk, level=image.level, verbose=False)
+    if rows[0] == 0:
+        raise ValueError("from_loader: the loader has no samples")
+    return indexed(out, M.manifest_path(os.path.join(out, "_forebay")), rows[0],
+                   ("image", "label", "patch_index", "id", "source", "shape", "label_max"), None, None)
+
+
+def _write_tokens(out: str, loader: Any, mapped: bool, workers: int, names: Sequence[str] | None,
+                  schema: Mapping[str, Any]) -> Indexed:
+    """Write a loader of documents (a `writer.Tokens` column, and a `writer.LossMask`) as Megatron shards, indexed.
+
+    Raises:
+        ValueError: The schema is not one tokens column and at most one loss mask, or the output is not local."""
+    from forebay.tools._megatron import ShardWriter
+    from forebay.tools.index_tokens import index_tokens
+
+    toks = [c for c, t in schema.items() if isinstance(t, writer.Tokens)]
+    masks = [c for c, t in schema.items() if isinstance(t, writer.LossMask)]
+    if len(toks) != 1 or len(masks) > 1 or len(toks) + len(masks) != len(schema):
+        raise ValueError("from_loader: a token dataset is one writer.Tokens() column and at most one "
+                         f"writer.LossMask() column, not {dict(schema)}")
+    if "://" in out:
+        raise ValueError("from_loader: token shards are written to a local directory: copy them to the store after")
+    t = schema[toks[0]]
+    assert isinstance(t, writer.Tokens)
+    w = ShardWriter(out, np.dtype(t.dtype.value), loss=bool(masks))
+    n = 0
+    for i, rec in _layout_samples(loader, mapped, workers, names, schema):
+        try:
+            w.write(rec[toks[0]], rec[masks[0]] if masks else None)
+        except ValueError as e:
+            raise ValueError(f"from_loader: {e} (sample {i})") from None
+        n = i + 1
+    files = w.close()
+    if n == 0:
+        raise ValueError("from_loader: the loader has no samples")
+    return index_tokens(out, files)

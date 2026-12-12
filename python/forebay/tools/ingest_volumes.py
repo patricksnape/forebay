@@ -149,29 +149,31 @@ def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str
 def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
            preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None, level: int = 3,
            endpoint: str | None = None, rows_per_batch: int = 4,
-           frame_kb: int = 16, image_threshold: float | None = None) -> str:
-    """Write `cases` ((image, label[, name]) of paths or arrays) as the dataset `out` (`forebay.writer`)."""
+           frame_kb: int = 16, image_threshold: float | None = None, verbose: bool = True) -> str:
+    """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as the dataset `out` (`forebay.writer`); `verbose` prints each case."""
     from forebay import writer as fl
 
     out = location(out)
     sch = {"id": np.int64, "source": str, "shape": fl.List(np.int32), "label_max": np.int32, "image": fl.Blob(),
            "label": fl.Blob(), "patch_index": fl.Blob()}
-    cases = list(cases)
-
     def batches() -> Iterator[dict[str, Any]]:
-        for s in range(0, len(cases), rows_per_batch):
-            rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
-            for i, c in enumerate(cases[s:s + rows_per_batch]):
-                img, lab = _load(c[0]), _load(c[1])
-                if preprocess is not None:
-                    img, lab = preprocess(img, lab)
-                name = c[2] if len(c) > 2 else (c[0] if isinstance(c[0], str) else f"case{s + i}")
-                a, b, x = encode_case(img, lab, chunk, level, frame_kb, image_threshold)
-                shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
-                rows.append((s + i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
+        # (the cases stream: one batch of rows_per_batch volumes in memory at a time)
+        rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
+        for i, c in enumerate(cases):
+            img, lab = _load(c[0]), _load(c[1])
+            if preprocess is not None:
+                img, lab = preprocess(img, lab)
+            name = c[2] if len(c) > 2 else (c[0] if isinstance(c[0], str) else f"case{i}")
+            a, b, x = encode_case(img, lab, chunk, level, frame_kb, image_threshold)
+            shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
+            rows.append((i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
+            if verbose:
                 print(f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index", flush=True)
-            cols = list(zip(*rows))
-            yield dict(zip(sch, (list(c) for c in cols)))
+            if len(rows) == rows_per_batch:
+                yield dict(zip(sch, (list(col) for col in zip(*rows))))
+                rows = []
+        if rows:
+            yield dict(zip(sch, (list(col) for col in zip(*rows))))
 
     # (one volume per record batch: a patch read touches one row's chunks)
     fl.write(out, sch, batches(), endpoint=endpoint, overwrite=True, group_rows=1,

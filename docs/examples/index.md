@@ -35,6 +35,7 @@ is. "Primed + tuned" is forebay after [`prime_for`][forebay.priming.prime_for] a
 | [av2_cbgs](av2_cbgs.md) | mmdet3d CBGS | [`Balance`][forebay.Balance] with summed class shares, seven image lanes, [`Pipeline.offsets`][forebay.Pipeline.offsets] | x5.5 |
 | [ava256](ava256.md) | AVA-256 SingleCaptureDataset | AVIF decode, zip members in place, tensor columns | x35.3 / x141.6 |
 | [detection_yolo](detection_yolo.md) | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | [`Pipeline.mosaic`][forebay.Pipeline.mosaic], [`source_rows`][forebay.source_rows] | x2.0 / x5.4 |
+| [mnist_from_loader](mnist_from_loader.md) | PyTorch MNIST example | [`forebay.index.from_loader`][forebay.index.from_loader] for a format no lane reads | x4.1 (Ryzen 5 3600) |
 | [lm_nanogpt](lm_nanogpt.md) | nanoGPT `get_batch` | [`Pipeline.tokens`][forebay.Pipeline.tokens] on nanoGPT's `train.bin` in place | x2.6 (Ryzen 5 3600) |
 | [lm_megatron](lm_megatron.md) | Megatron-Core `GPTDataset` | a Megatron shard in place, [`Documents`][forebay.Documents] position ids, the end-of-document loss mask | x3.4 (Ryzen 5 3600) |
 | [sft_trl](sft_trl.md) | TRL `SFTTrainer` packing | [`forebay.index.tokenize`][forebay.index.tokenize] with completion masks, [`DocumentPacking`][forebay.DocumentPacking] | x3.9 (Ryzen 5 3600) |

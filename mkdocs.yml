@@ -145,6 +145,7 @@ nav:
       - Align speech and video for TalkVerse: examples/s2v_talkverse.md
       - Sample 3D medical image patches: examples/medical_monai.md
       - Read CINIC-10 from Lance: examples/cinic10_lance.md
+      - Convert MNIST with from_loader: examples/mnist_from_loader.md
       - Read Flickr8k images and captions: examples/flickr8k_clip.md
       - Build batches for metric learning: examples/metric_learning.md
       - Bucket images for diffusion training: examples/sd_kohya.md

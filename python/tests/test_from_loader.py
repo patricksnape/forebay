@@ -180,3 +180,73 @@ def test_a_writer_and_a_prime_transcode_make_the_same_pixels(tmp_path: Path) -> 
     got = _pixels(forebay.Dataset(str(tmp_path / "primed")))
     assert got.shape[1:] == (3, 16, 24)
     np.testing.assert_array_equal(_pixels(direct.dataset), got)
+
+
+def test_the_first_image_column_records_its_sizes(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    images = [rng.integers(0, 256, (10 + i, 20 - i, 3), dtype=np.uint8) for i in range(4)]
+    with writer.Writer(str(tmp_path / "ds"), {"image": writer.Image(), "label": np.int64}) as w:
+        w.write({"image": images, "label": list(range(4))})
+    a = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
+    assert list(np.asarray(a["width"])) == [20 - i for i in range(4)]
+    assert list(np.asarray(a["height"])) == [10 + i for i in range(4)]
+    # One-size images need no sizing transform: the lane reads the recorded sizes.
+    same = [rng.integers(0, 256, (12, 16, 3), dtype=np.uint8) for _ in range(4)]
+    with writer.Writer(str(tmp_path / "one"), {"image": writer.Image()}) as w:
+        w.write({"image": same})
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "one")), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).image().to_numpy()))
+    assert np.asarray(b["image"]).shape == (4, 3, 12, 16)
+
+
+class Volumes:
+    """A map-style dataset of 3D volumes and label maps."""
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, i: int) -> dict:
+        rng = np.random.default_rng(i)
+        image = rng.random((24, 20, 16), dtype=np.float32)
+        label = np.zeros((24, 20, 16), np.uint8)
+        label[8:16, 6:14, 4:12] = 1 + i % 2
+        return {"image": image, "label": label}
+
+
+def test_volume_columns_write_a_patch_dataset(tmp_path: Path) -> None:
+    schema = {"image": writer.Volume(chunk=8), "label": writer.Volume(label=True, chunk=8)}
+    ix = forebay.index.from_loader(str(tmp_path / "vol"), Volumes(), schema)
+    assert ix.rows == 3
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0)
+    _, b = next(iter(forebay.Pipeline(plan).patches(size=(8, 8, 8), samples=2).to_numpy()))
+    img, lab = np.asarray(b["image"]), np.asarray(b["label"])
+    assert img.shape[-3:] == (8, 8, 8) and lab.shape[-3:] == (8, 8, 8)
+    for k, (row, start) in enumerate(zip(b["row"], np.asarray(b["start"]))):  # (patches cut from the volumes)
+        d, h, w = (int(x) for x in start)
+        vol = Volumes()[int(row)]["image"]
+        if 0 <= d and d + 8 <= 24 and 0 <= h and h + 8 <= 20 and 0 <= w and w + 8 <= 16:
+            np.testing.assert_array_equal(img[k].reshape(8, 8, 8), vol[d:d + 8, h:h + 8, w:w + 8])
+    with pytest.raises(ValueError, match="'image' writer.Volume"):
+        forebay.index.from_loader(str(tmp_path / "bad"), Volumes(), {"image": writer.Volume(),
+                                                                       "label": writer.Volume()})
+
+
+def test_token_columns_write_megatron_shards(tmp_path: Path) -> None:
+    class Docs:
+        def __len__(self) -> int:
+            return 30
+
+        def __getitem__(self, i: int) -> dict:
+            ids = np.arange(100 * i, 100 * i + 5 + i % 7)
+            return {"ids": ids, "mask": (ids % 3 != 0).astype(np.uint8)}
+
+    schema = {"ids": writer.Tokens(forebay.DType.INT32), "mask": writer.LossMask()}
+    ix = forebay.index.from_loader(str(tmp_path / "tok"), Docs(), schema)
+    stream = np.concatenate([Docs()[i]["ids"] for i in range(30)])
+    mask = np.concatenate([Docs()[i]["mask"] for i in range(30)])
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).tokens(16, loss_mask=True).to_numpy()))
+    np.testing.assert_array_equal(np.asarray(b["tokens"])[0], stream[:17])
+    np.testing.assert_array_equal(np.asarray(b["loss_mask"])[0], mask[1:17].astype(np.float32))
+    with pytest.raises(ValueError, match="layouts of their own"):
+        writer.Writer(str(tmp_path / "w"), {"ids": writer.Tokens()})

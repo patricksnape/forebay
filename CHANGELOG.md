@@ -9,6 +9,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.index.from_loader` writes volumes and token streams: an `image` `writer.Volume()` and a `label`
+  `writer.Volume(label=True)` make a volume dataset for `.patches`, and a `writer.Tokens(dtype)` column (with a
+  `writer.LossMask()`) makes Megatron shards, indexed for `.tokens`. `forebay.tools.ingest_volumes.ingest` streams its
+  cases (one batch of volumes in memory) and takes `verbose=`.
+- `forebay.writer` records `width` and `height` for the first image column (as `forebay.index.files` does), so the
+  image lane reads written images of one size without a sizing transform.
 - `forebay.writer.Tensor(dtype, shape, codec=forebay.Codec.FBZC)` stores a tensor column as chunked lossless zstd
   blobs (byte-shuffled for multi-byte dtypes). `Pipeline.tensor` reads it transparently, decoding on the tensor
   lane's CPU threads; tensors attached to video must stay raw.

@@ -38,6 +38,12 @@ from_loader: sample 0 gives other values for ['scan'] when asked again; the glob
 (8, 16, 16) [0, 3, 0, 3, 2, 2, 1, 0]
 ```
 
+Volumes and token streams have layouts of their own, and two schemas write them: an `image`
+[`writer.Volume()`][forebay.writer.Volume] and a `label` `writer.Volume(label=True)` write a volume dataset for
+[`.patches`][forebay.Pipeline.patches], and a [`writer.Tokens()`][forebay.writer.Tokens] column (with a
+[`writer.LossMask()`][forebay.writer.LossMask]) writes each sample as one document of Megatron shards for
+[`.tokens`][forebay.Pipeline.tokens].
+
 A sample is a dict of the schema's columns, or a tuple with `names=`. `workers=` reads the samples in several
 processes (through torch's DataLoader, in order). An iterable that can be read only once cannot be checked: pass
 `deterministic=True` when its samples carry no random augmentation. To change the stored format later, for

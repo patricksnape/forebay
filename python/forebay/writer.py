@@ -144,8 +144,57 @@ class Image:
             f" long side <= {self.max_side}" if self.max_side else "")
 
 
+@dataclass(frozen=True)
+class Volume:
+    """A 3D image volume for [`Pipeline.patches`][forebay.Pipeline.patches]: an array `([C,] D, H, W)`.
+
+    A dataset of volumes holds two, `image` and `label` (the label map, `label=True`, integers 0 to 255), stored in
+    chunks of `chunk` voxels per side (FBZC each, so a patch reads only the chunks it touches) with an index of every
+    label's voxels for drawing patch centres. [`forebay.index.from_loader`][forebay.index.from_loader] writes them
+    (`forebay.tools.ingest_volumes` from files).
+
+    Args:
+        label: This column is the label map.
+        chunk: Voxels per chunk side.
+        level: The zstd level.
+    """
+
+    label: bool = False
+    chunk: int = 32
+    level: int = 3
+
+
+@dataclass(frozen=True)
+class Tokens:
+    """A document's token ids, an array `(n,)`, for [`Pipeline.tokens`][forebay.Pipeline.tokens].
+
+    [`forebay.index.from_loader`][forebay.index.from_loader] writes a loader's documents as Megatron shards, in order,
+    and indexes them (`forebay.index.tokens`).
+
+    Args:
+        dtype: The stored ids: `forebay.DType.UINT16` (ids below 65,536) or `INT32`.
+    """
+
+    dtype: DType = DType.UINT16
+
+    def __post_init__(self) -> None:
+        if self.dtype not in (DType.UINT16, DType.INT32):
+            raise ValueError("writer.Tokens(dtype=): forebay.DType.UINT16 or INT32 (Megatron's)")
+
+
+@dataclass(frozen=True)
+class LossMask:
+    """A document's loss mask, beside a [`Tokens`][forebay.writer.Tokens] column.
+
+    One value per id: 0 where the id does not count in the loss (`Pipeline.tokens(loss_mask=True)` reads it)."""
+
+
 ColumnType = Any
-"""A NumPy dtype, `str`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)` or `Image()`."""
+"""A NumPy dtype, `str`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)`, `Image()`, or (for
+`forebay.index.from_loader`) `Volume()`, `Tokens()` and `LossMask()`."""
+
+#: Column types with layouts of their own (`forebay.index.from_loader` writes them, not `Writer`).
+_LAYOUT_TYPES = (Volume, Tokens, LossMask)
 
 #: The column types stored in the media files.
 _BLOB_TYPES = (Blob, Tensor, Image)
@@ -247,6 +296,10 @@ class Writer:
     def __init__(self, out: str, schema: Mapping[str, ColumnType], endpoint: str | None = None,
                  group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
                  builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> None:
+        own = [c for c, t in schema.items() if isinstance(t, _LAYOUT_TYPES)]
+        if own:
+            raise ValueError(f"Writer: {own} are volume or token columns, written in layouts of their own: use "
+                             "forebay.index.from_loader")
         out = location(out)
         self.out = out if "://" in out else os.path.abspath(out)
         self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
@@ -265,6 +318,14 @@ class Writer:
         self._loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in self.blobs}
         self._objects: list[str] = []
         self._scalars: dict[str, list[Any]] = {c: [] for c, t in schema.items() if not isinstance(t, _BLOB_TYPES)}
+        # The first image column's sizes, as width / height columns (as forebay.index.files records them), so the
+        # image lane knows the images' sizes without reading them: unless the schema has those columns itself.
+        self._sized = next((c for c in self.blobs if (k := self.kinds.get(c)) is not None and k.role is Role.IMAGE
+                            and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC)), None)
+        if self._sized is not None and {"width", "height"} & set(schema):
+            self._sized = None
+        if self._sized is not None:
+            self._scalars.update(width=[], height=[])
         self.rows = 0
 
     def write(self, batch: Mapping[str, Any]) -> None:
@@ -284,6 +345,13 @@ class Writer:
             if not isinstance(t, _BLOB_TYPES):
                 self._scalars[c].extend(_values(c, t, batch[c]))
         cols = [[_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self.blobs]
+        if self._sized is not None:
+            from forebay import _forebay
+
+            for v in cols[self.blobs.index(self._sized)]:
+                w, h = _forebay.image_size(v) if v else (0, 0)
+                self._scalars["width"].append(w)
+                self._scalars["height"].append(h)
         for i in range(k):
             self._pending.append([col[i] for col in cols])
             if len(self._pending) == self.group_rows:
@@ -336,7 +404,8 @@ class Writer:
         self._group()
         self._flush()
         blobs = {c: (v[0], v[1], v[2]) for c, v in self._loc.items()}
-        scalars = {c: (v if isinstance(self.schema[c], List) or self.schema[c] is str else _numbers(v, self.schema[c]))
+        types = {**self.schema, **({"width": np.int64, "height": np.int64} if self._sized is not None else {})}
+        scalars = {c: (v if isinstance(types[c], List) or types[c] is str else _numbers(v, types[c]))
                    for c, v in self._scalars.items()}
         M.write_manifest(self.out, blobs, scalars, self._objects, self.builder, None, self.endpoint,
                          self.kinds or None, group_rows=self.group_rows if self.blobs else None)
@@ -389,7 +458,7 @@ def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
     return vals
 
 
-__all__ = ["Blob", "ColumnType", "Image", "List", "Tensor", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
+__all__ = ["Blob", "ColumnType", "Image", "List", "LossMask", "Tensor", "Tokens", "Volume", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
