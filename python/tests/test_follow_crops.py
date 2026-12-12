@@ -75,7 +75,8 @@ def _check(b):
         assert abs(box[1] - ys.min()) <= 1.5 and abs(box[3] - (ys.max() + 1)) <= 1.5
         inside = (p[:, 0] >= 0) & (p[:, 0] < 32) & (p[:, 1] >= 0) & (p[:, 1] < 32)
         for x, y in p[inside]:
-            assert m[int(round(y)), int(round(x))] or m[max(0, int(y) - 1):int(y) + 2, max(0, int(x) - 1):int(x) + 2].any()
+            yi, xi = min(int(round(y)), 31), min(int(round(x)), 31)
+            assert m[yi, xi] or m[max(0, int(y) - 1):int(y) + 2, max(0, int(x) - 1):int(x) + 2].any()
 
 
 def test_targets_follow_the_decoders_crops_on_the_cpu(ds):

@@ -170,19 +170,27 @@ def test_affine_alone_equals_torchvision():
 
 
 def test_affine_points_follow_the_image():
+    """Points land where the image moved their pixels, through crop, flip and affine, for any draw keys: each
+    pixel stores its own source coordinates, read back at the mapped points."""
+    import torch.nn.functional as F
+
     op = [fb.RandomScaleCrop((60, 70), scale=(0.1, 0.3)), fb.HFlip(1.0), fb.RandomAffine(degrees=40, scale=(0.9, 1.1))]
-    H, W = 80, 100
-    img = torch.zeros(4, 3, H, W, dtype=torch.uint8, device="cuda")
-    pts = torch.tensor([[[30.5, 40.5]]] * 4, device="cuda")
-    img[:, :, 38:43, 28:33] = 255  # a 5x5 dot centred on the point
-    b = fb.geometric.apply({"image": img, "pts": pts, "draw": np.arange(4) + 40}, op,  # (keys whose crops keep the dot)
+    H, W, N = 80, 100, 16
+    yy, xx = torch.meshgrid(torch.arange(H, device="cuda") + 0.5, torch.arange(W, device="cuda") + 0.5, indexing="ij")
+    img = torch.stack([20 + 2 * xx, 20 + 2.5 * yy, torch.zeros_like(xx)]).round().to(torch.uint8)[None].repeat(N, 1, 1, 1)
+    src = torch.tensor(np.random.default_rng(0).uniform([10, 10], [90, 70], (N, 8, 2)), dtype=torch.float32,
+                       device="cuda")
+    b = fb.geometric.apply({"image": img, "pts": src.clone(), "draw": np.arange(N)}, op,
                            {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS})
-    for i in range(4):
-        w = b["image"][i, 0].float()
-        yy, xx = torch.meshgrid(torch.arange(60, device="cuda") + 0.5, torch.arange(70, device="cuda") + 0.5,
-                                indexing="ij")
-        c = torch.stack([(w * xx).sum() / w.sum(), (w * yy).sum() / w.sum()])
-        assert (c - b["pts"][i, 0]).abs().max().item() < 0.6
+    out, p = b["image"].float(), b["pts"]
+    g = torch.stack([p[..., 0] / 70 * 2 - 1, p[..., 1] / 60 * 2 - 1], -1)[:, :, None]  # (grid_sample coordinates)
+    v = F.grid_sample(out, g, mode="bilinear", align_corners=False)[..., 0]
+    # (read only where every tap is image, not the affine's fill or the border)
+    filled = F.grid_sample((out[:, :1] > 0).float(), g, mode="bilinear", align_corners=False)[:, 0, :, 0]
+    valid = (p[..., 0] > 1) & (p[..., 0] < 69) & (p[..., 1] > 1) & (p[..., 1] < 59) & (filled == 1)
+    got = torch.stack([(v[:, 0] - 20) / 2, (v[:, 1] - 20) / 2.5], -1)
+    assert valid.sum().item() >= 32
+    assert (got - src).abs().amax(-1)[valid].max().item() < 0.35  # (the field's uint8 step: 0.25 px)
 
 
 def test_randaugment_fused_equals_reference_and_pil():
