@@ -1,6 +1,7 @@
-# Frameworks without a tested example
+# Rules for frameworks beyond the tested examples
 
-The docs have no example script for the frameworks below. The rules in SKILL.md section 2 hold for all of them.
+The docs have no example script for most of the frameworks below; the language-model and TRL sections point at the
+examples that exist and give the rules behind them. The rules in SKILL.md section 2 hold for all of them.
 This file says where each rule lands, and which parts of the framework to read in the user's codebase before
 changing it. Trainer internals change between versions, so confirm every hook named here in the installed version
 (`python -c "import trl; print(trl.__version__)"`, then read the source) before relying on it. The checks in
@@ -19,38 +20,32 @@ https://forebay.readthedocs.io/en/latest/guides/language-models/):
 - `position_ids`, `segment_ids` and `cu_seqlens` / `max_seqlen` (with `documents=forebay.Documents(...)`) describe
   the **inputs** `tokens[:, :-1]`.
 
-A Hugging Face causal LM (`AutoModelForCausalLM`) shifts `labels` itself. Its loss pads `labels` with -100 on the
-right and then compares position `i`'s logits with `labels[:, i + 1]`. Two ways to get this wrong:
+The docs have tested examples for a plain loop, the Transformers `Trainer` and TRL's `SFTTrainer`, each checked
+against an explicit cross-entropy of the same targets: [frameworks.md, "Causal language
+models"](frameworks.md#causal-language-models). Copy from them. The rules behind them, for a loop or trainer they do
+not cover:
 
-- `model(input_ids=tokens[:, :-1], labels=tokens[:, 1:])`, or any variant that hands forebay's targets to the
-  model as `labels`, shifts them twice. The model then learns to predict two tokens ahead.
-- `model(input_ids=tokens[:, :-1], labels=tokens[:, :-1])` is consistent but drops each window's last target
-  (`tokens[:, -1]`), which the model's shift replaces with -100. That loses one target in `seq_len`. A loss mask
-  must then be shifted to match.
-
-The exact way is to compute the loss from the logits, as the docs' evaluation example does:
-
-```python
-t = batch["tokens"]
-extra = {"position_ids": batch["position_ids"].long()} if "position_ids" in batch else {}
-logits = model(input_ids=t[:, :-1], **extra).logits
-targets = t[:, 1:]
-loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1).float(), targets.flatten(), reduction="none")
-mask = batch["loss_mask"].flatten() if "loss_mask" in batch else torch.ones_like(loss)
-loss = (loss * mask).sum() / mask.sum()            # see below for gradient accumulation and several ranks
-```
-
-Some Hugging Face models pass extra forward arguments on to their loss function, which accepts already-shifted
-targets as `shift_labels=` (Llama in Transformers 4.57 and 5.x does). Use that only after reading the model's
-`forward` in the installed version, and still pass `labels=`, because the model computes a loss only when it is
-given. Packed batches (`DocumentPacking`) also need the model's attention to respect the segments: pass
-`position_ids`, or `cu_seqlens` to a FlashAttention variable-length path, as the model supports.
+- A Hugging Face causal LM (`AutoModelForCausalLM`) shifts `labels` itself: its loss pads `labels` with -100 on the
+  right and compares position `i`'s logits with `labels[:, i + 1]`. `model(input_ids=tokens[:, :-1],
+  labels=tokens[:, 1:])` shifts forebay's targets twice, and the model learns to predict two tokens ahead.
+  `labels=tokens[:, :-1]` is consistent but drops each sample's last target.
+- The exact call passes the targets already shifted, as `shift_labels`, with `labels=` set so that the model computes
+  a loss: `labels = tokens[:, 1:].masked_fill(loss_mask == 0, -100)`, then `model(input_ids=tokens[:, :-1],
+  labels=labels, shift_labels=labels, ...)`. This holds for models whose `forward` passes extra arguments on to their
+  loss (Llama, Qwen, Mistral and most others in Transformers 4.57 and 5.x); read the installed model's `forward`.
+  For a model that does not, compute the loss from the logits against `tokens[:, 1:]`, weighted by the loss mask.
+- Packed batches (`DocumentPacking`) need the model's attention to stay within documents. Pass `position_ids`
+  (`.long()`) with `use_cache=False`: Transformers' SDPA and eager attention read the documents from
+  `position_ids` only when the call has no attention mask and no cache. A FlashAttention variable-length path takes
+  `cu_seqlens` instead.
 
 **Normalising the loss.** With a loss mask, gradient accumulation and several ranks, a mean per micro-batch
 weights the micro-batches unequally. Divide the summed loss by the number of counted targets in the whole
-optimizer step, over all micro-batches and ranks. The Transformers `Trainer` does this itself only when the batch
-has a `labels` key (it counts `labels != -100` into `num_items_in_batch`). A forebay batch has none, so a
-`compute_loss` override must do it.
+optimizer step, over all micro-batches and ranks. The Transformers `Trainer` (and TRL's trainers) do this when the
+batch has a `labels` key: they count `labels != -100` into `num_items_in_batch`. A forebay batch has no `labels`, so
+a `.map` stage adds them (the tested `Trainer` example), or a `compute_loss` override must normalise itself. The
+`Trainer` holds an optimizer step's micro-batches while it fetches the next step's: give the pipeline
+`forebay.tuning.Loader(max_batches_out=2 * gradient_accumulation_steps + 2)`.
 
 **Evaluation (perplexity).** Use `last=forebay.Last.PARTIAL` and `shuffle=forebay.Shuffle.NONE`. Sum the loss and
 the target count (or the mask's sum) over ranks before dividing. The guide's "Evaluation" section has a tested
@@ -58,21 +53,19 @@ example.
 
 ## TRL
 
-TRL's trainers (`SFTTrainer`, `DPOTrainer`, ...) are subclasses of the Transformers `Trainer`. The `Trainer`
-example in [frameworks.md](frameworks.md#transformers-trainer) carries over: the `get_train_dataloader` /
-`get_eval_dataloader` overrides, `forebay.Epochs(..., length=forebay.EpochLength.LEFT)`, the checkpoint callback,
-and `ignore_data_skip` or `get_resumed_dataloader`. On top of that:
+TRL's trainers (`SFTTrainer`, `DPOTrainer`, ...) are subclasses of the Transformers `Trainer`. `SFTTrainer` has a
+tested example ([frameworks.md, "TRL's `SFTTrainer`"](frameworks.md#trls-sfttrainer)), checked in TRL 1.20:
 
 - TRL prepares (tokenizes, packs) the dataset it is given in `__init__`. With forebay doing the tokenizing and
   packing (`forebay.index.tokenize(prompt=)`, `DocumentPacking`), that work is wasted and its output unused.
-  `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns it off in TRL 1.20; check the installed version.
-- TRL's `compute_loss` reads `inputs["labels"]` (and, for some options, `position_ids` and `attention_mask`) and
-  logs extra metrics from them. Either override `compute_loss` with the loss above, or add a `.map` stage that
-  builds the keys TRL's collator would have produced. Then check the shift: TRL's `labels` are unshifted, aligned
-  with `input_ids`, with -100 where no loss counts.
+  `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns it off. `SFTTrainer` still requires a
+  `train_dataset`: a one-row `datasets.Dataset` stands in.
+- TRL's `compute_loss` reads `inputs["labels"]` and passes every input key to the model. A `compute_loss` override
+  hands it `input_ids`, `position_ids`, `labels` and `shift_labels`; TRL scores `shift_labels` without shifting
+  them again.
+- `SFTConfig` trains in bfloat16 by default, and TRL's GPU loss kernel needs compute capability 8.0 or higher.
 - `zoo/sft_trl` in forebay's repository checks that forebay's packed samples match TRL's (completion masks,
-  position ids, cu_seqlens; https://forebay.readthedocs.io/en/latest/examples/sft_trl/). It compares the data, not a
-  training run through `SFTTrainer`.
+  position ids, cu_seqlens; https://forebay.readthedocs.io/en/latest/examples/sft_trl/).
 
 Preference trainers (DPO and others) take pairs of sequences per sample in their own formats. The docs cover none
 of them. Say so, and integrate only after confirming the batch format against TRL's collator for that trainer.

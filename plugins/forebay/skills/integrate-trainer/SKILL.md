@@ -20,7 +20,7 @@ or skips batches all train without an error, and the loss curve looks normal.
 forebay ships no trainer integration code. Each framework the docs cover has a complete, tested example script. Your
 job is to transplant its few integration lines into the user's code. The examples are written out in full in
 [reference/frameworks.md](reference/frameworks.md) (Lightning, Fabric, Accelerate, the Transformers `Trainer`,
-Keras 3, JAX and Flax) and [reference/training-loop.md](reference/training-loop.md) (a plain PyTorch loop with mixed
+Hugging Face causal LMs in a plain loop, the `Trainer` and TRL's `SFTTrainer`, Keras 3, JAX and Flax) and [reference/training-loop.md](reference/training-loop.md) (a plain PyTorch loop with mixed
 precision, mid-epoch resume and evaluation, and the same loop under `torchrun`). The docs have no example for the
 rest; [reference/principles.md](reference/principles.md) gives the rules for those. Copy from the examples, and do
 not write new integration patterns where an example exists.
@@ -124,8 +124,9 @@ inputs itself, on the device.
 **Language models.** `.tokens(seq_len=)` delivers `tokens` of shape `(B, seq_len + 1)`. The inputs are
 `tokens[:, :-1]` and the next-token targets are `tokens[:, 1:]`. `loss_mask`, `position_ids`, `segment_ids` and
 `cu_seqlens` are aligned with the inputs and targets, not with the whole window. Hugging Face causal LMs shift
-`labels` themselves. [reference/principles.md](reference/principles.md) says how to pass these batches without
-losing or double-shifting a target.
+`labels` themselves. [reference/frameworks.md, "Causal language
+models"](reference/frameworks.md#causal-language-models) has tested examples that pass these batches without losing
+or double-shifting a target, and [reference/principles.md](reference/principles.md) the rules behind them.
 
 **Runtime settings.** Keep `forebay.Tuning` (from the optimize-loader skill) in the training code:
 `to_torch(device, tuning=forebay.Tuning.load(...))`. Several ranks on one machine share its cores; see the
@@ -142,8 +143,8 @@ multi-GPU guide's "Cores per rank" (https://forebay.readthedocs.io/en/latest/gui
 | Transformers `Trainer` | [frameworks.md, "Transformers `Trainer`"](reference/frameworks.md#transformers-trainer) | a subclass whose `get_train_dataloader` returns `Epochs(pipe, length=forebay.EpochLength.LEFT)` and `get_eval_dataloader` returns `Epochs(val, advance=False)`; `compute_loss` reads forebay's keys; `label_names=["label"]`; `eval_dataset` set; a `TrainerCallback` saves the state next to each checkpoint and restores it in `on_train_begin`; `ignore_data_skip` (v4) or `get_resumed_dataloader` (v5) |
 | Keras 3 (PyTorch backend) | [frameworks.md, "Keras 3"](reference/frameworks.md#keras-3) | a generator for `fit` with `steps_per_epoch=pipe.steps_per_epoch(0)`; resume only at an epoch's start, so the position is saved at an epoch's end; one process |
 | JAX and Flax | [frameworks.md, "JAX and Flax"](reference/frameworks.md#jax-and-flax) | `Plan(world_size=jax.process_count(), rank=jax.process_index())`; `to_jax(device)`; `jax.make_array_from_process_local_data` joins the shares into one global array; `pipe.state_dict()` next to the model state (Orbax or your own) |
-| TRL (`SFTTrainer` and others) | none | [principles.md, "TRL"](reference/principles.md#trl) |
-| Hugging Face causal LMs in any loop | none | [principles.md, "Language models"](reference/principles.md#language-models-and-hugging-face-causal-lms) |
+| TRL `SFTTrainer` | [frameworks.md, "TRL's `SFTTrainer`"](reference/frameworks.md#trls-sfttrainer) | the `Trainer` subclass pattern on `SFTTrainer`; `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` and a one-row placeholder `train_dataset`; `compute_loss` passes `input_ids`, `position_ids`, `labels` and `shift_labels` to TRL's; other TRL trainers: [principles.md, "TRL"](reference/principles.md#trl) |
+| Hugging Face causal LMs in any loop | [frameworks.md, "Causal language models"](reference/frameworks.md#causal-language-models) (a plain loop and the `Trainer`) | `input_ids=tokens[:, :-1]`, `labels=shift_labels=` the targets with -100 where `loss_mask` is 0, `position_ids` and `use_cache=False` for packed documents; with the `Trainer`, a `.map` adds `labels` so `num_items_in_batch` counts them; rules: [principles.md](reference/principles.md#language-models-and-hugging-face-causal-lms) |
 | FSDP, DeepSpeed | none (data handling as DDP) | [principles.md, "FSDP and DeepSpeed"](reference/principles.md#fsdp-and-deepspeed) |
 | torchtitan, DeviceMesh loops | none (the mesh rule is documented) | [principles.md, "torchtitan"](reference/principles.md#torchtitan-and-other-devicemesh-loops) |
 | Megatron-LM | none (the batch format is: `zoo/lm_megatron`) | [principles.md, "Megatron-LM"](reference/principles.md#megatron-lm) |

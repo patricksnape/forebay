@@ -73,7 +73,21 @@ targets that count: 0.28, padding: 0.02
 counted ids: ['[EOS]', 'four', 'five']
 ```
 
-The loss is the cross-entropy of the targets, weighted by `loss_mask` and divided by its sum.
+The loss is the cross-entropy of the targets, weighted by `loss_mask` and divided by its sum. [Training
+frameworks](trainers.md#causal-language-models) has tested examples that hand these batches to a Hugging Face
+causal LM, in a plain loop, the Transformers `Trainer` and TRL's `SFTTrainer`.
+
+With `loss_mask=True`, [`pipe.explain()`](../concepts/explain.md) reports the supervised targets the training
+loop received: how many of the target slots delivered count in the loss, and with a `Mixture` the same per
+source.
+
+```text
+supervised: 5051 of 7680 target slots delivered count in the loss (65.8%)
+  chat: 1211 supervised (24.0% of them), 31.5% of its 3840 slots
+  web: 3840 supervised (76.0% of them), 100.0% of its 3840 slots
+```
+
+These are the first 30 steps of the [token budget](#a-token-budget) example's pipeline.
 
 datatrove's loss masks (`<file>.ds.loss`) are read the same way. A row without a mask counts every id, so
 `loss_mask=True` also serves pretraining: with `documents=forebay.Documents(eos=...)`, a target whose input is
@@ -190,6 +204,37 @@ suffix_id suffix middle_id prefix middle`. A trailing end-of-document id stays l
 so the window is cut back to `seq_len + 1` ids, and the boundaries follow the rewritten segments. The draws
 depend on the seed and the sample's position, so a resumed or inspected batch is rewritten in the same way.
 
+## Document order
+
+`.tokens(document_order=forebay.DocumentOrder.SHUFFLED)` shuffles each source's documents every epoch before the
+windows are cut, as Megatron-LM's GPT dataset does. The documents that share a window then change from epoch to
+epoch: a window that ends one document and starts another pairs different documents in each pass. With the
+default, `DocumentOrder.STORAGE`, every epoch cuts the same windows from the stream as stored, and the plan's
+shuffle permutes those windows.
+
+The order of an epoch is a function of the seed, the source and the source's epoch, so `item_at`, `batch_at`,
+resuming and several ranks give the same windows as one uninterrupted run. Every token of a source is in one
+window per pass, each document stays whole and in order, and its ends are [document boundaries](#document-boundaries).
+The plan's shuffle still orders the windows of each epoch's stream, and `batch["window"]` numbers the windows of
+that stream. The documents are those the document boundaries list without `eos`: the files' ends and the ends a
+Megatron `.idx` or datatrove `.ds.index` records. A source keeps the order of its few most recent epochs, 8 bytes
+a document.
+
+A window then reads its documents' pieces one by one, wherever they are stored, so `Blocks` no longer makes the
+reads large: a block of consecutive windows holds documents from anywhere in the source. With the corpus in the
+page cache the cost is the copying of many short pieces, as the table shows. On an object store or a cold disk,
+each document piece is a read of its own, as under `Shuffle.GLOBAL` with packing.
+
+| Loader (`bench/tokens/bench.py`, warm) | `DocumentOrder.STORAGE` | `DocumentOrder.SHUFFLED` |
+|---|---|---|
+| forebay, `Shuffle.GLOBAL` | 179,244 | 127,677 |
+| forebay, `Blocks(255, 64)` | 181,315 | 168,004 |
+
+Windows of 2049 ids per second delivered to the host, batches of 32, on the corpus of [Performance](#performance)
+(2.2 million documents), each the median of three runs measured one after the other. The first batch comes after
+1.0 s instead of 0.3 s: the lane reads the document index and orders the first epoch's documents. Machine: AMD
+Ryzen 5 3600 (6 cores), 32 GB, Crucial MX500 SATA SSD.
+
 ## Order and reads
 
 The plan's `shuffle` sets the order of every source's windows, afresh each epoch.
@@ -220,6 +265,31 @@ a large one is still in its first.
 An epoch of the pipeline (`pipe.epoch(e)`, `pipe.steps_per_epoch(e)`) is as many samples as all the sources'
 windows together. `batch["epoch"]` counts these epochs, and `batch["source_epoch"]` counts each source's own
 passes.
+
+### A token budget
+
+[`pipe.token_budget(tokens)`][forebay.Pipeline.token_budget] says, before training, what a budget of training tokens
+holds. The budget counts input tokens over all ranks, `seq_len` per sample, so its steps are `tokens` over
+`global_batch_size * seq_len`. For each source it gives the samples and tokens in those steps, its share, and its
+passes over its own data. A small source weighted up repeats, and a large one may not finish a pass. With
+`loss_mask=True` it also gives each source's supervised targets, since two sources of equal share can carry very
+different amounts of loss. Counting those reads the loss masks once, one byte per id; otherwise nothing is read
+beyond the manifest and the document index.
+
+```python
+--8<-- "snippets/tokens_budget.py"
+```
+
+```text
+token budget: 500.00K tokens = 1954 steps (10.15 epochs), 500.22K tokens delivered
+  source     samples    tokens   share   passes  supervised
+  chat        7816   250.11K   50.0%    66.24    78.95K (32%)
+  web         7816   250.11K   50.0%     5.50   250.11K (100%)
+```
+
+Here half the samples come from the chat records, but a third of their targets count, so the web text carries
+three quarters of the loss. A source's supervised targets are its passes times those of one pass over it in
+its stored order. The budget is a `forebay.token_budget.TokenBudget`; `as_dict()` gives it as plain values.
 
 ## What the plan takes
 

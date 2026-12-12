@@ -42,6 +42,10 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
+::: forebay.DocumentOrder
+    options:
+      heading_level: 3
+
 ::: forebay.Pipeline.patches
     options:
       heading_level: 3
@@ -174,6 +178,10 @@ options:
       heading_level: 3
 
 ::: forebay.Pipeline.resources
+    options:
+      heading_level: 3
+
+::: forebay.Pipeline.token_budget
     options:
       heading_level: 3
 

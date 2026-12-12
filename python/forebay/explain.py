@@ -1019,6 +1019,7 @@ def _explain_tokens(pipe: Pipeline, st: _Stats) -> Report:
         f"{io.split(', retries')[0]}",
         "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
     ]
+    r.summary += _supervised_lines(pipe, st)
     if loader_bound and s["mb_per_get"] < SMALL_GET_MB:
         block = max(1, int((1 << 20) // max(window_bytes, 1.0)))
         sh = pipe.plan.shuffle
@@ -1030,6 +1031,22 @@ def _explain_tokens(pipe: Pipeline, st: _Stats) -> Report:
             f"{block * pool} windows",
             gain=2.0))
     return r
+
+
+def _supervised_lines(pipe: Pipeline, st: _Stats) -> list[str]:
+    """The supervised targets delivered with `.tokens(loss_mask=True)`: in all, and per source of a mixture."""
+    if "supervised" not in st:
+        return []
+    counted, slots = st["supervised"], st["target_slots"]
+    total, all_slots = float(counted.sum()), float(slots.sum())
+    lines = [f"supervised: {total:.0f} of {all_slots:.0f} target slots delivered count in the loss "
+             f"({total / max(all_slots, 1.0):.1%})"]
+    if len(counted) > 1:
+        names = pipe._token_source_names()
+        for name, c, n in zip(names, counted, slots):
+            lines.append(f"  {name}: {c:.0f} supervised ({c / max(total, 1.0):.1%} of them), {c / max(n, 1.0):.1%} "
+                         f"of its {n:.0f} slots")
+    return lines
 
 
 def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:

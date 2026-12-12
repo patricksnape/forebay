@@ -1,0 +1,149 @@
+"""What a token budget trains on, worked out before training starts: `Pipeline.token_budget(tokens)`.
+
+    budget = pipe.token_budget(2_000_000_000)   # no reads beyond the manifest and the document index
+    print(budget.text())                         # steps, and each source's samples, tokens and passes
+    budget.sources[0].passes
+
+With `.tokens(loss_mask=True)`, each source's supervised targets come too: the method then reads the loss masks
+once (one byte per id).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from forebay import Pipeline
+
+
+@dataclass(frozen=True)
+class SourceBudget:
+    """One source's part of a token budget.
+
+    Args:
+        name: The source: its value of the `Mixture`'s attribute, or `"all"` for a plan without one.
+        samples: Its samples (windows, or packed samples) in the budget's steps.
+        tokens: Its input tokens: `samples * seq_len` (a packed sample's padding included).
+        share: Its share of the budget's samples.
+        passes: Its passes over its own data: `samples` over its samples per pass. A source weighted up repeats
+            (passes above 1), each pass in a fresh order.
+        supervised: The targets its samples count in the loss, with `.tokens(loss_mask=True)` (else None):
+            `passes` times the supervised targets of one pass over the source in its stored order.
+    """
+    name: str
+    samples: int
+    tokens: int
+    share: float
+    passes: float
+    supervised: int | None = None
+
+    @property
+    def supervised_share(self) -> float | None:
+        """The share of its input tokens whose target counts in the loss (None without a loss mask)."""
+        if self.supervised is None:
+            return None
+        return self.supervised / self.tokens if self.tokens else 0.0
+
+
+@dataclass(frozen=True)
+class TokenBudget:
+    """What a pipeline delivers over a token budget (`Pipeline.token_budget(tokens)`).
+
+    Args:
+        asked: The budget asked for, in input tokens over all ranks.
+        steps: The global steps that hold it: `asked` over `global_batch_size * seq_len`, rounded up.
+        epochs: The pipeline's epochs those steps make (`steps` over `steps_per_epoch`, counting each epoch's own).
+        sources: Each source's samples, tokens, passes and supervised targets.
+    """
+    asked: int
+    steps: int
+    epochs: float
+    sources: tuple[SourceBudget, ...]
+
+    @property
+    def tokens(self) -> int:
+        """The input tokens of the budget's steps (at most `steps * global_batch_size * seq_len`)."""
+        return sum(s.tokens for s in self.sources)
+
+    @property
+    def supervised(self) -> int | None:
+        """The targets that count in the loss over every source (None without a loss mask)."""
+        if any(s.supervised is None for s in self.sources):
+            return None
+        return sum(int(s.supervised or 0) for s in self.sources)
+
+    def text(self) -> str:
+        """Return the budget as text: the steps and epochs, then one line per source."""
+        lines = [f"token budget: {_count(self.asked)} tokens = {self.steps} steps ({self.epochs:.2f} epochs), "
+                 f"{_count(self.tokens)} tokens delivered"]
+        w = max((len(s.name) for s in self.sources), default=6)
+        sup = self.supervised is not None
+        head = f"  {'source':<{w}}  {'samples':>10}  {'tokens':>8}  {'share':>6}  {'passes':>7}"
+        lines.append(head + ("  supervised" if sup else ""))
+        for s in self.sources:
+            line = (f"  {s.name:<{w}}  {s.samples:>10}  {_count(s.tokens):>8}  {s.share:>6.1%}  {s.passes:>7.2f}")
+            if sup:
+                line += f"  {_count(int(s.supervised or 0)):>8} ({s.supervised_share or 0.0:.0%})"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.text()
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the budget as plain values (for JSON)."""
+        return {"asked": self.asked, "steps": self.steps, "epochs": self.epochs, "tokens": self.tokens,
+                "sources": [dict(s.__dict__, supervised_share=s.supervised_share) for s in self.sources]}
+
+
+def _count(n: int) -> str:
+    """`n` in thousands, millions or billions."""
+    for unit, scale in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        if abs(n) >= scale:
+            return f"{n / scale:.2f}{unit}"
+    return str(n)
+
+
+def token_budget(pipe: Pipeline, tokens: int) -> TokenBudget:
+    """`Pipeline.token_budget`: the steps that hold `tokens`, and what each source contributes to them.
+
+    Raises:
+        ValueError: The pipeline is not a token pipeline, or `tokens` is not positive."""
+    from forebay import _forebay
+
+    tk = pipe._tokens
+    if tk is None:
+        raise ValueError("token_budget: a token pipeline (Pipeline.tokens)")
+    if int(tokens) < 1:
+        raise ValueError("token_budget(tokens=): a positive number of tokens")
+    p = pipe.plan
+    per_step = p.global_batch_size * tk.seq_len
+    steps = math.ceil(int(tokens) / per_step)
+    args, kw = pipe._token_args()
+    kw.pop("device", None)
+    kw.pop("start_step", None)
+    kw.update(dp_size=1, dp_rank=0)
+    args = (args[0], p.global_batch_size, *args[2:])
+    planner = _forebay.TokenPlanner(*args, **kw)  # (one rank holding the global batch: the whole plan's steps)
+    samples = planner.source_samples(steps)
+    per_pass = planner.sources()["windows"]
+    supervision = planner.supervision() if tk.loss_mask else None
+    names = pipe._token_source_names()
+    total = sum(samples)
+    epochs, e, at = 0.0, 0, 0
+    while at < steps:  # (epochs can differ in steps: whole ones, then the share of the last)
+        a, b = planner.epoch_first_step(e), planner.epoch_first_step(e + 1)
+        n = b - a
+        if n <= 0:
+            break
+        take = min(steps - at, n)
+        epochs += take / n
+        at += take
+        e += 1
+    out = []
+    for i, n in enumerate(samples):
+        passes = n / per_pass[i] if per_pass[i] else 0.0
+        sup = None if supervision is None else round(passes * supervision[i][1])
+        out.append(SourceBudget(names[i], int(n), int(n) * tk.seq_len, n / total if total else 0.0, passes, sup))
+    return TokenBudget(int(tokens), steps, epochs, tuple(out))

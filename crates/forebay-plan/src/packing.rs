@@ -104,6 +104,11 @@ impl DocPlan {
         self.blend.shares()
     }
 
+    /// The blend of the sources over sample positions.
+    pub fn blend(&self) -> &Blend {
+        &self.blend
+    }
+
     /// Each source's documents.
     pub fn documents(&self) -> Vec<u64> {
         self.cfg.bounds.iter().map(|b| b.len() as u64 - 1).collect()

@@ -1,6 +1,6 @@
 # Training frameworks: the tested examples
 
-Extracted from "Training frameworks" (https://forebay.readthedocs.io/en/latest/guides/trainers/) by `build_references.py`, with each example script written out in full (in forebay's repository: `docs/snippets/trainer_*.py`, run by `python/tests/test_trainers.py`). The online page is the current version. Each script trains on the docs' toy images and checks two things: no row is in two ranks' shares of a step, and a resumed run trains on the rows of the uninterrupted one. Use `help(...)` on the installed package for exact signatures.
+Extracted from "Training frameworks" (https://forebay.readthedocs.io/en/latest/guides/trainers/) by `build_references.py`, with each example script written out in full (in forebay's repository: `docs/snippets/trainer_*.py`, run by the docs' tests and `python/tests/test_trainers.py`). The online page is the current version. Each image script trains on the docs' toy images and checks two things: no row is in two ranks' shares of a step, and a resumed run trains on the rows of the uninterrupted one. Each causal language model script checks the weights it trains against a plain loop with an explicit cross-entropy of the same targets. Use `help(...)` on the installed package for exact signatures.
 
 ## What every framework needs
 
@@ -32,6 +32,7 @@ Extracted from "Training frameworks" (https://forebay.readthedocs.io/en/latest/g
 | [Lightning Fabric](https://forebay.readthedocs.io/en/latest/guides/trainers/#lightning-fabric) | your loop over the pipeline | `fabric.save`, with `pipe.state_dict()` | `devices=N` |
 | [Accelerate](https://forebay.readthedocs.io/en/latest/guides/trainers/#hugging-face-accelerate) | your loop over the pipeline | `accelerator.save_state`, as a registered object | `accelerate launch`, `torchrun` |
 | [Transformers `Trainer`](https://forebay.readthedocs.io/en/latest/guides/trainers/#transformers-trainer) | `get_train_dataloader` returns a `forebay.Epochs` | a callback, next to each checkpoint | `torchrun` |
+| [Causal language models](https://forebay.readthedocs.io/en/latest/guides/trainers/#causal-language-models) | a plain loop, the `Trainer` or TRL's `SFTTrainer`, with the targets mapped to `labels` | as above | as above |
 | [Keras 3](https://forebay.readthedocs.io/en/latest/guides/trainers/#keras-3) | a generator for `fit` | a callback at an epoch's end | one process |
 | [JAX and Flax](https://forebay.readthedocs.io/en/latest/guides/trainers/#jax-and-flax) | your loop; one global `jax.Array` per step | your checkpoint, with `pipe.state_dict()` | `jax.distributed` |
 
@@ -626,6 +627,506 @@ rank 0: resumed after batch 9, the same rows as the first run: True
 
 Several GPUs: `torchrun --nproc_per_node 4 trainer_transformers.py`.
 
+## Causal language models
+
+A token pipeline's `batch["tokens"]` is `(B, seq_len + 1)` and not shifted: the inputs are `tokens[:, :-1]` and the
+next-token targets `tokens[:, 1:]` ([Language models](https://forebay.readthedocs.io/en/latest/guides/language-models/#windows)). `batch["loss_mask"]` is aligned
+with the targets, and `position_ids` and `cu_seqlens` with the inputs. A Hugging Face causal LM
+(`AutoModelForCausalLM`) shifts the `labels` it is given by one before its loss, so forebay's targets need care:
+
+| Call | What the model trains on |
+|---|---|
+| `input_ids=tokens[:, :-1], labels=tokens[:, 1:]` | the token two ahead: the targets are shifted twice |
+| `input_ids=tokens[:, :-1], labels=tokens[:, :-1]` | the next token, but each sample's last target is dropped |
+| `input_ids=tokens[:, :-1], labels=targets, shift_labels=targets` | the next token, every target: `shift_labels` tells the model they are shifted already |
+
+`targets` is `tokens[:, 1:]` with -100 where `loss_mask` is 0. `shift_labels` reaches the loss of the models
+whose `forward` passes its extra arguments on to their loss (Llama, Qwen, Mistral and most others in Transformers
+4.57 and 5); read the installed model's `forward` before relying on it. `labels` is still needed, since the model
+computes a loss only when it is given.
+
+Packed documents (`DocumentPacking`) attend only within themselves when the model reads the documents from
+`position_ids`. Transformers' SDPA and eager attention do so only when the call has no attention mask and no cache,
+so pass `use_cache=False`. FlashAttention's variable-length kernels take `cu_seqlens` instead.
+
+The three scripts below train a small Llama, built from a config so that nothing is downloaded, on packed prompt
+and response records (`make_toy_lm.py`, which writes `data/lm-tok` and its tokenizer). Each checks its loss
+against an explicit cross-entropy of the same targets.
+
+```python
+# A toy supervised fine-tuning set, tokenized into data/lm-tok: prompt / response records and a word-level
+# tokenizer (data/lm-tokenizer.json), so that the language-model examples need no download.
+import json
+import os
+
+from tokenizers import Tokenizer, models, pre_tokenizers
+
+import forebay
+
+words = [
+    "[PAD]",
+    "[EOS]",
+    "what",
+    "is",
+    "two",
+    "plus",
+    "three",
+    "four",
+    "five",
+    "minus",
+    "one",
+    "six",
+]
+tokenizer = Tokenizer(models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="[PAD]"))
+tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+os.makedirs("data", exist_ok=True)
+tokenizer.save("data/lm-tokenizer.json")
+pairs = [
+    ("what is two plus three", "five"),
+    ("what is five minus one", "four"),
+    ("two plus four", "six"),
+]
+with open("data/lm.jsonl", "w") as f:
+    for q, a in pairs * 200:
+        f.write(json.dumps({"prompt": q, "response": a}) + "\n")
+# The prompt's ids count 0 in the loss mask; the response's and the end-of-document id (1) count 1.
+forebay.index.tokenize(
+    "data/lm-tok", "data/lm.jsonl", tokenizer, column="response", prompt="prompt", eos=1
+)
+```
+
+### A plain loop
+
+The loss the model computes from `labels` and `shift_labels` equals the masked cross-entropy of the targets. The
+script also checks that the packed documents train as they would apart: the summed loss of a packed batch equals
+the summed loss of its documents run one at a time.
+
+```python
+import torch
+import torch.nn.functional as F
+from tokenizers import Tokenizer
+from transformers import AutoModelForCausalLM, LlamaConfig
+
+import forebay
+
+# data/lm-tok: packed prompt / response records, from make_toy_lm.py.
+dataset = forebay.Dataset("data/lm-tok")
+plan = forebay.Plan(dataset, global_batch_size=8, seed=0)
+pipe = (
+    forebay.Pipeline(plan)
+    .tokens(
+        seq_len=32,
+        packing=forebay.DocumentPacking(pad_id=0),
+        loss_mask=True,
+        documents=forebay.Documents(position_ids=True),
+    )
+    .to_torch("cuda")
+)
+
+torch.manual_seed(0)
+vocab = Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size()
+config = LlamaConfig(
+    vocab_size=vocab, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
+    num_attention_heads=4, num_key_value_heads=4, max_position_embeddings=64,
+)  # fmt: skip
+model = AutoModelForCausalLM.from_config(config).to("cuda")
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+
+def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
+    """The model's loss over forebay's targets, and its logits."""
+    t = batch["tokens"]  # (B, seq_len + 1): not shifted
+    inputs, targets = t[:, :-1], t[:, 1:]
+    # The targets that count, already shifted: shift_labels tells the model not to shift them again. (labels= is
+    # what makes it compute a loss; shift_labels takes its place.)
+    labels = targets.masked_fill(batch["loss_mask"] == 0, -100)
+    out = model(
+        input_ids=inputs,
+        position_ids=batch[
+            "position_ids"
+        ].long(),  # (packed documents attend only within themselves)
+        labels=labels,
+        shift_labels=labels,
+        use_cache=False,  # (with a cache, the model ignores the documents in position_ids)
+    )
+    return out.loss, out.logits
+
+
+step, batch = next(iter(pipe))
+loss, logits = forward(batch)
+t, mask = batch["tokens"], batch["loss_mask"]
+# The reference: cross-entropy of every target, weighted by the loss mask, over the counted targets.
+per_target = F.cross_entropy(logits.flatten(0, 1).float(), t[:, 1:].flatten(), reduction="none")
+reference = (per_target * mask.flatten()).sum() / mask.sum()
+torch.testing.assert_close(loss, reference)
+print(f"loss {loss.item():.4f} = explicit cross-entropy {reference.item():.4f}")
+
+# Each packed document trains as it would alone: its summed loss equals the documents' run one by one.
+with torch.no_grad():
+    alone = 0.0
+    for i in range(t.shape[0]):
+        # (each document, and the padding, starts at position 0)
+        starts = (batch["position_ids"][i] == 0).nonzero().flatten().tolist() + [t.shape[1] - 1]
+        for a, b in zip(starts, starts[1:]):
+            doc = model(input_ids=t[i : i + 1, a:b], use_cache=False).logits[0]
+            ce = F.cross_entropy(doc.float(), t[i, a + 1 : b + 1], reduction="none")
+            alone += (ce * mask[i, a:b]).sum().item()
+torch.testing.assert_close(alone, (reference * mask.sum()).item(), rtol=1e-5, atol=1e-4)
+print(f"summed loss of the packed documents: {alone:.3f}, the same as apart")
+
+for step, batch in pipe.steps():
+    loss, _ = forward(batch)
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad()
+    if step == 99:
+        break
+print(f"loss after 100 steps: {loss.item():.3f}")
+```
+
+```text
+loss 2.4985 = explicit cross-entropy 2.4985
+summed loss of the packed documents: 209.878, the same as apart
+loss after 100 steps: 0.045
+```
+
+### The Transformers `Trainer`
+
+A `.map` stage adds the keys the `Trainer` reads: `input_ids`, and `labels`, the targets with -100 where no loss
+counts. The `Trainer` counts the `labels` that are not -100 in each optimizer step, over its micro-batches and
+ranks, as `num_items_in_batch`, and divides the summed loss by that count. A batch without `labels` loses this, and
+gradient accumulation then weights the micro-batches unequally. `compute_loss` hands the model its own keys only,
+with `shift_labels` and `use_cache=False`, and leaves the normalisation to the `Trainer`. The rest is as in
+[Transformers `Trainer`](https://forebay.readthedocs.io/en/latest/guides/trainers/#transformers-trainer): `forebay.Epochs(..., length=forebay.EpochLength.LEFT)`, the
+callback that keeps the pipeline's position in each checkpoint, and `ignore_data_skip` or
+`get_resumed_dataloader`.
+
+The `Trainer` holds an optimizer step's micro-batches while it fetches the next step's, so the pipeline keeps
+more batches out than its default 4: `forebay.tuning.Loader(max_batches_out=)` of twice
+`gradient_accumulation_steps` plus 2.
+
+The script trains four optimizer steps of two micro-batches each, then trains the same batches in a plain loop
+with the explicit loss and checks that both give the same weights. It then resumes from the checkpoint at step 2
+and checks that the resumed run ends with the same weights again.
+
+```python
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from tokenizers import Tokenizer
+from transformers import (
+    AutoModelForCausalLM,
+    LlamaConfig,
+    PrinterCallback,
+    Trainer,
+    TrainerCallback,
+    TrainingArguments,
+)
+
+import forebay
+
+targs = TrainingArguments(
+    output_dir="ckpt-hf-lm",
+    max_steps=4,
+    gradient_accumulation_steps=2,
+    learning_rate=1e-3,
+    lr_scheduler_type="constant",
+    optim="adamw_torch",
+    save_steps=2,
+    # (on resume the pipeline continues from its saved step: see trainer_transformers.py)
+    ignore_data_skip=not hasattr(Trainer, "get_resumed_dataloader"),
+    report_to=[],
+    logging_strategy="no",
+    disable_tqdm=True,
+)
+
+
+def model_keys(batch: forebay.Batch) -> forebay.Batch:
+    """Add the keys a causal LM and the Trainer read: labels are forebay's targets, already shifted."""
+    t = batch["tokens"]
+    labels = t[:, 1:].masked_fill(batch["loss_mask"] == 0, -100)
+    # (the Trainer counts labels != -100 into num_items_in_batch)
+    return {**batch, "input_ids": t[:, :-1], "labels": labels}
+
+
+def pipeline() -> forebay.Pipeline:
+    # data/lm-tok: packed prompt / response records, from make_toy_lm.py.
+    plan = forebay.Plan(
+        forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
+        world_size=targs.world_size, rank=targs.process_index,
+    )  # fmt: skip
+    # The Trainer holds an optimizer step's batches while it fetches the next step's.
+    held = forebay.tuning.Loader(max_batches_out=2 * targs.gradient_accumulation_steps + 2)
+    return (
+        forebay.Pipeline(plan)
+        .tokens(
+            seq_len=32,
+            packing=forebay.DocumentPacking(pad_id=0),
+            loss_mask=True,
+            documents=forebay.Documents(position_ids=True),
+        )
+        .map(model_keys)
+        .to_torch(targs.device, tuning=forebay.Tuning(loader=held))
+    )
+
+
+def model() -> torch.nn.Module:
+    torch.manual_seed(0)
+    lm = LlamaConfig(
+        vocab_size=Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size(),
+        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        num_key_value_heads=4, max_position_embeddings=64,
+    )  # fmt: skip
+    return AutoModelForCausalLM.from_config(lm)
+
+
+class ForebayTrainer(Trainer):
+    """The Trainer with a forebay pipeline in place of the dataset, sampler, collator and DataLoader."""
+
+    def __init__(self, *a: Any, batches: forebay.Epochs, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self.batches = batches
+
+    def get_train_dataloader(self) -> Any:
+        return self.batches
+
+    def get_resumed_dataloader(self, dataloader: Any, num_batches: int) -> Any:
+        return dataloader  # (the pipeline is already at the saved step)
+
+    def compute_loss(
+        self,
+        model: torch.nn.Module,
+        inputs: dict[str, Any],
+        return_outputs: bool = False,
+        num_items_in_batch: Any = None,
+    ) -> Any:
+        # Only the model's keys. shift_labels: the labels are shifted already, so the model must not shift them;
+        # use_cache=False: with a cache the model ignores the documents in position_ids. The Trainer's own
+        # compute_loss then divides the summed loss by num_items_in_batch: the counted targets of the whole
+        # optimizer step, over every micro-batch and rank.
+        model_inputs = {
+            "input_ids": inputs["input_ids"],
+            "position_ids": inputs["position_ids"].long(),
+            "labels": inputs["labels"],
+            "shift_labels": inputs["labels"],
+            "use_cache": False,
+        }
+        return super().compute_loss(model, model_inputs, return_outputs, num_items_in_batch)
+
+
+class PipelineState(TrainerCallback):
+    """Keeps the pipeline's position in every checkpoint, and restores it when the Trainer resumes."""
+
+    def __init__(self, batches: forebay.Epochs, resume: str | None) -> None:
+        self.batches, self.resume = batches, resume
+
+    def on_save(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
+        if state.is_world_process_zero:
+            path = f"{args.output_dir}/checkpoint-{state.global_step}/forebay.pt"
+            torch.save(self.batches.state_dict(), path)
+
+    def on_train_begin(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
+        if self.resume:
+            self.batches.load_state_dict(torch.load(f"{self.resume}/forebay.pt"))
+
+
+def train(resume: str | None = None) -> torch.nn.Module:
+    batches = forebay.Epochs(pipeline(), length=forebay.EpochLength.LEFT)
+    trainer = ForebayTrainer(
+        model=model(), args=targs, batches=batches, callbacks=[PipelineState(batches, resume)]
+    )
+    trainer.remove_callback(PrinterCallback)
+    trainer.train(resume_from_checkpoint=resume)
+    return trainer.model
+
+
+trained = train()
+
+# The reference: the same batches in a plain loop, each optimizer step's loss the cross-entropy of its counted
+# targets summed over its two micro-batches and divided by their number.
+reference = model().to(targs.device)
+optimizer = torch.optim.AdamW(reference.parameters(), lr=1e-3, weight_decay=0.0)
+batches = pipeline().steps()
+for _ in range(4):
+    group = [next(batches)[1] for _ in range(2)]
+    counted = sum(b["loss_mask"].sum() for b in group)
+    for b in group:
+        t = b["tokens"]
+        pos = b["position_ids"].long()
+        logits = reference(input_ids=t[:, :-1], position_ids=pos, use_cache=False).logits
+        ce = F.cross_entropy(logits.flatten(0, 1), t[:, 1:].flatten(), reduction="none")
+        ((ce * b["loss_mask"].flatten()).sum() / counted).backward()
+    torch.nn.utils.clip_grad_norm_(reference.parameters(), targs.max_grad_norm)
+    optimizer.step()
+    optimizer.zero_grad()
+for (name, a), b in zip(trained.named_parameters(), reference.parameters()):
+    torch.testing.assert_close(a, b, msg=name)
+print("Trainer and the explicit loss trained the same weights")
+
+resumed = train(resume="ckpt-hf-lm/checkpoint-2")
+for a, b in zip(trained.parameters(), resumed.parameters()):
+    torch.testing.assert_close(a, b)
+print("resumed from step 2: the same weights as the run that was not interrupted")
+```
+
+```text
+Trainer and the explicit loss trained the same weights
+resumed from step 2: the same weights as the run that was not interrupted
+```
+
+### TRL's `SFTTrainer`
+
+`SFTTrainer` is a `Trainer` subclass, and the same keys serve it. Three settings differ:
+
+- `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns off TRL's tokenizing and packing, which forebay
+  does. `SFTTrainer` still requires a `train_dataset`, so a one-row placeholder stands in.
+- TRL's loss reads `labels` and accepts already shifted targets as `shift_labels`, which it scores without shifting.
+  It divides the summed loss by `num_items_in_batch`, as the `Trainer` does.
+- `SFTConfig` trains in bfloat16 by default; the script sets `bf16=False` to compare with a float32 reference.
+
+TRL's GPU loss kernel needs compute capability 8.0 or higher, so on an older GPU the script trains on the CPU.
+
+```python
+from typing import Any
+
+import datasets
+import torch
+import torch.nn.functional as F
+from tokenizers import Tokenizer
+from transformers import AutoModelForCausalLM, LlamaConfig, PreTrainedTokenizerFast, PrinterCallback
+from trl import SFTConfig, SFTTrainer
+
+import forebay
+
+config = SFTConfig(
+    output_dir="ckpt-trl",
+    max_steps=4,
+    gradient_accumulation_steps=2,
+    learning_rate=1e-3,
+    lr_scheduler_type="constant",
+    optim="adamw_torch",
+    bf16=False,  # (float32, as the reference below trains: SFTConfig's default is bfloat16)
+    # forebay tokenizes and packs: TRL's own preparation of the dataset is turned off
+    dataset_kwargs={"skip_prepare_dataset": True},
+    report_to=[],
+    logging_strategy="no",
+    save_strategy="no",
+    disable_tqdm=True,
+    # (TRL's GPU loss kernel needs compute capability 8.0: on older GPUs this toy model trains on the CPU)
+    use_cpu=not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 0),
+)
+
+
+def model_keys(batch: forebay.Batch) -> forebay.Batch:
+    """Add the keys a causal LM and the Trainer read: labels are forebay's targets, already shifted."""
+    t = batch["tokens"]
+    labels = t[:, 1:].masked_fill(batch["loss_mask"] == 0, -100)
+    # (the Trainer counts labels != -100 into num_items_in_batch)
+    return {**batch, "input_ids": t[:, :-1], "labels": labels}
+
+
+def pipeline() -> forebay.Pipeline:
+    # data/lm-tok: packed prompt / response records, from make_toy_lm.py.
+    plan = forebay.Plan(
+        forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
+        world_size=config.world_size, rank=config.process_index,
+    )  # fmt: skip
+    # The Trainer holds an optimizer step's batches while it fetches the next step's.
+    held = forebay.tuning.Loader(max_batches_out=2 * config.gradient_accumulation_steps + 2)
+    return (
+        forebay.Pipeline(plan)
+        .tokens(
+            seq_len=32,
+            packing=forebay.DocumentPacking(pad_id=0),
+            loss_mask=True,
+            documents=forebay.Documents(position_ids=True),
+        )
+        .map(model_keys)
+        .to_torch(config.device, tuning=forebay.Tuning(loader=held))
+    )
+
+
+def model() -> torch.nn.Module:
+    torch.manual_seed(0)
+    lm = LlamaConfig(
+        vocab_size=Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size(),
+        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        num_key_value_heads=4, max_position_embeddings=64,
+    )  # fmt: skip
+    return AutoModelForCausalLM.from_config(lm)
+
+
+class ForebaySFTTrainer(SFTTrainer):
+    """TRL's SFTTrainer with a forebay pipeline in place of the dataset, its preparation, the collator and DataLoader."""
+
+    def __init__(self, *a: Any, batches: forebay.Epochs, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self.batches = batches
+
+    def get_train_dataloader(self) -> Any:
+        return self.batches
+
+    def compute_loss(
+        self,
+        model: torch.nn.Module,
+        inputs: dict[str, Any],
+        return_outputs: bool = False,
+        num_items_in_batch: Any = None,
+    ) -> Any:
+        # The keys TRL's collator would give it, and shift_labels: TRL scores pre-shifted labels without shifting
+        # them again. TRL divides the summed loss by num_items_in_batch, which the Trainer counts from labels.
+        model_inputs = {
+            "input_ids": inputs["input_ids"],
+            "position_ids": inputs["position_ids"].long(),
+            "labels": inputs["labels"],
+            "shift_labels": inputs["labels"],
+        }
+        return super().compute_loss(model, model_inputs, return_outputs, num_items_in_batch)
+
+
+tokenizer = PreTrainedTokenizerFast(
+    tokenizer_file="data/lm-tokenizer.json", pad_token="[PAD]", eos_token="[EOS]"
+)
+batches = forebay.Epochs(pipeline(), length=forebay.EpochLength.LEFT)
+trainer = ForebaySFTTrainer(
+    model=model(),
+    args=config,
+    # (SFTTrainer requires a dataset; forebay's pipeline replaces it, so a one-row placeholder stands in)
+    train_dataset=datasets.Dataset.from_dict({"input_ids": [[0]]}),
+    processing_class=tokenizer,
+    batches=batches,
+)
+trainer.remove_callback(PrinterCallback)
+trainer.train()
+trained = trainer.model
+
+# The reference: the same batches in a plain loop, each optimizer step's loss the cross-entropy of its counted
+# targets summed over its two micro-batches and divided by their number.
+reference = model().to(config.device)
+optimizer = torch.optim.AdamW(reference.parameters(), lr=1e-3, weight_decay=0.0)
+batches = pipeline().steps()
+for _ in range(4):
+    group = [next(batches)[1] for _ in range(2)]
+    counted = sum(b["loss_mask"].sum() for b in group)
+    for b in group:
+        t = b["tokens"]
+        pos = b["position_ids"].long()
+        logits = reference(input_ids=t[:, :-1], position_ids=pos, use_cache=False).logits
+        ce = F.cross_entropy(logits.flatten(0, 1), t[:, 1:].flatten(), reduction="none")
+        ((ce * b["loss_mask"].flatten()).sum() / counted).backward()
+    torch.nn.utils.clip_grad_norm_(reference.parameters(), config.max_grad_norm)
+    optimizer.step()
+    optimizer.zero_grad()
+for (name, a), b in zip(trained.named_parameters(), reference.parameters()):
+    torch.testing.assert_close(a, b, msg=name)
+print("SFTTrainer and the explicit loss trained the same weights")
+```
+
+```text
+SFTTrainer and the explicit loss trained the same weights
+```
+
 ## Keras 3
 
 With the PyTorch backend, forebay's tensors are Keras's tensors. `fit` takes a generator, with
@@ -904,6 +1405,7 @@ The documentation's tests run each script as shown. `python/tests/test_trainers.
 CPU processes: two Lightning and Fabric ranks, two Accelerate, `Trainer` and JAX processes, and Keras on
 the CPU. It checks that the ranks share no row within a step and that each resumed run trains on the rows
 of the uninterrupted one. The `Trainer` resume is checked in one process: the `Trainer` saves the optimizer
-state of CPU processes on the device `cpu:0`, which `torch.load` cannot load back. The versions checked are
-PyTorch 2.14.1, Lightning 2.6.6, Accelerate 1.16.0, Transformers 4.57.6, Keras 3.16.0, JAX 0.12.1, Flax
+state of CPU processes on the device `cpu:0`, which `torch.load` cannot load back. The causal language model
+scripts run in one process and check the weights they train against a plain loop with an explicit cross-entropy. The versions checked are
+PyTorch 2.14.1, Lightning 2.6.6, Accelerate 1.16.0, Transformers 4.57.6, TRL 1.20.0, Keras 3.16.0, JAX 0.12.1, Flax
 0.12.12 and Optax 0.2.9.

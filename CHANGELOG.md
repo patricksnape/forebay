@@ -9,6 +9,19 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `.tokens(document_order=forebay.DocumentOrder.SHUFFLED)` shuffles each source's documents every epoch before the
+  windows are cut, as Megatron-LM does, so the documents that share a window change from epoch to epoch. The order
+  follows from the seed, the source and its epoch: resume, `item_at`, ranks, mixtures, `Plan(rows=)` and every
+  shuffle and `last` work as before. `DocumentOrder.STORAGE`, the default, keeps the windows of the stored stream.
+- `pipe.token_budget(tokens)` previews a training-token budget before training: its steps and epochs, and each
+  source's samples, tokens, share and passes over its own data; with `loss_mask=True`, each source's supervised
+  targets too (`forebay.token_budget.TokenBudget`).
+- `pipe.explain()` on a `.tokens(loss_mask=True)` pipeline reports the supervised targets delivered, their share of
+  the target slots, and with a `Mixture` the same per source.
+- The training-frameworks guide has tested examples for Hugging Face causal LMs: a plain loop, the Transformers
+  `Trainer` and TRL's `SFTTrainer`, each checked against an explicit cross-entropy of forebay's targets (with
+  `shift_labels`, the `Trainer`'s `num_items_in_batch` and packed documents). The `integrate-trainer` skill points
+  at them.
 - The Claude Code plugin's `integrate-trainer` skill wires a forebay pipeline into an existing trainer (a plain
   loop, Lightning, Fabric, Accelerate, the Transformers `Trainer`, TRL, FSDP, DeepSpeed, Megatron-style loops,
   Keras, JAX) and checks sharding, resume, evaluation coverage and devices on one and two ranks.

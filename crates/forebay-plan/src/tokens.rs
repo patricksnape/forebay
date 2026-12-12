@@ -14,7 +14,18 @@
 //! counts plus its count in the block so far), so each source runs its own epochs, and any position is computed on
 //! its own: a plan is a pure function of its arguments.
 //!
-//! State is O(sources x block + shards): nothing grows with the number of windows or tokens.
+//! With `documents`, each epoch first shuffles the order of a source's documents and cuts the windows from the
+//! documents in that order (as Megatron-LM's GPT dataset does): the stream of epoch `e` is the source's documents
+//! permuted by the seed, the source and `e`, so the documents that share a window change from epoch to epoch. A
+//! window's tokens `[w * seq, w * seq + seq + 1)` are then in that epoch's stream, and [`TokenPlan::ranges`] maps
+//! them to the stored stream. Each source keeps the documents' starts of its most recent epochs (8 bytes a
+//! document).
+//!
+//! State is O(sources x block + shards) (and the documents of a few epochs with `documents`): nothing grows with the
+//! number of windows or tokens.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use crate::feistel::Feistel;
 
 /// One source of a token plan: its shards' token counts, in stream order.
@@ -40,6 +51,9 @@ pub struct TokenConfig {
     pub seed: u64,
     /// Storage order: no chunk or window permutation (every epoch reads each source front to back).
     pub ordered: bool,
+    /// Per source: its documents' bounds in its stored stream (0 first, the stream's end last), when every epoch
+    /// shuffles the order of the documents before cutting windows. `None`: windows of the stored stream.
+    pub documents: Option<Vec<Vec<u64>>>,
 }
 
 /// Where a window is: its source, its source-stream index and epoch, and its tokens in the source's stream.
@@ -109,6 +123,12 @@ impl Blend {
         &self.per_block
     }
 
+    /// How many of the positions `[0, p)` source `s` takes.
+    pub fn count_before(&self, s: u32, p: u64) -> u64 {
+        let (k, r) = (p / self.block, (p % self.block) as usize);
+        k * self.per_block[s as usize] + self.counts[s as usize][r]
+    }
+
     /// The source of global sample position `p`, and its index in that source's stream (how many earlier positions
     /// the source took).
     pub fn source_of(&self, p: u64) -> (u32, u64) {
@@ -125,6 +145,18 @@ pub struct TokenPlan {
     cfg: TokenConfig,
     src: Vec<SourcePlan>,
     blend: Blend,
+    /// With `documents`: each (source, epoch)'s document order, the most recent [`KEEP`] epochs per source.
+    orders: Mutex<HashMap<(u32, u64), Arc<DocOrder>>>,
+}
+
+/// Epochs of document order kept per source.
+const KEEP: usize = 4;
+
+/// One epoch's order of a source's documents: its stream is the documents `perm(0), perm(1), ...`, and `starts[k]`
+/// is where the `k`-th of them starts in it (documents + 1 entries).
+struct DocOrder {
+    perm: Feistel,
+    starts: Vec<u64>,
 }
 
 impl TokenPlan {
@@ -168,8 +200,102 @@ impl TokenPlan {
                 }
             })
             .collect();
+        if let Some(docs) = &cfg.documents {
+            assert_eq!(docs.len(), cfg.sources.len(), "document bounds per source");
+            for (s, (b, sp)) in docs.iter().zip(&src).enumerate() {
+                assert!(
+                    b.len() >= 2 && b[0] == 0 && b.last() == sp.starts.last(),
+                    "source {s}: document bounds from 0 to the stream's end"
+                );
+            }
+        }
         let blend = Blend::new(&cfg.weights, cfg.block);
-        TokenPlan { cfg, src, blend }
+        TokenPlan {
+            cfg,
+            src,
+            blend,
+            orders: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The blend of the sources over sample positions.
+    pub fn blend(&self) -> &Blend {
+        &self.blend
+    }
+
+    /// Whether every epoch shuffles the documents before cutting windows.
+    pub fn shuffles_documents(&self) -> bool {
+        self.cfg.documents.is_some()
+    }
+
+    /// Epoch `e`'s document order of source `s` (cached).
+    fn order(&self, s: u32, e: u64) -> Arc<DocOrder> {
+        if let Some(o) = self.orders.lock().unwrap().get(&(s, e)) {
+            return o.clone();
+        }
+        let b = &self.cfg.documents.as_ref().expect("document bounds")[s as usize];
+        let n = b.len() as u64 - 1;
+        let perm = Feistel::new(n, [self.cfg.seed as u32 ^ 0x646f_6373, key(s, e)]);
+        let mut starts = Vec::with_capacity(n as usize + 1);
+        let mut at = 0u64;
+        starts.push(0);
+        for k in 0..n {
+            let d = perm.apply(k) as usize;
+            at += b[d + 1] - b[d];
+            starts.push(at);
+        }
+        let o = Arc::new(DocOrder { perm, starts });
+        let mut orders = self.orders.lock().unwrap();
+        orders.insert((s, e), o.clone());
+        let mut mine: Vec<u64> = orders.keys().filter(|k| k.0 == s).map(|k| k.1).collect();
+        if mine.len() > KEEP {
+            mine.sort_unstable();
+            for old in &mine[..mine.len() - KEEP] {
+                orders.remove(&(s, *old));
+            }
+        }
+        o
+    }
+
+    /// The stored stream's token ranges `[first, end)` that hold tokens `[first, end)` of source `s`'s stream in
+    /// epoch `e`, in order (one range unless the epoch shuffles documents; adjacent ranges merged).
+    pub fn ranges(&self, s: u32, e: u64, first: u64, end: u64) -> Vec<(u64, u64)> {
+        if self.cfg.documents.is_none() {
+            return vec![(first, end)];
+        }
+        let o = self.order(s, e);
+        let b = &self.cfg.documents.as_ref().expect("document bounds")[s as usize];
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        let mut k = o.starts.partition_point(|&x| x <= first) - 1;
+        let mut at = first;
+        while at < end {
+            let d = o.perm.apply(k as u64) as usize;
+            let to = end.min(o.starts[k + 1]);
+            let lo = b[d] + (at - o.starts[k]);
+            let hi = lo + (to - at);
+            match out.last_mut() {
+                Some(r) if r.1 == lo => r.1 = hi,
+                _ => out.push((lo, hi)),
+            }
+            at = to;
+            k += 1;
+        }
+        out
+    }
+
+    /// The document starts inside `(first, end)` of source `s`'s stream in epoch `e`, when the epoch shuffles
+    /// documents (`None` otherwise: the stored stream's own).
+    pub fn doc_starts(&self, s: u32, e: u64, first: u64, end: u64) -> Option<Vec<u64>> {
+        self.cfg.documents.as_ref()?;
+        let o = self.order(s, e);
+        let lo = o.starts.partition_point(|&x| x <= first);
+        let hi = o.starts.partition_point(|&x| x < end);
+        Some(o.starts[lo..hi].to_vec())
+    }
+
+    /// Where token `t` of source `s`'s stream in epoch `e` is in the stored stream.
+    pub fn stored_token(&self, s: u32, e: u64, t: u64) -> u64 {
+        self.ranges(s, e, t, t + 1)[0].0
     }
 
     pub fn config(&self) -> &TokenConfig {
@@ -375,6 +501,7 @@ mod tests {
             block: 100,
             seed: 7,
             ordered: false,
+            documents: None,
         }
     }
 
@@ -480,5 +607,94 @@ mod tests {
         let got: Vec<u64> = (0..100).map(|i| p.window_of(0, i).token / 8).collect();
         let want: Vec<u64> = (0..100).map(|i| i % 50).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn blend_counts_positions_before() {
+        let b = Blend::new(&[0.7, 0.2, 0.1], 100);
+        let mut n = [0u64; 3];
+        for p in 0..1234u64 {
+            for s in 0..3u32 {
+                assert_eq!(b.count_before(s, p), n[s as usize], "p {p} s {s}");
+            }
+            n[b.source_of(p).0 as usize] += 1;
+        }
+    }
+
+    /// Documents of 5, 9, 1, 30, 12, 7, 20 and 16 tokens (100 in all).
+    fn doc_bounds() -> Vec<u64> {
+        let mut b = vec![0u64];
+        for n in [5u64, 9, 1, 30, 12, 7, 20, 16] {
+            b.push(b.last().unwrap() + n);
+        }
+        b
+    }
+
+    #[test]
+    fn shuffled_documents_permute_whole_documents_per_epoch() {
+        let b = doc_bounds();
+        let p = TokenPlan::new(TokenConfig {
+            documents: Some(vec![b.clone()]),
+            ..cfg(vec![vec![40, 60]], vec![1.0])
+        });
+        let docs = |e: u64| -> Vec<(u64, u64)> {
+            // (the epoch's stream, document by document)
+            let mut out = Vec::new();
+            let mut at = 0;
+            let starts = p.doc_starts(0, e, 0, 100).unwrap();
+            for &x in starts.iter().chain(std::iter::once(&100)) {
+                if x > at {
+                    let r = p.ranges(0, e, at, x);
+                    assert_eq!(r.len(), 1, "a document is one stored range");
+                    out.push(r[0]);
+                }
+                at = x;
+            }
+            out
+        };
+        let mut want: Vec<(u64, u64)> = b.windows(2).map(|w| (w[0], w[1])).collect();
+        want.sort_unstable();
+        let mut orders = Vec::new();
+        for e in 0..4 {
+            let mut d = docs(e);
+            orders.push(d.clone());
+            d.sort_unstable();
+            assert_eq!(d, want, "epoch {e}: every document once, whole");
+            // The epoch's whole stream is every stored token once.
+            let mut all: Vec<u64> = p
+                .ranges(0, e, 0, 100)
+                .iter()
+                .flat_map(|&(a, z)| a..z)
+                .collect();
+            all.sort_unstable();
+            assert_eq!(all, (0..100).collect::<Vec<_>>());
+        }
+        assert!(
+            orders.windows(2).any(|w| w[0] != w[1]),
+            "a fresh order each epoch"
+        );
+        // A window's ranges are its tokens in the epoch's stream.
+        let e = 2;
+        let stream: Vec<u64> = p
+            .ranges(0, e, 0, 100)
+            .iter()
+            .flat_map(|&(a, z)| a..z)
+            .collect();
+        for w in 0..p.windows()[0] {
+            let got: Vec<u64> = p
+                .ranges(0, e, w * 8, w * 8 + 9)
+                .iter()
+                .flat_map(|&(a, z)| a..z)
+                .collect();
+            assert_eq!(got, stream[(w * 8) as usize..(w * 8 + 9) as usize]);
+            assert_eq!(p.stored_token(0, e, w * 8), stream[(w * 8) as usize]);
+        }
+    }
+
+    #[test]
+    fn stored_order_is_one_range() {
+        let p = TokenPlan::new(cfg(vec![vec![100]], vec![1.0]));
+        assert_eq!(p.ranges(0, 3, 17, 26), vec![(17, 26)]);
+        assert_eq!(p.doc_starts(0, 3, 0, 100), None);
     }
 }

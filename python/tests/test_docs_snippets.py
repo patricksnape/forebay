@@ -47,7 +47,7 @@ NEEDS = {"manifest_read.py": "ingest_shards.py"}
 def test_snippet(name, workdir):
     src = (SNIPPETS / name).read_text()
     # (optional libraries: the outputs pages' and the training frameworks' examples)
-    for dep in ("cupy", "jax", "flax", "lightning", "accelerate", "transformers", "keras", "albumentations"):
+    for dep in ("cupy", "jax", "flax", "lightning", "accelerate", "transformers", "trl", "keras", "albumentations"):
         # (found, not imported: Keras imported here, without the snippet's backend, would import TensorFlow)
         if re.search(rf"^(import|from) {dep}\b", src, re.M) and importlib.util.find_spec(dep) is None:
             pytest.skip(f"{dep} is not installed")

@@ -42,6 +42,7 @@ fn token_cfg(
     packing: Option<i32>,
     int64: bool,
     last: &str,
+    shuffle_documents: bool,
 ) -> PyResult<TokenLaneConfig> {
     let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
     cfg.weights = weights;
@@ -51,6 +52,7 @@ fn token_cfg(
     cfg.block = block;
     cfg.seed = seed;
     cfg.ordered = ordered;
+    cfg.shuffle_documents = shuffle_documents;
     cfg.start_step = start_step;
     cfg.rank = Rank {
         size: dp_size,
@@ -118,7 +120,8 @@ impl TokenLane {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap"))]
+        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
+        shuffle_documents=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -153,6 +156,7 @@ impl TokenLane {
         packing: Option<i32>,
         int64: bool,
         last: &str,
+        shuffle_documents: bool,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -191,6 +195,7 @@ impl TokenLane {
             packing,
             int64,
             last,
+            shuffle_documents,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         Ok(TokenLane {
@@ -259,7 +264,8 @@ impl TokenPlanner {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap"))]
+        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
+        shuffle_documents=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -294,6 +300,7 @@ impl TokenPlanner {
         packing: Option<i32>,
         int64: bool,
         last: &str,
+        shuffle_documents: bool,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
             uri,
@@ -329,6 +336,7 @@ impl TokenPlanner {
             packing,
             int64,
             last,
+            shuffle_documents,
         )?;
         let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
         Ok(TokenPlanner { planner, cfg })
@@ -342,6 +350,21 @@ impl TokenPlanner {
             .detach(|| forebay_engine::tokens::cuts(&self.cfg))
             .map_err(err)?;
         Ok((c.documents, c.cut, c.lost))
+    }
+
+    /// Per source: (targets, supervised targets) of one pass over it in the stored order
+    /// (forebay_engine::tokens::supervision; reads the loss masks, and the ids when windows mask after eos).
+    fn supervision(&self, py: Python<'_>) -> PyResult<Vec<(u64, u64)>> {
+        let v = py
+            .detach(|| forebay_engine::tokens::supervision(&self.cfg))
+            .map_err(err)?;
+        Ok(v.into_iter().map(|x| (x.targets, x.supervised)).collect())
+    }
+
+    /// Each source's samples in the plan's first `steps` global steps (all ranks; padding and dropped samples left
+    /// out).
+    fn source_samples(&self, steps: u64) -> Vec<u64> {
+        self.planner.opened.source_samples(steps)
     }
 
     /// Windows of one epoch: every source's windows once.
@@ -440,7 +463,7 @@ impl TokenPlanner {
                         // (a Partial epoch's padding is not read)
                         if slot < valid && seen.insert((s, e, c)) {
                             let (lo, hi) = o.chunk_tokens(s, c);
-                            reads += 1;
+                            reads += o.chunk_reads(s, e, c);
                             bytes += (hi - lo) * tb;
                         }
                     }

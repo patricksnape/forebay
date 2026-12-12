@@ -46,6 +46,8 @@ pub struct TokenLaneConfig {
     pub seed: u64,
     /// Storage order instead of the shuffle.
     pub ordered: bool,
+    /// Shuffle each source's documents every epoch before cutting windows ([`forebay_plan::tokens`]).
+    pub shuffle_documents: bool,
     /// This rank's samples per step.
     pub batch: usize,
     pub rank: crate::Rank,
@@ -403,6 +405,7 @@ impl TokenLaneConfig {
             block: 4096,
             seed: 0,
             ordered: false,
+            shuffle_documents: false,
             batch,
             rank: Default::default(),
             start_step: 0,
@@ -574,16 +577,70 @@ impl Opened {
         }
     }
 
-    /// An item's (number in its epoch or source, first token): a window's number in the source, or a bin's in
-    /// its epoch.
+    /// An item's (number in its epoch or source, first token in the source's stored stream): a window's number
+    /// in the source's stream of its epoch, or a bin's in its epoch.
     pub fn place(&self, it: &Item) -> (u64, u64) {
         match (it, &self.docs_plan) {
-            (Item::Window(w), _) => (w.token / self.plan.config().seq, w.token),
+            (Item::Window(w), _) => (
+                w.token / self.plan.config().seq,
+                self.plan.stored_token(w.source, w.epoch, w.token),
+            ),
             (Item::Bin(b), Some(dp)) => {
                 (b.bin, b.docs.first().map_or(0, |&d| dp.doc(b.source, d).0))
             }
             (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
         }
+    }
+
+    /// The reads of source `s`'s chunk `c` in source epoch `e`: its stored token ranges (one, unless the epoch
+    /// shuffles documents).
+    pub fn chunk_reads(&self, s: u32, e: u64, c: u64) -> u64 {
+        if self.docs_plan.is_some() {
+            return 1;
+        }
+        let (lo, hi) = self.plan.chunk_tokens(s, c);
+        self.plan.ranges(s, e, lo, hi).len() as u64
+    }
+
+    /// Each source's samples in the plan's first `steps` global steps (all ranks; a `Last::Partial` epoch's
+    /// padding left out, a `Last::Drop` epoch's dropped samples too).
+    pub fn source_samples(&self, steps: u64) -> Vec<u64> {
+        let blend = match &self.docs_plan {
+            Some(dp) => dp.blend(),
+            None => self.plan.blend(),
+        };
+        let st = self.steps;
+        let n = blend.shares().len();
+        let mut out = vec![0u64; n];
+        let mut add = |a: u64, b: u64| {
+            for (s, o) in out.iter_mut().enumerate() {
+                *o += blend.count_before(s as u32, b) - blend.count_before(s as u32, a);
+            }
+        };
+        if st.last == Last::Wrap {
+            add(0, steps * st.global);
+            return out;
+        }
+        // (every epoch owns whole steps: its plan samples are [e * per_epoch, e * per_epoch + delivered))
+        let owned = match st.last {
+            Last::Drop => st.per_epoch / st.global,
+            _ => st.per_epoch.div_ceil(st.global),
+        }
+        .max(1);
+        let (full, rem) = (steps / owned, steps % owned);
+        let whole = (owned * st.global).min(st.per_epoch);
+        if full > 0 {
+            // (every whole epoch delivers the same samples of the blend's period: add them epoch by epoch, which
+            // stays exact when per_epoch is not a multiple of the blend's block)
+            for e in 0..full {
+                add(e * st.per_epoch, e * st.per_epoch + whole);
+            }
+        }
+        if rem > 0 {
+            let a = full * st.per_epoch;
+            add(a, a + (rem * st.global).min(st.per_epoch));
+        }
+        out
     }
 
     /// The dataset row holding token `token` of source `s`'s stream.
@@ -639,6 +696,31 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             )));
         }
     }
+    if cfg.shuffle_documents && cfg.packing.is_some() {
+        return Err(Error::Other(
+            "packing and shuffled documents together: packing sets the documents' order".into(),
+        ));
+    }
+    let doc_starts =
+        if cfg.docs.any() || cfg.fim.is_some() || cfg.packing.is_some() || cfg.shuffle_documents {
+            doc_starts(cfg, &manifest, &rows_of, &locs, &transport, rt)?
+        } else {
+            vec![Vec::new(); rows_of.len()]
+        };
+    // Each source's documents' bounds in its stream (0 first, its end last).
+    let bounds = || -> Vec<Vec<u64>> {
+        rows_of
+            .iter()
+            .zip(&doc_starts)
+            .map(|(rows, starts)| {
+                let total: u64 = rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).sum();
+                std::iter::once(0)
+                    .chain(starts.iter().copied().filter(|&x| x > 0 && x < total))
+                    .chain(std::iter::once(total))
+                    .collect()
+            })
+            .collect()
+    };
     let plan = Arc::new(TokenPlan::new(TokenConfig {
         sources: rows_of
             .iter()
@@ -653,12 +735,8 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
         block: cfg.block.max(n_src as u64),
         seed: cfg.seed,
         ordered: cfg.ordered,
+        documents: cfg.shuffle_documents.then(bounds),
     }));
-    let doc_starts = if cfg.docs.any() || cfg.fim.is_some() || cfg.packing.is_some() {
-        doc_starts(cfg, &manifest, &rows_of, &locs, &transport, rt)?
-    } else {
-        vec![Vec::new(); rows_of.len()]
-    };
     let docs_plan = match cfg.packing {
         None => None,
         Some(_) => {
@@ -667,19 +745,8 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
                     "packing and FIM together: pack the documents, or rewrite them".into(),
                 ));
             }
-            let bounds = rows_of
-                .iter()
-                .zip(&doc_starts)
-                .map(|(rows, starts)| {
-                    let total: u64 = rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).sum();
-                    std::iter::once(0)
-                        .chain(starts.iter().copied().filter(|&x| x > 0 && x < total))
-                        .chain(std::iter::once(total))
-                        .collect()
-                })
-                .collect();
             Some(Arc::new(DocPlan::new(DocConfig {
-                bounds,
+                bounds: bounds(),
                 weights: cfg.weights.clone(),
                 capacity: cfg.seq + 1,
                 chunk: cfg.chunk.max(1),
@@ -814,6 +881,128 @@ pub fn cuts(cfg: &TokenLaneConfig) -> Result<Cuts> {
                 out.lost += 1;
             }
         }
+    }
+    Ok(out)
+}
+
+/// Tokens read at once by [`supervision`].
+const SUPERVISION_READ: u64 = 1 << 20;
+
+/// One pass over each source: its targets, and those that count in the loss (`loss_mask`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Supervision {
+    /// Targets of the source's samples in one pass: every window's `seq` targets, or (packing) each document's
+    /// ids after its first, up to the cut.
+    pub targets: u64,
+    /// The targets the loss mask counts: the dataset's masks (a row without one counts every id), and with
+    /// `docs.eos` on windows, not a target whose input is the end-of-document id.
+    pub supervised: u64,
+}
+
+/// The targets and supervised targets of one pass over each source, in the stored order. Reads the loss masks, and
+/// the ids too when windows mask after `docs.eos`; reads nothing when neither applies.
+pub fn supervision(cfg: &TokenLaneConfig) -> Result<Vec<Supervision>> {
+    let rt = cfg.tuning.runtime(1)?;
+    let eos = if cfg.packing.is_none() {
+        cfg.docs.eos
+    } else {
+        None
+    };
+    let cfg = &TokenLaneConfig {
+        docs: DocSpec::default(),
+        fim: None,
+        loss_mask: true,
+        shuffle_documents: false,
+        ..cfg.clone()
+    };
+    let o = open(cfg, &rt)?;
+    let tb = cfg.token_bytes as u64;
+    let sched = Scheduler::new(
+        o.transport.clone(),
+        forebay_core::Arena::heap(2 * (SUPERVISION_READ * tb) as usize),
+        forebay_io::Config::default(),
+    );
+    let read = |obj: u32, a: u64, b: u64| -> Result<Vec<u8>> {
+        let r = Read::new(o.objects[obj as usize].clone(), a..b);
+        let buf = rt
+            .block_on(sched.read(r))
+            .map_err(|e| Error::Read(e.to_string()))?;
+        Ok(buf.to_vec())
+    };
+    let mut out = Vec::new();
+    for s in 0..o.rows_of.len() as u32 {
+        let rows = &o.rows_of[s as usize];
+        // The stream's targets: intervals [first, end) of tokens, sorted.
+        let intervals: Vec<(u64, u64)> = match &o.docs_plan {
+            Some(dp) => {
+                let cap = dp.config().capacity;
+                dp.config().bounds[s as usize]
+                    .windows(2)
+                    .map(|w| (w[0] + 1, w[0] + (w[1] - w[0]).min(cap)))
+                    .filter(|(a, b)| a < b)
+                    .collect()
+            }
+            None => vec![(1, o.plan.windows()[s as usize] * cfg.seq + 1)],
+        };
+        let targets: u64 = intervals.iter().map(|(a, b)| b - a).sum();
+        if o.loss_locs.is_none() && eos.is_none() {
+            out.push(Supervision {
+                targets,
+                supervised: targets,
+            });
+            continue;
+        }
+        let (lo, hi) = (intervals[0].0, intervals.last().unwrap().1);
+        let mut supervised = 0u64;
+        let mut k = 0usize;
+        let mut x = lo;
+        while x < hi {
+            let y = (x + SUPERVISION_READ).min(hi);
+            // The masks of tokens [x, y) (1 where a row has none), and with eos the ids of [x - 1, y).
+            let mut mask: Vec<u8> = Vec::with_capacity((y - x) as usize);
+            for (shard, off, n) in o.plan.spans(s, x, y) {
+                match o.loss_locs.as_ref().map(|l| l.at(rows[shard as usize], 0)) {
+                    Some((obj, base, len)) if len > 0 => {
+                        mask.extend(read(obj, base + off, base + off + n)?)
+                    }
+                    _ => mask.resize(mask.len() + n as usize, 1),
+                }
+            }
+            let ids: Vec<i32> = match eos {
+                None => Vec::new(),
+                Some(_) => {
+                    let mut v = vec![0i32; (y - x + 1) as usize];
+                    let mut at = 0usize;
+                    for (shard, off, n) in o.plan.spans(s, x - 1, y) {
+                        let (obj, base, _) = o.locs.at(rows[shard as usize], 0);
+                        let b = read(obj, base + off * tb, base + (off + n) * tb)?;
+                        ids_into(&mut v[at..at + n as usize], &b, tb as usize);
+                        at += n as usize;
+                    }
+                    v
+                }
+            };
+            // (the intervals that meet [x, y))
+            while k < intervals.len() && intervals[k].1 <= x {
+                k += 1;
+            }
+            let mut j = k;
+            while j < intervals.len() && intervals[j].0 < y {
+                let (a, b) = (intervals[j].0.max(x), intervals[j].1.min(y));
+                for t in a..b {
+                    let i = (t - x) as usize;
+                    if mask[i] != 0 && eos.is_none_or(|e| ids[i] != e) {
+                        supervised += 1;
+                    }
+                }
+                j += 1;
+            }
+            x = y;
+        }
+        out.push(Supervision {
+            targets,
+            supervised,
+        });
     }
     Ok(out)
 }
@@ -1367,12 +1556,21 @@ impl Worker {
         let tb = self.cfg.token_bytes as u64;
         let chunks: Vec<ChunkReads> = wanted
             .iter()
-            .map(|&((s, _, c), _)| {
+            .map(|&((s, e, c), _)| {
                 let (first, end) = match &self.docs_plan {
                     Some(dp) => dp.chunk_tokens(s, c),
                     None => self.plan.chunk_tokens(s, c),
                 };
-                let spans = self.plan.spans(s, first, end);
+                // (the stored ranges of the chunk's tokens: one, unless the epoch shuffles documents)
+                let spans: Vec<_> = if self.docs_plan.is_some() {
+                    self.plan.spans(s, first, end)
+                } else {
+                    self.plan
+                        .ranges(s, e, first, end)
+                        .into_iter()
+                        .flat_map(|(a, b)| self.plan.spans(s, a, b))
+                        .collect()
+                };
                 let rows = &self.rows_of[s as usize];
                 let ids = spans
                     .iter()
@@ -1575,10 +1773,14 @@ impl Worker {
         }
     }
 
-    /// An item's (number, first token): a window's number in its source, or a bin's in its epoch.
+    /// An item's (number, first token in the stored stream): a window's number in its source's stream of its
+    /// epoch, or a bin's in its epoch.
     fn place(&self, it: &Item) -> (u64, u64) {
         match (it, &self.docs_plan) {
-            (Item::Window(w), _) => (w.token / self.cfg.seq, w.token),
+            (Item::Window(w), _) => (
+                w.token / self.cfg.seq,
+                self.plan.stored_token(w.source, w.epoch, w.token),
+            ),
             (Item::Bin(b), Some(dp)) => {
                 (b.bin, b.docs.first().map_or(0, |&d| dp.doc(b.source, d).0))
             }
@@ -1621,12 +1823,18 @@ impl Worker {
         if !(docs.any() || fim.is_some()) {
             return (Vec::new(), mask);
         }
-        let ds = &self.doc_starts[w.source as usize];
-        let (lo, hi) = (
-            ds.partition_point(|&x| x <= w.token),
-            ds.partition_point(|&x| x < w.token + t1 as u64),
-        );
-        let rel: Vec<usize> = ds[lo..hi].iter().map(|&x| (x - w.token) as usize).collect();
+        let end = w.token + t1 as u64;
+        let rel: Vec<usize> = match self.plan.doc_starts(w.source, w.epoch, w.token, end) {
+            Some(ds) => ds.iter().map(|&x| (x - w.token) as usize).collect(),
+            None => {
+                let ds = &self.doc_starts[w.source as usize];
+                let (lo, hi) = (
+                    ds.partition_point(|&x| x <= w.token),
+                    ds.partition_point(|&x| x < end),
+                );
+                ds[lo..hi].iter().map(|&x| (x - w.token) as usize).collect()
+            }
+        };
         let seed = self.cfg.seed;
         let starts = shape_window(row, &rel, docs.eos, fim, |k| {
             forebay_plan::philox::philox4x32_10(
@@ -2005,5 +2213,162 @@ mod tests {
         let starts = shape_window(&mut t, &[7], None, Some(&fim(0.0, 0.0)), |_| [0, 1, 2, 3]);
         assert_eq!(t, (0..20).collect::<Vec<_>>());
         assert_eq!(starts, vec![0, 7]);
+    }
+
+    #[test]
+    fn shuffled_documents_cut_windows_from_whole_documents_in_a_new_order_each_epoch() {
+        // One source of 1000 ids in two shards, documents of 37 ids (the last of each shard shorter).
+        let (dir, sources) = dataset_docs("docshuffle", &[(0, 600), (0, 400)], Some(37));
+        let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 4, 16, sources.clone());
+        cfg.int64 = false;
+        cfg.chunk = 4;
+        cfg.pool = 3;
+        cfg.shuffle_documents = true;
+        cfg.docs.cu_seqlens = true;
+        let mut lane = TokenLane::new(cfg.clone()).unwrap();
+        let windows = lane.plan().windows()[0] as usize;
+        assert_eq!(windows, 999 / 16);
+        // The documents, as id ranges: each shard's ends every 37 ids.
+        let mut docs: Vec<(i32, i32)> = Vec::new();
+        for (base, n) in [(0i32, 600i32), (600, 400)] {
+            let mut a = 0;
+            while a < n {
+                docs.push((base + a, base + (a + 37).min(n)));
+                a += 37;
+            }
+        }
+        // Each epoch's stream, rebuilt from its windows: stream[w * 16 + i] is window w's id i.
+        let mut streams = vec![vec![-1i32; windows * 16 + 1]; 3];
+        for step in 0..(3 * windows as u64).div_ceil(4) {
+            let b = lane.next_batch().unwrap();
+            assert_eq!(b.step, step);
+            let v = ids(&b, 4 * 17);
+            for slot in 0..4 {
+                let Some(stream) = streams.get_mut(b.epochs[slot] as usize) else {
+                    continue;
+                };
+                let w = b.windows[slot] as usize;
+                let row = &v[slot * 17..slot * 17 + 17];
+                for (i, &id) in row.iter().enumerate() {
+                    assert!(stream[w * 16 + i] == -1 || stream[w * 16 + i] == id);
+                    stream[w * 16 + i] = id;
+                }
+                // Each document start inside the window's inputs is a segment boundary.
+                for (i, id) in row.iter().enumerate().take(16).skip(1) {
+                    if docs.iter().any(|d| d.0 == *id) {
+                        assert!(b.cu_seqlens.contains(&((slot * 16 + i) as i32)));
+                    }
+                }
+                assert_eq!(b.rows[slot], u64::from(row[0] >= 600));
+            }
+        }
+        for (epoch, stream) in streams.iter().enumerate() {
+            // Every id at most once, and each document's ids together and in order.
+            assert!(
+                stream.iter().all(|&x| x >= 0),
+                "epoch {epoch}: every window delivered"
+            );
+            let mut sorted: Vec<i32> = stream.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(
+                sorted.len(),
+                stream.len(),
+                "epoch {epoch}: every token once"
+            );
+            let mut at = 0;
+            while at < stream.len() {
+                let d = docs
+                    .iter()
+                    .find(|d| d.0 <= stream[at] && stream[at] < d.1)
+                    .unwrap();
+                let n = ((d.1 - stream[at]) as usize).min(stream.len() - at);
+                assert!(
+                    at == 0 || stream[at] == d.0,
+                    "epoch {epoch}: a document cut at {at}"
+                );
+                assert_eq!(
+                    &stream[at..at + n],
+                    &(stream[at]..stream[at] + n as i32).collect::<Vec<_>>()[..]
+                );
+                at += n;
+            }
+        }
+        assert!(
+            streams[0] != streams[1] && streams[1] != streams[2],
+            "a new order each epoch"
+        );
+        // Resuming at a later step delivers the same batches.
+        let mut again = TokenLane::new(TokenLaneConfig {
+            start_step: 20,
+            ..cfg.clone()
+        })
+        .unwrap();
+        let mut fresh = TokenLane::new(cfg).unwrap();
+        for _ in 0..20 {
+            fresh.next_batch().unwrap();
+        }
+        for _ in 0..10 {
+            let (a, b) = (fresh.next_batch().unwrap(), again.next_batch().unwrap());
+            assert_eq!(ids(&a, 4 * 17), ids(&b, 4 * 17));
+            assert_eq!(a.cu_seqlens, b.cu_seqlens);
+        }
+        drop((lane, fresh, again));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn source_samples_count_what_the_steps_deliver() {
+        let (dir, sources) = dataset("srcsamples", &[(0, 700), (1, 400), (0, 300)]);
+        for last in [Last::Wrap, Last::Drop, Last::Partial] {
+            let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 3, 16, sources.clone());
+            cfg.weights = vec![3.0, 1.0];
+            cfg.block = 8;
+            cfg.last = last;
+            cfg.rank = crate::Rank { size: 2, rank: 0 };
+            let pl = TokenPlanner::new(&cfg).unwrap();
+            let o = &pl.opened;
+            for steps in [0u64, 1, 7, 13, 40, 101] {
+                let mut want = [0u64; 2];
+                for t in 0..steps {
+                    let valid = o.steps.valid(t, 1, 0);
+                    for p in t * 6..t * 6 + valid {
+                        want[o.item(p).source() as usize] += 1;
+                    }
+                }
+                assert_eq!(o.source_samples(steps), want, "{last:?} {steps} steps");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn supervision_counts_masked_targets_of_a_pass() {
+        // 200 ids in documents of 37; with eos 74 (an id of the stream), the target after it does not count.
+        let (dir, sources) = dataset_docs("supervision", &[(0, 200)], Some(37));
+        let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 2, 16, sources);
+        cfg.loss_mask = true;
+        let all = supervision(&cfg).unwrap();
+        assert_eq!(
+            all,
+            vec![Supervision {
+                targets: 12 * 16,
+                supervised: 12 * 16
+            }]
+        );
+        cfg.docs.eos = Some(74);
+        assert_eq!(supervision(&cfg).unwrap()[0].supervised, 12 * 16 - 1);
+        cfg.docs.eos = None;
+        cfg.packing = Some(0);
+        cfg.chunk = 1;
+        // Documents of 37 ids (the last 15) in samples of 17: each keeps 17 ids and 16 targets, the last 14.
+        assert_eq!(
+            supervision(&cfg).unwrap()[0],
+            Supervision {
+                targets: 5 * 16 + 14,
+                supervised: 5 * 16 + 14
+            }
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

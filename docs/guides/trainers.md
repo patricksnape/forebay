@@ -37,6 +37,7 @@ interrupted. forebay ships none of this code: each script shows the few lines a 
 | [Lightning Fabric](#lightning-fabric) | your loop over the pipeline | `fabric.save`, with `pipe.state_dict()` | `devices=N` |
 | [Accelerate](#hugging-face-accelerate) | your loop over the pipeline | `accelerator.save_state`, as a registered object | `accelerate launch`, `torchrun` |
 | [Transformers `Trainer`](#transformers-trainer) | `get_train_dataloader` returns a `forebay.Epochs` | a callback, next to each checkpoint | `torchrun` |
+| [Causal language models](#causal-language-models) | a plain loop, the `Trainer` or TRL's `SFTTrainer`, with the targets mapped to `labels` | as above | as above |
 | [Keras 3](#keras-3) | a generator for `fit` | a callback at an epoch's end | one process |
 | [JAX and Flax](#jax-and-flax) | your loop; one global `jax.Array` per step | your checkpoint, with `pipe.state_dict()` | `jax.distributed` |
 
@@ -132,6 +133,100 @@ rank 0: resumed after batch 9, the same rows as the first run: True
 
 Several GPUs: `torchrun --nproc_per_node 4 trainer_transformers.py`.
 
+## Causal language models
+
+A token pipeline's `batch["tokens"]` is `(B, seq_len + 1)` and not shifted: the inputs are `tokens[:, :-1]` and the
+next-token targets `tokens[:, 1:]` ([Language models](language-models.md#windows)). `batch["loss_mask"]` is aligned
+with the targets, and `position_ids` and `cu_seqlens` with the inputs. A Hugging Face causal LM
+(`AutoModelForCausalLM`) shifts the `labels` it is given by one before its loss, so forebay's targets need care:
+
+| Call | What the model trains on |
+|---|---|
+| `input_ids=tokens[:, :-1], labels=tokens[:, 1:]` | the token two ahead: the targets are shifted twice |
+| `input_ids=tokens[:, :-1], labels=tokens[:, :-1]` | the next token, but each sample's last target is dropped |
+| `input_ids=tokens[:, :-1], labels=targets, shift_labels=targets` | the next token, every target: `shift_labels` tells the model they are shifted already |
+
+`targets` is `tokens[:, 1:]` with -100 where `loss_mask` is 0. `shift_labels` reaches the loss of the models
+whose `forward` passes its extra arguments on to their loss (Llama, Qwen, Mistral and most others in Transformers
+4.57 and 5); read the installed model's `forward` before relying on it. `labels` is still needed, since the model
+computes a loss only when it is given.
+
+Packed documents (`DocumentPacking`) attend only within themselves when the model reads the documents from
+`position_ids`. Transformers' SDPA and eager attention do so only when the call has no attention mask and no cache,
+so pass `use_cache=False`. FlashAttention's variable-length kernels take `cu_seqlens` instead.
+
+The three scripts below train a small Llama, built from a config so that nothing is downloaded, on packed prompt
+and response records (`make_toy_lm.py`, which writes `data/lm-tok` and its tokenizer). Each checks its loss
+against an explicit cross-entropy of the same targets.
+
+```python
+--8<-- "snippets/make_toy_lm.py"
+```
+
+### A plain loop
+
+The loss the model computes from `labels` and `shift_labels` equals the masked cross-entropy of the targets. The
+script also checks that the packed documents train as they would apart: the summed loss of a packed batch equals
+the summed loss of its documents run one at a time.
+
+```python
+--8<-- "snippets/trainer_causal_lm.py"
+```
+
+```text
+loss 2.4985 = explicit cross-entropy 2.4985
+summed loss of the packed documents: 209.878, the same as apart
+loss after 100 steps: 0.045
+```
+
+### The Transformers `Trainer`
+
+A `.map` stage adds the keys the `Trainer` reads: `input_ids`, and `labels`, the targets with -100 where no loss
+counts. The `Trainer` counts the `labels` that are not -100 in each optimizer step, over its micro-batches and
+ranks, as `num_items_in_batch`, and divides the summed loss by that count. A batch without `labels` loses this, and
+gradient accumulation then weights the micro-batches unequally. `compute_loss` hands the model its own keys only,
+with `shift_labels` and `use_cache=False`, and leaves the normalisation to the `Trainer`. The rest is as in
+[Transformers `Trainer`](#transformers-trainer): `forebay.Epochs(..., length=forebay.EpochLength.LEFT)`, the
+callback that keeps the pipeline's position in each checkpoint, and `ignore_data_skip` or
+`get_resumed_dataloader`.
+
+The `Trainer` holds an optimizer step's micro-batches while it fetches the next step's, so the pipeline keeps
+more batches out than its default 4: `forebay.tuning.Loader(max_batches_out=)` of twice
+`gradient_accumulation_steps` plus 2.
+
+The script trains four optimizer steps of two micro-batches each, then trains the same batches in a plain loop
+with the explicit loss and checks that both give the same weights. It then resumes from the checkpoint at step 2
+and checks that the resumed run ends with the same weights again.
+
+```python
+--8<-- "snippets/trainer_transformers_lm.py"
+```
+
+```text
+Trainer and the explicit loss trained the same weights
+resumed from step 2: the same weights as the run that was not interrupted
+```
+
+### TRL's `SFTTrainer`
+
+`SFTTrainer` is a `Trainer` subclass, and the same keys serve it. Three settings differ:
+
+- `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns off TRL's tokenizing and packing, which forebay
+  does. `SFTTrainer` still requires a `train_dataset`, so a one-row placeholder stands in.
+- TRL's loss reads `labels` and accepts already shifted targets as `shift_labels`, which it scores without shifting.
+  It divides the summed loss by `num_items_in_batch`, as the `Trainer` does.
+- `SFTConfig` trains in bfloat16 by default; the script sets `bf16=False` to compare with a float32 reference.
+
+TRL's GPU loss kernel needs compute capability 8.0 or higher, so on an older GPU the script trains on the CPU.
+
+```python
+--8<-- "snippets/trainer_trl.py"
+```
+
+```text
+SFTTrainer and the explicit loss trained the same weights
+```
+
 ## Keras 3
 
 With the PyTorch backend, forebay's tensors are Keras's tensors. `fit` takes a generator, with
@@ -174,6 +269,7 @@ The documentation's tests run each script as shown. `python/tests/test_trainers.
 CPU processes: two Lightning and Fabric ranks, two Accelerate, `Trainer` and JAX processes, and Keras on
 the CPU. It checks that the ranks share no row within a step and that each resumed run trains on the rows
 of the uninterrupted one. The `Trainer` resume is checked in one process: the `Trainer` saves the optimizer
-state of CPU processes on the device `cpu:0`, which `torch.load` cannot load back. The versions checked are
-PyTorch 2.14.1, Lightning 2.6.6, Accelerate 1.16.0, Transformers 4.57.6, Keras 3.16.0, JAX 0.12.1, Flax
+state of CPU processes on the device `cpu:0`, which `torch.load` cannot load back. The causal language model
+scripts run in one process and check the weights they train against a plain loop with an explicit cross-entropy. The versions checked are
+PyTorch 2.14.1, Lightning 2.6.6, Accelerate 1.16.0, Transformers 4.57.6, TRL 1.20.0, Keras 3.16.0, JAX 0.12.1, Flax
 0.12.12 and Optax 0.2.9.

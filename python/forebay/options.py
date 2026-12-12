@@ -293,6 +293,16 @@ class FIM:
             raise ValueError("FIM(rate=, spm_rate=): probabilities in [0, 1]")
 
 
+class DocumentOrder(Option):
+    """`Pipeline.tokens(document_order=)`: the order of a source's documents in the stream that windows are cut from."""
+    STORAGE = "storage"
+    """The documents as stored, the same stream every epoch: the plan's shuffle permutes its windows."""
+    SHUFFLED = "shuffled"
+    """A fresh order of the documents every epoch, from the seed, the source and the source's epoch, as Megatron-LM's
+    GPT dataset shuffles them: the documents that share a window change from epoch to epoch. The plan's shuffle then
+    permutes the windows of that stream."""
+
+
 @dataclass(frozen=True)
 class DocumentPacking:
     """`Pipeline.tokens` spec: whole documents packed into each sample, as supervised fine-tuning wants them.

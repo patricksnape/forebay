@@ -14,6 +14,10 @@
 
 ::: forebay.resources.CacheModel
 
+::: forebay.token_budget.TokenBudget
+
+::: forebay.token_budget.SourceBudget
+
 ::: forebay.explain.Report
 
 ::: forebay.explain.Finding

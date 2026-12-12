@@ -39,7 +39,7 @@ from numpy.typing import ArrayLike
 from forebay import _forebay
 from forebay import options as _options
 from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of
-from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
+from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from forebay._forebay import CpuPool
     from forebay.annotations import Attributes
     from forebay.resources import Resources
+    from forebay.token_budget import TokenBudget
     from forebay.arrays import Library
     from forebay.check import CheckReport
     from forebay.explain import Report
@@ -161,7 +162,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "Plan", "Order", "StorageWindow", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "TimeWindows", "Clips", "ClipUnits",
-           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentPacking", "FIM", "RulePolicy", "Multi",
+           "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
@@ -169,7 +170,8 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
 _SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
-               "mosaic", "options", "priming", "randaugment", "resources", "schema", "sizing", "text", "tuning", "writer")
+               "mosaic", "options", "priming", "randaugment", "resources", "schema", "sizing", "text", "token_budget", "tuning",
+               "writer")
 
 
 def __dir__() -> list[str]:
@@ -314,6 +316,9 @@ class _Stats(TypedDict):
     map_ns: NotRequired[dict[str, tuple[int, int]]]
     #: Seconds before the first batch (explain's steady-state view).
     startup: NotRequired[float]
+    #: A token lane's loss mask: per source, the supervised targets and the target slots delivered.
+    supervised: NotRequired[NDArray]
+    target_slots: NotRequired[NDArray]
 
 
 class _LaneSnapshot:
@@ -1361,6 +1366,7 @@ class _Tokens:
     loss_mask: bool = False
     packing: DocumentPacking | None = None
     dtype: DType = DType.INT64
+    document_order: DocumentOrder = DocumentOrder.STORAGE
 
 
 @dataclass(frozen=True)
@@ -2292,7 +2298,8 @@ class Pipeline:
 
     def tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
                fim: FIM | None = None, loss_mask: bool = False,
-               packing: DocumentPacking | None = None, dtype: DType = DType.INT64) -> Pipeline:
+               packing: DocumentPacking | None = None, dtype: DType = DType.INT64,
+               document_order: DocumentOrder = DocumentOrder.STORAGE) -> Pipeline:
         """Deliver windows of a tokenized corpus for language-model training.
 
         The dataset is token shards indexed with [`forebay.index.tokens`][forebay.index.tokens]:
@@ -2319,6 +2326,9 @@ class Pipeline:
         token), `source` (the source's code), `window` (its window in the source: its first token is
         `window * seq_len` of the source's stream) and `source_epoch` (its pass over its source).
 
+        `document_order=forebay.DocumentOrder.SHUFFLED` shuffles each source's documents every epoch before the
+        windows are cut, as Megatron-LM does, so the documents that share a window change from epoch to epoch.
+
         `documents=forebay.Documents(...)` adds document boundaries to each batch (`cu_seqlens` and `max_seqlen`,
         `segment_ids`, `position_ids`), for attention that stays within documents. `fim=forebay.FIM(...)` rewrites
         documents for fill-in-the-middle training.
@@ -2339,14 +2349,19 @@ class Pipeline:
             packing: Pack whole documents into each sample ([`forebay.DocumentPacking`][forebay.DocumentPacking])
                 instead of cutting windows from the stream. `batch["window"]` is then each sample's bin in its
                 source's epoch.
+            document_order: The order of each source's documents in the stream the windows are cut from
+                ([`forebay.DocumentOrder`][forebay.DocumentOrder]). `DocumentOrder.SHUFFLED` permutes the documents
+                every epoch. Documents end at each file's end and at the ends the document index records, and
+                `batch["window"]` counts windows in that epoch's stream. Each document then costs a read of its own.
 
         Returns:
             A pipeline that delivers token windows.
 
         Raises:
             ValueError: `seq_len` is not positive, `documents` and `fim` give different `eos` ids, `loss_mask` or
-                `packing` comes with `fim` (the rewrite moves the ids they cover), or `dtype` is not an integer
-                type it delivers."""
+                `packing` comes with `fim` (the rewrite moves the ids they cover), `packing` comes with
+                `DocumentOrder.SHUFFLED` (packing orders the documents itself), or `dtype` is not an integer type it
+                delivers."""
         if int(seq_len) < 1:
             raise ValueError("Pipeline.tokens(seq_len=): a positive number of tokens")
         if (documents is not None and fim is not None and None not in (documents.eos, fim.eos)
@@ -2359,8 +2374,13 @@ class Pipeline:
         dtype = dtype_of(dtype, "Pipeline.tokens(dtype=)")
         if dtype not in (DType.INT64, DType.INT32):
             raise ValueError("Pipeline.tokens(dtype=): forebay.DType.INT64 or forebay.DType.INT32")
+        if not isinstance(document_order, DocumentOrder):
+            raise TypeError("Pipeline.tokens(document_order=): a forebay.DocumentOrder")
+        if packing is not None and document_order is DocumentOrder.SHUFFLED:
+            raise ValueError("Pipeline.tokens: packing and DocumentOrder.SHUFFLED together: packing orders the "
+                             "documents itself")
         return replace(self._without_implicit_lane(), _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing,
-                                             dtype))
+                                             dtype, document_order))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None,
@@ -3392,7 +3412,7 @@ class Pipeline:
             # (a token pipeline's settings choose each sample's tokens: its window, boundaries, packing, FIM, mask)
             own = None if tk is None else {"tokens": {
                 "column": tk.column, "seq_len": tk.seq_len, "documents": tk.documents, "fim": tk.fim,
-                "loss_mask": tk.loss_mask, "packing": tk.packing}}
+                "loss_mask": tk.loss_mask, "packing": tk.packing, "document_order": tk.document_order}}
             cache[key] = (self.plan, _resume.fingerprint(self.plan, own))  # (the plan kept alive: ids stay unique)
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
@@ -3799,6 +3819,11 @@ class Pipeline:
             # (each step's failures, counted before the maps; absent for device sub-pipelines, whose batches count them)
             fails = self._state.get("_fails")
             self._check_failures(st, item, fails.popleft() if fails else None)
+            sup = self._state.get("_supervised")
+            if sup:  # (a token lane's loss mask: supervised targets and target slots, per source)
+                counted, slots = sup.popleft()
+                st["supervised"] = st["supervised"] + counted if "supervised" in st else counted
+                st["target_slots"] = st["target_slots"] + slots if "target_slots" in st else slots
             yield item
 
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
@@ -4003,6 +4028,7 @@ class Pipeline:
 
     def _iterate(self) -> _Gen:
         object.__setattr__(self, "_resume_step", None)  # (this iteration starts at the resume point itself)
+        self._state.pop("_supervised", None)  # (a token lane's loss-mask counts: this iteration's own, if any)
         self._pin_fingerprint()
         self._check_lanes()
         self._check_built_targets()
@@ -4059,6 +4085,8 @@ class Pipeline:
             yield from self._timed(self._pipelined(lambda p: p._iter_tensors(lanes)), lanes, n_of)
             return
         if self._tokens is not None:
+            if self._tokens.loss_mask:  # (each batch's supervised targets per source, which _timed_loop adds up)
+                self._state["_supervised"] = collections.deque()
             yield from self._timed(self._pipelined(lambda p: p._iter_tokens(lanes)), lanes, n_of)
             return
         if self._patches is not None:
@@ -4286,6 +4314,7 @@ class Pipeline:
             listed = codes if selected is None else np.where(selected, codes, _UNSELECTED).astype(np.uint32)
             args, kw = self._token_args((listed, [1.0] * len(uniq)))
             kw.pop("device", None)
+            kw.pop("shuffle_documents", None)  # (the windows per source do not depend on the order)
             windows = np.asarray(_forebay.TokenPlanner(*args, **kw).sources()["windows"], float)
             total_named = sum(named.values())
             scale = 1.0 / total_named if total_named > 1 else 1.0
@@ -4347,6 +4376,8 @@ class Pipeline:
             kw["loss_mask"] = True
         if tk.dtype is DType.INT32:
             kw["int64"] = False
+        if tk.document_order is DocumentOrder.SHUFFLED:
+            kw["shuffle_documents"] = True
         if tk.packing is not None:
             if not any(c in kinds for c in ("doc_lengths", "doc_ends")):
                 raise ValueError("forebay: DocumentPacking needs a document index: index Megatron .bin/.idx or "
@@ -4368,6 +4399,8 @@ class Pipeline:
             self._state["_planner"] = self._planner()
         planner = self._state["_planner"]
         local = self.plan.local_batch_size
+        supervised = self._state.get("_supervised")
+        n_sources = len(args[4])
         while True:
             step, tokens, pos_b, src_b, win_b, ep_b, row_b, (cu_b, max_seqlen, seg_b, pid_b, loss_b) = lane.next()
             positions = np.frombuffer(pos_b, np.int64)
@@ -4380,7 +4413,12 @@ class Pipeline:
                 TokenKey.WINDOW.value: np.frombuffer(win_b, np.int64),
                 TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64)}
             if tk.loss_mask:
-                per_sample[TokenKey.LOSS_MASK.value] = np.frombuffer(loss_b, np.float32).reshape(local, seq)
+                mask = np.frombuffer(loss_b, np.float32).reshape(local, seq)
+                per_sample[TokenKey.LOSS_MASK.value] = mask
+                if supervised is not None:  # (counted on the host, before the upload: no device sync)
+                    src = per_sample[TokenKey.SOURCE.value][:n]
+                    supervised.append((np.bincount(src, weights=mask[:n].sum(axis=1), minlength=n_sources),
+                                       np.bincount(src, minlength=n_sources) * seq))
             docs = tk.documents
             if docs is not None and docs.segment_ids:
                 per_sample[TokenKey.SEGMENT_IDS.value] = np.frombuffer(seg_b, np.int32).reshape(local, seq)
@@ -5090,6 +5128,41 @@ class Pipeline:
             it.close()
             if "stats" in sub._state:  # (stats() and explain() report this epoch's run)
                 self._state["stats"] = sub._state["stats"]
+
+    def token_budget(self, tokens: int) -> TokenBudget:
+        """Return what a token pipeline delivers over a budget of `tokens` training tokens, before training starts.
+
+        The budget is in input tokens over all ranks: `seq_len` per sample, so its steps are `tokens` over
+        `global_batch_size * seq_len`, rounded up. For each source of a `Mixture`, the result gives its samples and
+        tokens in those steps, its share, and its passes over its own data: a small source weighted up repeats, and
+        a large one may not finish one pass. With `.tokens(loss_mask=True)` it also gives each source's supervised
+        targets, the ones its loss mask counts, since two sources of equal share can carry very different amounts of
+        loss. Counting them reads the loss masks once (one byte per id); otherwise nothing is read beyond the
+        manifest and the document index.
+
+        Args:
+            tokens: The training budget in tokens.
+
+        Returns:
+            A `forebay.token_budget.TokenBudget`; `print(budget.text())` shows it.
+
+        Raises:
+            ValueError: The pipeline has no `.tokens` lane, or `tokens` is not positive."""
+        from forebay.token_budget import token_budget
+
+        return token_budget(self, tokens)
+
+    def _token_source_names(self) -> list[str]:
+        """The name of each source of a token pipeline, by the lane's source code (`batch["source"]`)."""
+        from forebay.spec import _groups
+
+        p = self.plan
+        if p.weights is None:
+            return ["all"]
+        mix = cast(Mixture, p.weights)
+        g, _, names = _groups(self.attributes(), mix.attr)
+        uniq = np.unique(np.asarray(g))
+        return [str(names[int(u)]) if names else str(u) for u in uniq]
 
     def resources(self) -> Resources:
         """Return what this pipeline will hold while it trains, before it starts.

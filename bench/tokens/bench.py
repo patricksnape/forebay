@@ -15,6 +15,8 @@ CORPUS is `bench/tokens/corpus.py`'s output directory. LOADER is one of:
   `--workers` workers, each sample decoded from bytes as llm-foundry's text dataset does.
 - `forebay-global`, `forebay-blocks`: `Pipeline.tokens` with `Shuffle.GLOBAL` (a read per window) and
   `Blocks(1 MiB of ids, 64)` (1 MiB reads), on the CPU.
+- `forebay-global-docs`, `forebay-blocks-docs`: the same with `document_order=DocumentOrder.SHUFFLED` (each
+  epoch shuffles the documents before cutting windows, as Megatron does: a read per document piece).
 - `forebay-global-packed`, `forebay-blocks-packed`: `Pipeline.tokens` with `DocumentPacking()` (whole documents
   packed into each sample) under `Shuffle.GLOBAL` (a read per document) and `Blocks(64, 64)` (64 documents per
   read); for a corpus of short documents (`corpus.py --forebay-only --tokens 12000000 --median 300`) with `--seq 1023`.
@@ -131,7 +133,7 @@ def mosaic(corpus: str, batch: int, seq: int, workers: int) -> Iterator[Any]:
 
 
 def _forebay(
-    shuffle: Any, corpus: str, batch: int, seq: int, packed: bool = False
+    shuffle: Any, corpus: str, batch: int, seq: int, packed: bool = False, docs: bool = False
 ) -> Iterator[Any]:
     import forebay
 
@@ -142,7 +144,12 @@ def _forebay(
         shuffle=shuffle,
     )
     packing = forebay.DocumentPacking() if packed else None
-    pipe = forebay.Pipeline(plan).tokens(seq_len=seq, packing=packing).to_numpy()
+    order = forebay.DocumentOrder.SHUFFLED if docs else forebay.DocumentOrder.STORAGE
+    pipe = (
+        forebay.Pipeline(plan)
+        .tokens(seq_len=seq, packing=packing, document_order=order)
+        .to_numpy()
+    )
     for _, b in pipe.steps():
         yield b["tokens"]
 
@@ -158,6 +165,20 @@ def forebay_blocks(corpus: str, batch: int, seq: int, workers: int) -> Iterator[
 
     yield from _forebay(
         forebay.Blocks((1 << 20) // ((seq + 1) * 2), 64), corpus, batch, seq
+    )
+
+
+def forebay_global_docs(corpus: str, batch: int, seq: int, workers: int) -> Iterator[Any]:
+    import forebay
+
+    yield from _forebay(forebay.Shuffle.GLOBAL, corpus, batch, seq, docs=True)
+
+
+def forebay_blocks_docs(corpus: str, batch: int, seq: int, workers: int) -> Iterator[Any]:
+    import forebay
+
+    yield from _forebay(
+        forebay.Blocks((1 << 20) // ((seq + 1) * 2), 64), corpus, batch, seq, docs=True
     )
 
 
@@ -180,6 +201,8 @@ LOADERS = {
     "mosaic": mosaic,
     "forebay-global": forebay_global,
     "forebay-blocks": forebay_blocks,
+    "forebay-global-docs": forebay_global_docs,
+    "forebay-blocks-docs": forebay_blocks_docs,
     "forebay-global-packed": forebay_global_packed,
     "forebay-blocks-packed": forebay_blocks_packed,
 }

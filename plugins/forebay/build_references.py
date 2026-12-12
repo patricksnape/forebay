@@ -92,10 +92,11 @@ def frameworks() -> str:
     body = src[src.index("## What every framework needs"):]
     head = (f"# Training frameworks: the tested examples\n\nExtracted from \"Training frameworks\" ({BASE}{page}/) by "
             "`build_references.py`, with each example script written out in full (in forebay's repository: "
-            "`docs/snippets/trainer_*.py`, run by `python/tests/test_trainers.py`). The online page is the current "
-            "version. Each script trains on the docs' toy images and checks two things: no row is in two ranks' shares "
-            "of a step, and a resumed run trains on the rows of the uninterrupted one. Use `help(...)` on the installed "
-            "package for exact signatures.\n\n")
+            "`docs/snippets/trainer_*.py`, run by the docs' tests and `python/tests/test_trainers.py`). The online "
+            "page is the current version. Each image script trains on the docs' toy images and checks two things: no "
+            "row is in two ranks' shares of a step, and a resumed run trains on the rows of the uninterrupted one. "
+            "Each causal language model script checks the weights it trains against a plain loop with an explicit "
+            "cross-entropy of the same targets. Use `help(...)` on the installed package for exact signatures.\n\n")
     return head + _inline(_links(body, page)).rstrip() + "\n"
 
 
