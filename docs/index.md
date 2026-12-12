@@ -72,7 +72,10 @@ A100-SXM4-40GB GPUs and 32 cores, training
 ResNet-18, forebay delivered 39,154 images/s against the torch DataLoader's 14,403, and priming the data added
 nothing more, because the GPUs and DDP's gradient exchange set the pace
 ([measured on 4 A100s](concepts/performance.md#measured-on-4-a100s)). [`pipe.explain()`](concepts/explain.md)
-says which case a run is in, and `pipe.ceiling(train_step)` how fast its step could go with free data.
+says which case a run is in, and `pipe.ceiling(train_step)` how fast its step could go with free data. On one
+Ryzen 5 3600 with an RTX 2060 SUPER, forebay delivered timm's ImageNet augmentation 12 times faster than a torch
+`DataLoader` at its best worker count, but trained ResNet-18 only 13% faster, because the GPU set the pace
+([measured in the migration guide](guides/migrate-pytorch.md#worker-processes-against-forebay-measured)).
 
 ## So plan ahead
 
@@ -147,6 +150,10 @@ audio differences it allows. Both were measured on one machine: an A100-SXM4-80G
 ## Where to start
 
 - [Install](getting-started/install.md), then [your first pipeline](getting-started/first-pipeline.md).
+- Coming from a torch `DataLoader`? [The migration guide](guides/migrate-pytorch.md) gives a first step and a
+  stopping point for each kind of existing loader, and measures both loaders on the same training jobs. Fine-tuning
+  a language model goes straight to [Supervised fine-tuning](guides/language-models.md#supervised-fine-tuning) and
+  the [TRL comparison](examples/sft_trl.md).
 - [Design](concepts/design.md) explains why forebay plans ahead, primes, reads compressed byte ranges and
   uses Lance.
 - [Concepts](concepts/index.md) introduces Dataset, Plan and Pipeline, and how each shuffling choice costs

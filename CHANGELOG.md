@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- The "Coming from torch DataLoader" guide helps decide whether to switch: what a planned loader knows before each
+  step (a traced batch with its byte ranges and merged requests), a first step and a stopping point for each kind of
+  existing loader, the payback of a one-time conversion, and a route for fine-tuning language models. It measures a
+  torch `DataLoader` at 0 to 8 workers against forebay on two zoo workloads (throughput, the trainer's wait, memory
+  across the worker processes, batches by worker count, resume) with `bench/migrate/workers.py`.
 - `.tokens(document_order=forebay.DocumentOrder.SHUFFLED)` shuffles each source's documents every epoch before the
   windows are cut, as Megatron-LM does, so the documents that share a window change from epoch to epoch. The order
   follows from the seed, the source and its epoch: resume, `item_at`, ranks, mixtures, `Plan(rows=)` and every

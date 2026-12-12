@@ -6,10 +6,304 @@ samples into batches using worker processes.
 
 forebay keeps the same three jobs but splits them differently. The [`Dataset`][forebay.Dataset] is a
 manifest of where every sample's bytes are. The [`Plan`][forebay.Plan] decides every step's items ahead of
-time. The [`Pipeline`][forebay.Pipeline] decodes and augments whole batches on native threads. This page
-maps each piece of the torch version to its forebay counterpart, runs both on the same toy data, and lists
-what has no counterpart. A coding agent can do the conversion for you and check the result: see
-[Coding agents](agents.md).
+time. The [`Pipeline`][forebay.Pipeline] decodes and augments whole batches on native threads.
+
+The first half of this page helps decide whether to switch and where to start. It shows what a planned loader
+knows that a `DataLoader` does not, gives a first step and a stopping point for each kind of existing loader, and
+measures both loaders on the same training jobs. The second half maps each piece of the torch version to its
+forebay counterpart, runs both on the same toy data, and lists what has no counterpart. A coding agent can do the
+conversion for you and check the result: see [Coding agents](agents.md).
+
+## What can the loader know before this step?
+
+A `DataLoader`'s sampler knows the indices of every future step: a seeded `RandomSampler` is a permutation fixed
+before the epoch starts. What the loader cannot know is what an index costs. `__getitem__(i)` opens a file, reads
+some bytes, decodes them and draws random parameters, and none of that is visible until a worker runs the call.
+The loader therefore cannot merge two samples' reads, cannot start a read before a worker takes the index, and
+cannot record which random draws a sample got.
+
+forebay's manifest records each sample's file, byte offset and length, and the plan fixes every step's rows from
+the seed. Before training reaches a step, forebay knows the step's byte ranges, merges the ones that touch, and
+issues the requests `lookahead` steps ahead. The trace below plans step 0, a batch of four samples, in four
+ways and prints what each reads. Nothing is read or decoded:
+
+```python
+--8<-- "snippets/migrate_trace.py"
+```
+
+```text
+forebay.Shuffle.GLOBAL: rows [52, 47, 44, 43], 4 reads -> 3 GETs, 423 KB fetched for 423 KB, bytes in hand after 75 ms
+  part-00000.arrow [4,886,641, 4,987,508)
+  part-00000.arrow [4,987,508, 5,133,210)
+  part-00000.arrow [5,266,429, 5,390,512)
+  part-00000.arrow [5,884,698, 5,937,242)
+forebay.Runs(4): rows [58, 56, 57, 59], 4 reads -> 1 GETs, 386 KB fetched for 386 KB, bytes in hand after 25 ms
+  part-00000.arrow [6,328,774, 6,398,407)
+  part-00000.arrow [6,398,407, 6,505,988)
+  part-00000.arrow [6,505,988, 6,659,736)
+  part-00000.arrow [6,659,736, 6,714,686)
+forebay.Shuffle.GLOBAL: rows [243, 133, 160, 91], 4 reads -> 4 GETs, 25 KB fetched for 25 KB, bytes in hand after 100 ms
+forebay.Runs(4): rows [210, 208, 209, 211], 4 reads -> 4 GETs, 23 KB fetched for 23 KB, bytes in hand after 100 ms
+```
+
+The "bytes in hand" times are [`PlanView.estimate`][forebay.plan_view.PlanView.estimate]'s model of one request
+stream to an object store at 25 ms per request, not a measurement.
+
+- **What the manifest adds.** Step 0's rows map to byte ranges before anything is read. Under the global shuffle
+  of the packed file, rows 43 and 44 are neighbours, so their two ranges go out as one request: 3 requests for 4
+  samples.
+- **What the layout changes.** With [`forebay.Runs(4)`][forebay.Runs] over the same file, the step's four rows
+  are adjacent, and one request reads them all. One stream has the step's bytes after 25 ms instead of 75 ms.
+- **What stays expensive.** The toy images indexed in place are one file each, so every order costs one request
+  per sample. Scattered rows of a packed file are separate requests too. Planning issues those requests early,
+  while earlier steps train, but it does not remove them. Rewriting the layout does: see
+  [Priming](../concepts/priming.md).
+- **What planning does not explain.** A different decoder, a smaller stored image or another shuffle changes
+  throughput by itself. When you compare two loaders, change one of these at a time, and credit each speed-up to
+  the change that caused it.
+
+## Where to start, and when to stop
+
+Each row is a starting point, the smallest change that tests forebay on it, and the evidence that decides the next
+step. Stop when the model stays fed: a faster loader does not make a GPU-bound step faster.
+
+| Starting point | Smallest useful change | Evidence for the next decision |
+|---|---|---|
+| Files, shards or a table you already have | Index them in place with [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] or [`forebay.index.shards`][forebay.index.shards], keeping stable source IDs. Keep custom per-sample logic in [`.python`][forebay.Pipeline.python] and batch post-processing in [`.map`][forebay.Pipeline.map]. | Compare IDs, labels, shapes, the last batch of an epoch and a resume with the current loader. Run [`explain()`](../concepts/explain.md) during real training. Stop if the model already stays fed. |
+| A trusted `Dataset` that builds deterministic samples | Convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)). Move random augmentation out of `__getitem__` first. Budget disk for the written copy. | Compare samples by source ID. The randomness check reads only the first samples twice, so test later records as well. Do not write shuffled batches, and do not freeze a random crop into the data. |
+| Expensive Python work per sample | Replace one measured bottleneck at a time with a native stage. Keep the other stages and the trainer fixed. | Compare CPU time, samples per second through the model, and the wait `explain()` reports. Deterministic outputs must be equal; random ones must match in distribution within stated tolerances. |
+| Many small reads, or the same media decoded every epoch | Inspect the plan with [`plan_view`](plan-view.md), estimate the storage, then try [priming](../concepts/priming.md) on a representative subset. | Check the mapping back to source rows and the fidelity of the primed copy. Report changes to order or augmentation separately. Retune only after measuring the layout change by itself. |
+| Samples chosen by the model within an epoch (online hard example mining, curriculum by loss) | Keep the current loader for that workload. | Revisit when the choice can be made between epochs ([Sampling steered by training](../concepts/sampling.md#sampling-steered-by-training)). |
+
+### Does a conversion pay for itself?
+
+A one-time conversion costs preparation time once and saves time on every pass over the data. Divide the
+preparation time by the time saved per pass. Measure the pass through the model, not the loader alone: when the
+model is the slower side, a faster loader saves nothing. When the saving per pass is zero or negative, the
+conversion has no payback.
+
+MNIST from [mnist_from_loader](../examples/mnist_from_loader.md) has a measured answer. `from_loader` writes the
+60,000 training images in 4.4 s (51 MB), and a pass is 60,000 samples through the example's network, at the training
+rates measured [below](#throughput-and-the-trainers-wait) on a Ryzen 5 3600 with an RTX 2060 SUPER. With forebay a
+pass takes 2.6 s:
+
+| torch loader | a pass | saved per pass | passes to pay back 4.4 s |
+|---|---|---|---|
+| 0 workers | 8.4 s | 5.8 s | 0.8 |
+| 1 worker (the example's setting) | 7.5 s | 4.9 s | 0.9 |
+| 2 workers | 4.1 s | 1.5 s | 2.9 |
+| 4 workers | 2.8 s | 0.16 s | 28 |
+| 6 workers | 2.8 s | 0.19 s | 23 |
+| 8 workers | 2.8 s | 0.21 s | 20 |
+
+Against the example's own single worker the conversion pays back within the first pass. Against 4 or more workers it
+needs 20 to 28 passes, more than the example's 14 epochs, so it does not pay back within that run: the model, not
+the loader, sets the pace there. The `image` workload below needs no conversion: indexing its folder in place takes
+1.3 s, and its passes are 1.6 s or more shorter than the reference's at any worker count, so it pays back within the
+first pass.
+
+### Language models and fine-tuning
+
+Text training has its own route. [Supervised fine-tuning](language-models.md#supervised-fine-tuning) tokenizes
+prompt and response records once with [`forebay.index.tokenize`][forebay.index.tokenize] and packs them with
+[`DocumentPacking`][forebay.DocumentPacking]. The [TRL comparison](../examples/sft_trl.md) runs the loader of
+TRL's `SFTTrainer` next to it. Its 3.9x is packed samples delivered per second, and the two loaders differ in
+padding, packing and how they tokenize the prompt boundary. Check a conversion before trusting the speed:
+
+- Keep the reference collator as the oracle. Include a record whose prompt boundary changes the tokenization, a
+  truncated answer and a partial last batch.
+- Compare the retained IDs, the shifted labels, the loss masks, document isolation in packed rows, the first loss
+  and the first batch after a resume.
+- Report supervised targets per second through the model, with the preparation time and the storage, rather than
+  samples per second from the loader alone.
+- Change one thing at a time: tokenize once and build the masks, then plan windows, then change packing or
+  locality. Priming is a tool for media; a text pipeline needs its own reason for it.
+
+## Worker processes against forebay, measured
+
+forebay does not call a torch `Dataset` during training. A `Dataset` enters forebay once, through
+`forebay.index.from_loader`, and a function that no lane covers runs in `.python` or `.map`, but there is no adapter
+that runs `__getitem__` in worker processes every epoch. This section measures what that design costs a
+`DataLoader`, and where it costs nothing.
+
+**Setup.** One machine: a Ryzen 5 3600 (6 cores, 12 threads), 32 GB of RAM, an RTX 2060 SUPER (8 GB) and a Crucial
+MX500 SATA SSD, with the data in the page cache. Two zoo workloads, each the zoo's reference loader next to its
+forebay version:
+
+| | `image` | `mnist` |
+|---|---|---|
+| data | ImageNet-500/100's train folder: 14,959 JPEGs, at most 500 px on the longer side | MNIST's 60,000 training images |
+| torch loader | [image_cls_timm](../examples/image_cls_timm.md)'s timm transform in an `ImageFolder`: bicubic `RandomResizedCrop(224)`, flip, RandAugment m9, `Normalize` and `RandomErasing(0.25)`, in batches of 256 float32 images (154 MB) | [mnist_from_loader](../examples/mnist_from_loader.md)'s PyTorch example: torchvision's `MNIST` with `ToTensor` and `Normalize`, in batches of 64 |
+| `DataLoader` settings | shuffled, `pin_memory=True`, `drop_last=True`; with workers, `persistent_workers=True` and `prefetch_factor=4`, as the zoo's benchmark sets them | shuffled, `pin_memory=True`; with workers, `persistent_workers=True` and `prefetch_factor=2` |
+| forebay | the zoo pipeline without Mixup, on the folder indexed in place | the zoo pipeline, on the dataset `from_loader` wrote |
+| training step | ResNet-18, channels-last, fp16 autocast, SGD: 1,318 samples/s on a batch already on the GPU | the example's network with Adadelta: 28,735 samples/s on a batch already on the GPU |
+
+Every configuration runs in a fresh process, three times back to back; the tables give the median, with the range
+in brackets where it matters. Each run times at least 20 s and 10 batches after a warm-up of 10 batches or 10 s,
+and runs for at least one epoch for the memory figures. The process start method is fork, Linux's default. The
+processes may use all 12 CPUs, under a 14 GB cgroup memory limit (12 GB for `mnist`), with `RLIMIT_MEMLOCK` at
+8 MB. The wait is the time each `next()` takes in the training loop, the copy to the GPU included; the loop reads
+the loss every step, as a loop that logs it does. To reproduce, run `python bench/migrate/workers.py sweep image`,
+then `python bench/migrate/workers.py report image`, and the same for `mnist`.
+
+### Throughput and the trainer's wait
+
+`image`, in samples per second. "Alone" is the loader with no training; "with ResNet-18" is the training loop:
+
+| loader | alone | first batch | with ResNet-18 | trainer waits | longest waits (p99) |
+|---|---|---|---|---|---|
+| torch, 0 workers | 277 (274 to 279) | 2.3 s | 234 (222 to 237) | 80% of the time | 1,026 ms |
+| torch, 1 worker | 265 (263 to 267) | 2.6 s | 272 (267 to 284) | 77% | 797 ms |
+| torch, 2 workers | 535 (534 to 566) | 2.7 s | 519 (509 to 523) | 58% | 641 ms |
+| torch, 4 workers | 929 (928 to 943) | 3.2 s | 1,002 (953 to 1,008) | 17% | 538 ms |
+| torch, 6 workers | 1,242 (1,180 to 1,261) | 2.9 s | 1,107 (1,090 to 1,116) | 8% | 291 ms |
+| torch, 8 workers | 1,328 (1,320 to 1,340) | 4.1 s | 1,067 (1,048 to 1,075) | 10% | 323 ms |
+| forebay, 1 thread | 2,219 (2,206 to 2,222) | 0.6 s | | | |
+| forebay, 2 threads | 4,335 (4,298 to 4,368) | 0.6 s | | | |
+| forebay, 4 threads | 8,347 (8,268 to 8,403) | 0.6 s | | | |
+| forebay, 6 threads | 11,852 (11,751 to 11,947) | 0.5 s | | | |
+| forebay, 8 threads | 13,951 (13,907 to 13,987) | 0.5 s | | | |
+| forebay, default (12 threads) | 16,495 (16,434 to 16,547) | 0.5 s | 1,253 (1,253 to 1,253) | 0% | 2.8 ms |
+
+- Alone, forebay is 12 times faster than the best worker count. Most of that is not planning: forebay decodes JPEG
+  on native threads at a reduced scale for the crop, and runs RandAugment, `Normalize` and erasing on the GPU, while
+  the reference runs PIL and torchvision per sample in Python.
+- With the training step, the gap is 13%: 1,253 against 1,107 samples per second, and the step alone runs 1,318. On
+  this GPU, ResNet-18 sets the pace once the reference has 6 workers. A larger model would close the gap.
+- Workers beyond the cores stop helping the training loop: 8 workers deliver more alone but train slower than 6,
+  because they compete with the training process for the 6 cores.
+- Workers hand over batches in bursts. At 6 workers alone the median wait is 0.2 ms, but one wait in twenty is
+  over a second, while a worker finishes a whole batch. forebay's waits stay near its average, because its threads
+  share every batch.
+
+`mnist`, where each sample is a 28 x 28 image and the work per sample is small:
+
+| loader | alone | first batch | with the network | trainer waits | longest waits (p99) |
+|---|---|---|---|---|---|
+| torch, 0 workers | 9,722 (9,705 to 9,725) | 0.9 s | 7,119 (7,115 to 7,163) | 72% of the time | 7.7 ms |
+| torch, 1 worker | 8,355 (8,244 to 8,371) | 1.0 s | 8,005 (7,884 to 8,111) | 65% | 25.1 ms |
+| torch, 2 workers | 16,062 (15,640 to 16,235) | 1.0 s | 14,652 (14,626 to 14,734) | 37% | 14.3 ms |
+| torch, 4 workers | 28,108 (27,850 to 28,416) | 1.0 s | 21,687 (21,479 to 21,693) | 8% | 1.3 ms |
+| torch, 6 workers | 34,591 (34,209 to 34,788) | 1.0 s | 21,399 (21,398 to 22,118) | 7% | 0.4 ms |
+| torch, 8 workers | 40,229 (40,206 to 40,349) | 1.1 s | 21,249 (20,885 to 21,693) | 8% | 0.4 ms |
+| forebay, 1 thread | 123,179 (120,169 to 124,546) | 0.25 s | | | |
+| forebay, default (12 threads) | 174,873 (174,387 to 174,887) | 0.25 s | 22,982 (22,979 to 23,383) | 14% | 0.5 ms |
+
+From 4 workers on, the reference feeds this network as well as forebay does: 21,687 against 22,982 samples per
+second, with the step alone at 28,735. At this batch size the hand-over of each batch is what the loop waits for:
+forebay's `next()` takes about 0.4 ms, 14% of its 2.8 ms step, and the reference's about 0.25 ms at 4 workers.
+
+### Memory
+
+`image`, during the training runs. PSS (proportional set size) counts a page shared by several processes once,
+split between them, so it is the memory the process tree adds to the machine:
+
+| loader | peak PSS of the process tree | of which pinned host memory | shared memory, rise | GPU memory |
+|---|---|---|---|---|
+| torch, 0 workers | 2.4 GB | 0.5 GB | 0.5 GB | 4.3 GB |
+| torch, 2 workers | 3.0 GB | 1.0 GB | 1.2 GB | 4.3 GB |
+| torch, 4 workers | 5.6 GB | 3.1 GB | 3.6 GB | 4.3 GB |
+| torch, 6 workers | 8.3 GB | 5.9 GB | 6.2 GB | 4.3 GB |
+| torch, 8 workers | 10.1 GB | 7.4 GB | 7.7 GB | 4.3 GB |
+| forebay, default | 2.2 GB | 0.2 GB | 0.4 GB | 5.4 GB |
+
+The categories overlap and do not add up. CUDA allocates pinned host memory as shared memory, so the rise in the
+machine's shared memory (`Shmem` in `/proc/meminfo`) counts the pinned buffers as well as the workers' batches. The
+pinned figure is the peak that torch's caching host allocator held, or what
+[`resources()`][forebay.Pipeline.resources] reports for forebay.
+
+- **The batches in flight set the cost.** Each worker keeps `prefetch_factor` batches ahead: 32 batches of 154 MB
+  at 8 workers. A worker builds each batch in shared memory, and the pinning thread copies it again into pinned
+  memory, which torch's allocator rounds up to 256 MB blocks and keeps. Halving `prefetch_factor` halves this part.
+- **Copy-on-write did not grow the workers here.** Each worker held about 100 to 180 MB of private pages at the first
+  batch and fewer at the end of an epoch: the forked dataset object, a list of 14,959 paths, was not copied page by
+  page. A dataset that holds large Python objects can behave differently; measure it before attributing growth to
+  copy-on-write.
+- **forebay uses more GPU memory.** It decodes and augments on the GPU, which costs 1.2 GB more than the reference
+  in this run. Its host memory is a fixed set of buffers that does not grow with the thread count: 1.3 GB of PSS
+  at 1 thread and at 12.
+
+On `mnist` memory does not separate the loaders. The reference's process tree peaked at 1.29 to 1.38 GB in
+training from 0 to 8 workers, each worker holding 13 to 68 MB of private pages, and forebay's at 1.44 GB, of which
+96 MB are its fixed pinned staging buffers.
+
+### Do the batches depend on the worker count?
+
+The first three batches of `image` were compared across worker counts, sample by sample:
+
+| loader | sample order | augmented pixels |
+|---|---|---|
+| torch, 0 workers against 1, 2, 4 and 8 | the same | 0 of 768 samples equal |
+| torch, 4 workers, two runs | the same | 768 of 768 equal |
+| torch with draws keyed by sample, 0 workers against 2 and 8 | the same | 768 of 768 equal |
+| forebay, 1 thread against 2, 8 and 12 | the same | 768 of 768 equal |
+
+The sampler runs in the main process, so the order never depends on the workers. The augmentation does: torch seeds
+each worker from a base seed and the worker's id, so the same sample gets a different crop and RandAugment ops at
+another worker count, while a fixed worker count repeats. The reference becomes independent of the worker count when
+`__getitem__` seeds Python's, NumPy's and torch's generators from the seed and the sample's index before it
+transforms (the "keyed" row). forebay draws from each sample's draw key, so this holds without any code
+([Randomness](../concepts/randomness.md)).
+
+### Resume in the middle of an epoch
+
+Each loader was interrupted after 20 of `image`'s 58 steps, resumed in a new loader, and its next 4 batches compared
+with an uninterrupted run, three times:
+
+| loader | checkpoint | saving it | to the first resumed batch | next 4 batches |
+|---|---|---|---|---|
+| torch `DataLoader`, 6 workers: start the epoch again with the same seed and skip 20 batches | none | | 5.2 s | the same samples and pixels |
+| torchdata `StatefulDataLoader`, 0 workers | 6,953 bytes | 0.19 ms | 1.0 s | the same samples, other pixels |
+| torchdata `StatefulDataLoader`, 6 workers | 7,337 bytes | 0.02 ms | 1.6 s | the same samples, other pixels |
+| forebay `state_dict()` | 1,837 bytes | 0.01 ms | 0.7 s | the same samples and pixels |
+
+- Skipping batches gives exact batches, but it decodes and augments every skipped batch, so its cost grows with the
+  position in the epoch: 5.2 s to reach step 20 of 58 here.
+- `StatefulDataLoader` restores the sampler, so the samples are right, but not the generators that drew the
+  augmentation, so every resumed sample gets another crop. Keying the draws by sample, as in the section above,
+  makes them repeat.
+- forebay's state is the step and position. The plan and the draw keys rebuild the rest, so the resumed batches
+  are the uninterrupted run's.
+
+### Where the DataLoader is enough
+
+The reference ties or wins in these cases, measured above:
+
+- **The model sets the pace.** On `mnist` the reference at 4 to 8 workers trains within 6% of forebay. On `image`,
+  ResNet-18 on this GPU keeps the reference at 6 workers within 13% of forebay, although forebay alone delivers 12
+  times as much. A heavier model removes the difference. `pipe.ceiling(train_step)` and `explain()` say which side
+  a run is on.
+- **A cheap workload at the right worker count.** MNIST at 4 workers already delivers what the model takes, and
+  more workers change nothing.
+- **The conversion would not pay back.** Against the reference at 4 or more workers, converting MNIST pays back
+  after about 20 passes, more than the example's 14 epochs ([Does a conversion pay for
+  itself?](#does-a-conversion-pay-for-itself)).
+- **Memory on small samples.** On `mnist` the reference's process tree is smaller than forebay's, whose pinned
+  staging buffers are a fixed cost.
+- **Resume without random augmentation.** MNIST's transforms draw nothing, so `StatefulDataLoader` resumes exactly,
+  and reaches its first resumed batch sooner than forebay (0.04 s at 0 workers against 0.11 s).
+- **Samples chosen within an epoch** from training state, which a plan cannot express.
+
+### Why forebay does not run a Dataset each epoch
+
+- **Memory grows with the workers.** Every worker keeps whole batches in flight, built in shared memory and copied
+  again to pinned memory. At the reference's fastest training setting the process tree took 8.3 GB against
+  forebay's 2.2 GB.
+- **Every batch is copied twice on the host, as float32.** A worker collates a batch into shared memory, the
+  pinning thread copies it into pinned memory, and then it crosses PCIe. forebay moves 8-bit crops and makes the
+  float batch on the GPU.
+- **The batches change with the worker count, and only a replay resumes them exactly.** Fixing both needs draws
+  keyed by sample, which is how forebay draws already.
+- **Reads that are opaque cannot be planned.** `__getitem__` hides which bytes a sample needs until it runs, so no
+  read is merged, started early or reordered ([What can the loader know before this step?](#what-can-the-loader-know-before-this-step)).
+- **Start-up and burst waits.** The first batch took 2.3 to 4.1 s, against 0.5 s, because one process makes each
+  batch of 256 sample by sample after the workers start. Later batches arrive in bursts.
+
+What forebay offers instead keeps your code: convert a deterministic `Dataset` once with `from_loader`, run the odd
+custom step in `.python` or `.map`, and replace the slow stages with native ones one at a time
+([Where to start, and when to stop](#where-to-start-and-when-to-stop)).
+
+## What corresponds to what
 
 | torch | forebay |
 |---|---|
@@ -271,7 +565,8 @@ threads=2 lookahead=2 vs threads=8 lookahead=8: True
 Tuning(loader.threads=4, loader.lookahead=6, image.staging_buffers=8)
 ```
 
-Pick the thread count for the machine, not the model. `forebay.tune(pipe)` sweeps the loader and IO knobs
+[Do the batches depend on the worker count?](#do-the-batches-depend-on-the-worker-count) measures this against
+a `DataLoader` at 0 to 8 workers. Pick the thread count for the machine, not the model. `forebay.tune(pipe)` sweeps the loader and IO knobs
 on your machine and saves a profile ([Tuning](../concepts/tuning.md)).
 [Choosing settings](../concepts/performance.md) says what to set for each setup, in particular for several
 GPUs per machine.
@@ -279,8 +574,9 @@ GPUs per machine.
 ## Resume
 
 A plain `DataLoader` cannot resume inside an epoch. You save the model and optimizer and restart the
-epoch, or use `torchdata`'s `StatefulDataLoader`, which saves worker state. A forebay plan is a function of
-the step, so resuming means starting at that step:
+epoch, skip the batches already trained on, or use `torchdata`'s `StatefulDataLoader`, which saves the sampler's
+state. [Resume in the middle of an epoch](#resume-in-the-middle-of-an-epoch) measures all three. A forebay plan is a
+function of the step, so resuming means starting at that step:
 
 ```python
 torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, "ckpt.pt")

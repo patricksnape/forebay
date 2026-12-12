@@ -2,7 +2,20 @@
 
 Extracted from the PyTorch migration guide (https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/) by `build_references.py`, which the online page keeps current; that page also runs both versions on toy data. `help(...)` on the installed package gives exact signatures.
 
-The data-in calls are `forebay.index.files` / `.table` / `.shards` / `.tfrecord` / `.lines` (the tables call them `index_files`, `index_table` and so on, after their command-line tools).
+The data-in calls are `forebay.index.files` / `.table` / `.shards` / `.tfrecord` / `.lines`, and `forebay.index.from_loader` for a one-time conversion.
+
+## Where to start, and when to stop
+
+Each row is a starting point, the smallest change that tests forebay on it, and the evidence that decides the next
+step. Stop when the model stays fed: a faster loader does not make a GPU-bound step faster.
+
+| Starting point | Smallest useful change | Evidence for the next decision |
+|---|---|---|
+| Files, shards or a table you already have | Index them in place with `forebay.index.files`, `forebay.index.table` or `forebay.index.shards`, keeping stable source IDs. Keep custom per-sample logic in `.python` and batch post-processing in `.map`. | Compare IDs, labels, shapes, the last batch of an epoch and a resume with the current loader. Run [`explain()`](https://forebay.readthedocs.io/en/latest/concepts/explain/) during real training. Stop if the model already stays fed. |
+| A trusted `Dataset` that builds deterministic samples | Convert it once with `forebay.index.from_loader` ([Bring your own loader](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader)). Move random augmentation out of `__getitem__` first. Budget disk for the written copy. | Compare samples by source ID. The randomness check reads only the first samples twice, so test later records as well. Do not write shuffled batches, and do not freeze a random crop into the data. |
+| Expensive Python work per sample | Replace one measured bottleneck at a time with a native stage. Keep the other stages and the trainer fixed. | Compare CPU time, samples per second through the model, and the wait `explain()` reports. Deterministic outputs must be equal; random ones must match in distribution within stated tolerances. |
+| Many small reads, or the same media decoded every epoch | Inspect the plan with [`plan_view`](https://forebay.readthedocs.io/en/latest/guides/plan-view/), estimate the storage, then try [priming](https://forebay.readthedocs.io/en/latest/concepts/priming/) on a representative subset. | Check the mapping back to source rows and the fidelity of the primed copy. Report changes to order or augmentation separately. Retune only after measuring the layout change by itself. |
+| Samples chosen by the model within an epoch (online hard example mining, curriculum by loss) | Keep the current loader for that workload. | Revisit when the choice can be made between epochs ([Sampling steered by training](https://forebay.readthedocs.io/en/latest/concepts/sampling/#sampling-steered-by-training)). |
 
 ## DataLoader arguments
 

@@ -56,11 +56,14 @@ print(
 # drop_last: with 100 rows per step, the default plan's third step holds the last 56 rows of epoch 0
 # and the first 44 of epoch 1. Last.DROP is drop_last=True. Last.PARTIAL is drop_last=False, which
 # gives a smaller last batch.
-for last in (forebay.Last.WRAP, forebay.Last.DROP, forebay.Last.PARTIAL):
+expected = {
+    forebay.Last.WRAP: ([100, 100, 100, 100], [0, 1]),
+    forebay.Last.DROP: ([100, 100, 100, 100], [1]),
+    forebay.Last.PARTIAL: ([100, 100, 56, 100], [0]),
+}
+for last, (want_sizes, want_epochs) in expected.items():
     s = planned(4, batch=100, shuffle=forebay.Shuffle.NONE, last=last)
-    print(
-        f"{last}: step sizes",
-        [int((s["step"] == t).sum()) for t in range(4)],
-        "| epochs of step 2",
-        sorted(set(s["epoch"][s["step"] == 2].tolist())),
-    )
+    sizes = [int((s["step"] == t).sum()) for t in range(4)]
+    epochs = sorted(set(s["epoch"][s["step"] == 2].tolist()))
+    assert (sizes, epochs) == (want_sizes, want_epochs)
+    print(f"{last}: step sizes", sizes, "| epochs of step 2", epochs)

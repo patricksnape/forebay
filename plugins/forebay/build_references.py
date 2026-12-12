@@ -64,14 +64,15 @@ def _inline(text: str) -> str:
 def mapping() -> str:
     page = "guides/migrate-pytorch"
     src = (REPO / "docs" / f"{page}.md").read_text()
-    parts = [_section(src, "## DataLoader arguments"), _section(src, "## Dataset and `__getitem__`", "```python"),
+    parts = [_section(src, "## Where to start, and when to stop", "### Does a conversion"),
+             _section(src, "## DataLoader arguments"), _section(src, "## Dataset and `__getitem__`", "```python"),
              _section(src, "## Samplers, shuffling, epochs", "```python"), _section(src, "## Transforms"),
              _section(src, "## What has no forebay equivalent")]
     head = (f"# Mapping an existing loader to forebay\n\nExtracted from the PyTorch migration guide ({BASE}{page}/) by "
             "`build_references.py`, which the online page keeps current; that page also runs both versions on toy "
             "data. `help(...)` on the installed package gives exact signatures.\n\nThe data-in calls are "
-            "`forebay.index.files` / `.table` / `.shards` / `.tfrecord` / `.lines` (the tables call them "
-            "`index_files`, `index_table` and so on, after their command-line tools).\n\n")
+            "`forebay.index.files` / `.table` / `.shards` / `.tfrecord` / `.lines`, and "
+            "`forebay.index.from_loader` for a one-time conversion.\n\n")
     return head + _links("\n\n".join(parts), page) + "\n"
 
 

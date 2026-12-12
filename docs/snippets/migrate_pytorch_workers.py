@@ -35,11 +35,11 @@ few, many = (
     first_steps(base.to_torch("cuda:0", tuning=few)),
     first_steps(base.to_torch("cuda:0", tuning=many)),
 )
-same = all(a[0] == b[0] and torch.equal(a[1], b[1]) for a, b in zip(few, many))
-assert same
+assert len(few) == len(many) == 3
+for (rows_few, images_few), (rows_many, images_many) in zip(few, many):
+    assert rows_few == rows_many and torch.equal(images_few, images_many)
 print(
-    "threads=2 lookahead=2 vs threads=8 lookahead=8:",
-    same,
+    len(few), "steps: the same rows and pixels with threads=2 lookahead=2 and threads=8 lookahead=8"
 )
 
 # The same knobs as a per-machine profile, to save and load. forebay.tune measures one.

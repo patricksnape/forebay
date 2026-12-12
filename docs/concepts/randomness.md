@@ -96,7 +96,7 @@ and hardware: its results can change between library versions, or between its CP
 
 ## Unlike a torch DataLoader
 
-A torch DataLoader seeds each worker process from a base seed, so the augmentations depend on the number of
-workers and which worker loads which sample, and it needs a `worker_init_fn` to seed NumPy. forebay's draws
+A torch DataLoader seeds each worker process's Python, NumPy and torch generators from a base seed and the
+worker's id, so the augmentations depend on the number of workers and which worker loads which sample. forebay's draws
 depend on the sample alone, so the number of threads, `Tuning` and the rank layout never change them, and there is
 nothing to seed.
