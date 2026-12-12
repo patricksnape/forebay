@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict
 
 from forebay._typing import JSON
-from forebay.options import Align, Blocks, DType, FindingKind, Runs, VideoCrop, VideoDecode
+from forebay.options import Align, Blocks, Decompress, DType, FindingKind, Runs, VideoCrop, VideoDecode
 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Stats
@@ -987,11 +987,11 @@ def io_queue(io: str) -> IoQueue:
                    p50=num(r"latency p50 ([\d.]+)"), base=num(r"\(base ([\d.]+)\)"))
 
 
-def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool]]) -> int:
+def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool, Decompress]]) -> int:
     """Return the bytes per sample of a pipeline's tensor columns.
 
     Args:
-        tensors: `(name, dtype, shape, ragged)` entries, as in `Pipeline._tensors`.
+        tensors: `(name, dtype, shape, ragged, decompress)` entries, as in `Pipeline._tensors`.
     """
     import math
 

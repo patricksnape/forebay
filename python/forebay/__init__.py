@@ -1408,8 +1408,8 @@ class Pipeline:
     #: Further video columns (cameras) over the same plan: .video(column=...) again.
     _more_videos: tuple[_Video, ...] = ()
     _audio: _Audio | None = None
-    #: .tensor() columns: (name, dtype, shape, ragged).
-    _tensors: tuple[tuple[str, DType, list[int], bool], ...] = ()
+    #: .tensor() columns: (name, dtype, shape, ragged, decompress).
+    _tensors: tuple[tuple[str, DType, list[int], bool, Decompress], ...] = ()
     _patches: _Patches | None = None
     _python: _Python | None = None
     _tokens: _Tokens | None = None
@@ -1847,7 +1847,7 @@ class Pipeline:
             add(K.TokenKey)
         if self._python is not None:
             add(K.SampleKey)
-        for name, _dt, _shape, ragged in self._tensors:
+        for name, _dt, _shape, ragged, _dec in self._tensors:
             if ragged:
                 owned.setdefault(K.length_of(name), f"the lengths of tensor {name!r} (forebay.keys.length_of)")
         return owned
@@ -2322,7 +2322,8 @@ class Pipeline:
                                              dtype))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
-               ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
+               ragged: bool = False, rate: float | None = None, seconds: float | None = None,
+               decompress: Decompress = Decompress.AUTO) -> Pipeline:
         """Add a stored tensor column to each batch.
 
         For a standalone column, `batch[column]` has shape `(B, *shape)`. After
@@ -2345,6 +2346,9 @@ class Pipeline:
                 Rows past the end of the series are zero.
             seconds: Duration of a time-series window. Defaults to `frames / fps` when the
                 video specifies a frame rate. Supply a duration when using a frame stride.
+            decompress: Where the items of a column stored with `forebay.Codec.FBZC` decompress. `AUTO` uses nvCOMP
+                on a CUDA pipeline when it is installed, else the decode threads. `GPU` needs nvCOMP and a CUDA
+                pipeline. `CPU` decodes on the decode threads. Raw columns ignore it.
 
         Returns:
             A pipeline that delivers the named column with each batch.
@@ -2353,6 +2357,7 @@ class Pipeline:
             ValueError: A video column is repeated, a whole video-associated tensor has
                 no shape, or the time-series arguments do not specify a valid rate and duration."""
         dtype = dtype_of(dtype, "Pipeline.tensor(dtype=)")
+        decompress = Decompress.of(decompress, "Pipeline.tensor(decompress=)")
         if self._video is not None:
             if any(f[0] == column for f in self._video.feats):
                 raise ValueError(f"Pipeline.tensor after .video(): {column!r} is already delivered")
@@ -2375,7 +2380,7 @@ class Pipeline:
         if rate is not None or seconds is not None:
             raise ValueError("Pipeline.tensor(rate=, seconds=) are for a window per clip: call .video() first")
         p = self._without_bytes_lane()
-        return replace(p, _tensors=p._tensors + ((column, dtype, list(shape), bool(ragged)),))
+        return replace(p, _tensors=p._tensors + ((column, dtype, list(shape), bool(ragged), decompress),))
 
     def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
                  max_failures: int | None = None, max_failure_rate: float | None = None,
@@ -3945,7 +3950,7 @@ class Pipeline:
 
             self._state["_checked"] = True
             warn_on_start(self)
-        if self._library == "numpy" and any(dt is DType.BFLOAT16 for _, dt, _, _ in self._tensors):
+        if self._library == "numpy" and any(dt is DType.BFLOAT16 for _, dt, _, _, _ in self._tensors):
             from forebay.arrays import BFLOAT16_NUMPY
 
             raise TypeError(BFLOAT16_NUMPY)
@@ -4149,7 +4154,7 @@ class Pipeline:
                           "_valid": valid})
             if fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
-            for (name, _dt, _shape, ragged), len_b in zip(self._tensors, len_bs):
+            for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
                 if ragged:
                     batch[length_of(name)] = lib.host(np.frombuffer(len_b, np.int64))
             self._state["step"] = step + 1
@@ -4400,7 +4405,7 @@ class Pipeline:
         ks = kinds_of(self.plan.source)
         return {c: Codec.FBZC if c in ks and ks[c].codec is Codec.FBZC else Codec.RAW for c in columns}
 
-    def _tensor_args(self) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool, str]]], _LaneKw]:
+    def _tensor_args(self) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool, str, bool]]], _LaneKw]:
         """TensorLane / TensorPlanner arguments of this pipeline."""
         p = self.plan
         kw: _LaneKw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
@@ -4408,8 +4413,28 @@ class Pipeline:
                   endpoint=p.source.endpoint, region=p.source.region)
         kw.update(self._spec_kw())
         codecs = self._tensor_codecs(t[0] for t in self._tensors)
+        gpu = {n: self._gpu_decompress(dec, "Pipeline.tensor(decompress=)") for n, _, _, _, dec in self._tensors
+               if codecs[n] is Codec.FBZC}
+        kw.update(threads=self._worker_threads(), nvcomp_lib=_nvcomp_path() if any(gpu.values()) else None)
         return (p.source.uri, p.local_batch_size,
-                [(n, d.value, s, r, codecs[n].value) for n, d, s, r in self._tensors]), kw
+                [(n, d.value, s, r, codecs[n].value, gpu.get(n, False)) for n, d, s, r, _ in self._tensors]), kw
+
+    def _gpu_decompress(self, decompress: Decompress, what: str) -> bool:
+        """Whether a compressed column decompresses on the GPU, from its `decompress` option."""
+        if decompress is Decompress.CPU:
+            return False
+        if self._device is None:
+            if decompress is Decompress.GPU:
+                raise RuntimeError(f"forebay: {what} GPU needs a CUDA device, and this pipeline runs on the CPU "
+                                   "(to_numpy(), to_torch('cpu'), or no to_*() call): use forebay.Decompress.CPU / "
+                                   "AUTO or pick a GPU with to_torch('cuda')")
+            return False
+        if _nvcomp_path() is None:
+            if decompress is Decompress.GPU:
+                raise ImportError(f"{what} forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
+                                  "(CUDA 13) or nvidia-libnvcomp-cu12")
+            return False
+        return True
 
     def _audio_args(self) -> tuple[tuple[str, int], _LaneKw]:
         """AudioLane / AudioPlanner arguments of this pipeline."""

@@ -330,6 +330,65 @@ pub fn decode_into(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<He
     Ok(h)
 }
 
+/// Whether `frame` is one well-formed zstd frame (no dictionary) of `content` decoded bytes: its magic,
+/// header (with the content size stated), and a chain of block headers that ends exactly at the frame's end.
+/// A cheap structural check that needs no decompression; it cannot see damage inside a compressed block.
+/// A GPU decompressor can fault on a malformed frame, so the GPU path checks each frame with this first.
+pub fn zstd_frame_ok(frame: &[u8], content: usize) -> bool {
+    const MAGIC: u32 = 0xFD2F_B528;
+    if frame.len() < 6 || u32::from_le_bytes(frame[..4].try_into().unwrap()) != MAGIC {
+        return false;
+    }
+    let d = frame[4];
+    let (fcs_flag, single, reserved, checksum, dict) =
+        (d >> 6, d & 0x20 != 0, d & 0x08 != 0, d & 0x04 != 0, d & 3);
+    if reserved || dict != 0 {
+        return false;
+    }
+    let mut at = 5 + usize::from(!single);
+    let fcs_len = match fcs_flag {
+        0 if single => 1,
+        0 => return false, // (the size is not stated)
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    let Some(fcs) = frame.get(at..at + fcs_len) else {
+        return false;
+    };
+    let mut v = 0u64;
+    for (i, b) in fcs.iter().enumerate() {
+        v |= u64::from(*b) << (8 * i);
+    }
+    if fcs_len == 2 {
+        v += 256;
+    }
+    if v != content as u64 {
+        return false;
+    }
+    at += fcs_len;
+    let end = frame.len().saturating_sub(if checksum { 4 } else { 0 });
+    loop {
+        let Some(h) = frame.get(at..at + 3) else {
+            return false;
+        };
+        let h = u32::from(h[0]) | u32::from(h[1]) << 8 | u32::from(h[2]) << 16;
+        let (last, kind, size) = (h & 1 != 0, (h >> 1) & 3, (h >> 3) as usize);
+        at += 3;
+        at += match kind {
+            0 | 2 => size,
+            1 => 1,
+            _ => return false,
+        };
+        if size > 128 << 10 || at > end {
+            return false;
+        }
+        if last {
+            return at == end;
+        }
+    }
+}
+
 /// Decode to a new vector (see [`decode_into`]).
 pub fn decode(b: &[u8]) -> Result<Vec<u8>> {
     let total = parse(b)?.total;
@@ -341,6 +400,22 @@ pub fn decode(b: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zstd_frames_are_checked_structurally() {
+        let data: Vec<u8> = (0..5000u32).map(|i| (i / 7) as u8).collect();
+        let blob = encode(&data, Filter::Shuffle { elem: 4 }, 1024, 3).unwrap();
+        let h = parse(&blob).unwrap();
+        for (i, f) in h.frames.iter().enumerate() {
+            assert!(zstd_frame_ok(&blob[f.clone()], h.chunk_len(i)));
+            assert!(!zstd_frame_ok(&blob[f.clone()], h.chunk_len(i) + 1));
+            assert!(!zstd_frame_ok(&blob[f.start..f.end - 1], h.chunk_len(i)));
+            let mut bad = blob[f.clone()].to_vec();
+            bad[0] ^= 1;
+            assert!(!zstd_frame_ok(&bad, h.chunk_len(i)));
+        }
+        assert!(!zstd_frame_ok(&[], 0));
+    }
 
     #[test]
     fn shuffle_round_trip() {

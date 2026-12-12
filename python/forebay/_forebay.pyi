@@ -1411,7 +1411,7 @@ class TensorPlanner:
         cls,
         uri: str,
         batch: int,
-        tensors: Sequence[tuple[str, str, Sequence[int], bool, str]],
+        tensors: Sequence[tuple[str, str, Sequence[int], bool, str, bool]],
         seed: int = ...,
         start_step: int = ...,
         dp_size: int = ...,
@@ -1436,6 +1436,8 @@ class TensorPlanner:
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
+        threads: int = ...,
+        nvcomp_lib: str | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1571,7 +1573,7 @@ class TensorLane:
         cls,
         uri: str,
         batch: int,
-        tensors: Sequence[tuple[str, str, Sequence[int], bool, str]],
+        tensors: Sequence[tuple[str, str, Sequence[int], bool, str, bool]],
         seed: int = ...,
         start_step: int = ...,
         dp_size: int = ...,
@@ -1597,6 +1599,8 @@ class TensorLane:
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
         fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        threads: int = ...,
+        nvcomp_lib: str | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

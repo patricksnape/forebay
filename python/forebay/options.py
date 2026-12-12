@@ -436,7 +436,7 @@ class ImageFormat(Option):
 
 
 class Decompress(Option):
-    """Where FBZC images and volume chunks decompress."""
+    """Where FBZC images, volume chunks and compressed tensor items decompress."""
     AUTO = "auto"
     """GPU when nvCOMP is installed, else CPU."""
     GPU = "gpu"

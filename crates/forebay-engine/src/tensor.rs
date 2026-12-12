@@ -33,7 +33,8 @@ pub enum TensorCodec {
     /// The item's bytes, read straight into place.
     #[default]
     Raw,
-    /// An FBZC blob (`forebay_codec`): read compressed, decoded on the lane's CPU threads.
+    /// An FBZC blob (`forebay_codec`): read compressed, decoded on the lane's CPU threads or, with
+    /// [`TensorSpec::gpu_decompress`], on the GPU (nvCOMP + the unshuffle kernel).
     Fbzc,
 }
 
@@ -44,6 +45,8 @@ pub struct TensorSpec {
     pub dtype: DType,
     /// How the column's items are stored (the manifest's lengths are the stored bytes).
     pub codec: TensorCodec,
+    /// Decompress an FBZC column's items on the GPU (needs a CUDA device); else on the CPU.
+    pub gpu_decompress: bool,
     /// Per-item shape; ragged: (max_len, *row) with items of up to max_len rows.
     pub shape: Vec<i64>,
     /// Items may hold fewer than shape[0] rows (whole rows): the rest of the slot is zero.
@@ -115,6 +118,10 @@ pub struct TensorConfig {
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// CPU threads that decode compressed items at once (0: this machine's cores).
+    pub threads: usize,
+    /// libnvcomp to load for GPU decompression (None: the loader's search path).
+    pub nvcomp_lib: Option<PathBuf>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
 }
@@ -146,6 +153,8 @@ impl TensorConfig {
             last: forebay_plan::Last::Wrap,
             order: None,
             tuning: Default::default(),
+            threads: 0,
+            nvcomp_lib: None,
         }
     }
 }
@@ -620,6 +629,14 @@ enum Msg {
         col: usize,
         data: Decoded,
     },
+    /// A compressed item for GPU decompression: its stored bytes (a pinned arena buffer). The copier
+    /// queues it, and decompresses the queue with one nvCOMP call (see `GpuDecode`).
+    Compressed {
+        step: u64,
+        slot: usize,
+        col: usize,
+        buf: Buf,
+    },
     /// The item's tensor `col` failed (or had the wrong size): zero its slot.
     Fail { step: u64, slot: usize, col: usize },
     /// A ragged item of `len` bytes (< the slot): zero the slot's rest; its chunks follow.
@@ -678,6 +695,64 @@ fn decode_item(
             }
         }
     })
+}
+
+/// CPU threads decoding compressed items at once: `cfg.threads`, else this machine's cores.
+fn decode_threads(cfg: &TensorConfig) -> usize {
+    match cfg.threads {
+        0 => std::thread::available_parallelism().map_or(4, |n| n.get()),
+        n => n,
+    }
+}
+
+/// Decode `blob` on a blocking thread, with at most `slots` decodes running at once.
+async fn decode_blocking(
+    slots: Arc<tokio::sync::Semaphore>,
+    spec: TensorSpec,
+    blob: Option<Buf>,
+    slot: Option<forebay_core::BufMut>,
+) -> Option<Decoded> {
+    let _permit = slots.acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let bytes: &[u8] = blob.as_deref().unwrap_or(&[]);
+        decode_item(&spec, bytes, slot)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The message for a compressed item read as `blob` (None: the read failed): to the copier for GPU
+/// decompression when the column has it on, else decoded here on the CPU.
+async fn compressed_msg(
+    slots: Arc<tokio::sync::Semaphore>,
+    spec: TensorSpec,
+    at: (u64, usize, usize),
+    blob: Option<Option<Buf>>,
+    slot_buf: Option<forebay_core::BufMut>,
+) -> Msg {
+    let (step, slot, col) = at;
+    let blob = match blob {
+        Some(Some(buf)) if spec.gpu_decompress && !buf.is_empty() => {
+            return Msg::Compressed {
+                step,
+                slot,
+                col,
+                buf,
+            };
+        }
+        Some(b) => b,
+        None => return Msg::Fail { step, slot, col },
+    };
+    match decode_blocking(slots, spec, blob, slot_buf).await {
+        Some(data) => Msg::Decoded {
+            step,
+            slot,
+            col,
+            data,
+        },
+        None => Msg::Fail { step, slot, col },
+    }
 }
 
 /// Host batches (Device::Cpu): each pending step's slots, per tensor then per slot, made by the IO task before the
@@ -791,6 +866,353 @@ struct Copier {
     spare: Vec<CudaEvent>,
     steps: BTreeMap<u64, Pending>,
     host_dsts: HostDsts,
+    /// GPU decompression of the columns that have it (None: no column does).
+    gpu: Option<GpuDecode>,
+    /// Compressed items waiting for the next decompression call.
+    queued: Vec<Queued>,
+}
+
+/// A compressed item queued for GPU decompression: its blob and parsed header.
+struct Queued {
+    step: u64,
+    slot: usize,
+    col: usize,
+    buf: Buf,
+    header: forebay_codec::Header,
+}
+
+/// GPU decompression of FBZC tensor items: nvCOMP's batched zstd (every chunk of the queued items
+/// in one call), then the byte unshuffle kernel the image lane uses for FBZC extras. Items that
+/// need no unshuffle decompress straight into their slot.
+struct GpuDecode {
+    nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
+    zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
+    unshuffle: forebay_cuda::triton::Kernel,
+    /// Host copy of a call's device bytes: [nvCOMP tables | statuses | compressed chunks].
+    host: Vec<u8>,
+    /// Device copy of `host`.
+    stage: CudaSlice<u8>,
+    /// Decompressed items that still need the unshuffle.
+    region: CudaSlice<u8>,
+}
+
+/// Alignment of the compressed chunks (nvCOMP's input alignment is at most this) and of the
+/// decompressed items in the region.
+const CHUNK_ALIGN: usize = 16;
+const REGION_ALIGN: usize = 256;
+
+/// How the copier takes a compressed item.
+enum Admit {
+    /// Decompress it on the GPU.
+    Gpu(forebay_codec::Header),
+    /// Decode it on the CPU (a filter, chunk size or frame the GPU path does not take).
+    Cpu,
+    /// Corrupt, or its decoded size does not fit the column.
+    Fail,
+}
+
+impl Copier {
+    /// Where item `buf` of column `col` goes. The decoded size is checked here, before anything is
+    /// written: nothing a blob says can make the GPU write outside its slot.
+    fn admit(&self, col: usize, buf: &[u8]) -> Admit {
+        let (Some(g), Ok(h)) = (&self.gpu, forebay_codec::parse(buf)) else {
+            return Admit::Fail;
+        };
+        if !self.specs[col].fits(h.total) {
+            return Admit::Fail;
+        }
+        // (nvCOMP can fault on a malformed frame: the CPU decodes, or fails, any that is not well formed)
+        if !h
+            .frames
+            .iter()
+            .enumerate()
+            .all(|(i, f)| forebay_codec::zstd_frame_ok(&buf[f.clone()], h.chunk_len(i)))
+        {
+            return Admit::Cpu;
+        }
+        let out_align = g.nvcomp.alignments.1.max(1);
+        let elem_ok = matches!(
+            h.filter,
+            forebay_codec::Filter::None | forebay_codec::Filter::Shuffle { .. }
+        );
+        if elem_ok && (h.frames.len() <= 1 || h.chunk.is_multiple_of(out_align)) {
+            Admit::Gpu(h)
+        } else {
+            Admit::Cpu
+        }
+    }
+
+    /// Decompress the queued items on the GPU and finish them: the steps that complete.
+    fn flush(&mut self) -> Result<Vec<(u64, Pending)>> {
+        let items = std::mem::take(&mut self.queued);
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _span = crate::trace::span(c"tensor.gpu_decode");
+        let sizes = self.decode_gpu(&items)?;
+        let mut done = Vec::new();
+        for (q, n) in items.iter().zip(sizes) {
+            let (step, slot, col) = (q.step, q.slot, q.col);
+            let m = match n {
+                Some(n) => Msg::Decoded {
+                    step,
+                    slot,
+                    col,
+                    data: Decoded::InSlot(n),
+                },
+                None => Msg::Fail { step, slot, col },
+            };
+            done.extend(self.handle(m)?);
+        }
+        Ok(done)
+    }
+
+    /// Decompress `items` into their slots: per item its decoded bytes, None when a chunk failed.
+    fn decode_gpu(&mut self, items: &[Queued]) -> Result<Vec<Option<usize>>> {
+        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+        let Some(cuda) = self.cuda.clone() else {
+            return Err(Error::Other("GPU decompression without a CUDA lane".into()));
+        };
+        let stream = &cuda.1;
+        // Items by (step, column, slot): the runs of neighbouring slots below are one launch each.
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by_key(|&i| (items[i].step, items[i].col, items[i].slot));
+        let g = self.gpu.as_mut().expect("queued without GPU decompression");
+        let out_align = g.nvcomp.alignments.1.max(1) as u64;
+        let in_align = g.nvcomp.alignments.0.max(CHUNK_ALIGN);
+
+        // Where each item decompresses: straight into its slot (no unshuffle), or into the region.
+        struct Place {
+            dst: u64,
+            tb: usize,
+            region: Option<usize>,
+            stride: usize,
+            elem: usize,
+            first_chunk: usize,
+        }
+        let mut places: Vec<Option<Place>> = items.iter().map(|_| None).collect();
+        let (mut chunks, mut region_bytes, mut max_chunk) = (0usize, REGION_ALIGN, 1usize);
+        let mut at = 0;
+        while at < order.len() {
+            let (step, col) = (items[order[at]].step, items[order[at]].col);
+            let n = order[at..]
+                .iter()
+                .take_while(|&&i| (items[i].step, items[i].col) == (step, col))
+                .count();
+            let group = &order[at..at + n];
+            at += n;
+            let tb = self.specs[col].bytes();
+            let ptr0 = self
+                .steps
+                .get(&step)
+                .ok_or_else(|| {
+                    Error::Other(format!(
+                        "tensor lane: item for step {step} before its buffers"
+                    ))
+                })?
+                .ptrs[col];
+            // (Items that unshuffle sit one stride apart: a run of neighbouring slots is one launch.)
+            let stride = group
+                .iter()
+                .map(|&i| items[i].header.total)
+                .max()
+                .unwrap_or(0)
+                .next_multiple_of(REGION_ALIGN);
+            let mut shuffled = 0;
+            for &i in group {
+                let q = &items[i];
+                let elem = match q.header.filter {
+                    forebay_codec::Filter::Shuffle { elem } => elem,
+                    _ => 1,
+                };
+                let dst = ptr0 + (q.slot * tb) as u64;
+                let region = if q.header.total == 0 || (elem == 1 && dst.is_multiple_of(out_align))
+                {
+                    None
+                } else {
+                    shuffled += 1;
+                    Some(region_bytes + (shuffled - 1) * stride)
+                };
+                places[i] = Some(Place {
+                    dst,
+                    tb,
+                    region,
+                    stride,
+                    elem,
+                    first_chunk: chunks,
+                });
+                chunks += q.header.frames.len();
+                if q.header.total > 0 {
+                    max_chunk = max_chunk.max(q.header.chunk_len(0));
+                }
+            }
+            region_bytes += shuffled * stride;
+        }
+        let mut sizes: Vec<Option<usize>> = items.iter().map(|q| Some(q.header.total)).collect();
+        if chunks == 0 {
+            return Ok(sizes);
+        }
+
+        // Host copy of the call's device bytes: tables, statuses, then every chunk aligned.
+        let words = 5 * chunks;
+        let data_at = (words * 8 + 4 * chunks).next_multiple_of(in_align);
+        let mut stage_bytes = data_at;
+        for q in items {
+            for f in &q.header.frames {
+                stage_bytes += f.len().next_multiple_of(in_align);
+            }
+        }
+        if g.stage.len() < stage_bytes {
+            // SAFETY: written by the H2D below before anything reads it.
+            g.stage = unsafe { stream.alloc::<u8>(stage_bytes + stage_bytes / 4) }?;
+        }
+        if g.region.len() < region_bytes {
+            // SAFETY: every byte nvCOMP reads or the kernel unshuffles is decompressed first.
+            g.region = unsafe { stream.alloc::<u8>(region_bytes + region_bytes / 4) }?;
+        }
+        let stage_dev = g.stage.device_ptr(stream).0;
+        let region_dev = g.region.device_ptr(stream).0;
+        g.host.clear();
+        g.host.resize(stage_bytes, 0);
+        let mut table = Vec::with_capacity(chunks);
+        let mut put = data_at;
+        for &i in &order {
+            let q = &items[i];
+            let pl = places[i].as_ref().expect("every item has a place");
+            for (k, f) in q.header.frames.iter().enumerate() {
+                g.host[put..put + f.len()].copy_from_slice(&q.buf[f.clone()]);
+                let out = match pl.region {
+                    None => pl.dst,
+                    Some(r) => region_dev + r as u64,
+                } + (k * q.header.chunk) as u64;
+                table.push((stage_dev + put as u64, f.len(), out, q.header.chunk_len(k)));
+                put += f.len().next_multiple_of(in_align);
+            }
+        }
+        for (k, w) in forebay_cuda::nvcomp::table_words(&table).iter().enumerate() {
+            g.host[8 * k..8 * k + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        if g.zstd.as_ref().is_none_or(|z| z.max_chunks() < chunks) {
+            g.zstd = Some(
+                forebay_cuda::nvcomp::ZstdBatch::new(
+                    g.nvcomp.clone(),
+                    stream,
+                    chunks + chunks / 4,
+                    max_chunk,
+                )
+                .map_err(Error::Other)?,
+            );
+        }
+        // SAFETY: the pageable copy is staged before the call returns; `stage` holds host.len() bytes.
+        let r = unsafe {
+            sys::cuMemcpyHtoDAsync_v2(
+                stage_dev,
+                g.host.as_ptr().cast(),
+                g.host.len(),
+                stream.cu_stream(),
+            )
+        };
+        if r != sys::CUresult::CUDA_SUCCESS {
+            return Err(Error::Other(format!("H2D: {r:?}")));
+        }
+        g.zstd
+            .as_mut()
+            .expect("sized above")
+            .decompress(stream, chunks, stage_dev, stage_dev + (8 * words) as u64)
+            .map_err(Error::Other)?;
+        // The chunks' decoded sizes (the table's fourth array) and statuses, to check before the
+        // unshuffle and before a slot counts as decoded.
+        let mut got = vec![0u64; chunks];
+        let mut status = vec![0i32; chunks];
+        // SAFETY: the destinations hold `chunks` entries; the stream is synchronised before they are read.
+        unsafe {
+            let r1 = sys::cuMemcpyDtoHAsync_v2(
+                got.as_mut_ptr().cast(),
+                stage_dev + (8 * 3 * chunks) as u64,
+                8 * chunks,
+                stream.cu_stream(),
+            );
+            let r2 = sys::cuMemcpyDtoHAsync_v2(
+                status.as_mut_ptr().cast(),
+                stage_dev + (8 * words) as u64,
+                4 * chunks,
+                stream.cu_stream(),
+            );
+            if r1 != sys::CUresult::CUDA_SUCCESS || r2 != sys::CUresult::CUDA_SUCCESS {
+                return Err(Error::Other(format!("D2H: {r1:?} {r2:?}")));
+            }
+        }
+        stream.synchronize()?;
+        let mut ok = vec![true; items.len()];
+        for (i, q) in items.iter().enumerate() {
+            let first = places[i].as_ref().map_or(0, |p| p.first_chunk);
+            ok[i] = (0..q.header.frames.len())
+                .all(|k| status[first + k] == 0 && got[first + k] == q.header.chunk_len(k) as u64);
+            if !ok[i] {
+                sizes[i] = None;
+            }
+        }
+        // Unshuffle the region's items, a launch per run of neighbouring slots of equal size.
+        let mut at = 0;
+        while at < order.len() {
+            let i = order[at];
+            let (Some(pl), true) = (places[i].as_ref(), ok[i]) else {
+                at += 1;
+                continue;
+            };
+            let Some(r0) = pl.region else {
+                at += 1;
+                continue;
+            };
+            let q = &items[i];
+            let mut run = 1;
+            while let Some(&j) = order.get(at + run) {
+                let (pj, qj) = (places[j].as_ref().expect("placed"), &items[j]);
+                if ok[j]
+                    && (qj.step, qj.col, qj.slot) == (q.step, q.col, q.slot + run)
+                    && qj.header.total == q.header.total
+                    && pj.elem == pl.elem
+                    && pj.region == Some(r0 + run * pl.stride)
+                {
+                    run += 1;
+                } else {
+                    break;
+                }
+            }
+            at += run;
+            let stride = pl.stride;
+            let n = (q.header.total / pl.elem) as u64;
+            let mut done_rows = 0;
+            while done_rows < run {
+                let rows = (run - done_rows).min(65535);
+                let grid = (
+                    (n as u32).div_ceil(g.unshuffle.meta.block.max(1)),
+                    rows as u32,
+                    1,
+                );
+                // SAFETY: blob_unshuffle(in, out, n, elem, in_stride, out_stride): `rows` items of
+                // `total` decompressed bytes one `stride` apart in the region, to `rows` neighbouring
+                // slots of the batch tensor (the size check bounds total by the slot).
+                unsafe {
+                    g.unshuffle.launch_raw(
+                        stream.cu_stream(),
+                        grid,
+                        &[
+                            Ptr(region_dev + (r0 + done_rows * stride) as u64),
+                            Ptr(pl.dst + (done_rows * pl.tb) as u64),
+                            I64(n as i64),
+                            I32(pl.elem as i32),
+                            I64(stride as i64),
+                            I64(pl.tb as i64),
+                        ],
+                    )
+                }
+                .map_err(Error::Other)?;
+                done_rows += rows;
+            }
+        }
+        Ok(sizes)
+    }
 }
 
 impl Copier {
@@ -985,6 +1407,36 @@ impl Copier {
                 p.got[k] = tb;
                 p.left -= tb;
                 (step, p.left == 0)
+            }
+            Msg::Compressed {
+                step,
+                slot,
+                col,
+                buf,
+            } => {
+                let m = match self.admit(col, &buf) {
+                    Admit::Gpu(header) => {
+                        self.queued.push(Queued {
+                            step,
+                            slot,
+                            col,
+                            buf,
+                            header,
+                        });
+                        return Ok(None);
+                    }
+                    Admit::Cpu => match decode_item(&self.specs[col], &buf, None) {
+                        Some(data) => Msg::Decoded {
+                            step,
+                            slot,
+                            col,
+                            data,
+                        },
+                        None => Msg::Fail { step, slot, col },
+                    },
+                    Admit::Fail => Msg::Fail { step, slot, col },
+                };
+                return self.handle(m);
             }
             Msg::Fail { step, slot, col } => {
                 let tb = self.specs[col].bytes();
@@ -1184,6 +1636,26 @@ impl TensorLane {
         };
 
         // Chunks -> copier thread.
+        let gpu_decode = match (&ctx, &stream) {
+            (Some(ctx), Some(stream)) if cfg.tensors.iter().any(|s| s.gpu_decompress) => {
+                Some(GpuDecode {
+                    nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
+                        .map_err(Error::Other)?,
+                    zstd: None,
+                    unshuffle: forebay_cuda::triton::load(ctx, "blob_unshuffle")?,
+                    host: Vec::new(),
+                    stage: stream.alloc_zeros::<u8>(1)?,
+                    region: stream.alloc_zeros::<u8>(1)?,
+                })
+            }
+            _ if cfg.tensors.iter().any(|s| s.gpu_decompress) => {
+                return Err(Error::Other(
+                    "GPU decompression (nvCOMP) needs a CUDA device: the CPU tensor lane decodes on the CPU"
+                        .into(),
+                ));
+            }
+            _ => None,
+        };
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Msg>(256);
         let host_dsts: HostDsts = Arc::default();
         let (done_tx, done_rx) =
@@ -1198,6 +1670,8 @@ impl TensorLane {
                 spare: Vec::new(),
                 steps: BTreeMap::new(),
                 host_dsts: host_dsts.clone(),
+                gpu: gpu_decode,
+                queued: Vec::new(),
             };
             copier_thread = Some(
                 std::thread::Builder::new()
@@ -1208,6 +1682,7 @@ impl TensorLane {
 
         let (b, start) = (cfg.batch as u64, cfg.start_step);
         let specs = Arc::new(cfg.tensors.clone());
+        let decode_slots = Arc::new(tokio::sync::Semaphore::new(decode_threads(&cfg)));
         let (par, window_chunks) = inflight(&cfg);
         let opts = StreamOpts {
             chunk: cfg.tuning.chunk.unwrap_or(cfg.chunk),
@@ -1223,6 +1698,7 @@ impl TensorLane {
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
+            let slots3 = decode_slots.clone();
             let disk = crate::plan_cache::for_dataset(
                 &cfg.tuning,
                 &cfg.uri,
@@ -1254,32 +1730,20 @@ impl TensorLane {
                     if tx3.send(Msg::Begin { step: s, outs }).await.is_err() {
                         return;
                     }
+                    // The step's compressed items decode concurrently (at most `threads` at once),
+                    // while the rest are sent as they are.
+                    let mut decodes = futures::stream::FuturesUnordered::new();
                     for (slot, p) in parts.into_iter().enumerate() {
                         for (col, buf) in p.into_iter().enumerate() {
                             let sp = &specs3[col];
                             if sp.codec == TensorCodec::Fbzc {
-                                let sp2 = sp.clone();
-                                let decoded = match buf {
-                                    Some(b) => tokio::task::spawn_blocking(move || {
-                                        decode_item(&sp2, &b, None)
-                                    })
-                                    .await
-                                    .ok()
-                                    .flatten(),
-                                    None => None,
-                                };
-                                let m = match decoded {
-                                    Some(data) => Msg::Decoded {
-                                        step: s,
-                                        slot,
-                                        col,
-                                        data,
-                                    },
-                                    None => Msg::Fail { step: s, slot, col },
-                                };
-                                if tx3.send(m).await.is_err() {
-                                    return;
-                                }
+                                decodes.push(compressed_msg(
+                                    slots3.clone(),
+                                    sp.clone(),
+                                    (s, slot, col),
+                                    buf.map(Some),
+                                    None,
+                                ));
                                 continue;
                             }
                             let m = match buf.filter(|b| sp.fits(b.len())) {
@@ -1314,6 +1778,11 @@ impl TensorLane {
                             if tx3.send(m).await.is_err() {
                                 return;
                             }
+                        }
+                    }
+                    while let Some(m) = decodes.next().await {
+                        if tx3.send(m).await.is_err() {
+                            return;
                         }
                     }
                 }
@@ -1463,32 +1932,22 @@ impl TensorLane {
                                         objects[o as usize].clone(),
                                         off..off + len as u64,
                                     );
-                                    let (sched, spec) = (sched.clone(), s.clone());
+                                    let (sched, spec, slots) =
+                                        (sched.clone(), s.clone(), decode_slots.clone());
                                     return futures::stream::once(async move {
                                         let blob = if len == 0 {
-                                            Ok(None)
+                                            Some(None)
                                         } else {
-                                            sched.read(read).await.map(Some)
+                                            sched.read(read).await.ok().map(Some)
                                         };
-                                        let decoded = match blob {
-                                            Ok(b) => tokio::task::spawn_blocking(move || {
-                                                let bytes: &[u8] = b.as_deref().unwrap_or(&[]);
-                                                decode_item(&spec, bytes, slot_buf)
-                                            })
-                                            .await
-                                            .ok()
-                                            .flatten(),
-                                            Err(_) => None,
-                                        };
-                                        match decoded {
-                                            Some(data) => Msg::Decoded {
-                                                step,
-                                                slot,
-                                                col,
-                                                data,
-                                            },
-                                            None => Msg::Fail { step, slot, col },
-                                        }
+                                        compressed_msg(
+                                            slots,
+                                            spec,
+                                            (step, slot, col),
+                                            blob,
+                                            slot_buf,
+                                        )
+                                        .await
                                     })
                                     .boxed();
                                 }
@@ -1818,17 +2277,32 @@ fn copier(
     {
         return;
     }
+    // A batch's worth of compressed items is decompressed together (and whatever has arrived when
+    // nothing more is waiting).
+    let flush_at = (c.batch * c.specs.len()).max(1);
     // (Every exit goes through the retire below: chunks return to the arena only after their
     // copies completed, or a dropped lane could free arena memory a copy still reads.)
     loop {
         // Chunks go back to the arena only when their copies are retired. With nothing to receive,
         // retire before blocking: the reads that would send the next message may be waiting for
         // exactly that memory (a full arena of copied-but-unretired chunks deadlocked: 8 items x 2
-        // tensors x window 8 x 4 MiB chunks in 256 MiB).
+        // tensors x window 8 x 4 MiB chunks in 256 MiB). The same holds for queued compressed
+        // items: they are decompressed, and their memory released, before blocking.
         let m = match rx.try_recv() {
             Ok(m) => m,
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                if !c.queued.is_empty() {
+                    match c.flush() {
+                        Ok(steps) => {
+                            if !emit(c, &done, steps) {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                    continue;
+                }
                 c.retire(false);
                 if !c.inflight.is_empty() {
                     // Wait for the oldest copy (an H2D chunk: microseconds), then look again.
@@ -1843,29 +2317,49 @@ fn copier(
                 }
             }
         };
+        let mut finished: Vec<(u64, Pending)> = Vec::new();
         match c.handle(m) {
-            Ok(Some((step, p))) => {
-                let ev = match c.cuda.as_deref() {
-                    Some((ctx, stream)) => {
-                        let Ok(ev) = ctx.new_event(None) else {
-                            break;
-                        };
-                        if ev.record(stream).is_err() {
-                            break;
-                        }
-                        Some(ev)
-                    }
-                    None => None,
-                };
-                if done.send((step, p, ev)).is_err() {
-                    break;
-                }
-            }
-            Ok(None) => {}
+            Ok(x) => finished.extend(x),
             Err(_) => break,
+        }
+        if c.queued.len() >= flush_at {
+            match c.flush() {
+                Ok(steps) => finished.extend(steps),
+                Err(_) => break,
+            }
+        }
+        if !emit(c, &done, finished) {
+            break;
         }
     }
     c.retire(true);
+}
+
+/// Hand finished steps to the consumer, each with an event after its work on the lane's stream.
+/// False: the lane is closing.
+fn emit(
+    c: &Copier,
+    done: &SyncSender<(u64, Pending, Option<CudaEvent>)>,
+    steps: Vec<(u64, Pending)>,
+) -> bool {
+    for (step, p) in steps {
+        let ev = match c.cuda.as_deref() {
+            Some((ctx, stream)) => {
+                let Ok(ev) = ctx.new_event(None) else {
+                    return false;
+                };
+                if ev.record(stream).is_err() {
+                    return false;
+                }
+                Some(ev)
+            }
+            None => None,
+        };
+        if done.send((step, p, ev)).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 impl Drop for TensorLane {
@@ -1906,6 +2400,7 @@ mod codec_tests {
             name: "t".into(),
             dtype: DType::F32,
             codec: TensorCodec::Fbzc,
+            gpu_decompress: false,
             shape,
             ragged,
         }
@@ -1929,6 +2424,7 @@ mod codec_tests {
         assert!(s.stored_ok(3));
         let raw = TensorSpec {
             codec: TensorCodec::Raw,
+            gpu_decompress: false,
             ..s
         };
         assert!(!raw.stored_ok(3) && raw.stored_ok(32));

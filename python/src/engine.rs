@@ -2551,7 +2551,7 @@ type NextTensors<'py> = (
 fn tensor_cfg(
     uri: &str,
     batch: usize,
-    tensors: Vec<(String, String, Vec<i64>, bool, String)>,
+    tensors: Vec<(String, String, Vec<i64>, bool, String, bool)>,
     seed: u64,
     start_step: u64,
     dp_size: u64,
@@ -2580,7 +2580,7 @@ fn tensor_cfg(
 ) -> PyResult<forebay_engine::tensor::TensorConfig> {
     let specs = tensors
         .into_iter()
-        .map(|(name, dt, shape, ragged, codec)| {
+        .map(|(name, dt, shape, ragged, codec, gpu_decompress)| {
             if ragged && shape.is_empty() {
                 return Err(PyValueError::new_err(format!(
                     "{name}: a ragged tensor needs a shape (max_len, ...)"
@@ -2599,6 +2599,7 @@ fn tensor_cfg(
                 name,
                 dtype: parse_dtype(&dt)?,
                 codec,
+                gpu_decompress,
                 shape,
                 ragged,
             })
@@ -2679,14 +2680,15 @@ impl TensorPlanner {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None))]
+        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None,
+        threads=0, nvcomp_lib=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
         py: Python<'_>,
         uri: &str,
         batch: usize,
-        tensors: Vec<(String, String, Vec<i64>, bool, String)>,
+        tensors: Vec<(String, String, Vec<i64>, bool, String, bool)>,
         seed: u64,
         start_step: u64,
         dp_size: u64,
@@ -2714,6 +2716,8 @@ impl TensorPlanner {
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
+        threads: usize,
+        nvcomp_lib: Option<String>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -2748,6 +2752,8 @@ impl TensorPlanner {
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
+        cfg.threads = threads;
+        cfg.nvcomp_lib = nvcomp_lib.map(Into::into);
         if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
@@ -3393,13 +3399,14 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None, fields=None))]
+        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None, fields=None,
+        threads=0, nvcomp_lib=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         uri: &str,
         batch: usize,
-        tensors: Vec<(String, String, Vec<i64>, bool, String)>,
+        tensors: Vec<(String, String, Vec<i64>, bool, String, bool)>,
         seed: u64,
         start_step: u64,
         dp_size: u64,
@@ -3428,6 +3435,8 @@ impl TensorLane {
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
         fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        threads: usize,
+        nvcomp_lib: Option<String>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -3466,6 +3475,8 @@ impl TensorLane {
         )?;
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
+        cfg.threads = threads;
+        cfg.nvcomp_lib = nvcomp_lib.map(Into::into);
         if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }

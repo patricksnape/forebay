@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: col,
         dtype: DType::I32,
         codec: Default::default(),
+        gpu_decompress: false,
         shape: vec![items],
         ragged: false,
     };

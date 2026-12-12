@@ -41,7 +41,7 @@ from typing import IO, TYPE_CHECKING, Any, TypeAlias, TypedDict, Unpack
 import numpy as np
 
 from forebay._typing import JSON, I64, NDArray
-from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, DType, Gop, ImageFormat, Interpolation, Reads,
+from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, Decompress, DType, Gop, ImageFormat, Interpolation, Reads,
                              Role, Shuffle, check_option)
 from forebay import _shards, _table, writer
 from forebay.tools import _manifest as M
@@ -1739,7 +1739,7 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
     p2 = on_rows_of(pipe, src)
     if store is PrimeStore.OUTPUT:
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
-        tensors = tuple((m.column, DType.UINT8, list(lane[m.column]["tensor"]), False) for m in ims)
+        tensors = tuple((m.column, DType.UINT8, list(lane[m.column]["tensor"]), False, Decompress.CPU) for m in ims)
         fields = p2._fields + (("label",) if "label" not in p2._fields and _has_label(src) else ())
         return replace(p2, _image=None, _more_images=(), _tensors=p2._tensors + tensors, _fields=fields)
     if p2._image is not None and p2._image.column in lane:
