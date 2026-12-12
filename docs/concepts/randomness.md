@@ -94,9 +94,10 @@ parameters from `Random` and calls deterministic functions, needs no lock.
 forebay's own draws are the same bit for bit everywhere. A seeded library is reproducible on the same versions
 and hardware: its results can change between library versions, or between its CPU and GPU kernels.
 
-## Unlike a torch DataLoader
+## Compared with a torch DataLoader
 
-A torch DataLoader seeds each worker process's Python, NumPy and torch generators from a base seed and the
-worker's id, so the augmentations depend on the number of workers and which worker loads which sample. forebay's draws
-depend on the sample alone, so the number of threads, `Tuning` and the rank layout never change them, and there is
-nothing to seed.
+When a transform uses a worker's random generator, changing the number of workers can change the
+augmentation for a given sample. A torch dataset can instead derive its draws from a sample key.
+The [worker comparison](../guides/migrate-pytorch.md#do-the-batches-depend-on-the-worker-count)
+tests both strategies. Forebay's built-in stages use draw keys by default. In custom stages, use
+the supplied key to reproduce draws when you change the thread count or resume training.
