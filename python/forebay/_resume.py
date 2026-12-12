@@ -4,7 +4,9 @@ A plan is a function of its fields and its dataset's rows; resuming is only soun
 fingerprint hashes every field that determines the item stream (not `world_size` or `rank`: a run may resume on another number
 of GPUs), the dataset's identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed
 or re-primed one with other rows does not) and the values of the attributes the plan samples by (those `where`
-names, and those its weights, batch rule and units read: the same rows with other labels do not resume)."""
+names, and those its weights, batch rule and units read: the same rows with other labels do not resume). A
+pipeline adds the settings of its own that choose what a step's samples hold: a token pipeline's window length,
+document boundaries, packing, FIM and loss mask."""
 from __future__ import annotations
 
 import ast
@@ -193,8 +195,12 @@ def data_identity(plan: Plan) -> str | None:
     return hashlib.sha256("\n".join(members).encode()).hexdigest()[:16]
 
 
-def fingerprint(plan: Plan) -> tuple[str, dict[str, str]]:
+def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str, dict[str, str]]:
     """`(fingerprint, short form of each field)` of `plan` (see the module docs).
+
+    Args:
+        plan: The plan.
+        pipeline: The pipeline's own fields that choose what a step's samples hold, by name.
 
     Raises:
         TypeError: The plan holds a Python function (a curriculum `Order`)."""
@@ -204,13 +210,17 @@ def fingerprint(plan: Plan) -> tuple[str, dict[str, str]]:
         fields["sampled_by"] = sampled
     from forebay._working import selected_rows
 
+    values: dict[str, Any] = {}
     for f in dataclasses.fields(plan):
         if f.name in ("source", "world_size", "rank"):
             continue
         v = getattr(plan, f.name)
         if f.name == "rows" and v is not None:  # (Arrow, NumPy or list: the same membership, the same fingerprint)
             v = selected_rows(v)
+        values[f.name] = v
+    values.update(pipeline or {})
+    for name, v in values.items():
         text = json.dumps(_canon(v), sort_keys=True, separators=(",", ":"))
-        fields[f.name] = text if len(text) <= 120 else "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
+        fields[name] = text if len(text) <= 120 else "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
     digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
     return digest, fields

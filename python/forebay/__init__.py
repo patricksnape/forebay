@@ -1361,6 +1361,10 @@ class _Patches:
 
 
 
+#: The token lane's source code of a row in no stream (`Plan(rows=)` leaves it out).
+_UNSELECTED = (1 << 32) - 1
+
+
 #: Every iterator a Pipeline handed out that may still be running (weak: a closed or freed one drops out).
 _LIVE_ITERATORS: weakref.WeakSet[Generator[Any, None, None]] = weakref.WeakSet()
 
@@ -2278,7 +2282,10 @@ class Pipeline:
         `Plan(weights=forebay.Mixture(attr, proportion={...}))` blends sources by a row attribute, such as a
         `corpus` field from `forebay.index.tokens(path=)`: every 4096 samples hold each source's share, and each
         source cycles through its own epochs. Sources not named share the rest by their token counts. An epoch
-        (`pipe.epoch(e)`, `steps_per_epoch`) is as many samples as all the sources' windows.
+        (`pipe.epoch(e)`, `steps_per_epoch`) is as many samples as all the sources' windows. `Plan(last=)` sets the
+        epoch's last step: `forebay.Last.PARTIAL` delivers its last samples in a smaller batch, so an evaluation pass
+        holds every window once. `Plan(rows=)` builds the streams from the named rows alone: no window holds a token
+        of another row.
 
         Besides `tokens`, a batch holds per sample its `position`, `epoch`, `row` (the shard holding its first
         token), `source` (the source's code), `window` (its window in the source: its first token is
@@ -3334,13 +3341,18 @@ class Pipeline:
             launched.clear()
 
     def _plan_fingerprint(self) -> tuple[str, dict[str, str]]:
-        """The plan's fingerprint (forebay._resume), computed once per plan."""
+        """The plan's fingerprint (forebay._resume) with this pipeline's own sample settings, computed once per plan."""
         cache = self._state.setdefault("_plan_fingerprints", {})
         key = id(self.plan)
         if key not in cache:
             from forebay import _resume
 
-            cache[key] = (self.plan, _resume.fingerprint(self.plan))  # (the plan kept alive: ids stay unique)
+            tk = self._tokens
+            # (a token pipeline's settings choose each sample's tokens: its window, boundaries, packing, FIM, mask)
+            own = None if tk is None else {"tokens": {
+                "column": tk.column, "seq_len": tk.seq_len, "documents": tk.documents, "fim": tk.fim,
+                "loss_mask": tk.loss_mask, "packing": tk.packing}}
+            cache[key] = (self.plan, _resume.fingerprint(self.plan, own))  # (the plan kept alive: ids stay unique)
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
 
@@ -3397,8 +3409,8 @@ class Pipeline:
         The next iteration of this pipeline, and of any pipeline derived from it afterwards, starts there. The saved
         sample position is used only when the state was saved under the same data-parallel layout (`Plan.world_size` and `rank`);
         otherwise the pipeline resumes at the saved step. The plan must be the one the state was saved from, with the
-        same fields and the same dataset rows, wherever the dataset is now stored. A state that carries a `plan`
-        fingerprint is checked against this pipeline's.
+        same fields and the same dataset rows, wherever the dataset is now stored, and a token pipeline the same
+        `tokens()` settings but `dtype`. A state that carries a `plan` fingerprint is checked against this pipeline's.
 
         Args:
             state: A dictionary from `state_dict()`.
@@ -4175,13 +4187,13 @@ class Pipeline:
         """Raise on plan settings a token pipeline does not take.
 
         Raises:
-            ValueError: The plan has units, a window, a rule, `where`, an order, an epoch size, `Runs`, or a `last`
-                other than `Last.WRAP`."""
+            ValueError: The plan has units, a window, a rule, `where`, an order, an epoch size, `Runs`, or draws
+                other than `Draws.PER_USE`."""
         p = self.plan
         off = [n for n, on in (("units", p.units is not None), ("window", p.window is not None),
                                ("rule", p.rule is not None), ("where", p.where is not None),
                                ("order", p.order is not None), ("epoch_size", p.epoch_size is not None),
-                               ("last", p.last is not Last.WRAP), ("draws", p.draws is not Draws.PER_USE),
+                               ("draws", p.draws is not Draws.PER_USE),
                                ("shuffle=Runs", isinstance(p.shuffle, Runs))) if on]
         if off:
             raise ValueError(f"forebay: Pipeline.tokens plans windows of token streams: Plan({', '.join(off)}) does "
@@ -4191,7 +4203,12 @@ class Pipeline:
                              "proportion={...}))")
 
     def _token_sources(self) -> tuple[NDArray, list[float]]:
-        """Each row's source code (0 .. k) and each source's weight, from `Plan(weights=Mixture(...))`."""
+        """Each row's source code (0 .. k) and each source's weight, from `Plan(weights=Mixture(...))`.
+
+        A row `Plan(rows=)` leaves out has the code `_UNSELECTED`: the lane builds the streams without it.
+
+        Raises:
+            ValueError: A source of the mixture has no selected rows."""
         cached = self._state.get("_token_sources")
         if cached is not None:
             return cast("tuple[NDArray, list[float]]", cached)
@@ -4199,6 +4216,9 @@ class Pipeline:
 
         p = self.plan
         n = len(cast(Dataset, p.source))
+        selected = None if p.rows is None else _working.selection(p.rows, n)
+        if selected is not None and not selected.any():
+            raise ValueError("forebay: Pipeline.tokens: Plan(rows=) selects no rows")
         if p.weights is None:
             out: tuple[NDArray, list[float]] = (np.zeros(n, np.uint32), [1.0])
         else:
@@ -4210,12 +4230,18 @@ class Pipeline:
                 raise ValueError("Mixture over tags is ambiguous: mix over a category")
             uniq, codes = np.unique(np.asarray(g), return_inverse=True)
             codes = codes.astype(np.uint32)
+            if selected is not None:
+                empty = [str(uniq[i]) for i in range(len(uniq)) if not selected[codes == i].any()]
+                if empty:
+                    raise ValueError(f"forebay: Pipeline.tokens: Plan(rows=) selects no rows of {mix.attr} {empty}: "
+                                     "select rows of every source, or index without them")
             named = {int(np.searchsorted(uniq, _code_of(attrs, mix.attr, k))): float(v)
                      for k, v in mix.proportion.items()}
             if any(not v >= 0 for v in named.values()):
                 raise ValueError("Mixture(proportion=): shares must be non-negative")
             # Natural shares: each source's windows (a planner with even weights reads only the manifest).
-            args, kw = self._token_args((codes, [1.0] * len(uniq)))
+            listed = codes if selected is None else np.where(selected, codes, _UNSELECTED).astype(np.uint32)
+            args, kw = self._token_args((listed, [1.0] * len(uniq)))
             kw.pop("device", None)
             windows = np.asarray(_forebay.TokenPlanner(*args, **kw).sources()["windows"], float)
             total_named = sum(named.values())
@@ -4233,6 +4259,8 @@ class Pipeline:
                 raise ValueError(f"Mixture(proportion=): every source needs a positive share (zero for "
                                  f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them instead")
             out = (codes, weights)
+        if selected is not None:
+            out = (np.where(selected, out[0], _UNSELECTED).astype(np.uint32), out[1])
         self._state["_token_sources"] = out
         return out
 
@@ -4263,7 +4291,7 @@ class Pipeline:
                            ordered=ordered, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
                            device=self._device, max_batches_out=self._max_batches_out,
                            io_limit=max(self._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
-                           manifest=self._manifest, column=tk.column)
+                           manifest=self._manifest, column=tk.column, last=p.last.value)
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
         docs, fim = tk.documents, tk.fim
@@ -4293,35 +4321,44 @@ class Pipeline:
         args, kw = self._token_args()
         lane = _forebay.TokenLane(*args, **kw)
         lanes.append(lane)
-        per_epoch = max(1, self._token_epoch_windows())
+        if "_planner" not in self._state:
+            self._state["_planner"] = self._planner()
+        planner = self._state["_planner"]
+        local = self.plan.local_batch_size
         while True:
             step, tokens, pos_b, src_b, win_b, ep_b, row_b, (cu_b, max_seqlen, seg_b, pid_b, loss_b) = lane.next()
             positions = np.frombuffer(pos_b, np.int64)
-            batch = {TokenKey.TOKENS.value: lib.wrap(tokens), Meta.POSITION.value: positions, Meta.EPOCH.value: positions // per_epoch,
-                     Meta.ROW.value: np.frombuffer(row_b, np.int64), TokenKey.SOURCE.value: np.frombuffer(src_b, np.int64),
-                     TokenKey.WINDOW.value: np.frombuffer(win_b, np.int64), TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64),
-                     Meta.FAILURES.value: 0, "_valid": len(positions)}
+            # A Last.PARTIAL epoch's last step: its real samples, a prefix of the batch (the rest is padding).
+            n, seq = int(planner.valid(step)), tk.seq_len
+            per_sample: dict[str, Any] = {
+                TokenKey.TOKENS.value: lib.wrap(tokens), Meta.POSITION.value: positions,
+                Meta.EPOCH.value: np.asarray(planner.epochs_of(positions.tolist()), np.int64),
+                Meta.ROW.value: np.frombuffer(row_b, np.int64), TokenKey.SOURCE.value: np.frombuffer(src_b, np.int64),
+                TokenKey.WINDOW.value: np.frombuffer(win_b, np.int64),
+                TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64)}
             if tk.loss_mask:
-                batch[TokenKey.LOSS_MASK.value] = lib.device(np.frombuffer(loss_b, np.float32).reshape(len(positions), -1),
-                                                "float32")
+                per_sample[TokenKey.LOSS_MASK.value] = np.frombuffer(loss_b, np.float32).reshape(local, seq)
             docs = tk.documents
-            if docs is not None:
-                n, seq = len(positions), tk.seq_len
-                if docs.cu_seqlens:
-                    batch[TokenKey.CU_SEQLENS.value] = lib.device(np.frombuffer(cu_b, np.int32), "int32")
-                    batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
-                if docs.segment_ids:
-                    batch[TokenKey.SEGMENT_IDS.value] = lib.device(np.frombuffer(seg_b, np.int32).reshape(n, seq), "int32")
-                if docs.position_ids:
-                    batch[TokenKey.POSITION_IDS.value] = lib.device(np.frombuffer(pid_b, np.int32).reshape(n, seq), "int32")
+            if docs is not None and docs.segment_ids:
+                per_sample[TokenKey.SEGMENT_IDS.value] = np.frombuffer(seg_b, np.int32).reshape(local, seq)
+            if docs is not None and docs.position_ids:
+                per_sample[TokenKey.POSITION_IDS.value] = np.frombuffer(pid_b, np.int32).reshape(local, seq)
+            batch = _narrow(per_sample, n, local) if n < local else per_sample
+            for k in (TokenKey.LOSS_MASK, TokenKey.SEGMENT_IDS, TokenKey.POSITION_IDS):
+                if k.value in batch:
+                    dt = "float32" if k is TokenKey.LOSS_MASK else "int32"
+                    batch[k.value] = lib.device(np.ascontiguousarray(batch[k.value]), dt)
+            if docs is not None and docs.cu_seqlens:
+                cu = np.frombuffer(cu_b, np.int32)
+                if n < local:  # (each padding sample is one segment: the real samples' end is a boundary)
+                    cu = cu[cu <= n * seq]
+                    max_seqlen = int(np.diff(cu).max()) if len(cu) > 1 else 0
+                batch[TokenKey.CU_SEQLENS.value] = lib.device(cu, "int32")
+                batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
+            batch[Meta.FAILURES.value] = 0
+            batch["_valid"] = n
             self._state["step"] = step + 1
             yield step, batch
-
-    def _token_epoch_windows(self) -> int:
-        """Windows of one epoch: every source's windows once."""
-        if "_planner" not in self._state:
-            self._state["_planner"] = self._planner()
-        return int(self._state["_planner"].len)
 
     def _iter_multi_video(self, lanes: list[_Lane]) -> _Gen:
         """Several video columns (cameras) over one plan, advanced in lockstep.

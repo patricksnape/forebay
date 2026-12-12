@@ -362,6 +362,23 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `Plan(rows=)` on a token pipeline selects rows: the streams are built from the named rows alone, so no window
+  holds a token of a row left out. The selection was ignored, and the window at the end of a selected row ran on
+  into the next row.
+- Token pipelines take `Plan(last=forebay.Last.PARTIAL)` and `Last.DROP`. With `PARTIAL`, `pipe.epoch(e)` holds
+  every window once, ending with a smaller batch (an empty one on ranks past the last window), so held-out
+  perplexity counts each target once. Before, only `Last.WRAP` was accepted, and an evaluation epoch's last batch
+  repeated the epoch's first windows.
+- Document packing on several ranks drops each chunk once the rank's stream passes its pool. A chunk whose
+  documents went to more than one rank was kept for the rest of the run, so host memory grew every epoch.
+- `forebay.index.tokenize` into a directory that holds an earlier run's shards removes a shard's stale `.loss`
+  when it writes the shard without `prompt=`. Before, pretraining text tokenized over a fine-tuning run kept the
+  old loss masks.
+- `forebay.index.tokenize` chooses uint16 ids only when the largest id it writes fits, the vocabulary's or `eos`.
+  A larger `eos` (`eos=70000` with a small vocabulary) was cut to 16 bits; with `width=2` it is now an error.
+- A token pipeline's checkpoint records its `tokens()` settings (`seq_len`, `documents`, `packing`, `fim`,
+  `loss_mask`, `column`), and `load_state_dict` raises when they differ. A state saved with another `seq_len`
+  resumed at the same step on other windows.
 - A `.python` function or a `.map` that returns a tuple (or any non-dict) no longer sees a `Last.PARTIAL`
   epoch's padding, and its failures count against `to_torch(max_failures=)`: the plan trims each batch and counts
   its failures before any map or collate runs.

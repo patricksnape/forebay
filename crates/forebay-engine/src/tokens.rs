@@ -8,13 +8,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
 use forebay_io::{Read, Scheduler};
+use forebay_plan::Last;
 use forebay_plan::packing::{Bin, DocConfig, DocPlan};
 use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 
@@ -31,7 +32,8 @@ pub struct TokenLaneConfig {
     pub region: String,
     /// The blob column of token ids.
     pub column: String,
-    /// Each row's source (0 .. sources), the rows of a source in stream order.
+    /// Each row's source (0 .. sources), the rows of a source in stream order; [`UNSELECTED`] leaves a row out of
+    /// every stream (`Plan(rows=)`): no window holds any of its tokens.
     pub sources: Vec<u32>,
     /// Each source's weight.
     pub weights: Vec<f64>,
@@ -65,6 +67,85 @@ pub struct TokenLaneConfig {
     pub packing: Option<i32>,
     /// Deliver int64 ids (else int32).
     pub int64: bool,
+    /// An epoch's last step when the epoch's samples are not a multiple of the global batch.
+    pub last: Last,
+}
+
+/// The source of a row that is in no stream.
+pub const UNSELECTED: u32 = u32::MAX;
+
+/// How stream positions fall into steps and epochs: an epoch is `per_epoch` samples (every source's windows once).
+/// [`Last::Wrap`]: one continuous stream, position `p` is sample `p` of the plan. [`Last::Drop`] / [`Last::Partial`]:
+/// every epoch owns whole steps; step `t`'s positions are `[t * global, (t + 1) * global)`, and in an epoch's last
+/// step those past its end are skipped (Drop: the step is not planned) or padding (Partial: the epoch's first
+/// samples again, which [`Steps::valid`] leaves out).
+#[derive(Debug, Clone, Copy)]
+pub struct Steps {
+    pub per_epoch: u64,
+    pub global: u64,
+    pub last: Last,
+}
+
+impl Steps {
+    /// Steps of an epoch under Drop / Partial.
+    fn owned(&self) -> u64 {
+        match self.last {
+            Last::Drop => self.per_epoch / self.global,
+            _ => self.per_epoch.div_ceil(self.global),
+        }
+    }
+
+    /// The first step of epoch `e`: under Wrap the step holding its first position (an epoch's last step carries
+    /// on into the next), else the epoch's own first step.
+    pub fn epoch_first_step(&self, e: u64) -> u64 {
+        match self.last {
+            Last::Wrap => {
+                ((e as u128 * self.per_epoch as u128).div_ceil(self.global as u128)) as u64
+            }
+            _ => e * self.owned(),
+        }
+    }
+
+    /// The global epoch of stream position `p`.
+    pub fn epoch_of(&self, p: u64) -> u64 {
+        match self.last {
+            Last::Wrap => p / self.per_epoch.max(1),
+            _ => p / self.global / self.owned().max(1),
+        }
+    }
+
+    /// The plan's sample at stream position `p` (its position in the plan's stream of every source's windows).
+    pub fn sample(&self, p: u64) -> u64 {
+        if self.last == Last::Wrap {
+            return p;
+        }
+        let k = self.owned().max(1);
+        let (e, q) = (
+            p / self.global / k,
+            (p / self.global % k) * self.global + p % self.global,
+        );
+        e * self.per_epoch
+            + if q < self.per_epoch {
+                q
+            } else {
+                q % self.per_epoch
+            }
+    }
+
+    /// Real (not padding) samples of rank `rank` of `size` in step `t`: the local batch but in a Partial epoch's
+    /// last step, whose real samples fill the start of the global batch (each rank's a prefix of its slice).
+    pub fn valid(&self, t: u64, size: u64, rank: u64) -> u64 {
+        let b = self.global / size;
+        if self.last != Last::Partial {
+            return b;
+        }
+        let k = t % self.owned().max(1);
+        let real = self
+            .per_epoch
+            .saturating_sub(k * self.global)
+            .min(self.global);
+        real.saturating_sub(rank * b).min(b)
+    }
 }
 
 /// Which document boundaries a token batch carries, and where they come from: the dataset's document index (its
@@ -170,8 +251,9 @@ pub fn shape_window(
     new_starts
 }
 
-/// Each source's document starts in its stream (sorted, after 0): its files' starts, and the ends its files'
-/// document arrays record (Megatron's `doc_lengths` + `doc_index`, datatrove's `doc_ends`).
+/// Each source's document starts in its stream (sorted, after 0): the start of each file, and of each row that does
+/// not continue the one before it (a row left out between them), and the ends its files' document arrays record
+/// (Megatron's `doc_lengths` + `doc_index`, datatrove's `doc_ends`).
 fn doc_starts(
     cfg: &TokenLaneConfig,
     dir: &std::path::Path,
@@ -216,17 +298,34 @@ fn doc_starts(
         Ok(b.to_vec())
     };
     let tb = cfg.token_bytes as u64;
+    // Each row's first token in its file (a file's rows are consecutive pieces of it).
+    let mut first_token = Vec::with_capacity(locs.len());
+    let (mut acc, mut last_obj) = (0u64, None);
+    for r in 0..locs.len() as u64 {
+        let (obj, _, len) = locs.at(r, 0);
+        if last_obj != Some(obj) {
+            acc = 0;
+        }
+        first_token.push(acc);
+        acc += len as u64 / tb;
+        last_obj = Some(obj);
+    }
     let mut out = Vec::with_capacity(rows_of.len());
+    // (the document ends of the file last read: every piece of a file points at its file's arrays)
+    let mut ends_of: Option<(u32, Vec<u64>)> = None;
     for rows in rows_of {
         let mut starts = Vec::new();
+        // `at`: the row's first token in the source's stream; `prev`: the previous row's file and its end there.
         let (mut at, mut prev) = (0u64, None);
         for &r in rows {
             let (obj, _, len) = locs.at(r, 0);
-            if prev != Some(obj) {
-                if at > 0 {
-                    starts.push(at);
-                }
-                if let Some((objects, l)) = &dl {
+            let (ft, n) = (first_token[r as usize], len as u64 / tb);
+            // A row that does not continue the previous one in its file starts a document.
+            if prev != Some((obj, ft)) && at > 0 {
+                starts.push(at);
+            }
+            if let Some((objects, l)) = &dl {
+                if ends_of.as_ref().is_none_or(|(o, _)| *o != obj) {
                     let ends: Vec<u64> = if names.len() == 2 {
                         let lens = read(objects, l.at(r, 0))?;
                         let idx = read(objects, l.at(r, 1))?;
@@ -253,11 +352,18 @@ fn doc_starts(
                             .map(|c| u64::from_le_bytes(*c))
                             .collect()
                     };
-                    starts.extend(ends.into_iter().filter(|&e| e > 0).map(|e| at + e));
+                    ends_of = Some((obj, ends));
                 }
+                let (_, ends) = ends_of.as_ref().expect("read above");
+                // (the file's document ends inside this row, as tokens of the stream)
+                starts.extend(
+                    ends.iter()
+                        .filter(|&&e| e > ft && e <= ft + n)
+                        .map(|&e| at + e - ft),
+                );
             }
-            prev = Some(obj);
-            at += len as u64 / tb;
+            prev = Some((obj, ft + n));
+            at += n;
         }
         starts.sort_unstable();
         starts.dedup();
@@ -277,7 +383,11 @@ impl TokenLaneConfig {
     }
 
     pub fn new(uri: impl Into<String>, batch: usize, seq: u64, sources: Vec<u32>) -> Self {
-        let n = sources.iter().max().map_or(1, |&m| m as usize + 1);
+        let n = sources
+            .iter()
+            .filter(|&&s| s != UNSELECTED)
+            .max()
+            .map_or(1, |&m| m as usize + 1);
         TokenLaneConfig {
             uri: uri.into(),
             manifest: None,
@@ -306,6 +416,7 @@ impl TokenLaneConfig {
             loss_mask: false,
             packing: None,
             int64: true,
+            last: Last::Wrap,
         }
     }
 
@@ -321,6 +432,8 @@ impl TokenLaneConfig {
 /// One step's batch.
 pub struct TokenBatch {
     pub step: u64,
+    /// Real samples: the first `valid` of the batch (the rest is a [`Last::Partial`] epoch's padding: zeros).
+    pub valid: usize,
     /// `int32 [B, seq + 1]`: inputs are `[:, :-1]`, next-token targets `[:, 1:]`.
     pub tokens: BatchTensor,
     /// Each sample's global position, source, window in the source (its first token is `window * seq`), and the
@@ -352,6 +465,7 @@ struct Chunk {
 /// An assembled step, staged on the host.
 struct Staged {
     step: u64,
+    valid: usize,
     region: Arc<PinnedRegion>,
     positions: Vec<u64>,
     sources: Vec<u32>,
@@ -387,6 +501,8 @@ pub struct Opened {
     pub(crate) loss_locs: Option<Locs>,
     /// The packing plan, when samples are packed documents.
     pub docs_plan: Option<Arc<DocPlan>>,
+    /// How stream positions fall into steps and epochs.
+    pub steps: Steps,
 }
 
 /// What a sample position holds: a window of the stream, or packed documents.
@@ -420,11 +536,12 @@ impl Item {
 }
 
 impl Opened {
-    /// The sample at global position `p`.
+    /// The sample at stream position `p`.
     pub fn item(&self, p: u64) -> Item {
+        let q = self.steps.sample(p);
         match &self.docs_plan {
-            Some(dp) => Item::Bin(dp.sample(p)),
-            None => Item::Window(self.plan.window(p)),
+            Some(dp) => Item::Bin(dp.sample(q)),
+            None => Item::Window(self.plan.window(q)),
         }
     }
 
@@ -503,6 +620,9 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
     let n_src = cfg.weights.len();
     let mut rows_of: Vec<Vec<u64>> = vec![Vec::new(); n_src];
     for (r, &s) in cfg.sources.iter().enumerate() {
+        if s == UNSELECTED {
+            continue;
+        }
         let s = s as usize;
         if s >= n_src {
             return Err(Error::Other(format!("row {r}: source {s} of {n_src}")));
@@ -591,6 +711,21 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
     } else {
         None
     };
+    let per_epoch: u64 = match &docs_plan {
+        Some(dp) => dp.bins().iter().sum(),
+        None => plan.windows().iter().sum(),
+    };
+    let steps = Steps {
+        per_epoch,
+        global: cfg.batch as u64 * cfg.rank.size,
+        last: cfg.last,
+    };
+    if cfg.last == Last::Drop && per_epoch < steps.global {
+        return Err(Error::Other(format!(
+            "Last::Drop: an epoch of {per_epoch} samples holds no whole batch of {}",
+            steps.global
+        )));
+    }
     Ok(Opened {
         plan,
         transport,
@@ -600,6 +735,7 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
         doc_starts,
         loss_locs,
         docs_plan,
+        steps,
     })
 }
 
@@ -642,10 +778,14 @@ impl TokenPlanner {
         self.batch * self.rank.size
     }
 
-    /// The first step of epoch `e`: the step holding its first position (an epoch's last step carries on into the
-    /// next).
+    /// The first step of epoch `e` ([`Steps::epoch_first_step`]).
     pub fn epoch_first_step(&self, e: u64) -> u64 {
-        ((e as u128 * self.len() as u128).div_ceil(self.global_batch() as u128)) as u64
+        self.opened.steps.epoch_first_step(e)
+    }
+
+    /// Real samples of this rank in step `t` ([`Steps::valid`]).
+    pub fn valid(&self, t: u64) -> u64 {
+        self.opened.steps.valid(t, self.rank.size, self.rank.rank)
     }
 
     /// This rank's positions of step `t`.
@@ -666,6 +806,14 @@ pub struct TokenLane {
     worker: Option<std::thread::JoinHandle<()>>,
     plan: Arc<TokenPlan>,
     sched: Scheduler,
+    held: Arc<Held>,
+}
+
+/// What a worker holds between steps: its chunks and their bytes.
+#[derive(Default)]
+struct Held {
+    chunks: AtomicU64,
+    bytes: AtomicU64,
 }
 
 impl TokenLane {
@@ -680,6 +828,7 @@ impl TokenLane {
             doc_starts,
             loss_locs,
             docs_plan,
+            steps,
         } = open(&cfg, &rt)?;
         let ctx = match cfg.device {
             Device::Cpu => None,
@@ -726,7 +875,10 @@ impl TokenLane {
         };
         let (tx, rx) = sync_channel::<Result<Staged>>(cfg.lookahead.max(1));
         let stop = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(Held::default());
         let w = Worker {
+            steps,
+            held: held.clone(),
             cfg: cfg.clone(),
             plan: plan.clone(),
             sched: sched.clone(),
@@ -753,7 +905,16 @@ impl TokenLane {
             worker: Some(worker),
             plan,
             sched,
+            held,
         })
+    }
+
+    /// The chunks the worker holds and their bytes, after the step it last assembled.
+    pub fn held(&self) -> (u64, u64) {
+        (
+            self.held.chunks.load(Ordering::Relaxed),
+            self.held.bytes.load(Ordering::Relaxed),
+        )
     }
 
     pub fn plan(&self) -> &TokenPlan {
@@ -838,6 +999,7 @@ impl TokenLane {
         };
         Ok(TokenBatch {
             step: st.step,
+            valid: st.valid,
             tokens,
             positions: st.positions,
             sources: st.sources,
@@ -954,6 +1116,8 @@ impl<'a> Shaped<'a> {
 }
 
 struct Worker {
+    steps: Steps,
+    held: Arc<Held>,
     docs_plan: Option<Arc<DocPlan>>,
     doc_starts: Arc<Vec<Vec<u64>>>,
     loss_locs: Arc<Option<Locs>>,
@@ -969,6 +1133,17 @@ struct Worker {
 }
 
 type ChunkKey = (u32, u64, u64);
+
+/// How long a chunk is kept: `left` uses (documents of a packing plan's chunk not yet packed here), and `end`, the
+/// source-stream index where its pool ends.
+#[derive(Debug, Clone, Copy)]
+struct Keep {
+    left: u64,
+    end: u64,
+}
+
+/// The chunks a worker holds.
+type Chunks = HashMap<ChunkKey, (Arc<Chunk>, Keep)>;
 
 /// The reads of one chunk, in a [`Group`]: its ids' spans, and (with a loss mask) its mask's spans.
 struct ChunkReads {
@@ -1035,7 +1210,7 @@ impl ChunkReads {
 /// The chunks one step is first to need, read by one task: their reads go out together, and the step waits for
 /// the task. Each chunk comes with how long it is kept.
 struct Group {
-    keys: Vec<(ChunkKey, u64)>,
+    keys: Vec<(ChunkKey, Keep)>,
     task: tokio::task::JoinHandle<Result<Vec<Arc<Chunk>>>>,
 }
 
@@ -1043,6 +1218,8 @@ struct Group {
 struct Planned {
     step: u64,
     items: Vec<(u64, Item)>,
+    /// Its real samples, a prefix of `items` (the rest is a Partial epoch's padding: never read).
+    valid: usize,
     group: Option<Group>,
 }
 
@@ -1056,13 +1233,19 @@ impl Worker {
         let first = t * b * self.cfg.rank.size + self.cfg.rank.rank * b;
         (first..first + b)
             .map(|p| {
+                let q = self.steps.sample(p);
                 let it = match &self.docs_plan {
-                    Some(dp) => Item::Bin(dp.sample(p)),
-                    None => Item::Window(self.plan.window(p)),
+                    Some(dp) => Item::Bin(dp.sample(q)),
+                    None => Item::Window(self.plan.window(q)),
                 };
                 (p, it)
             })
             .collect()
+    }
+
+    /// Real samples of this rank in step `t` ([`Steps::valid`]).
+    fn valid(&self, t: u64) -> usize {
+        self.steps.valid(t, self.cfg.rank.size, self.cfg.rank.rank) as usize
     }
 
     /// The chunks an item reads (sorted).
@@ -1078,14 +1261,21 @@ impl Worker {
         }
     }
 
-    /// How long a chunk is kept: a window plan's pool end, or a packing plan's documents in the chunk (each read
-    /// by one bin).
-    fn keep(&self, it: &Item, s: u32, c: u64) -> u64 {
+    /// How long a chunk is kept: until its pool ends (the source-stream index past every sample that reads it), and
+    /// in a packing plan until its documents are used (each is read by one bin; with several ranks some go to the
+    /// others' bins, and the pool's end drops the chunk).
+    fn keep(&self, it: &Item, s: u32, c: u64) -> Keep {
         match (it, &self.docs_plan) {
-            (Item::Window(w), _) => w.pool_end,
-            (Item::Bin(_), Some(dp)) => {
+            (Item::Window(w), _) => Keep {
+                left: u64::MAX,
+                end: w.pool_end,
+            },
+            (Item::Bin(b), Some(dp)) => {
                 let n = dp.config().bounds[s as usize].len() as u64 - 1;
-                dp.config().chunk.min(n - c * dp.config().chunk)
+                Keep {
+                    left: dp.config().chunk.min(n - c * dp.config().chunk),
+                    end: b.pool_end,
+                }
             }
             (Item::Bin(_), None) => unreachable!("bins come from a packing plan"),
         }
@@ -1094,7 +1284,7 @@ impl Worker {
     /// Read the chunks `wanted` (source, epoch, chunk; with how long each is kept) in one task: each chunk's token
     /// range, span by span across shards. The task starts all the reads, and each chunk is complete when its own
     /// reads are.
-    fn read_group(&self, wanted: Vec<(ChunkKey, u64)>) -> Group {
+    fn read_group(&self, wanted: Vec<(ChunkKey, Keep)>) -> Group {
         let tb = self.cfg.token_bytes as u64;
         let chunks: Vec<ChunkReads> = wanted
             .iter()
@@ -1154,7 +1344,7 @@ impl Worker {
 
     async fn run(self) {
         // (keyed by source, epoch and chunk: a chunk number is another pool's in the next epoch)
-        let mut chunks: HashMap<ChunkKey, (Arc<Chunk>, u64)> = HashMap::new();
+        let mut chunks: Chunks = HashMap::new();
         // The chunks planned and not yet awaited.
         let mut pending: HashSet<ChunkKey> = HashSet::new();
         let mut ahead: VecDeque<Planned> = VecDeque::new();
@@ -1174,8 +1364,9 @@ impl Worker {
                     break;
                 }
                 let items = self.step_items(next_plan);
-                let mut wanted: Vec<(ChunkKey, u64)> = Vec::new();
-                for (_, it) in &items {
+                let valid = self.valid(next_plan);
+                let mut wanted: Vec<(ChunkKey, Keep)> = Vec::new();
+                for (_, it) in &items[..valid] {
                     for c in self.item_chunks(it) {
                         let k = (it.source(), it.epoch(), c);
                         if !chunks.contains_key(&k) && pending.insert(k) {
@@ -1187,6 +1378,7 @@ impl Worker {
                 ahead.push_back(Planned {
                     step: next_plan,
                     items,
+                    valid,
                     group,
                 });
                 next_plan += 1;
@@ -1194,6 +1386,7 @@ impl Worker {
             let Planned {
                 step: t,
                 items,
+                valid,
                 group,
             } = ahead.pop_front().unwrap();
             // This step's new chunks, waited for.
@@ -1236,6 +1429,16 @@ impl Worker {
                 // SAFETY: the region holds batch * t1 int32, ours until sent; slot < batch.
                 let row = unsafe { std::slice::from_raw_parts_mut(dst.add(slot * t1), t1) };
                 let (starts, mask) = match it {
+                    // (padding: zeros, one segment, no target counts)
+                    _ if slot >= valid => {
+                        row.fill(0);
+                        let mask = if self.cfg.loss_mask {
+                            vec![0.0; seq]
+                        } else {
+                            Vec::new()
+                        };
+                        (vec![0], mask)
+                    }
                     Item::Window(w) => self.window_into(row, *p, w, &chunks),
                     Item::Bin(b) => self.bin_into(row, b, &mut chunks),
                 };
@@ -1246,20 +1449,28 @@ impl Worker {
                 // SAFETY: the region holds batch * t1 int64 (id_bytes), its first half the int32 ids just written.
                 unsafe { widen_in_place(dst, items.len() * t1) };
             }
-            // Window plans: chunks whose pool every later window has passed. (Packing plans drop a chunk once its
-            // documents are used, in bin_into.)
-            if self.docs_plan.is_none() {
-                let reached: HashMap<u32, u64> =
-                    items.iter().fold(HashMap::new(), |mut m, (_, it)| {
+            // Chunks whose pool this rank's stream has passed: its later samples of the source are past every sample
+            // that reads them. (Packing plans also drop a chunk once its documents are used, in bin_into.)
+            let reached: HashMap<u32, u64> =
+                items[..valid]
+                    .iter()
+                    .fold(HashMap::new(), |mut m, (_, it)| {
                         let e = m.entry(it.source()).or_insert(0);
                         *e = (*e).max(it.index());
                         m
                     });
-                chunks.retain(|(s, _, _), (_, end)| reached.get(s).is_none_or(|&i| i + 1 < *end));
-            }
+            chunks.retain(|(s, _, _), (_, k)| reached.get(s).is_none_or(|&i| i + 1 < k.end));
+            self.held
+                .chunks
+                .store(chunks.len() as u64, Ordering::Relaxed);
+            self.held.bytes.store(
+                chunks.values().map(|(c, _)| c.bytes.len() as u64).sum(),
+                Ordering::Relaxed,
+            );
             let places: Vec<(u64, u64)> = items.iter().map(|(_, it)| self.place(it)).collect();
             let staged = Staged {
                 step: t,
+                valid,
                 region,
                 positions: items.iter().map(|(p, _)| *p).collect(),
                 sources: items.iter().map(|(_, it)| it.source()).collect(),
@@ -1303,7 +1514,7 @@ impl Worker {
         row: &mut [i32],
         pos: u64,
         w: &Window,
-        chunks: &HashMap<(u32, u64, u64), (Arc<Chunk>, u64)>,
+        chunks: &Chunks,
     ) -> (Vec<usize>, Vec<f32>) {
         let (tb, t1) = (self.cfg.token_bytes, row.len());
         let (c, _) = &chunks[&(w.source, w.epoch, w.chunk)];
@@ -1350,12 +1561,7 @@ impl Worker {
     /// Pack bin `b`'s documents into `row` (each cut to the row, the rest padding), and drop the chunks whose
     /// documents are all used. Returns the segment starts (each document, then the padding) and, with `loss_mask`,
     /// the targets' mask: 0 for targets in another document or in the padding.
-    fn bin_into(
-        &self,
-        row: &mut [i32],
-        b: &Bin,
-        chunks: &mut HashMap<(u32, u64, u64), (Arc<Chunk>, u64)>,
-    ) -> (Vec<usize>, Vec<f32>) {
+    fn bin_into(&self, row: &mut [i32], b: &Bin, chunks: &mut Chunks) -> (Vec<usize>, Vec<f32>) {
         let dp = self.docs_plan.as_ref().expect("a packing plan");
         let (tb, t1) = (self.cfg.token_bytes, row.len());
         let mut starts = Vec::with_capacity(b.docs.len() + 1);
@@ -1385,8 +1591,8 @@ impl Worker {
                 starts.push(at);
                 at += n;
             }
-            *left -= 1;
-            if *left == 0 {
+            left.left -= 1;
+            if left.left == 0 {
                 chunks.remove(&k);
             }
         }
@@ -1407,6 +1613,11 @@ mod tests {
 
     /// A dataset of token shards (`u32` ids, token `t` of the whole stream has id `base + t`) under a fresh directory.
     fn dataset(name: &str, shards: &[(u32, u64)]) -> (PathBuf, Vec<u32>) {
+        dataset_docs(name, shards, None)
+    }
+
+    /// [`dataset`], with a document index (`doc_ends`: a document every `docs` tokens of each shard) when given.
+    fn dataset_docs(name: &str, shards: &[(u32, u64)], docs: Option<u64>) -> (PathBuf, Vec<u32>) {
         let dir =
             std::env::temp_dir().join(format!("forebay-tokens-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1422,14 +1633,33 @@ mod tests {
             std::fs::write(dir.join(format!("{i}.bin")), ids).unwrap();
             objects.push(format!("{root}/{i}.bin"));
         }
-        let schema = Arc::new(Schema::new(location_fields("tokens").to_vec()));
-        let cols: Vec<ArrayRef> = vec![
-            Arc::new(UInt32Array::from_iter_values(0..shards.len() as u32)),
+        let n_rows = shards.len() as u32;
+        let mut fields = location_fields("tokens").to_vec();
+        let mut cols: Vec<ArrayRef> = vec![
+            Arc::new(UInt32Array::from_iter_values(0..n_rows)),
             Arc::new(UInt64Array::from(vec![0u64; shards.len()])),
             Arc::new(UInt32Array::from_iter_values(
                 shards.iter().map(|&(_, n)| n as u32 * 4),
             )),
         ];
+        let mut blobs = vec!["tokens".to_string()];
+        if let Some(d) = docs {
+            let mut lens = Vec::new();
+            for (i, &(_, n)) in shards.iter().enumerate() {
+                let ends: Vec<u8> = (1..=n.div_ceil(d))
+                    .flat_map(|k| (k * d).min(n).to_le_bytes())
+                    .collect();
+                lens.push(ends.len() as u32);
+                std::fs::write(dir.join(format!("{i}.ends")), ends).unwrap();
+                objects.push(format!("{root}/{i}.ends"));
+            }
+            fields.extend(location_fields("doc_ends"));
+            cols.push(Arc::new(UInt32Array::from_iter_values(n_rows..2 * n_rows)));
+            cols.push(Arc::new(UInt64Array::from(vec![0u64; shards.len()])));
+            cols.push(Arc::new(UInt32Array::from(lens)));
+            blobs.push("doc_ends".into());
+        }
+        let schema = Arc::new(Schema::new(fields));
         let mut w = ManifestWriter::create(dir.join("_forebay"), schema.clone()).unwrap();
         w.write(&RecordBatch::try_new(schema, cols).unwrap())
             .unwrap();
@@ -1437,7 +1667,7 @@ mod tests {
             format_version: 0,
             dataset_uri: dir.to_str().unwrap().into(),
             dataset_version: 1,
-            blob_columns: vec!["tokens".into()],
+            blob_columns: blobs,
             scalar_columns: vec![],
             rows: 0,
             builder: "test".into(),
@@ -1445,6 +1675,157 @@ mod tests {
         w.finish(&objects, &[(0, 0, shards.len() as u64)], meta)
             .unwrap();
         (dir, shards.iter().map(|&(s, _)| s).collect())
+    }
+
+    /// A host batch's ids, `[B, seq + 1]` int32.
+    fn ids(b: &TokenBatch, n: usize) -> Vec<i32> {
+        let BatchTensor::Host(t) = &b.tokens else {
+            panic!("a host batch")
+        };
+        // SAFETY: a host int32 batch of n ids.
+        unsafe { std::slice::from_raw_parts(t.ptr() as *const i32, n) }.to_vec()
+    }
+
+    #[test]
+    fn unselected_rows_are_in_no_window() {
+        // Rows of 100, 60 and 100 tokens: the middle one is left out, so the stream is ids 0..100 then 160..260.
+        let (dir, mut sources) = dataset_docs("rows", &[(0, 100), (0, 60), (0, 100)], Some(1000));
+        sources[1] = UNSELECTED;
+        let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 4, 16, sources);
+        cfg.int64 = false;
+        cfg.ordered = true;
+        cfg.pool = 1;
+        cfg.docs.cu_seqlens = true;
+        let mut lane = TokenLane::new(cfg).unwrap();
+        let stream: Vec<i32> = (0..100).chain(160..260).collect();
+        for step in 0..6u64 {
+            let b = lane.next_batch().unwrap();
+            let v = ids(&b, 4 * 17);
+            for slot in 0..4 {
+                let first = (b.windows[slot] * 16) as usize;
+                assert_eq!(
+                    &v[slot * 17..slot * 17 + 17],
+                    &stream[first..first + 17],
+                    "step {step}"
+                );
+                assert!(b.rows[slot] != 1);
+                // The window crossing the gap starts a segment where the next row starts (token 100).
+                let at = (100usize).checked_sub(first).filter(|&a| a > 0 && a < 16);
+                if let Some(a) = at {
+                    assert!(
+                        b.cu_seqlens.contains(&((slot * 16 + a) as i32)),
+                        "step {step}"
+                    );
+                }
+            }
+        }
+        drop(lane);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn partial_epochs_deliver_every_window_once_then_padding() {
+        // One source of 5 windows of 8, a global batch of 4 over two ranks: steps of [0 1 | 2 3], [4 pad | pad pad].
+        let (dir, sources) = dataset("partial", &[(0, 41)]);
+        for rank in 0..2u64 {
+            let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 2, 8, sources.clone());
+            cfg.int64 = false;
+            cfg.ordered = true;
+            cfg.pool = 1;
+            cfg.last = Last::Partial;
+            cfg.rank = crate::Rank { size: 2, rank };
+            let mut lane = TokenLane::new(cfg).unwrap();
+            let mut got = Vec::new();
+            for step in 0..4u64 {
+                let b = lane.next_batch().unwrap();
+                assert_eq!(b.step, step);
+                let v = ids(&b, 2 * 9);
+                for slot in 0..b.valid {
+                    assert_eq!(v[slot * 9], (b.windows[slot] * 8) as i32);
+                    got.push((step, b.windows[slot]));
+                }
+                assert!(v[b.valid * 9..].iter().all(|&x| x == 0), "padding is zeros");
+            }
+            let want: Vec<(u64, u64)> = if rank == 0 {
+                vec![(0, 0), (0, 1), (1, 4), (2, 0), (2, 1), (3, 4)]
+            } else {
+                vec![(0, 2), (0, 3), (2, 2), (2, 3)]
+            };
+            assert_eq!(got, want, "rank {rank}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn steps_place_positions_by_epoch_end_policy() {
+        let s = |last| Steps {
+            per_epoch: 5,
+            global: 2,
+            last,
+        };
+        let wrap = s(Last::Wrap);
+        assert_eq!(
+            (0..3).map(|e| wrap.epoch_first_step(e)).collect::<Vec<_>>(),
+            [0, 3, 5]
+        );
+        assert_eq!(
+            (4..7).map(|p| wrap.sample(p)).collect::<Vec<_>>(),
+            [4, 5, 6]
+        );
+        let part = s(Last::Partial);
+        assert_eq!(
+            (0..3).map(|e| part.epoch_first_step(e)).collect::<Vec<_>>(),
+            [0, 3, 6]
+        );
+        // Step 2 holds sample 4 and padding (sample 0 again); step 3 starts epoch 1 (sample 5).
+        assert_eq!(
+            (4..8).map(|p| part.sample(p)).collect::<Vec<_>>(),
+            [4, 0, 5, 6]
+        );
+        assert_eq!(
+            (0..4).map(|t| part.valid(t, 2, 0)).collect::<Vec<_>>(),
+            [1, 1, 1, 1]
+        );
+        assert_eq!(
+            (0..4).map(|t| part.valid(t, 2, 1)).collect::<Vec<_>>(),
+            [1, 1, 0, 1]
+        );
+        assert_eq!(part.epoch_of(5), 0);
+        assert_eq!(part.epoch_of(6), 1);
+        let drop = s(Last::Drop);
+        assert_eq!(
+            (0..3).map(|e| drop.epoch_first_step(e)).collect::<Vec<_>>(),
+            [0, 2, 4]
+        );
+        assert_eq!(
+            (3..6).map(|p| drop.sample(p)).collect::<Vec<_>>(),
+            [3, 5, 6]
+        );
+    }
+
+    #[test]
+    fn packed_chunks_are_dropped_on_every_rank() {
+        // 64 documents of 31 tokens, 4 per chunk and 2 chunks per pool: each rank packs some of a chunk's
+        // documents, the other rank the rest, and still drops the chunk once its stream passes the pool.
+        let (dir, sources) = dataset_docs("packed", &[(0, 64 * 31)], Some(31));
+        for size in [1u64, 2] {
+            let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 2, 30, sources.clone());
+            cfg.packing = Some(0);
+            cfg.chunk = 4;
+            cfg.pool = 2;
+            cfg.rank = crate::Rank { size, rank: 0 };
+            let mut lane = TokenLane::new(cfg).unwrap();
+            let mut most = (0, 0);
+            for _ in 0..64 * 8 / (2 * size) {
+                lane.next_batch().unwrap();
+                let (c, b) = lane.held();
+                most = (most.0.max(c), most.1.max(b));
+            }
+            // At most this pool's and the next pool's chunks (read ahead) stay.
+            assert!(most.0 <= 2 * 2, "world size {size}: {most:?} held");
+            assert!(most.1 <= 4 * 4 * 31 * 4, "world size {size}: {most:?} held");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

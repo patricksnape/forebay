@@ -42,8 +42,10 @@ become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
 [`forebay.index.tokenize`][forebay.index.tokenize] turns text into Megatron shards and indexes them. It reads
 JSONL (also gzipped), Parquet and text files, encodes the documents in Rust with any Hugging Face tokenizer, on
 every core, and writes `.bin` / `.idx` shards of `shard_mb` MiB under the dataset's directory. Ids are `uint16`
-when the vocabulary fits and `int32` otherwise, as Megatron stores them. `eos=` appends an end-of-document id
-to every document. For example, `forebay.index.tokenize("data/web-tok", "data/web/*.jsonl.gz", "gpt2",
+when the largest id written fits, the vocabulary's or `eos`, and `int32` otherwise, as Megatron stores them.
+`eos=` appends an end-of-document id to every document. A shard is its `.bin`, `.idx` and, with `prompt=`, its
+`.loss`. Tokenizing again into the same directory replaces them, and a shard written without `prompt=` has no
+`.loss`, so every one of its ids counts. For example, `forebay.index.tokenize("data/web-tok", "data/web/*.jsonl.gz", "gpt2",
 eos=50256)` tokenizes a crawl with GPT-2's tokenizer from the Hugging Face Hub.
 
 Megatron-LM, NeMo and any other reader of the format can read the shards too.
@@ -173,9 +175,32 @@ passes.
 
 ## What the plan takes
 
-A token plan takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle` and `weights`. It raises for
-`units`, `window`, `rule`, `where`, `order`, `epoch_size`, a `last` other than `Last.WRAP`, `draws`,
-`shuffle=forebay.Runs(...)`, and weights other than a `Mixture` with `proportion`.
+A token plan takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle`, `weights`, `rows` and `last`.
+It raises for `units`, `window`, `rule`, `where`, `order`, `epoch_size`, `draws`, `shuffle=forebay.Runs(...)`,
+and weights other than a `Mixture` with `proportion`.
+
+`Plan(rows=)` keeps only the rows it names. The streams are built from those rows alone, so no window holds a
+token of a row left out: a window that reaches the end of a kept row runs on into the next kept row of its
+source, and the join is a document boundary. With a `Mixture`, every source needs at least one kept row.
+
+## Evaluation
+
+`last=` sets an epoch's last step, as for other plans. `Last.WRAP`, the default, carries it on into the next
+epoch's first windows. `Last.DROP` skips the epoch's last windows that do not fill a step. `Last.PARTIAL` delivers
+them in a smaller batch, so `pipe.epoch(0)` holds every window exactly once: the plan for held-out perplexity.
+
+```python
+--8<-- "snippets/tokens_eval.py"
+```
+
+```text
+steps: 13 | last batch: 1
+windows once each: True | targets: 99328
+```
+
+With several ranks, the last step's windows go to the first ranks, and the others get fewer or none (an empty
+batch). Sum the losses and target counts over the ranks before dividing, rather than averaging per-rank means.
+With `loss_mask=True`, count the targets as the mask's sum.
 
 ## Performance
 

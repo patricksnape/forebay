@@ -41,6 +41,7 @@ fn token_cfg(
     loss_mask: bool,
     packing: Option<i32>,
     int64: bool,
+    last: &str,
 ) -> PyResult<TokenLaneConfig> {
     let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
     cfg.weights = weights;
@@ -67,6 +68,7 @@ fn token_cfg(
     cfg.loss_mask = loss_mask;
     cfg.packing = packing;
     cfg.int64 = int64;
+    cfg.last = crate::engine::parse_last(last)?;
     cfg.fim = fim.map(
         |(rate, spm_rate, prefix, middle, suffix)| forebay_engine::tokens::FimSpec {
             rate,
@@ -116,7 +118,7 @@ impl TokenLane {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true))]
+        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -150,6 +152,7 @@ impl TokenLane {
         loss_mask: bool,
         packing: Option<i32>,
         int64: bool,
+        last: &str,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -187,6 +190,7 @@ impl TokenLane {
             loss_mask,
             packing,
             int64,
+            last,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         Ok(TokenLane {
@@ -235,6 +239,11 @@ impl TokenLane {
     fn close(&self, py: Python<'_>) {
         locked(py, &self.lane, |l| l.close())
     }
+
+    /// (chunks, bytes) the lane holds after the step it last assembled.
+    fn held(&self, py: Python<'_>) -> (u64, u64) {
+        locked(py, &self.lane, |l| l.held())
+    }
 }
 
 /// What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`).
@@ -249,7 +258,7 @@ impl TokenPlanner {
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
-        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true))]
+        position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -283,6 +292,7 @@ impl TokenPlanner {
         loss_mask: bool,
         packing: Option<i32>,
         int64: bool,
+        last: &str,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
             uri,
@@ -317,6 +327,7 @@ impl TokenPlanner {
             loss_mask,
             packing,
             int64,
+            last,
         )?;
         let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
         Ok(TokenPlanner { planner })
@@ -332,16 +343,15 @@ impl TokenPlanner {
         self.planner.epoch_first_step(e)
     }
 
-    /// Real samples of step `step` on this rank: every step is full.
+    /// Real samples of step `step` on this rank: the local batch but in a `Last.PARTIAL` epoch's last step.
     fn valid(&self, step: u64) -> u64 {
-        let _ = step;
-        self.planner.batch
+        self.planner.valid(step)
     }
 
-    /// The global epoch of each position (`position * epochs / windows`, the epoch `epoch_first_step` counts).
+    /// The global epoch of each position (the epoch `epoch_first_step` counts).
     fn epochs_of(&self, positions: Vec<u64>) -> Vec<u64> {
-        let n = self.planner.len().max(1);
-        positions.into_iter().map(|p| p / n).collect()
+        let s = self.planner.opened.steps;
+        positions.into_iter().map(|p| s.epoch_of(p)).collect()
     }
 
     /// Each source's windows per epoch, and its positions per mixture block.
@@ -400,7 +410,7 @@ impl TokenPlanner {
         let pl = &self.planner;
         let o = &pl.opened;
         let start = start.unwrap_or(0);
-        let n = pl.len().max(1);
+        let st = o.steps;
         let tb = pl.token_bytes;
         let window_bytes = (o.plan.config().seq + 1) * tb;
         let mut a: [Vec<u64>; 11] = Default::default();
@@ -410,12 +420,14 @@ impl TokenPlanner {
             for t in start..start + steps {
                 let mut reads = 0u64;
                 let mut bytes = 0u64;
+                let valid = pl.valid(t) as usize;
                 for (slot, p) in pl.positions(t).enumerate() {
                     let it = o.item(p);
                     let (s, e) = (it.source(), it.epoch());
                     let cs = o.chunks(&it);
                     for &c in &cs {
-                        if seen.insert((s, e, c)) {
+                        // (a Partial epoch's padding is not read)
+                        if slot < valid && seen.insert((s, e, c)) {
                             let (lo, hi) = o.chunk_tokens(s, c);
                             reads += 1;
                             bytes += (hi - lo) * tb;
@@ -426,7 +438,7 @@ impl TokenPlanner {
                         t,
                         slot as u64,
                         p,
-                        p / n,
+                        st.epoch_of(p),
                         s as u64,
                         number,
                         e,
@@ -438,7 +450,10 @@ impl TokenPlanner {
                         c.push(v);
                     }
                 }
-                for (c, v) in b.iter_mut().zip([t, pl.batch, reads, bytes, reads, bytes]) {
+                for (c, v) in b
+                    .iter_mut()
+                    .zip([t, pl.valid(t), reads, bytes, reads, bytes])
+                {
                     c.push(v);
                 }
             }

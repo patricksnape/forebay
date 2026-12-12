@@ -59,7 +59,12 @@ impl TokenShardWriter {
                 File::create(stem.with_extension("loss")).map_err(err)?,
             ))
         } else {
-            None
+            // (a shard is its `.bin`, `.idx` and, when written, `.loss`: one left by an earlier run into this
+            // directory would be indexed as this shard's mask)
+            match std::fs::remove_file(stem.with_extension("loss")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
+                _ => None,
+            }
         };
         st.files
             .push(stem.with_extension("bin").to_string_lossy().into_owned());
@@ -124,9 +129,11 @@ impl TokenShardWriter {
         let tokenizer: tokenizers::Tokenizer = json
             .parse()
             .map_err(|e| PyValueError::new_err(format!("tokenizer.json: {e}")))?;
-        let vocab = tokenizer.get_vocab_size(true);
+        // The largest id written: the vocabulary's (added tokens included) or `eos`.
+        let vocab = tokenizer.get_vocab_size(true) as u64;
+        let largest = vocab.saturating_sub(1).max(eos.map_or(0, u64::from));
         let width = match width {
-            0 if vocab <= u16::MAX as usize + 1 => 2,
+            0 if largest <= u16::MAX as u64 => 2,
             0 => 4,
             2 | 4 => width,
             w => {
@@ -135,9 +142,20 @@ impl TokenShardWriter {
                 )));
             }
         };
-        if width == 2 && vocab > u16::MAX as usize + 1 {
+        let most = if width == 2 {
+            u16::MAX as u64
+        } else {
+            i32::MAX as u64
+        };
+        if largest > most {
+            let what = if eos.is_some_and(|e| u64::from(e) == largest) {
+                format!("eos={largest}")
+            } else {
+                format!("a vocabulary of {vocab}")
+            };
+            let ids = if width == 2 { "uint16" } else { "int32" };
             return Err(PyValueError::new_err(format!(
-                "a vocabulary of {vocab} does not fit uint16 ids"
+                "{what} does not fit {ids} ids"
             )));
         }
         let pool = rayon::ThreadPoolBuilder::new()
@@ -217,6 +235,19 @@ impl TokenShardWriter {
                 self.open_shard(&mut st)?;
             }
             let sh = st.shard.as_mut().expect("an open shard");
+            // (an id past the width, from a tokenizer that emits ids outside its vocabulary, is an error before the
+            // document is written, never an id cut to the width)
+            let most = if self.width == 2 {
+                u16::MAX as u32
+            } else {
+                i32::MAX as u32
+            };
+            if let Some(&id) = ids.iter().find(|&&id| id > most) {
+                return Err(PyValueError::new_err(format!(
+                    "token id {id} does not fit {} bytes",
+                    self.width
+                )));
+            }
             if self.width == 2 {
                 for &id in &ids {
                     sh.bin.write_all(&(id as u16).to_le_bytes()).map_err(err)?;

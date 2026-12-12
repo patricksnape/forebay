@@ -791,7 +791,7 @@ fn parse_draws(s: &str) -> PyResult<forebay_plan::Draws> {
     }
 }
 
-fn parse_last(s: &str) -> PyResult<forebay_plan::Last> {
+pub(crate) fn parse_last(s: &str) -> PyResult<forebay_plan::Last> {
     Ok(match s {
         "wrap" => forebay_plan::Last::Wrap,
         "drop" => forebay_plan::Last::Drop,
