@@ -1305,19 +1305,6 @@ impl Drop for TokenLane {
     }
 }
 
-/// The first `n` int32 at `p` as int64 over the `8 * n` bytes there, in place (back to front: each int64 lands at or
-/// after the int32 it comes from).
-///
-/// # Safety
-/// `p` points to `8 * n` writable bytes, aligned for int64.
-unsafe fn widen_in_place(p: *mut i32, n: usize) {
-    let wide = p as *mut i64;
-    for i in (0..n).rev() {
-        // SAFETY: i < n, so both are inside the 8n bytes; reading i before writing 2i..2i+2 (2i >= i).
-        unsafe { wide.add(i).write(i64::from(p.add(i).read())) };
-    }
-}
-
 /// Token ids (`tb` bytes each, little-endian) into `row` as int32.
 fn ids_into(row: &mut [i32], src: &[u8], tb: usize) {
     if tb == 4 {
@@ -1702,13 +1689,28 @@ impl Worker {
                     Err(_) => return,
                 }
             };
-            let dst = region.as_ptr() as *mut i32;
             let docs = &self.cfg.docs;
             let seq = t1 - 1;
             let mut out = Shaped::new(items.len(), seq, docs, self.cfg.loss_mask);
+            // With int64 ids a row is made as int32 in `narrow` (in cache) and widened into the region as it is done:
+            // one forward pass per row, rather than widening the whole batch in place afterwards.
+            let mut narrow = if self.cfg.int64 {
+                vec![0i32; t1]
+            } else {
+                Vec::new()
+            };
             for (slot, (p, it)) in items.iter().enumerate() {
-                // SAFETY: the region holds batch * t1 int32, ours until sent; slot < batch.
-                let row = unsafe { std::slice::from_raw_parts_mut(dst.add(slot * t1), t1) };
+                let row: &mut [i32] = if self.cfg.int64 {
+                    &mut narrow
+                } else {
+                    // SAFETY: the region holds batch * t1 int32 (id_bytes), ours until sent; slot < batch.
+                    unsafe {
+                        std::slice::from_raw_parts_mut(
+                            (region.as_ptr() as *mut i32).add(slot * t1),
+                            t1,
+                        )
+                    }
+                };
                 let (starts, mask) = match it {
                     // (padding: zeros, one segment, no target counts)
                     _ if slot >= valid => {
@@ -1723,13 +1725,21 @@ impl Worker {
                     Item::Window(w) => self.window_into(row, *p, w, &chunks),
                     Item::Bin(b) => self.bin_into(row, b, &mut chunks),
                 };
+                if self.cfg.int64 {
+                    // SAFETY: the region holds batch * t1 int64 (id_bytes), ours until sent; slot < batch.
+                    let wide = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            (region.as_ptr() as *mut i64).add(slot * t1),
+                            t1,
+                        )
+                    };
+                    for (w, &n) in wide.iter_mut().zip(narrow.iter()) {
+                        *w = i64::from(n);
+                    }
+                }
                 out.push(slot, starts, mask);
             }
             out.finish(items.len());
-            if self.cfg.int64 {
-                // SAFETY: the region holds batch * t1 int64 (id_bytes), its first half the int32 ids just written.
-                unsafe { widen_in_place(dst, items.len() * t1) };
-            }
             // Chunks whose pool this rank's stream has passed: its later samples of the source are past every sample
             // that reads them. (Packing plans also drop a chunk once its documents are used, in bin_into.)
             let reached: HashMap<u32, u64> =
