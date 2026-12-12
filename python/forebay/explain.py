@@ -493,7 +493,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
             f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime('{uri}', NEW, order=pipe, "
-            "transcode={'media': forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)}) (forebay.gop.choose_gop(pipe): the table only)",
+            "transcode={'media': forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)}) (forebay.gop.choose_gop(pipe): the table only)",
             gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align is Align.RANDOM else 1.0,
             kind=FindingKind.SPEED if loader_bound and vd.align is Align.RANDOM else FindingKind.QUALITY))
     # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often

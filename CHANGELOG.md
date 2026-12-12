@@ -9,6 +9,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.writer.Video(fps=, gop=, crf=, ...)` and `forebay.writer.Audio(rate, codec=)` write video and audio from
+  arrays, in a `Writer` and `forebay.index.from_loader`. A video value is a uint8 array `(frames, height, width, 3)`,
+  encoded to H.264 MP4 by libx264 in the `ffmpeg` program (frames on its standard input) with a keyframe grid of
+  `gop` seconds; the dataset gets each video's media index, and `duration_s`, `fps`, `frames`, `width`, `height` and
+  `video_codec` for the first video column, so `Pipeline.video(column=)` reads it, several cameras included. An
+  audio value is an int16 or float32 array `(samples,)` or `(channels, samples)`, encoded losslessly as FLAC (or as
+  AAC), with a `duration` column for `Pipeline.audio`.
 - `forebay.index.from_loader` writes volumes and token streams: an `image` `writer.Volume()` and a `label`
   `writer.Volume(label=True)` make a volume dataset for `.patches`, and a `writer.Tokens(dtype)` column (with a
   `writer.LossMask()`) makes Megatron shards, indexed for `.tokens`. `forebay.tools.ingest_volumes.ingest` streams its
@@ -143,6 +150,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.gop.Video` is now `forebay.writer.Video`, the column type of video for writing and priming (it gains
+  `fps` for the arrays a `Writer` encodes). `forebay.prime(transcode=)` takes it as before.
 - `forebay.priming.Image` is now `forebay.writer.Image`: one type for writing and priming. Its default codec is
   PNG (lossless), and its `workers` moved to `forebay.prime(workers=)`. A `Writer` encodes FBZC and resized images
   with the same transcoder as `forebay.prime`.

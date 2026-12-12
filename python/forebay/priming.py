@@ -21,7 +21,7 @@ in the original dataset: `forebay.source_rows` maps `batch["row"]` back for side
 
 Transcodes per column, run on a worker pool: `forebay.writer.Image(codec, short_side / max_side, quality)` (JPEG /
 PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
-`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.gop.Video(gop, short_side, encoder)` (H.264 with a
+`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.writer.Video(gop, short_side, encoder)` (H.264 with a
 measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
 duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and
 compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
@@ -51,7 +51,8 @@ if TYPE_CHECKING:
 
     from forebay import Dataset, Pack, Pipeline, StorageWindow, _Image, _Video
     from forebay._forebay import _IngestValue
-    from forebay.gop import GopReport, PerVideoReport, Video
+    from forebay.gop import GopReport, PerVideoReport
+    from forebay.writer import Video
     from forebay.kinds import Kind
     from forebay.tradeoffs import TradeoffRow
 
@@ -349,7 +350,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             group rows by, such as `"scene"`; a permutation of the row indices; or a `Pipeline`, whose epoch-0
             order of first use is taken.
         columns: The blob columns to prime. `None` primes all of the source's.
-        transcode: A `forebay.writer.Image` or `forebay.gop.Video` transcode for each column that should be re-encoded.
+        transcode: A `forebay.writer.Image` or `forebay.writer.Video` transcode for each column that should be re-encoded.
             Other columns are copied byte for byte. A video column needs its `<column>_index` column, which is
             rebuilt.
         group_rows: The rows per row group, whose values of each column form one contiguous range. Match it to
@@ -368,7 +369,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             bytes for copied columns, pixels for lossless transcodes (against the source resized again by the
             priming transcoder) and PSNR for lossy ones, with a floor of 30 dB. It runs before the new version is
             published, and a failure publishes nothing. The result is in `PrimeReport.verify`. 0 skips the check.
-        workers: The size of the transcode pool. `None` uses the largest `forebay.gop.Video` transcode's `workers`, or 8
+        workers: The size of the transcode pool. `None` uses the largest `forebay.writer.Video` transcode's `workers`, or 8
             without one.
         passes: With 1, each shard reads its blobs from the source. With 2, a first pass reads the source in
             storage order and stages the transcoded blobs by destination shard (`forebay.priming.shard`), which
@@ -381,7 +382,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     Raises:
         VerifyFailed: `verify` found a mismatch; the output's previous version stays current.
         RuntimeError: A source object changed while the prime ran.
-        TypeError: A `transcode` value is not a `forebay.writer.Image` or `forebay.gop.Video`, or an option is a string.
+        TypeError: A `transcode` value is not a `forebay.writer.Image` or `forebay.writer.Video`, or an option is a string.
         ValueError: `order` is not a permutation or a known column, a `forebay.writer.Image` targets a column that is
             not an image or mask, a video column has no media index, or `out` is a URL.
     """
@@ -389,7 +390,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
     out = location(out)
     from forebay import Pipeline
-    from forebay.gop import Video, choose_gop, choose_per_video
+    from forebay.gop import choose_gop, choose_per_video
+    from forebay.writer import Video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -406,6 +408,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     transcode = dict(transcode or {})
     for c, v in transcode.items():
         check_option(v, (writer.Image, Video), f"prime(transcode={{{c!r}: ...}})")
+        if isinstance(v, Video) and v.fps is not None:
+            raise ValueError(f"prime(transcode={{{c!r}: forebay.writer.Video(fps=)}}): fps is the frame rate of arrays "
+                             "a Writer encodes; a re-encode keeps the video's own")
     ks = kinds_of(src_uri, endpoint)
     role = {c: (ks[c].role if c in ks else Role.IMAGE) for c in cols}
     for c, v in transcode.items():
@@ -435,7 +440,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         if v.gop is Gop.PER_VIDEO:
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
-                raise ValueError(f"transcode {c}: forebay.gop.Video(gop=forebay.options.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
+                raise ValueError(f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
             pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
             pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], endpoint,
                                                      column=c)
@@ -444,7 +449,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         elif v.gop is Gop.AUTO:
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
-                raise ValueError(f"transcode {c}: forebay.gop.Video(gop=forebay.options.Gop.AUTO) needs pipeline= (or order=pipe)")
+                raise ValueError(f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.AUTO) needs pipeline= (or order=pipe)")
             gop_report = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir,
                                     endpoint=endpoint, rows=perm.tolist() if rows is not None else None, column=c)
             gop_reports[c] = gop_report
@@ -601,7 +606,7 @@ def _estimate(rep: PrimeReport, bt: "_Blobs", n: int, cols: Sequence[str], trans
     Copied columns are exact. A transcoded image column is scaled by the size ratio of up to `ESTIMATE_SAMPLE`
     of its blobs, transcoded here. Video columns count at their source size (an encode per sample would take
     too long). The framing is `_shards.framing_bytes` over the shards `prime` would cut."""
-    from forebay.gop import Video
+    from forebay.writer import Video
 
     out = 0.0
     for ci, c in enumerate(cols):
@@ -685,7 +690,7 @@ def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri:
             transcode: "Mapping[str, writer.Image | Video]", derived: Mapping[str, str], role: Mapping[str, Role], k: int,
             endpoint: str | None) -> dict[str, dict[str, int | str | bool | float]]:
     """Compare k sampled rows of the primed dataset with the source, per column (see the module doc)."""
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.tools.union import _objects_at, _read_manifest
 
     brows, bobjs, bmeta = _read_manifest(out_uri, endpoint)
@@ -861,7 +866,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         TypeError: `codec` or `store` is a string.
     """
     from forebay import _nvcomp_path
-    from forebay.gop import Video
+    from forebay.writer import Video
 
     store = PrimeStore.of(store, "plan_prime(store=)")
     if codec is not None:
@@ -1414,7 +1419,7 @@ class Shard:
 
 
 def _shard_list(spec: _shards.Spec, only: set[int] | None = None) -> list[Shard]:
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.options import Encoder
 
     gpu = any(isinstance(v, Video) and v.encoder is Encoder.NVENC for v in spec.transcode.values())
@@ -1424,7 +1429,7 @@ def _shard_list(spec: _shards.Spec, only: set[int] | None = None) -> list[Shard]
 
 
 def _stage_list(spec: _shards.Spec, only: set[int]) -> list[Shard]:
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.options import Encoder
 
     gpu = any(isinstance(v, Video) and v.encoder is Encoder.NVENC for v in spec.transcode.values())

@@ -19,6 +19,8 @@ draw has to come from the sample's draw key, not from a generator whose state de
 [`forebay.index.from_loader`][forebay.index.from_loader] runs an existing loader once and writes every sample to
 a forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tensor] for arrays,
 [`writer.Image`][forebay.writer.Image] for images (PNG, lossless, unless you choose another codec),
+[`writer.Video`][forebay.writer.Video] for clips (uint8 RGB frames `(T, H, W, 3)`, encoded to H.264 with the
+`ffmpeg` program), [`writer.Audio`][forebay.writer.Audio] for waveforms (int16 or float32, encoded as FLAC),
 [`writer.Blob`][forebay.writer.Blob] for bytes, [`writer.List`][forebay.writer.List], NumPy number types and `str`.
 Training then reads the result with forebay's lanes. A loader that decodes slowly pays that cost once instead of
 every epoch.

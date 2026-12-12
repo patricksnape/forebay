@@ -285,7 +285,7 @@ geometry from the pipeline, so you rarely write one.
 
 ### Video transcodes
 
-[`forebay.gop.Video`][forebay.gop.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
+[`forebay.writer.Video`][forebay.writer.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
 index. A random clip start decodes from the keyframe before it, so a short GOP cuts decode work. It also
 adds bytes, because there are more intra frames. The balance depends on the clips, so forebay measures it.
 
@@ -406,4 +406,4 @@ builds the table from the manifest.
   encode is fine ([Checking a prime](#checking-a-prime)).
 
 Reference: [`forebay.prime`][forebay.prime], [`forebay.priming.prime_for`][forebay.priming.prime_for], [`forebay.priming.plan_prime`][forebay.priming.plan_prime],
-[`forebay.writer.Image`][forebay.writer.Image], [`forebay.gop.Video`][forebay.gop.Video], [`PrimeReport`][forebay.priming.PrimeReport].
+[`forebay.writer.Image`][forebay.writer.Image], [`forebay.writer.Video`][forebay.writer.Video], [`PrimeReport`][forebay.priming.PrimeReport].

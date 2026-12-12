@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -250,3 +251,169 @@ def test_token_columns_write_megatron_shards(tmp_path: Path) -> None:
     np.testing.assert_array_equal(np.asarray(b["loss_mask"])[0], mask[1:17].astype(np.float32))
     with pytest.raises(ValueError, match="layouts of their own"):
         writer.Writer(str(tmp_path / "w"), {"ids": writer.Tokens()})
+
+
+# --- video and audio columns written from arrays
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs the ffmpeg program with libx264")
+
+
+class Clips:
+    """Clips of `T` frames whose grey level is `20 * frame + 40 * clip`, with a coloured left half."""
+
+    def __init__(self, n: int = 3, frames: int = 12, hw: tuple[int, int] = (32, 48)) -> None:
+        self.n, self.frames, self.hw = n, frames, hw
+
+    def __len__(self) -> int:
+        return self.n
+
+    def __getitem__(self, i: int) -> dict:
+        h, w = self.hw
+        clip = np.zeros((self.frames, h, w, 3), np.uint8)
+        for t in range(self.frames):
+            clip[t] = 15 * t + 30 * i
+        return {"video": clip, "label": i}
+
+
+@needs_ffmpeg
+def test_video_arrays_are_encoded_and_read_by_the_video_lane(tmp_path: Path) -> None:
+    schema = {"video": writer.Video(fps=12.0, gop=0.5, crf=10), "label": np.int64}
+    ix = forebay.index.from_loader(str(tmp_path / "ds"), Clips(), schema)
+    assert ix.rows == 3
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    assert {"duration_s", "fps", "frames", "width", "height", "video_codec", "label"} <= set(ds[0])
+    attrs = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0)).video(column="video").attributes().values
+    np.testing.assert_array_equal(np.asarray(attrs["frames"]), [12] * 3)
+    np.testing.assert_array_equal(np.asarray(attrs["width"]), [48] * 3)
+    np.testing.assert_array_equal(np.asarray(attrs["height"]), [32] * 3)
+    assert abs(float(attrs["fps"][0]) - 12.0) < 0.1 and abs(float(attrs["duration_s"][0]) - 1.0) < 0.1
+    plan = forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE)
+    pipe = forebay.Pipeline(plan).video(frames=12, column="video", align=forebay.Align.KEYFRAME)
+    _, b = next(iter(pipe.to_numpy()))
+    v = np.asarray(b["video"])
+    assert v.shape == (3, 12, 3, 32, 48)
+    rows = np.asarray(b["row"])
+    for k, row in enumerate(rows):
+        want = np.asarray([15 * t + 30 * row for t in range(12)], float)
+        got = v[k].astype(float).mean(axis=(1, 2, 3))
+        np.testing.assert_allclose(got, want, atol=6)
+
+
+@needs_ffmpeg
+def test_a_second_video_column_gets_only_its_index(tmp_path: Path) -> None:
+    class Two:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, i: int) -> dict:
+            return {"a": np.full((4, 16, 16, 3), 50 * i, np.uint8), "b": np.full((4, 16, 16, 3), 90, np.uint8)}
+
+    spec = writer.Video(fps=4.0, gop=None)
+    forebay.index.from_loader(str(tmp_path / "ds"), Two(), {"a": spec, "b": spec})
+    assert set(forebay.Dataset(str(tmp_path / "ds"))[0]) == {"duration_s", "fps", "frames", "width", "height",
+                                                              "video_codec", "id"}
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
+    pipe = forebay.Pipeline(plan).video(frames=4, column="a").video(frames=4, column="b")
+    _, batch = next(iter(pipe.to_numpy()))
+    assert np.asarray(batch["a"]).shape == (2, 4, 3, 16, 16) and np.asarray(batch["b"]).shape == (2, 4, 3, 16, 16)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("bad,message", [
+    (np.zeros((4, 16, 16, 3), np.float32), "uint8"),
+    (np.zeros((4, 16, 16), np.uint8), "(frames, height, width, 3)"),
+    (np.zeros((4, 15, 16, 3), np.uint8), "even sides"),
+])
+def test_video_arrays_that_do_not_fit_name_the_sample(tmp_path: Path, bad: np.ndarray, message: str) -> None:
+    class Bad:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, i: int) -> dict:
+            return {"video": np.zeros((4, 16, 16, 3), np.uint8) if i == 0 else bad}
+
+    with pytest.raises(ValueError, match=rf"(?s)column 'video'.*{message.replace('(', r'\(').replace(')', r'\)')}.*sample 1"):
+        forebay.index.from_loader(str(tmp_path / "ds"), Bad(), {"video": writer.Video(fps=4.0, gop=None)}, check=0)
+
+
+def test_video_needs_fps_and_a_number_gop_to_encode_frames() -> None:
+    with pytest.raises(ValueError, match="fps"):
+        writer._video_bytes("v", writer.Video(gop=None), np.zeros((2, 16, 16, 3), np.uint8))
+    with pytest.raises(ValueError, match="seconds or None"):
+        writer._video_bytes("v", writer.Video(fps=4.0), np.zeros((2, 16, 16, 3), np.uint8))
+    with pytest.raises(ValueError, match="NVENC"):
+        writer._video_bytes("v", writer.Video(fps=4.0, gop=None, encoder=forebay.options.Encoder.NVENC),
+                            np.zeros((2, 16, 16, 3), np.uint8))
+
+
+class Tones:
+    """Sine waves of 200 + 100 * i Hz, one second at 16 kHz: a mono float32 array and a stereo int16 array."""
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, i: int) -> dict:
+        t = np.arange(16000) / 16000
+        wave = np.sin(2 * np.pi * (200 + 100 * i) * t)
+        return {"audio": (0.5 * wave).astype(np.float32), "label": i}
+
+
+@needs_ffmpeg
+def test_audio_arrays_are_encoded_losslessly_and_read_by_the_audio_lane(tmp_path: Path) -> None:
+    ix = forebay.index.from_loader(str(tmp_path / "ds"), Tones(), {"audio": writer.Audio(16000), "label": np.int64})
+    assert ix.rows == 3
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    assert {"duration", "label"} <= set(ds[0])
+    plan = forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE)
+    durations = forebay.Pipeline(plan).audio().attributes().values["duration"]
+    np.testing.assert_allclose(np.asarray(durations), [1.0] * 3, atol=0.01)
+    _, b = next(iter(forebay.Pipeline(plan).audio(rate=16000).to_numpy()))
+    a = np.asarray(b["audio"]).reshape(3, -1)
+    assert a.shape[1] >= 16000 and list(np.asarray(b["length"])) == [16000] * 3
+    for k, row in enumerate(np.asarray(b["row"])):
+        want = Tones()[int(row)]["audio"]
+        # (float32 is quantised to 16 bits: within half a step)
+        np.testing.assert_allclose(a[k, :16000], want, atol=1 / 32768)
+
+
+@needs_ffmpeg
+def test_int16_stereo_audio_round_trips_exactly(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    pcm = rng.integers(-20000, 20000, (2, 8000), dtype=np.int16)
+
+    class One:
+        def __len__(self) -> int:
+            return 1
+
+        def __getitem__(self, i: int) -> dict:
+            return {"audio": pcm}
+
+    forebay.index.from_loader(str(tmp_path / "ds"), One(), {"audio": writer.Audio(8000)})
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=1, seed=0)
+    _, b = next(iter(forebay.Pipeline(plan).audio(rate=8000, mono=False).to_numpy()))
+    got = np.asarray(b["audio"])[0]
+    np.testing.assert_array_equal(np.rint(got * 32768).astype(np.int16), pcm)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("bad,message", [
+    (np.zeros(100, np.float64), "int16 or float32"),
+    (np.zeros((2, 3, 100), np.float32), "int16 or float32"),
+])
+def test_audio_arrays_that_do_not_fit_name_the_sample(tmp_path: Path, bad: np.ndarray, message: str) -> None:
+    class Bad:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, i: int) -> dict:
+            return {"audio": np.zeros(100, np.float32) if i == 0 else bad}
+
+    with pytest.raises(ValueError, match=rf"column 'audio'.*{message}.*sample 1"):
+        forebay.index.from_loader(str(tmp_path / "ds"), Bad(), {"audio": writer.Audio(8000)}, check=0)
+
+
+def test_audio_rejects_a_bad_rate_and_codec() -> None:
+    with pytest.raises(ValueError, match="rate"):
+        writer.Audio(0)
+    with pytest.raises(TypeError):
+        writer.Audio(8000, "flac")  # type: ignore[arg-type]

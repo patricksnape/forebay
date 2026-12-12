@@ -29,8 +29,6 @@
 
 ::: forebay.priming.VerifyFailed
 
-::: forebay.gop.Video
-
 ::: forebay.gop.choose_gop
 
 ::: forebay.Tuning

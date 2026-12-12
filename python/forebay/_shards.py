@@ -35,7 +35,7 @@ from forebay.options import Codec, Encoder, Role, X264Preset
 from forebay.tools import _manifest as M
 
 if TYPE_CHECKING:
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.priming import Geometry
     from forebay.writer import Image
 
@@ -256,14 +256,14 @@ def _geometry_of(kind: str | None, resize: Sequence[int], short: int, out: Seque
 
 def default_workers(transcode: Mapping[str, Image | Video]) -> int:
     """The transcode pool size when `workers` is not given: the largest video transcode's, else 8."""
-    from forebay.gop import Video
+    from forebay.writer import Video
 
     return max([v.workers for v in transcode.values() if isinstance(v, Video)] or [8])
 
 
 def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The transcodes as two tables: one row per column, and the per-video GOPs."""
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.writer import Image
 
     cols: dict[str, list[Any]] = {k: [] for k in (
@@ -307,7 +307,7 @@ def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], d
 
 def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | Video]:
     """`encode_transcodes`' inverse."""
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.writer import Image
 
     col = {k: _table.tolist(v) for k, v in t.items()}
@@ -638,7 +638,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
     """Read blobs `us` in source order and transcode them.
 
     `us` holds no derived media indexes: a video's rebuilt media index is produced with the video."""
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.priming import _image_job, _obj_uri
 
     cols, transcode = spec.cols, spec.transcode
@@ -988,7 +988,7 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
             removed, so `pending` lists it again), or a source object changed since the prime was planned."""
     from forebay import Dataset
     from forebay import sql as _sql
-    from forebay.gop import Video
+    from forebay.writer import Video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.options import DType
     from forebay.priming import PrimeReport

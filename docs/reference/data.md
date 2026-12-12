@@ -20,6 +20,10 @@
 
 ::: forebay.writer.Image
 
+::: forebay.writer.Video
+
+::: forebay.writer.Audio
+
 ::: forebay.writer.Volume
 
 ::: forebay.writer.Tokens

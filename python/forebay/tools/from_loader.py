@@ -1,7 +1,7 @@
 """Build a forebay dataset from an existing data loader: `forebay.index.from_loader`.
 
 A custom `Dataset` (or any indexable or iterable of samples) runs once, and each sample's values are written to a
-forebay dataset under a schema you give: tensors, images, bytes, numbers and strings. Training then reads the
+forebay dataset under a schema you give: tensors, images, video, audio, bytes, numbers and strings. Training then reads the
 written dataset with forebay's lanes and stages, at their speed. Only the deterministic part of the loader belongs
 here (reading and decoding): random augmentation would be frozen into the data, so it moves to forebay's
 transforms, a `.map` or a `.python` stage drawing from `forebay.random.Random`.
@@ -176,7 +176,7 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
         dataset_uri: Where to write the dataset (a directory or `s3://` prefix).
         loader: The samples.
         schema: Each column's type ([`forebay.writer`][forebay.writer]): `writer.Tensor(dtype, shape)`,
-            `writer.Image()`, `writer.Blob()` (bytes), `writer.List(dtype)`, a NumPy dtype or `str`. Values that do
+            `writer.Image()`, `writer.Video(fps=)`, `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`, a NumPy dtype or `str`. Values that do
             not fit their column raise, naming the sample. Two schemas write other layouts: an `image`
             `writer.Volume()` and a `label` `writer.Volume(label=True)` write a volume dataset for
             `Pipeline.patches`, and a `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a

@@ -1,6 +1,6 @@
 """GOP selection for video primes: pick the keyframe interval from how a pipeline reads its clips.
 
-    spec = forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
+    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
     report = forebay.gop.choose_gop(pipe, spec)                    # the table, without priming
     forebay.prime(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
 
@@ -25,80 +25,14 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 import numpy as np
 
 from forebay._typing import NDArray
-from forebay.options import Align, Encoder, Gop, X264Preset, check_option
+from forebay.options import Align, Encoder
+from forebay.writer import Video
 
 if TYPE_CHECKING:
 
     from forebay._table import Table
 
     from forebay import Pipeline, Segments, UnitTable, _Video
-
-
-@dataclass(frozen=True)
-class Video:
-    """Re-encode a video column as H.264 with a fixed keyframe interval, for [`forebay.prime`][forebay.prime].
-
-    The keyframe interval, or GOP, trades decode work for bytes. A clip that starts at a random time is decoded
-    from the keyframe before its start, so a shorter GOP wastes fewer decoded frames, but its extra intra frames
-    make the files larger. [`choose_gop`][forebay.gop.choose_gop] measures that trade for a pipeline's clips.
-
-    ```python
-    spec = forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
-    forebay.prime(src, out, transcode={"media": spec})           # re-encodes media, rebuilds its media index
-    ```
-
-    Args:
-        gop: The keyframe interval. One of:
-
-            - a number of seconds;
-            - `forebay.options.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for `pipeline`;
-            - `forebay.options.Gop.PER_VIDEO`, one interval per video, chosen by `choose_per_video` within the same byte
-              budget;
-            - `{source row: seconds}`, an interval for each video;
-            - `None`, the encoder's own keyframe placement.
-        short_side: The encode's short side, at most this many pixels. A smaller video is not scaled up.
-            `None` keeps the source size.
-        crf: The constant rate factor; lower is better quality. With NVENC, its constant-quality level.
-        preset: The libx264 speed and size preset, a `forebay.options.X264Preset`.
-        encoder: `forebay.options.Encoder.X264` encodes on the CPU; `forebay.options.Encoder.NVENC` encodes in-process on an
-            NVIDIA GPU.
-        ffmpeg: The ffmpeg program that runs `forebay.options.Encoder.X264`. libx264 is GPL-licensed, so Forebay never
-            links it and runs the encode in this program instead. NVENC needs no ffmpeg program.
-        candidates: The intervals, in seconds, that `forebay.options.Gop.AUTO` and `PER_VIDEO` choose among.
-        budget: The bytes the chosen interval may cost, as a multiple of the smallest candidate re-encode. With
-            `PER_VIDEO`, a multiple of the longest interval's re-encode.
-        sample: The number of videos re-encoded at every candidate interval to measure them.
-        steps: The pipeline steps planned over each candidate to count decoded frames.
-        min_starts_per_s: The fewest keyframes per second a candidate may give, measured on the encoded sample.
-            This matters for pipelines with `align=forebay.Align.KEYFRAME`, whose clips start only on keyframes,
-            so the interval also limits how many distinct starts there are. `None` means 1.0 for keyframe-aligned
-            pipelines and no limit otherwise.
-        pipeline: The pipeline whose clips the interval is chosen for. `None` uses the primed dataset's `order`
-            pipeline.
-        workers: The encode threads.
-
-    Raises:
-        TypeError: `encoder`, `preset` or `gop` has the wrong type, for example a string.
-    """
-
-    gop: "float | Gop | dict[int, float] | None" = Gop.AUTO
-    short_side: int | None = None
-    crf: int = 20
-    preset: X264Preset = X264Preset.VERYFAST
-    encoder: Encoder = Encoder.X264
-    ffmpeg: str = "ffmpeg"
-    candidates: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0)
-    budget: float = 1.3
-    sample: int = 24
-    steps: int = 100
-    min_starts_per_s: float | None = None
-    pipeline: "Pipeline | None" = None
-    workers: int = 4
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "forebay.gop.Video(encoder=)"))
-        X264Preset.of(self.preset, "forebay.gop.Video(preset=)")
-        check_option(self.gop, (Gop, int, float, dict, type(None)), "forebay.gop.Video(gop=)")
 
 
 def _need_ffmpeg(spec: Video, what: str) -> None:
@@ -311,7 +245,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     longer interval.
 
     ```python
-    report = forebay.gop.choose_gop(pipe, forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe))   # the table, without priming
+    report = forebay.gop.choose_gop(pipe, forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe))   # the table, without priming
     print(report.text())
     ```
 

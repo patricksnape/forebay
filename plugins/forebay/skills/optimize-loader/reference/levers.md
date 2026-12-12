@@ -358,7 +358,7 @@ when the stage takes a third of the wait. The table lists every message the code
 | Decode on idle CPU cores too (decode=HYBRID) (speed) | video | NVDEC binds while the CPU is idle | `.video(decode=forebay.VideoDecode.HYBRID)`, `forebay.tuning.Video(cpu_decoders=N)` |
 | Use more NVDEC sessions (sessions=N) (speed) | video | the sessions are busy but mostly not waiting on the engine | `forebay.tuning.Video(sessions=N)` |
 | Start clips on keyframes (align=forebay.Align.KEYFRAME) (speed or quality) | video | lead-in decoding before each clip | `.video(align=forebay.Align.KEYFRAME)`; starts fall on the GOP grid |
-| Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | prime a re-encoded copy: `forebay.prime(..., transcode={"media": forebay.gop.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)})` |
+| Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | prime a re-encoded copy: `forebay.prime(..., transcode={"media": forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)})` |
 | Store a downscaled copy (speed) | video | the sources are much larger than the output | re-ingest or prime downscaled |
 | Pre-crop the videos to the crop regions (speed) | video | whole frames are decoded for small crops | crop while ingesting, or store frames as JPEG rows with `.image(clips=...)` |
 | Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |

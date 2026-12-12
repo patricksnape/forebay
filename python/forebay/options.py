@@ -814,7 +814,7 @@ class CacheStore(Option):
 
 
 class Gop(Option):
-    """How `forebay.gop.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
+    """How `forebay.writer.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
     AUTO = "auto"
     """One GOP for the dataset (`forebay.gop.choose_gop`)."""
     PER_VIDEO = "per-video"
@@ -822,15 +822,15 @@ class Gop(Option):
 
 
 class Encoder(Option):
-    """The H.264 encoder of `forebay.gop.Video(encoder=)`."""
+    """The H.264 encoder of `forebay.writer.Video(encoder=)`."""
     X264 = "x264"
-    """libx264, on the CPU (in an ffmpeg program: `forebay.gop.Video(ffmpeg=)`)."""
+    """libx264, on the CPU (in an ffmpeg program: `forebay.writer.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
     """NVENC, on the GPU (in-process; an NVIDIA GPU)."""
 
 
 class X264Preset(Option):
-    """libx264's trade between encoding speed and file size, for `forebay.gop.Video(preset=)`, from fastest and largest to slowest and smallest."""
+    """libx264's trade between encoding speed and file size, for `forebay.writer.Video(preset=)`, from fastest and largest to slowest and smallest."""
     ULTRAFAST = "ultrafast"
     """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"

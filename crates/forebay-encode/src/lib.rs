@@ -130,18 +130,8 @@ pub fn scaled_size(w: u32, h: u32, s: u32) -> (u32, u32) {
     }
 }
 
-/// libx264 through `ffmpeg` (the arguments of forebay's original re-encode).
-fn x264(
-    src: &Path,
-    dst: &Path,
-    spec: &VideoEncode,
-    preset: &str,
-    ffmpeg: &OsStr,
-) -> Result<(), String> {
-    let mut c = Command::new(ffmpeg);
-    c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
-        .arg(src);
-    c.args(["-map", "0:v:0", "-map", "0:a?"]);
+/// The arguments of the libx264 encode from the video stream on: scaling, rate control, keyframes, pixel format.
+fn x264_video_args(c: &mut Command, spec: &VideoEncode, preset: &str) {
     if let Some(s) = spec.short_side {
         c.args([
             "-vf",
@@ -166,8 +156,134 @@ fn x264(
     if let Some(g) = spec.gop {
         c.args(["-force_key_frames", &format!("expr:gte(t,n_forced*{g})")]);
     }
+}
+
+/// libx264 through `ffmpeg` (the arguments of forebay's original re-encode).
+fn x264(
+    src: &Path,
+    dst: &Path,
+    spec: &VideoEncode,
+    preset: &str,
+    ffmpeg: &OsStr,
+) -> Result<(), String> {
+    let mut c = Command::new(ffmpeg);
+    c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(src);
+    c.args(["-map", "0:v:0", "-map", "0:a?"]);
+    x264_video_args(&mut c, spec, preset);
     c.args(["-c:a", "copy", "-movflags", "+faststart"]).arg(dst);
     run(&mut c, ffmpeg, src, "libx264")
+}
+
+/// Encode RGB frames into the MP4 `dst` with libx264 in the program `ffmpeg`, with the settings of
+/// [`encode_video`]. `rgb` holds `width * height * 3` bytes per frame, frames one after another, shown at `fps`;
+/// the program reads them from its standard input. Only [`Encoder::X264`] encodes frames.
+pub fn encode_frames(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    fps: f64,
+    dst: &Path,
+    spec: &VideoEncode,
+    ffmpeg: &OsStr,
+) -> Result<(), String> {
+    let Encoder::X264 { preset } = &spec.encoder else {
+        return Err("encoding frames needs the x264 encoder".into());
+    };
+    if spec.gop.is_some_and(|g| !(g > 0.0 && g.is_finite())) {
+        return Err(format!("gop {:?}: seconds > 0", spec.gop));
+    }
+    if spec.short_side == Some(0) {
+        return Err("short_side 0".into());
+    }
+    if !(fps > 0.0 && fps.is_finite()) {
+        return Err(format!("fps {fps}: frames per second > 0"));
+    }
+    let frame = width as usize * height as usize * 3;
+    if frame == 0 || rgb.is_empty() || rgb.len() % frame != 0 {
+        return Err(format!(
+            "{} bytes are not whole {width}x{height} RGB frames",
+            rgb.len()
+        ));
+    }
+    let mut c = Command::new(ffmpeg);
+    c.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    c.args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s"])
+        .arg(format!("{width}x{height}"));
+    c.args(["-framerate", &fps.to_string(), "-i", "-", "-an"]);
+    x264_video_args(&mut c, spec, preset);
+    c.args(["-movflags", "+faststart"]).arg(dst);
+    run_stdin(&mut c, ffmpeg, rgb, "libx264")
+}
+
+/// Encode 16-bit little-endian interleaved PCM into `dst` with `codec`, in the program `ffmpeg`: FLAC is lossless,
+/// AAC is not. `pcm` is read from the program's standard input.
+pub fn encode_pcm(
+    pcm: &[u8],
+    rate: u32,
+    channels: u32,
+    codec: AudioCodec,
+    dst: &Path,
+    ffmpeg: &OsStr,
+) -> Result<(), String> {
+    if rate == 0 || channels == 0 {
+        return Err(format!("rate {rate} and {channels} channels: both > 0"));
+    }
+    if pcm.is_empty() || pcm.len() % (2 * channels as usize) != 0 {
+        return Err(format!(
+            "{} bytes are not whole {channels}-channel 16-bit samples",
+            pcm.len()
+        ));
+    }
+    let mut c = Command::new(ffmpeg);
+    c.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le"]);
+    c.args([
+        "-ar",
+        &rate.to_string(),
+        "-ac",
+        &channels.to_string(),
+        "-i",
+        "-",
+    ]);
+    match codec {
+        AudioCodec::Flac => c.args(["-c:a", "flac"]),
+        AudioCodec::Aac => c.args(["-c:a", "aac", "-b:a", "192k"]),
+    };
+    run_stdin(c.arg(dst), ffmpeg, pcm, "audio")
+}
+
+/// Run `c` with `input` on its standard input (written while the program runs, its errors read meanwhile).
+fn run_stdin(c: &mut Command, ffmpeg: &OsStr, input: &[u8], what: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", ffmpeg.to_string_lossy()))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let (status, err) = std::thread::scope(|s| {
+        let errs = s.spawn(move || {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf);
+            buf
+        });
+        // (a program that exits early closes the pipe: its error text says why)
+        let _ = stdin.write_all(input);
+        drop(stdin);
+        let status = child.wait();
+        (status, errs.join().unwrap_or_default())
+    });
+    match status {
+        Ok(st) if st.success() => Ok(()),
+        _ => Err(format!(
+            "{} ({what}) failed: {}",
+            ffmpeg.to_string_lossy(),
+            err.trim()
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -181,5 +297,50 @@ mod tests {
         assert_eq!(scaled_size(720, 720, 255), (256, 255)); // square: h = S, w = -2
         assert_eq!(scaled_size(640, 480, 240), (320, 240));
         assert_eq!(scaled_size(1280, 720, 1556), (1280, 720)); // (never up)
+    }
+
+    fn ffmpeg_present() -> bool {
+        Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn frames_and_pcm_encode_through_ffmpeg() {
+        if !ffmpeg_present() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("forebay-encode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = VideoEncode {
+            gop: Some(0.5),
+            short_side: None,
+            crf: 20,
+            encoder: Encoder::X264 {
+                preset: "ultrafast".into(),
+            },
+        };
+        let rgb = vec![128u8; 4 * 16 * 16 * 3];
+        let mp4 = dir.join("a.mp4");
+        encode_frames(&rgb, 16, 16, 10.0, &mp4, &spec, "ffmpeg".as_ref()).unwrap();
+        assert!(std::fs::metadata(&mp4).unwrap().len() > 0);
+        assert!(encode_frames(&rgb[..100], 16, 16, 10.0, &mp4, &spec, "ffmpeg".as_ref()).is_err());
+        let pcm = vec![0u8; 2 * 2 * 4410];
+        let flac = dir.join("a.flac");
+        encode_pcm(&pcm, 44100, 2, AudioCodec::Flac, &flac, "ffmpeg".as_ref()).unwrap();
+        assert!(std::fs::metadata(&flac).unwrap().len() > 0);
+        assert!(
+            encode_pcm(
+                &pcm[..3],
+                44100,
+                2,
+                AudioCodec::Flac,
+                &flac,
+                "ffmpeg".as_ref()
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

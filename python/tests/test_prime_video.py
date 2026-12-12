@@ -47,13 +47,13 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
     fb.index.table("ds", {"video": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
                    files={"video": fb.index.File()})
     gops = {0: 0.25, 1: 0.5, 2: 1.0}
-    r = fb.prime(fb.Dataset("ds"), "primed", transcode={"video": fb.gop.Video(gop=gops)}, verify=3, file_mb=0,
+    r = fb.prime(fb.Dataset("ds"), "primed", transcode={"video": fb.writer.Video(gop=gops)}, verify=3, file_mb=0,
                  group_rows=1)
     assert all(v["ok"] for v in (r.verify or {}).values())
     spec = _shards.load(os.path.abspath("primed"))
     assert spec.shards == 3 and spec.transcode["video"].gop == gops
     # Two passes: the rebuilt media indexes travel through the staging files with their videos.
-    r2 = fb.prime(fb.Dataset("ds"), "primed2", transcode={"video": fb.gop.Video(gop=gops)}, verify=3, file_mb=0,
+    r2 = fb.prime(fb.Dataset("ds"), "primed2", transcode={"video": fb.writer.Video(gop=gops)}, verify=3, file_mb=0,
                   group_rows=1, passes=2)
     assert all(v["ok"] for v in (r2.verify or {}).values())
     p = fb.Pipeline(fb.Plan(fb.Dataset("primed"), global_batch_size=3, seed=0, shuffle=fb.Shuffle.NONE)).video(frames=4, column="video").transform(fb.Resize((64, 64)))

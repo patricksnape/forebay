@@ -34,6 +34,57 @@ fn encode_video(
         .map_err(PyRuntimeError::new_err)
 }
 
+/// Encode `rgb`, whole `(height, width, 3)` frames one after another shown at `fps`, into the MP4 `dst` with libx264
+/// in the program `ffmpeg` (read from its standard input), with the settings of `encode_video`.
+#[pyfunction]
+#[pyo3(signature = (rgb, width, height, fps, dst, gop, short_side, crf, preset, ffmpeg))]
+#[allow(clippy::too_many_arguments)]
+fn encode_frames(
+    py: Python<'_>,
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    fps: f64,
+    dst: std::path::PathBuf,
+    gop: Option<f64>,
+    short_side: Option<u32>,
+    crf: u32,
+    preset: String,
+    ffmpeg: std::path::PathBuf,
+) -> PyResult<()> {
+    let spec = forebay_encode::VideoEncode {
+        gop,
+        short_side,
+        crf,
+        encoder: forebay_encode::Encoder::X264 { preset },
+    };
+    py.detach(|| {
+        forebay_encode::encode_frames(rgb, width, height, fps, &dst, &spec, ffmpeg.as_os_str())
+    })
+    .map_err(PyRuntimeError::new_err)
+}
+
+/// Encode 16-bit little-endian interleaved PCM `pcm` into `dst` as `codec` ("flac" or "aac") in the program
+/// `ffmpeg` (read from its standard input).
+#[pyfunction]
+fn encode_pcm(
+    py: Python<'_>,
+    pcm: &[u8],
+    rate: u32,
+    channels: u32,
+    codec: &str,
+    dst: std::path::PathBuf,
+    ffmpeg: std::path::PathBuf,
+) -> PyResult<()> {
+    let codec = match codec {
+        "flac" => forebay_encode::AudioCodec::Flac,
+        "aac" => forebay_encode::AudioCodec::Aac,
+        c => return Err(PyValueError::new_err(format!("audio codec {c:?}"))),
+    };
+    py.detach(|| forebay_encode::encode_pcm(pcm, rate, channels, codec, &dst, ffmpeg.as_os_str()))
+        .map_err(PyRuntimeError::new_err)
+}
+
 /// Remux `src` into `dst` with the video copied and the audio re-encoded to `codec` ("flac" or "aac"), in the
 /// program `ffmpeg`.
 #[pyfunction]
@@ -80,6 +131,8 @@ fn decode_video_frames(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_video, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_frames, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_pcm, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_audio, m)?)?;
     m.add_function(wrap_pyfunction!(decode_video_frames, m)?)?;
     Ok(())
