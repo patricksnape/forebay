@@ -108,8 +108,8 @@ compile on first use and need `triton`. Nothing else needs the CUDA toolkit.
 
 ```sh
 cargo test                                           # the Rust crates
-pip install pytest && pytest python/tests            # the Python suite (GPU tests skip)
-FOREBAY_GPU_TESTS=1 pytest python/tests              # with the GPU tests (an NVIDIA GPU, ffmpeg)
+pip install pytest pytest-xdist && pytest -n 6 python/tests  # the Python suite (GPU tests skip)
+FOREBAY_GPU_TESTS=1 pytest -n 6 python/tests                # with the GPU tests (an NVIDIA GPU, ffmpeg)
 ```
 
 ## GPU tests on a pull request

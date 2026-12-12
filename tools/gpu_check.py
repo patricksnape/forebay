@@ -15,6 +15,9 @@ key) for the gpu-report workflow to accept it.
 
 `--memory 28G` runs the suite in its own `systemd-run --user` unit with that memory cap (Linux), so a test that
 runs away is killed alone.
+
+`--workers 6` (the default) spreads the suite over six pytest-xdist processes that share the GPU; the Python that
+runs it needs pytest-xdist. `--workers 0` runs it in one process.
 """
 
 from __future__ import annotations
@@ -82,10 +85,12 @@ def build(wt: pathlib.Path, python: str) -> None:
     subprocess.run([python, "-m", "pip", "install", "-q", "--force-reinstall", "--no-deps", str(wheel)], check=True)
 
 
-def run_suite(wt: pathlib.Path, python: str, run_dir: pathlib.Path, memory: str | None) -> float:
+def run_suite(wt: pathlib.Path, python: str, run_dir: pathlib.Path, memory: str | None, workers: int) -> float:
     """Run the suite with FOREBAY_GPU_TESTS=1 (JUnit XML and log into `run_dir`); return the seconds taken."""
     junit, log = run_dir / "junit.xml", run_dir / "pytest.log"
     cmd = [python, "-m", "pytest", "-q", "-p", "randomly", str(wt / "python" / "tests"), f"--junitxml={junit}"]
+    if workers > 0:
+        cmd += ["-n", str(workers), "--dist", "load"]  # (pytest-xdist: tests spread over worker processes)
     env = {k: v for k, v in os.environ.items() if k.startswith(("FOREBAY_", "AWS_"))}
     env["FOREBAY_GPU_TESTS"] = "1"
     if memory is not None:
@@ -170,6 +175,8 @@ def main() -> None:
     ap.add_argument("--remote", default="origin", help="the remote that has the pull request")
     ap.add_argument("--key", help="the SSH private key to sign with")
     ap.add_argument("--memory", help="run the suite in a systemd-run unit with this MemoryMax (e.g. 28G)")
+    ap.add_argument("--workers", type=int, default=6,
+                    help="pytest-xdist worker processes (default 6; 0 runs the suite in one process)")
     ap.add_argument("--no-build", action="store_true", help="test the forebay already installed (it must be built "
                     "from this commit: the report says so either way)")
     ap.add_argument("--comment", action="store_true", help="post the signed report on the pull request")
@@ -185,7 +192,7 @@ def main() -> None:
         build(wt, python)
     run_dir = CACHE / "runs" / f"{sha[:12]}-{time.strftime('%Y%m%d-%H%M%S')}"
     run_dir.mkdir(parents=True)
-    seconds = run_suite(wt, python, run_dir, a.memory)
+    seconds = run_suite(wt, python, run_dir, a.memory, a.workers)
     report = {"schema": gpu_report.SCHEMA, "repo": repo, "pr": a.pr, "sha": sha, "built": not a.no_build,
               "seconds": round(seconds), "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               **results(run_dir / "junit.xml"), **machine(python)}

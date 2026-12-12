@@ -112,12 +112,14 @@ forcing a port.
 ```sh
 cargo test                                    # the default crates; needs no CUDA or FFmpeg
 pip install -e ./python                       # builds the extension with maturin (needs CUDA, FFmpeg dev libraries)
-FOREBAY_GPU_TESTS=1 pytest python/tests       # the full suite, GPU tests and the docs snippets included
+FOREBAY_GPU_TESTS=1 pytest -n 6 python/tests  # the full suite, GPU tests and the docs snippets included
 ```
 
 [Building from source](https://forebay.readthedocs.io/en/latest/development/building/) lists the system
-dependencies. The full suite takes about 11 minutes on one GPU. It also passes in random order
-(`pytest -p randomly`); keep it that way, since tests that depend on each other hide bugs.
+dependencies. The full suite takes about 3 minutes with `-n 6` (pytest-xdist: six worker processes, the GPU
+tests sharing one GPU) and 11 minutes in one process, on a Ryzen 5 3600 with an RTX 2060 SUPER. It passes in random
+order (`pytest -p randomly`) and spread over workers; keep it that way, since tests that depend on each other hide
+bugs.
 
 ### Before pushing: what CI checks
 

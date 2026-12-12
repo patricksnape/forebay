@@ -229,7 +229,7 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 ```sh
 cargo test                                   # the default members, without CUDA
 pip install -e ./python                      # builds the extension with maturin
-FOREBAY_GPU_TESTS=1 pytest python/tests      # the Python suite, including the GPU tests
+FOREBAY_GPU_TESTS=1 pytest -n 6 python/tests  # the Python suite, including the GPU tests
 ```
 
 [Building from source](https://forebay.readthedocs.io/en/latest/development/building/) lists the system dependencies, and

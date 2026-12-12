@@ -89,13 +89,13 @@ jobs:
       - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode
       - name: The wheel, Python tests (GPU tests skip)
         run: |
-          pip install maturin pytest pytest-timeout numpy Pillow
+          pip install maturin pytest pytest-timeout pytest-xdist numpy Pillow
           cd python && maturin build --release -o ../wheels && cd ..
           pip install wheels/*.whl
           # (the Lance tests: pylance, the optional forebay[lance] dependency)
           pip install "pylance>=14" "pyarrow>=14"
           # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job)
-          cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
+          cd /tmp && python -m pytest -q -n auto --timeout=900 $GITHUB_WORKSPACE/python/tests
           # (the release's smoke test, kept in step with the API on every push)
           python $GITHUB_WORKSPACE/ci/release/smoke.py
       # (the abi3 wheel serves every CPython from 3.12: the python-versions job tests it on the newer ones)
@@ -145,14 +145,14 @@ jobs:
         env:
           PYTHON_GIL: "0"
         run: |
-          pip install maturin pytest pytest-timeout numpy Pillow
+          pip install maturin pytest pytest-timeout pytest-xdist numpy Pillow
           cd python && maturin build --release -i python -o ../wheels && cd ..
           pip install wheels/*.whl
           pip install "pyarrow>=14" || true
           # (without PYTHON_GIL: forebay's extension declares that it does not need the GIL, so importing it keeps
           # the GIL off)
           env -u PYTHON_GIL python -c "import sys, forebay; assert not sys._is_gil_enabled(), 'importing forebay enabled the GIL'"
-          cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
+          cd /tmp && python -m pytest -q -n auto --timeout=900 $GITHUB_WORKSPACE/python/tests
           python $GITHUB_WORKSPACE/ci/release/smoke.py
 
   # The engine job's abi3 wheel (one build for every CPython from 3.12) on the newer Pythons: its native dependencies
@@ -181,10 +181,10 @@ jobs:
           name: wheel-linux
           path: wheels
       - run: |
-          pip install pytest pytest-timeout numpy Pillow wheels/*.whl
+          pip install pytest pytest-timeout pytest-xdist numpy Pillow wheels/*.whl
           # (the Lance tests skip without pylance, which may not have a wheel for the newest Python yet)
           pip install "pyarrow>=14" && { pip install "pylance>=14" || true; }
-          cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
+          cd /tmp && python -m pytest -q -n auto --timeout=900 $GITHUB_WORKSPACE/python/tests
 
   # The CPU paths on macOS (arm64) and Windows (x64), as the release wheels build them: the same native dependencies
   # (ci/release/before-all-*.{sh,ps1} through build-deps.sh, cached by those scripts' contents), then the Rust tests of
@@ -234,7 +234,7 @@ jobs:
       - name: The wheel, Python tests (GPU tests skip)
         shell: bash
         run: |
-          pip install maturin pytest pytest-timeout numpy Pillow
+          pip install maturin pytest pytest-timeout pytest-xdist numpy Pillow
           cd python && maturin build --release -o ../wheels && cd ..
           # (Windows: Python does not search PATH for an extension's DLLs, so the wheel carries them, as the release
           # wheel does: delvewheel, the release's repair command, and its check)
@@ -249,7 +249,7 @@ jobs:
           # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job;
           # it needs the GIL, so faulthandler_timeout also dumps every thread's stack from C when native code holds it.
           # -v names each test, so a hang points at one.)
-          cd "$RUNNER_TEMP" && python -m pytest -v --timeout=900 -o faulthandler_timeout=960 "$GITHUB_WORKSPACE/python/tests"
+          cd "$RUNNER_TEMP" && python -m pytest -v -n auto --timeout=900 -o faulthandler_timeout=960 "$GITHUB_WORKSPACE/python/tests"
 
   # Types: the Python layer passes mypy --strict and ty (both configured in python/pyproject.toml); the extension's
   # types are its stub. ty is pinned: a new release can add checks, and the bump is a change of its own.
