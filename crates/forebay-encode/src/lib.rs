@@ -200,7 +200,7 @@ pub fn encode_frames(
         return Err(format!("fps {fps}: frames per second > 0"));
     }
     let frame = width as usize * height as usize * 3;
-    if frame == 0 || rgb.is_empty() || rgb.len() % frame != 0 {
+    if frame == 0 || rgb.is_empty() || !rgb.len().is_multiple_of(frame) {
         return Err(format!(
             "{} bytes are not whole {width}x{height} RGB frames",
             rgb.len()
@@ -229,7 +229,7 @@ pub fn encode_pcm(
     if rate == 0 || channels == 0 {
         return Err(format!("rate {rate} and {channels} channels: both > 0"));
     }
-    if pcm.is_empty() || pcm.len() % (2 * channels as usize) != 0 {
+    if pcm.is_empty() || !pcm.len().is_multiple_of(2 * channels as usize) {
         return Err(format!(
             "{} bytes are not whole {channels}-channel 16-bit samples",
             pcm.len()
