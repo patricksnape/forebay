@@ -122,6 +122,9 @@ impl Transport for InflateTransport {
     fn name(&self) -> &str {
         self.inner.name()
     }
+    fn latency_signals_congestion(&self) -> bool {
+        self.inner.latency_signals_congestion()
+    }
 
     fn streams(&self) -> bool {
         self.inner.streams()

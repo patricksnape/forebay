@@ -55,7 +55,8 @@ pub struct Config {
     /// Cap on bytes requested but not yet received (~ target bandwidth x RTT).
     pub max_inflight_bytes: usize,
     /// Mean TTFB above `ceiling x baseline + slack` is treated as congestion (server queueing) and
-    /// cuts the limit even while goodput still rises. Below it, the limit follows goodput.
+    /// cuts the limit even while goodput still rises. Below it, the limit follows goodput. Transports whose
+    /// latency is the transfer itself (local files) follow goodput alone.
     pub latency_ceiling: f64,
     pub latency_slack: Duration,
     /// A probe (limit raised) is kept only if goodput rose by more than this fraction.
@@ -263,6 +264,9 @@ impl LimState {
 
 struct Limiter {
     cfg: Config,
+    /// The transport's latency carries server queueing ([`Transport::latency_signals_congestion`]): the latency
+    /// ceiling applies.
+    latency_congestion: bool,
     epoch0: Instant,
     st: Mutex<LimState>,
 }
@@ -274,9 +278,10 @@ const BASE_DRIFT: f64 = 1.1;
 const IDLE_RESTART: Duration = Duration::from_secs(1);
 
 impl Limiter {
-    fn new(cfg: Config) -> Self {
+    fn new(cfg: Config, latency_congestion: bool) -> Self {
         let now = Instant::now();
         Limiter {
+            latency_congestion,
             st: Mutex::new(LimState {
                 limit: cfg.initial_limit as f64,
                 inflight: 0,
@@ -424,7 +429,9 @@ impl Limiter {
             return;
         }
         let (lo, hi) = (self.cfg.min_limit as f64, self.cfg.max_limit as f64);
-        if avg > self.cfg.latency_ceiling * s.base + self.cfg.latency_slack.as_secs_f64() {
+        if self.latency_congestion
+            && avg > self.cfg.latency_ceiling * s.base + self.cfg.latency_slack.as_secs_f64()
+        {
             s.limit = (s.limit * 0.8).max(lo);
             s.probing = false;
             s.slow_start = false;
@@ -738,7 +745,10 @@ impl Scheduler {
     pub fn new(transport: Arc<dyn Transport>, arena: Arena, cfg: Config) -> Self {
         assert!(cfg.part_size > 0 && cfg.min_limit >= 1 && cfg.max_limit >= cfg.min_limit);
         Scheduler(Arc::new(Inner {
-            lim: Arc::new(Limiter::new(cfg.clone())),
+            lim: Arc::new(Limiter::new(
+                cfg.clone(),
+                transport.latency_signals_congestion(),
+            )),
             cfg,
             transport,
             arena,
@@ -1885,10 +1895,13 @@ mod tests {
 
     #[test]
     fn workload_change_restarts_the_search() {
-        let lim = Limiter::new(Config {
-            initial_limit: 4,
-            ..Default::default()
-        });
+        let lim = Limiter::new(
+            Config {
+                initial_limit: 4,
+                ..Default::default()
+            },
+            true,
+        );
         {
             let mut s = lim.st.lock().unwrap();
             s.slow_start = false;
@@ -1904,10 +1917,13 @@ mod tests {
 
     #[test]
     fn idle_restarts_the_search() {
-        let lim = Arc::new(Limiter::new(Config {
-            initial_limit: 4,
-            ..Default::default()
-        }));
+        let lim = Arc::new(Limiter::new(
+            Config {
+                initial_limit: 4,
+                ..Default::default()
+            },
+            true,
+        ));
         lim.st.lock().unwrap().slow_start = false;
         lim.force(10);
         lim.release(10); // nothing in flight or queued: idle from now
@@ -1921,10 +1937,31 @@ mod tests {
     }
 
     #[test]
+    fn latency_cuts_only_where_it_signals_congestion() {
+        // A 50 us page-cache hit sets the baseline; then 1 MiB transfers of 30 ms each. Over a store that is
+        // queueing (cut by 20% per epoch); over local files it is the transfer itself (no cut).
+        let ms = Duration::from_millis;
+        let run = |congestion: bool| {
+            let lim = Limiter::new(Config::default(), congestion);
+            lim.on_success(Duration::from_micros(50), 4096);
+            {
+                let mut s = lim.st.lock().unwrap();
+                s.epoch_start = Instant::now() - ms(500);
+            }
+            for _ in 0..16 {
+                lim.on_success(ms(30), 1 << 20);
+            }
+            lim.st.lock().unwrap().limit
+        };
+        assert!(run(true) < 16.0);
+        assert!(run(false) >= 16.0);
+    }
+
+    #[test]
     fn baseline_rises_slowly_under_saturation() {
         // 10 ms baseline, then every TTFB 100 ms (our own queueing): the baseline may rise 10% per
         // window, not jump to 100 ms after two windows (which hid the congestion before).
-        let lim = Limiter::new(Config::default());
+        let lim = Limiter::new(Config::default(), true);
         let ms = Duration::from_millis;
         let rotate = |lim: &Limiter| {
             lim.st.lock().unwrap().window_start = Instant::now() - BASE_WINDOW - ms(1);
@@ -1952,10 +1989,13 @@ mod tests {
 
     #[test]
     fn unused_probe_is_reverted() {
-        let lim = Limiter::new(Config {
-            initial_limit: 4,
-            ..Default::default()
-        });
+        let lim = Limiter::new(
+            Config {
+                initial_limit: 4,
+                ..Default::default()
+            },
+            true,
+        );
         lim.st.lock().unwrap().epoch_demand = true;
         epoch(&lim, 1000);
         let l1 = lim.st.lock().unwrap().limit;
@@ -1971,10 +2011,13 @@ mod tests {
 
     #[test]
     fn admitted_waiters_are_not_demand() {
-        let lim = Arc::new(Limiter::new(Config {
-            initial_limit: 4,
-            ..Default::default()
-        }));
+        let lim = Arc::new(Limiter::new(
+            Config {
+                initial_limit: 4,
+                ..Default::default()
+            },
+            true,
+        ));
         let mut cx = Context::from_waker(Waker::noop());
         // One admitted-but-not-yet-polled waiter at the end of an epoch.
         let mut a = Box::pin(lim.acquire(10, None));

@@ -97,6 +97,12 @@ pub trait Transport: Send + Sync + 'static {
         self.get(object, offset, dst)
     }
     fn name(&self) -> &str;
+    /// True when a request's time to first byte includes queueing at a server, so a rising time means
+    /// congestion and the scheduler cuts concurrency. False for local files: a read's time is its whole
+    /// transfer, and more reads in flight fill the device's own queue, so concurrency follows goodput alone.
+    fn latency_signals_congestion(&self) -> bool {
+        true
+    }
     /// True when [`Transport::get_stream`] is implemented: one request whose body is cut into
     /// chunks as it arrives (remote stores). Otherwise streamed reads issue one `get` per chunk,
     /// which is the better choice for local files (chunks are read in parallel).
@@ -935,6 +941,9 @@ impl Transport for FileTransport {
     }
     fn name(&self) -> &str {
         if self.direct { "file-direct" } else { "file" }
+    }
+    fn latency_signals_congestion(&self) -> bool {
+        false
     }
 }
 

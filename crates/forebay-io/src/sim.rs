@@ -322,6 +322,9 @@ impl<T: Transport> Transport for Faulty<T> {
     fn name(&self) -> &str {
         "faulty"
     }
+    fn latency_signals_congestion(&self) -> bool {
+        self.inner.latency_signals_congestion()
+    }
     fn streams(&self) -> bool {
         self.inner.streams()
     }
