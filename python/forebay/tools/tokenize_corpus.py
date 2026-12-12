@@ -38,6 +38,17 @@ def _open_text(path: str) -> IO[str]:
     return open(path, encoding="utf-8")
 
 
+def _text(path: str, column: str, v: Any) -> str:
+    """A record's `column` value, which must be text.
+
+    A structured value (chat messages, a dict) or a number has no single rendering, and `str()` of it would
+    tokenize its Python representation."""
+    if isinstance(v, str):
+        return v
+    raise ValueError(f"{path}: column {column!r} holds {type(v).__name__}, not text: render structured records "
+                     "(chat messages through the tokenizer's chat template, for example) to text first")
+
+
 def _records(path: str, columns: Sequence[str]) -> Iterator[list[str]]:
     """Each document of `path` as its `columns`' strings."""
     if path.endswith((".jsonl", ".jsonl.gz", ".json.gz", ".ndjson")):
@@ -45,7 +56,7 @@ def _records(path: str, columns: Sequence[str]) -> Iterator[list[str]]:
             for line in f:
                 if line.strip():
                     row: dict[str, Any] = json.loads(line)
-                    yield [str(row[c]) for c in columns]
+                    yield [_text(path, c, row[c]) for c in columns]
     elif path.endswith(".parquet"):
         try:
             import pyarrow.parquet as pq
@@ -53,7 +64,7 @@ def _records(path: str, columns: Sequence[str]) -> Iterator[list[str]]:
             raise ValueError("forebay.index.tokenize: reading Parquet needs pyarrow") from e
         for batch in pq.ParquetFile(path).iter_batches(columns=list(columns), batch_size=BATCH):
             cols = [batch.column(c).to_pylist() for c in columns]
-            yield from ([str(v) for v in vals] for vals in zip(*cols))
+            yield from ([_text(path, c, v) for c, v in zip(columns, vals)] for vals in zip(*cols))
     elif path.endswith((".txt", ".txt.gz", ".md")):
         if len(columns) != 1:
             raise ValueError(f"{path}: a text file is one document: no prompt column")

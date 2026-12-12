@@ -372,6 +372,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.index.tokenize` raises on a record value that is not text (chat messages, a dict, a number, null)
+  instead of tokenizing its Python representation.
 - `Pipeline.fields` delivers each of the dataset's own number and bool columns in the dtype it was written with
   (an int64 ID past 2**24 no longer collapses into its neighbours as float32); see Changed.
 - A path template's string field (`forebay.index.Template("{corpus}/**")` in `forebay.index.tokens`, `files`,

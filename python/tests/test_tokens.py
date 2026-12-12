@@ -449,6 +449,18 @@ def test_resume_needs_the_same_token_settings(tmp_path: Path) -> None:
     forebay.Pipeline(two).tokens(4, dtype=forebay.DType.INT32).to_numpy().load_state_dict(state)
 
 
+def test_tokenize_refuses_values_that_are_not_text(tmp_path: Path) -> None:
+    """A structured record (chat messages) or a number is an error, not its Python repr tokenized."""
+    import json
+
+    msgs = [{"role": "user", "content": "w1"}, {"role": "assistant", "content": "w2"}]
+    for i, value in enumerate([msgs, 7, None]):
+        path = tmp_path / f"r{i}.jsonl"
+        path.write_text(json.dumps({"text": value}) + "\n")
+        with pytest.raises(ValueError, match="'text' holds .*, not text"):
+            forebay.index.tokenize(str(tmp_path / f"tok{i}"), str(path), _words())
+
+
 def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path: Path) -> None:
     import json
 
