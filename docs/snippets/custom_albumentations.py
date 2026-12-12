@@ -39,4 +39,6 @@ def first_batch(threads: int) -> np.ndarray:
 
 
 a, b = first_batch(threads=1), first_batch(threads=8)
-print(a.shape, a.dtype, "the same with 1 and 8 threads:", np.array_equal(a, b))
+same = np.array_equal(a, b)
+assert same
+print(a.shape, a.dtype, "the same with 1 and 8 threads:", same)

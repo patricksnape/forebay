@@ -46,6 +46,7 @@ for step, batch in pipe:
             ctypes.c_void_p(stream.ptr),
         )
         _forebay.cuda_synchronize(0)  # waits for the whole device, with no array library
+    assert err == 0 and int(out[0]) == int((host > 127).sum())
     print(
         "driver call returned",
         err,

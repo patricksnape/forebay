@@ -145,6 +145,8 @@ print(f"device {device}, autocast {amp_dtype}")
 rows, train = fit(until=21, save_at=10)  # 3 epochs of 7 steps
 print("again, from the checkpoint:")
 resumed, _ = fit(until=21, resume="data/ckpt.pt")
-print("steps 10..20 saw the same rows:", all(rows[s] == resumed[s] for s in range(10, 21)))
+same_rows = all(rows[s] == resumed[s] for s in range(10, 21))
+assert same_rows
+print("steps 10..20 saw the same rows:", same_rows)
 print("--- explain")
 train.explain()

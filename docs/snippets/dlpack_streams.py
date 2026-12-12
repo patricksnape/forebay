@@ -27,6 +27,10 @@ except ValueError as e:
     print("  ValueError:", e)
 
 with t.export(stream.ptr) as view:  # `stream` waits for the batch to be ready
+    ptr_is_int = isinstance(view.ptr, int)
+    assert ptr_is_int
+    our_stream = view.stream == stream.ptr
+    assert our_stream
     print(
         "view:",
         view.dtype,
@@ -38,16 +42,18 @@ with t.export(stream.ptr) as view:  # `stream` waits for the batch to be ready
         "device",
         view.device,
         "| ptr is an int:",
-        isinstance(view.ptr, int),
+        ptr_is_int,
         "| export stream is ours:",
-        view.stream == stream.ptr,
+        our_stream,
     )
     cai = view.__cuda_array_interface__
+    cai_ours = cai["stream"] == stream.ptr
+    assert cai_ours
     print(
         "CAI:",
         {k: cai[k] for k in ("version", "typestr", "shape", "strides")},
         "| stream is ours:",
-        cai["stream"] == stream.ptr,
+        cai_ours,
     )
     with stream:  # every use of the memory is queued on `stream`
         mean = cp.asarray(view).mean()  # CuPy reads __cuda_array_interface__ (strides in bytes)

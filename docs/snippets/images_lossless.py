@@ -34,7 +34,7 @@ for column, fmt in (("fbzc", forebay.ImageFormat.FBZC), ("png", forebay.ImageFor
     for step, batch in pipe:
         got = batch[column].permute(0, 2, 3, 1).cpu().numpy()
         size = os.path.getsize(f"data/lossless/0.{column}")
-        print(
-            f"{column}: {tuple(batch[column].shape)} exact: {bool((got == np.stack(src)).all())}, image 0 is {size} bytes"
-        )
+        exact = bool((got == np.stack(src)).all())
+        assert exact
+        print(f"{column}: {tuple(batch[column].shape)} exact: {exact}, image 0 is {size} bytes")
         break

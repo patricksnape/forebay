@@ -104,7 +104,8 @@ it follows `set_epoch` when the trainer calls it. After a resume, `len(Epochs)` 
 
 **Checkpoint and resume.** Save `pipe.state_dict()` (or `Epochs.state_dict()`) in the same checkpoint as the model
 and optimizer, at an optimizer step, and call `load_state_dict` before iterating again. The pipeline then
-continues at the saved step, with the same samples and augmentation draws, on any number of ranks. Turn off every
+continues at the saved step, with the same samples and augmentation draws, on any number of ranks (an audio
+`forebay.Budget` only on the world size it was saved on). Turn off every
 "skip the batches already seen" mechanism of the trainer, because the pipeline is already there. The Transformers
 `Trainer` needs `ignore_data_skip=True` (version 4) or a `get_resumed_dataloader` that returns the loader as it is
 (version 5). Save the state dict, not the pipeline object. A trainer that saves only a step count can resume with

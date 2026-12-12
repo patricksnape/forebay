@@ -54,7 +54,11 @@ print(
     "points",
     tuple(g["points"].shape),
 )
-print("same draws:", torch.equal(g["mask"], a["mask"]), torch.equal(g["points"], a["points"]))
+same_mask = torch.equal(g["mask"], a["mask"])
+assert same_mask
+same_points = torch.equal(g["points"], a["points"])
+assert same_points
+print("same draws:", same_mask, same_points)
 
 # The mask and the box moved together (the box is mapped, not clipped to the crop):
 for i in range(3):

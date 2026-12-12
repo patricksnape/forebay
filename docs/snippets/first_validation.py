@@ -18,4 +18,6 @@ rows = []
 for step, batch in val.epoch(0):  # one epoch: the loop ends
     rows += batch["row"].tolist()
 print("batches:", val.steps_per_epoch(0), "last:", len(batch["row"]))
-print("every row once:", sorted(rows) == list(range(len(dataset))))
+every_row_once = sorted(rows) == list(range(len(dataset)))
+assert every_row_once
+print("every row once:", every_row_once)

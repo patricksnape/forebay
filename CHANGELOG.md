@@ -13,9 +13,11 @@ All notable changes to forebay are recorded here. The format follows
   windows are cut, as Megatron-LM does, so the documents that share a window change from epoch to epoch. The order
   follows from the seed, the source and its epoch: resume, `item_at`, ranks, mixtures, `Plan(rows=)` and every
   shuffle and `last` work as before. `DocumentOrder.STORAGE`, the default, keeps the windows of the stored stream.
-- `pipe.token_budget(tokens)` previews a training-token budget before training: its steps and epochs, and each
-  source's samples, tokens, share and passes over its own data; with `loss_mask=True`, each source's supervised
-  targets too (`forebay.token_budget.TokenBudget`).
+- `pipe.token_budget(tokens)` previews a training-token budget before training: the fewest steps whose delivered
+  samples hold at least `tokens` (across epoch boundaries, with `Last.PARTIAL`'s short last steps counted as
+  delivered), its epochs, and each source's samples, tokens, share and passes over its own data; with
+  `loss_mask=True`, each source's supervised targets too (`forebay.token_budget.TokenBudget`).
+  `token_budget(tokens, epochs=n)` counts a run of `n` epochs and reports the tokens they lack as `shortfall`.
 - `pipe.explain()` on a `.tokens(loss_mask=True)` pipeline reports the supervised targets delivered, their share of
   the target slots, and with a `Mixture` the same per source.
 - The training-frameworks guide has tested examples for Hugging Face causal LMs: a plain loop, the Transformers
@@ -191,9 +193,18 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- An integer or bool column with missing values stays exact: `forebay.writer.Writer`, `forebay.index.from_loader`,
+  `forebay.index.table` (lists, pandas nullable columns and NumPy masked arrays), Lance and Parquet indexing,
+  `union` and priming store it as a nullable Arrow column in its dtype, where it was float64 with NaN (adjacent
+  int64 IDs past 2**53 collapsed). `forebay.attributes(ds).stored` holds it as a NumPy masked array, `where=` and
+  weights see a missing value as NaN, and an integer `*_id` category codes it -1. `union` refuses a common dtype
+  that cannot hold every value (a float with an integer past 2**53), and int64 with uint64 is int64 when the
+  values fit.
+- `Pipeline.state_dict()` always records the rank layout (`ranks`, `rank`), before the first batch too.
 - `Pipeline.fields` keeps each column's written dtype: int64, int32, float64, bool and so on, instead of float32
-  for every number. int8, uint32 and uint64 widen to int16, int64 and int64; a number column written with missing
-  values is float64 with NaN; an annotation's numbers are float64; categories stay int64 codes, and integer `label`
+  for every number. int8, uint32 and uint64 widen to int16, int64 and int64; an integer or bool column with missing
+  values keeps its dtype, with 0 at each missing value and a bool `<name>_is_null` field
+  (`forebay.keys.is_null_of(name)`) beside it; an annotation's numbers are float64; categories stay int64 codes, and integer `label`
   / `*_id` columns arrive as their values. The `.python` stage's samples carry the same values. Cast in a `.map`
   where a float32 input is needed.
 - `forebay.attributes(ds).stored` holds the dataset's own number and bool attributes in their written dtypes, and
@@ -405,6 +416,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `load_state_dict` refuses a `forebay.Budget` audio state saved past step 0 on another world size, naming both:
+  a budget's batches depend on the world size, so resuming two ranks' state on one repeated their clips. A plan
+  fingerprint covers an audio lane's buckets, budget and clip length and a video lane's buckets, and a saved bucket
+  cursor is refused under another bucket assignment.
+- `pipe.item_at(position)` on a token pipeline with `Documents(cu_seqlens=True)` returns the sample's own
+  `cu_seqlens`, from 0 to `seq_len`, and its `max_seqlen`; they were left out.
 - A loop that keeps more batches than the lanes' output buffers no longer deadlocks the pipeline: the Transformers
   `Trainer` and TRL with gradient accumulation (which hold an optimizer step's micro-batches while fetching the
   next step's), or a list of kept tensors. When the loop holds every output buffer and asks for the next batch,

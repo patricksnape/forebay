@@ -24,15 +24,23 @@ def step_rows(
 
 
 a = step_rows()
-print("same arguments, same steps:", a == step_rows())
-print("another seed, another order:", a != step_rows(seed=1))
-print("step 2 planned on its own:  ", a[2] == step_rows(start=2, steps=1)[0])
+same_steps = a == step_rows()
+assert same_steps
+print("same arguments, same steps:", same_steps)
+other_order = a != step_rows(seed=1)
+assert other_order
+print("another seed, another order:", other_order)
+on_its_own = a[2] == step_rows(start=2, steps=1)[0]
+assert on_its_own
+print("step 2 planned on its own:  ", on_its_own)
 
 # Whatever the number of ranks, the global batch is the concatenation of the ranks' slices.
 for size in (2, 4):
     ranks = [step_rows(world_size=size, rank=r) for r in range(size)]
     merged = [sum((ranks[r][t] for r in range(size)), []) for t in range(3)]
+    merged_equal = merged == a
+    assert merged_equal
     print(
         f"{size} ranks: local batch {len(ranks[0][0])}, concatenated == 1-rank batches:",
-        merged == a,
+        merged_equal,
     )

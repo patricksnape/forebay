@@ -44,4 +44,6 @@ state = on_8.state_dict()
 print({k: state[k] for k in ("step", "position", "ranks", "rank")})
 
 # Resume on 2 GPUs: the next global batches are the uninterrupted run's steps 3 to 5.
-print("8 GPUs -> 2 GPUs == uninterrupted:", global_rows(2, 3, state) == reference[3:])
+moved_equal = global_rows(2, 3, state) == reference[3:]
+assert moved_equal
+print("8 GPUs -> 2 GPUs == uninterrupted:", moved_equal)

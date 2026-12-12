@@ -145,3 +145,70 @@ def test_a_state_names_the_data_its_iterator_read(tmp_path):
     it.close()
     pipe().load_state_dict(fresh)
     pipe().load_state_dict({k: v for k, v in state.items() if k != "data"})  # (the override)
+
+
+@pytest.fixture()
+def clips(tmp_path):
+    """Twelve 250 ms clips."""
+    import wave
+
+    paths = []
+    for i in range(12):
+        p = tmp_path / f"{i}.wav"
+        with wave.open(str(p), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes((np.sin(np.arange(2000) / (9 + i)) * 8000).astype(np.int16).tobytes())
+        paths.append(str(p))
+    fb.index.table(str(tmp_path / "ds"), {"audio": paths, "duration": [0.25] * 12, "label": [0] * 12},
+                   files={"audio": fb.index.File()})
+    return str(tmp_path / "ds")
+
+
+def budgeted(ds, world_size=1, rank=0, buckets=None, seconds=0.5):
+    plan = fb.Plan(fb.Dataset(ds), global_batch_size=12, seed=1, world_size=world_size, rank=rank,
+                   shuffle=fb.Shuffle.NONE)
+    return fb.Pipeline(plan).audio(rate=8000, max_seconds=0.25, buckets=buckets,
+                                   budget=fb.Budget(seconds=seconds, flush_epochs=True)).to_numpy()
+
+
+def test_a_budget_state_resumes_on_its_world_size_and_is_refused_on_another(clips):
+    """A budget's batches depend on the world size: two ranks deliver [0, 1] and [2, 3] at step 0, so step 1 on one
+    rank ([2, 3]) would repeat them. The state is refused there, and resumes exactly on two ranks."""
+    states = []
+    for r in (0, 1):
+        p = budgeted(clips, 2, r)
+        assert rows(p, 1) == [(0, [2 * r, 2 * r + 1])]
+        states.append(p.state_dict())
+    assert states[0]["step"] == 1 and states[0]["ranks"] == 2
+    one = budgeted(clips)
+    with pytest.raises(ValueError, match="saved at step 1 on 2 ranks"):
+        one.load_state_dict(states[0])
+    assert rows(one, 1) == [(0, [0, 1])]  # (a refused state leaves the pipeline as it was)
+    # (loaded before the lane is chosen: refused as the budget is added)
+    bare = fb.Pipeline(fb.Plan(fb.Dataset(clips), global_batch_size=12, seed=1, shuffle=fb.Shuffle.NONE))
+    bare.load_state_dict({k: v for k, v in states[0].items() if k != "plan"})  # (its plan has no audio lane yet)
+    with pytest.raises(ValueError, match="2 ranks"):
+        bare.audio(rate=8000, max_seconds=0.25, budget=fb.Budget(seconds=0.5, flush_epochs=True))
+    for r in (0, 1):
+        p = budgeted(clips, 2, r)
+        p.load_state_dict(states[r])
+        assert rows(p, 1) == [(1, [4 + 2 * r, 5 + 2 * r])]
+    # A state from step 0 names no progress: any layout starts it.
+    fresh = budgeted(clips, 2, 0).state_dict()
+    one = budgeted(clips)
+    one.load_state_dict(fresh)
+    assert rows(one, 1) == [(0, [0, 1])]
+
+
+def test_a_budget_state_is_refused_under_other_buckets_or_budget(clips):
+    p = budgeted(clips)
+    rows(p, 1)
+    state = p.state_dict()
+    for other in (budgeted(clips, buckets=[0.2, 0.3]), budgeted(clips, seconds=0.75)):
+        with pytest.raises(ValueError, match="different plan"):
+            other.load_state_dict(state)
+    same = budgeted(clips)
+    same.load_state_dict(state)
+    assert rows(same, 1) == [(1, [2, 3])]

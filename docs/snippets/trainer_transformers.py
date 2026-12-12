@@ -153,13 +153,14 @@ if not args.resume:
     )  # (every process's rows)
     if trainer.is_world_process_zero():
         steps = everyone.reshape(targs.world_size, len(rows), -1).permute(1, 0, 2).flatten(1)
+        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        assert disjoint
         print(
-            f"world size {targs.world_size}: no row is in two ranks' shares of a step: "
-            f"{all(len(s.unique()) == len(s) for s in steps)}"
+            f"world size {targs.world_size}: no row is in two ranks' shares of a step: {disjoint}"
         )
 else:
     first = np.load(f"ckpt-hf/rows-{rank}.npy")
     done = len(first) - len(rows)
-    print(
-        f"rank {rank}: resumed after batch {done}, the same rows as the first run: {np.array_equal(first[done:], rows)}"
-    )
+    same = np.array_equal(first[done:], rows)
+    assert same
+    print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")

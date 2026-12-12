@@ -4,7 +4,8 @@ forebay's own Arrow IPC files (manifests, annotations) are read and written thro
 local disks, S3 (`endpoint=` for S3-compatible stores) and HTTP.
 
 A table is a dict of columns: NumPy arrays for numbers and booleans, lists of `str | None` for strings, and object
-arrays of NumPy arrays for lists of numbers (tags)."""
+arrays of NumPy arrays for lists of numbers (tags). An integer or bool column with nulls is a NumPy masked array in
+its own dtype (masked: null, 0 beneath), so an int64 ID stays exact; a float column's nulls are NaN."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -99,7 +100,10 @@ def from_tuple(c: tuple[Any, ...]) -> Any:
     kind = c[0]
     if kind == "num":  # (a bytearray from Rust: the array is writable without a copy)
         a = np.frombuffer(c[2], dtype=np.uint8 if c[1] == "bool" else c[1])
-        return a.astype(bool) if c[1] == "bool" else a
+        a = a.astype(bool) if c[1] == "bool" else a
+        if len(c) > 4 and c[4] is not None:  # (nulls: masked where the validity byte is 0)
+            return np.ma.MaskedArray(a, mask=np.frombuffer(c[4], np.uint8) == 0)
+        return a
     if kind in ("str", "strs"):
         return list(c[1])
     values = np.frombuffer(c[2], dtype=c[1])
@@ -123,6 +127,15 @@ def read(uri: str, endpoint: str | None = None, columns: Sequence[str] | None = 
 
 
 def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
+    if isinstance(v, np.ma.MaskedArray):  # (nulls: the values, 0 beneath each null, and the validity)
+        mask = np.ma.getmaskarray(v)
+        if not mask.any():
+            return _encode_column(name, np.ma.getdata(v), nullable)
+        if v.dtype.kind == "f":
+            return _encode_column(name, v.filled(np.nan), nullable)
+        if not nullable:
+            raise ValueError(f"column {name}: holds nulls and is required")
+        return (*_encode_column(name, v.filled(0), nullable), (~mask).astype(np.uint8).tobytes())
     if isinstance(v, np.ndarray) and v.dtype != object:
         if v.dtype.kind == "b":
             return ("num", "bool", np.ascontiguousarray(v, np.uint8).tobytes(), nullable)

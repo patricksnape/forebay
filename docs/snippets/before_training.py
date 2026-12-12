@@ -38,9 +38,11 @@ print(
 
 # 5. The batch a log names: step 1234, exactly as training will receive it.
 b = pipe.batch_at(1234)
+same_pixels = torch.equal(b["image"], pipe.batch_at(1234)["image"])
+assert same_pixels
 print(
     "step 1234 rows",
     b["row"][:4].tolist(),
     "same pixels again:",
-    torch.equal(b["image"], pipe.batch_at(1234)["image"]),
+    same_pixels,
 )

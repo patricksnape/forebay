@@ -27,4 +27,6 @@ for name, p in (("no pool", pipe), ("gpu_pool_mb=64", pooled)):
     print(
         f"{name:15} frames decoded per shown {s['decoded_per_shown']:.2f}, GETs per clip {s['gets_per_sample']:.2f}"
     )
-print("same pixels:", all(torch.equal(a, b) for a, b in zip(run(pipe), run(pooled))))
+same_pixels = all(torch.equal(a, b) for a, b in zip(run(pipe), run(pooled)))
+assert same_pixels
+print("same pixels:", same_pixels)

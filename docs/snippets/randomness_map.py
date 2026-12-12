@@ -21,6 +21,10 @@ def jitter(batch: forebay.Batch) -> forebay.Batch:
 pipe = forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,)).map(jitter).to_numpy()
 step, batch = next(iter(pipe))
 again = forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,)).map(jitter).to_numpy()
-print("the same draws on a second run:", np.array_equal(batch["x"], next(iter(again))[1]["x"]))
+same = np.array_equal(batch["x"], next(iter(again))[1]["x"])
+assert same
+print("the same draws on a second run:", same)
 sample = pipe.item_at(int(batch["position"][2]))
-print("item_at draws the same:", np.array_equal(sample["x"], batch["x"][2]))
+item_same = np.array_equal(sample["x"], batch["x"][2])
+assert item_same
+print("item_at draws the same:", item_same)

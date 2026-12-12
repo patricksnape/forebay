@@ -109,4 +109,5 @@ m.fit(
     batches(again, more), epochs=3, initial_epoch=1, steps_per_epoch=steps, verbose=0, shuffle=False
 )
 same = all(np.array_equal(a, b) for a, b in zip(rows[steps:], more, strict=True))
+assert same
 print(f"resumed after epoch 0: {len(more)} more batches, the same rows as the first run: {same}")

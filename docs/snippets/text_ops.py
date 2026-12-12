@@ -55,4 +55,6 @@ for step, batch in pipe:
 
 # The captions are deterministic: the same plan gives the same captions on every run.
 again = next(iter(pipe))[1]["caption"]
-print("same captions on a second run:", again == batch["caption"])
+same_captions = again == batch["caption"]
+assert same_captions
+print("same captions on a second run:", same_captions)

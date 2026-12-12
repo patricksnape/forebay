@@ -48,7 +48,7 @@ for step, batch in pipe:
     # the same draw, in NumPy
     expected = 0.5 + forebay.random.uniform(batch["draw"], 300, 0)
     print("gain", [round(g, 3) for g in gain.tolist()][:4])
-    print(
-        "matches the keyed draw:", max(abs(g - e) for g, e in zip(gain.tolist(), expected)) < 1e-3
-    )
+    matches = max(abs(g - e) for g, e in zip(gain.tolist(), expected)) < 1e-3
+    assert matches
+    print("matches the keyed draw:", matches)
     break

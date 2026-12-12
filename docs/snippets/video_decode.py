@@ -22,4 +22,5 @@ def batches(decode: forebay.VideoDecode) -> list[torch.Tensor]:
 ref = batches(forebay.VideoDecode.NVDEC)
 for decode in (forebay.VideoDecode.CPU, forebay.VideoDecode.HYBRID):
     same = all(torch.equal(a, b) for a, b in zip(ref, batches(decode)))
+    assert same
     print(f"{decode.name:7} byte-identical to NVDEC: {same}")

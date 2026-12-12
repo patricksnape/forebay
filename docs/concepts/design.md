@@ -17,7 +17,8 @@ the items of that step. It has no shuffle buffer and no iterator state. That buy
   ranges into one request. The number of requests an epoch costs is a property of the plan, visible before
   training ([Shuffling and IO cost](shuffle.md)).
 - **[Exact resume](model.md#exact-resume) on any number of GPUs.** Resuming means asking for step `s`. The
-  global batches are the same on 1 or 64 GPUs, so a checkpoint resumes on a different world size.
+  global batches are the same on 1 or 64 GPUs, so a checkpoint resumes on a different world size. An audio
+  `Budget`, whose batches depend on the world size, resumes only on its own.
 - **Inspection.** [`plan_view`](../guides/plan-view.md) shows the rows, bytes and requests of any future
   step without reading data and without a GPU. [`check()`][forebay.Pipeline.check] finds plans the data
   cannot satisfy before you pay for them.

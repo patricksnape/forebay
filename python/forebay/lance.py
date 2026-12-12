@@ -185,12 +185,17 @@ def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] |
                 vals[c].extend(np.asarray([] if v is None else v) for v in col.to_pylist())
             elif pa.types.is_string(t) or pa.types.is_large_string(t):
                 vals[c].extend(col.to_pylist())
+            elif col.null_count and (pa.types.is_integer(t) or pa.types.is_boolean(t)):
+                # (nulls in an integer or bool column: its values, masked there, not floats)
+                null = col.is_null().to_numpy(zero_copy_only=False)
+                vals[c].append(np.ma.MaskedArray(col.fill_null(0).to_numpy(zero_copy_only=False), mask=null))
             else:
                 vals[c].append(col.to_numpy(zero_copy_only=False))
     scalars: dict[str, Any] = {}
     for c in scal:
         v = vals[c]
-        scalars[c] = np.concatenate(v) if v and isinstance(v[0], np.ndarray) and v[0].ndim == 1 and not (
+        scalars[c] = np.ma.concatenate(v) if v and any(isinstance(x, np.ma.MaskedArray) for x in v) else \
+            np.concatenate(v) if v and isinstance(v[0], np.ndarray) and v[0].ndim == 1 and not (
             pa.types.is_list(schema.field(c).type) or pa.types.is_large_list(schema.field(c).type)) else v
     rows = len(loc[media[0]][0]) if media else ds.count_rows()
     names = [M.object_name(p) for p in objects]

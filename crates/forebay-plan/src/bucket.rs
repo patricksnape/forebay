@@ -142,7 +142,18 @@ impl BucketCursor {
 }
 
 impl<U: Units> Plan<U> {
-    /// Identifies this plan's stream (seed, sizes, shuffle, repeats) for cursor checks.
+    /// FNV-1a over every unit's bucket: a cursor's pending queues are keyed by bucket, so another
+    /// bucket assignment makes a saved cursor's queues and future batches meaningless.
+    fn bucket_digest(&self) -> u64 {
+        *self.bucket_digest.get_or_init(|| {
+            (0..self.units().len()).fold(0xcbf2_9ce4_8422_2325u64, |h, u| {
+                (h ^ self.units().bucket(u) as u64).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+        })
+    }
+
+    /// Identifies this plan's stream (seed, sizes, shuffle, repeats, bucket mapping) for cursor
+    /// checks.
     fn fingerprint(&self) -> u64 {
         let c = self.config();
         let s = c.shuffle;
@@ -153,6 +164,7 @@ impl<U: Units> Plan<U> {
             s.window,
             self.epoch_len(0),
             self.epoch_len(1),
+            self.bucket_digest(),
         ]
         .iter()
         .fold(0u64, |h, &x| {
@@ -180,7 +192,8 @@ impl<U: Units> Plan<U> {
         let c = BucketCursor::from_bytes(bytes)?;
         if c.fingerprint != self.fingerprint() {
             return Err(
-                "cursor belongs to a different plan (seed, sizes, shuffle or weights)".into(),
+                "cursor belongs to a different plan (seed, sizes, shuffle, weights or buckets)"
+                    .into(),
             );
         }
         Ok(c)
@@ -373,6 +386,28 @@ mod tests {
         // Another plan's cursor is refused; garbage too.
         assert!(plan(302, 4, 8).resume_cursor(&bytes).is_err());
         assert!(fresh.resume_cursor(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn a_cursor_is_refused_under_another_bucket_mapping() {
+        let p = plan(301, 4, 8);
+        let mut c = p.bucket_cursor();
+        for _ in 0..30 {
+            p.next_bucket_batch(&mut c);
+        }
+        let bytes = c.to_bytes();
+        // The same sizes, seed and shuffle, two units' buckets swapped.
+        let mut buckets: Vec<u32> = (0..301).map(|u| p.units().bucket(u)).collect();
+        let other = (1..301).find(|&u| buckets[u] != buckets[0]).unwrap();
+        buckets.swap(0, other);
+        let swapped = Plan::new(
+            BySample::new(PerSample(301), buckets),
+            Repeats::once(301),
+            p.config().clone(),
+        );
+        let err = swapped.resume_cursor(&bytes).unwrap_err();
+        assert!(err.contains("buckets"), "{err}");
+        assert!(plan(301, 4, 8).resume_cursor(&bytes).is_ok());
     }
 
     #[test]

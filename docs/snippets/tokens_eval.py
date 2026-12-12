@@ -34,4 +34,6 @@ with torch.no_grad():
         windows += batch["window"].tolist()
 perplexity = math.exp(loss / targets)
 print("steps:", pipe.steps_per_epoch(0), "| last batch:", len(t))
-print("windows once each:", sorted(windows) == list(range(97)), "| targets:", targets)
+once_each = sorted(windows) == list(range(97))
+assert once_each
+print("windows once each:", once_each, "| targets:", targets)

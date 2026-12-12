@@ -28,11 +28,13 @@ for step, batch in pipe.epoch(0):
         frames[row] += [i for i in f if i >= 0]  # -1 is padding after a video's last frame
 print(len(units.video), "chunks in", pipe.steps_per_epoch(0), "steps")
 for row in sorted(frames)[:3]:
+    in_order = frames[row] == list(range(len(frames[row])))
+    assert in_order
     print(
         "video",
         row,
         "frames",
         len(frames[row]),
         "each once, in order:",
-        frames[row] == list(range(len(frames[row]))),
+        in_order,
     )

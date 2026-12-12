@@ -6,7 +6,9 @@ import forebay
 flow = np.random.default_rng(0).normal(size=(64, 64, 2)).astype(np.float32)
 blob = forebay.writer.encode_blob(flow)  # the shuffle filter is chosen from the dtype, float32
 back = np.frombuffer(forebay.writer.decode_blob(blob), np.float32).reshape(flow.shape)
-print(len(blob), "bytes encoded of", flow.nbytes, "; exact:", bool((back == flow).all()))
+exact = bool((back == flow).all())
+assert exact
+print(len(blob), "bytes encoded of", flow.nbytes, "; exact:", exact)
 
 # Kinds: what a column holds. Indexers infer them from extensions; set_kinds records corrections.
 forebay.index.files("data/ing_kinds", "data/images/cat/*.jpg")

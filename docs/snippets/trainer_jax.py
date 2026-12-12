@@ -113,6 +113,7 @@ first = train()
 multihost_utils.sync_global_devices("saved")
 resumed = train(resume="ckpt-jax-batch10.pkl")
 same = all(np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True))
+assert same
 print(
     f"process {jax.process_index()}: {len(first)} batches of {len(first[0])}; resumed after batch 10, "
     f"same rows: {same}"
@@ -120,7 +121,6 @@ print(
 everyone = multihost_utils.process_allgather(np.stack(first))  # (every process's rows)
 if jax.process_index() == 0:
     steps = np.moveaxis(np.asarray(everyone).reshape(jax.process_count(), len(first), -1), 0, 1)
-    print(
-        f"world size {jax.process_count()}: no row is in two ranks' shares of a step: "
-        f"{all(len(np.unique(s)) == s.size for s in steps)}"
-    )
+    disjoint = all(len(np.unique(s)) == s.size for s in steps)
+    assert disjoint
+    print(f"world size {jax.process_count()}: no row is in two ranks' shares of a step: {disjoint}")

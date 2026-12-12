@@ -48,8 +48,8 @@ dataset's own columns and from [annotations](../guides/annotations.md). Each att
 
 | kind | holds | groups by |
 |---|---|---|
-| category | strings or ints, stored as codes with their names | value |
-| numeric | numbers (NaN is missing) | integer-valued numerics group by value; others can only be used by `Weight` and `where` |
+| category | strings or ints, stored as codes with their names (a missing value is code -1) | value |
+| numeric | numbers, as float64 (a missing value, NaN or a null in an integer column, is NaN) | integer-valued numerics group by value; others can only be used by `Weight` and `where` |
 | tags | several categories per item (a list, or a separated string) | each tag |
 
 `pipe.attributes()` lists them. [`Pipeline.fields`][forebay.Pipeline.fields] adds them to each batch,

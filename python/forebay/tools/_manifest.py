@@ -154,8 +154,10 @@ def _locations(name: str, o: Any, off: Any, lens: NDArray, n_objects: int) -> di
 
 def _narrow(col: Any) -> Any:
     """An int64 column as int32 when every value fits (codes, sizes, counts): half the stored and mapped bytes."""
-    if isinstance(col, np.ndarray) and col.dtype == np.int64 and len(col) and \
-            np.iinfo(np.int32).min <= int(col.min()) and int(col.max()) <= np.iinfo(np.int32).max:
+    if not (isinstance(col, np.ndarray) and col.dtype == np.int64):
+        return col
+    present = np.ma.compressed(col) if isinstance(col, np.ma.MaskedArray) else col
+    if len(present) and np.iinfo(np.int32).min <= int(present.min()) and int(present.max()) <= np.iinfo(np.int32).max:
         return col.astype(np.int32)
     return col
 
@@ -302,8 +304,9 @@ def is_text_column(a: Any) -> bool:
 def _scalar(v: Any) -> Any:
     """A manifest scalar column as a table column.
 
-    From a list, NumPy array or Arrow array of numbers, booleans or strings: numbers with missing values
-    become float64 with NaN, strings stay strings."""
+    From a list, NumPy array (masked: nulls) or Arrow array of numbers, booleans or strings: integers or
+    booleans with missing values become a masked int64 or bool array (exact values, nulls masked), floats with
+    missing values float64 with NaN, strings stay strings."""
     if hasattr(v, "to_pylist"):  # (an Arrow array from a caller that has pyarrow)
         v = v.to_pylist()
     if isinstance(v, np.ndarray) and v.dtype != object:
@@ -316,10 +319,11 @@ def _scalar(v: Any) -> Any:
         if all(isinstance(y, str) for x in present for y in x):  # lists of strings (several captions per row)
             return [None if x is None else [str(y) for y in x] for x in vals]
         return [np.asarray([] if x is None else x) for x in vals]  # lists of numbers (boxes, keyframes)
-    if all(isinstance(x, (bool, np.bool_)) for x in present) and len(present) == len(vals):
-        return np.asarray(vals, bool)
-    if all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in present) and len(present) == len(vals):
-        return np.asarray(vals, np.int64)
+    missing = [x is None for x in vals]
+    for kind, dtype in (((bool, np.bool_), bool), ((int, np.integer), np.int64)):
+        if all(isinstance(x, kind) and (dtype is bool or not isinstance(x, (bool, np.bool_))) for x in present):
+            a = np.asarray([0 if x is None else x for x in vals], dtype)
+            return np.ma.MaskedArray(a, mask=missing) if any(missing) else a
     if all(isinstance(x, (int, float, np.integer, np.floating)) for x in present):
         return np.asarray([np.nan if x is None else float(x) for x in vals], np.float64)
     return [None if x is None else str(x) for x in vals]

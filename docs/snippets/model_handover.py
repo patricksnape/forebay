@@ -22,4 +22,6 @@ for step, batch in pipe:
         break
 print("checksum", round(total.item(), 3))
 stats = pipe.stats()
-print({k: stats[k] for k in ("steps", "samples")}, "wait_ms_mean" in stats)
+timed = "wait_ms_mean" in stats
+assert timed
+print({k: stats[k] for k in ("steps", "samples")}, timed)

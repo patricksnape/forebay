@@ -48,4 +48,6 @@ print("machine threads:", cores())
 for name, p in (("A", a), ("B", b)):
     line = [x for x in p.explain(print_report=False).summary if x.startswith("decode:")][0]
     print(name, "ran", line.split("; ")[-1].split(" decode")[0], "decode threads")
-print("last step, same rows:", bool((xa["row"] == xb["row"]).all()))
+same_rows = bool((xa["row"] == xb["row"]).all())
+assert not same_rows  # (other seeds: other rows)
+print("last step, same rows:", same_rows)

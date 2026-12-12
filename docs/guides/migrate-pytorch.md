@@ -13,7 +13,7 @@ what has no counterpart. A coding agent can do the conversion for you and check 
 
 | torch | forebay |
 |---|---|
-| `Dataset` with `__getitem__` over files | [`index_files` / `index_table`](ingest.md) (a manifest, nothing copied); per-sample Python: [`Pipeline.python`][forebay.Pipeline.python] |
+| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`Pipeline.python`][forebay.Pipeline.python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
 | `ImageFolder(root)`, classes from folder names | `forebay.index.files(ds, "root/**/*.jpg", path=forebay.index.IMAGE_FOLDER)` (the same classes and codes); other layouts, such as class / session / frame: [`forebay.index.Template`](ingest.md#fields-from-paths) |
 | `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
@@ -42,7 +42,7 @@ epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.25 std 1.22 labels [64, 64, 
 ```
 
 Here is the forebay version. `data/ds` is the same folder, indexed in place by
-`index_files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)`. This labels samples by their directory
+`forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)`. This labels samples by their directory
 names, as `ImageFolder` does:
 
 ```python
@@ -104,9 +104,10 @@ replaces `__getitem__` depends on what it did:
 
 | `__getitem__` does | in forebay |
 |---|---|
-| opens a file, decodes an image, crops, resizes | `index_files` once, then `.image(...)` (the lane decodes, on native threads) |
-| reads a label or metadata from a CSV / a list | `index_table(rows=...)`: columns of the manifest, usable in `where=`, weights, `.fields(...)` ([Getting data in](ingest.md)) |
-| reads several files per sample (a pair, a camera rig) | one `index_table` row with several `File()` columns; one lane per column |
+| opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then `.image(...)` (the lane decodes, on native threads) |
+| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, files=...)`: columns of the manifest, usable in `where=`, weights, `.fields(...)` ([Getting data in](ingest.md)) |
+| reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one lane per column |
+| builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | [`forebay.index.from_loader`][forebay.index.from_loader] writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
 | reads video clips, audio, tensors, 3D patches | the matching lane ([Video](video.md), [Audio](audio.md), `.tensor`, `.patches`) |
 | calls a library on bytes or anything else | [`Pipeline.python(fn)`][forebay.Pipeline.python]: `fn(sample)` per sample on forebay's threads |
 
@@ -182,7 +183,7 @@ a GPU or any IO, and it is also how to compare shuffles before training
 **`DistributedSampler`.** torch hands rank `r` the indices `r, r + n, r + 2n, ...`. Unless `drop_last` is
 set, it pads the epoch with repeated samples so that every rank has the same count. forebay's ranks read
 slices of one global batch. The sequence of global batches is therefore the same for 1, 2 or 8 GPUs, and the
-run can resume on a different number of GPUs. Nothing is padded: the stream is continuous, and every rank
+run can resume on a different number of GPUs, except under an audio `forebay.Budget` ([Resume](#resume)). Nothing is padded: the stream is continuous, and every rank
 runs the same number of steps. The global batch must divide by the world size, and otherwise forebay raises
 `ValueError`.
 
@@ -283,7 +284,7 @@ the step, so resuming means starting at that step:
 
 ```python
 torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, "ckpt.pt")
-# later, on any number of GPUs:
+# later, on the same or (for most plans) another number of GPUs:
 pipe.load_state_dict(torch.load("ckpt.pt")["data"])
 ```
 
@@ -292,6 +293,32 @@ data-parallel layout, and a fingerprint of the plan that `load_state_dict` check
 are keyed to the samples' draw keys, so the resumed run sees the same batches as the uninterrupted one
 ([Exact resume](../concepts/model.md#exact-resume)). Save the state when you checkpoint, not when you
 iterate, because every iteration starts at the resume point.
+
+What resumes where depends on the plan and the rank layout:
+
+| saved on, loaded on | plan | resumes |
+|---|---|---|
+| the same world size | any | exactly, at the saved position in this rank's stream (after skipped unreadable items too) |
+| another world size | any other: shuffles, weights, windows, fixed-size duration buckets, tokens | at the saved global step: the global batches are the same on any world size, and each rank takes its slice |
+| another world size | audio [`forebay.Budget`][forebay.Budget] | refused: `load_state_dict` raises `ValueError` |
+
+A budget's batches depend on the world size. Each rank's batch holds at most `global_batch_size // world_size`
+clips, and a step takes one budgeted batch per rank. With twelve 250 ms clips in order, a global batch of 12
+and `Budget(seconds=0.5)`, two ranks deliver clips [0, 1] and [2, 3] at step 0; one rank delivers [0, 1] at
+step 0 and [2, 3] at step 1. Step 1 on one rank would repeat [2, 3] rather than continue at clip 4, so the state
+is refused there. Resume such a run on the world size it was saved on.
+
+Resuming is deterministic replay of the plan, which is not always a constant-time seek. A plain plan computes
+step `s`'s items directly. Duration buckets and budgets group items by scanning the stream in order, so their
+resume replays that scan from step 0 to the saved step. The replay is planning only, with no reads, but its
+time grows with the step.
+
+The batches repeat exactly only as far as their draws come from forebay. Built-in transforms draw from each
+sample's draw key. A `.python(fn)` or `.map(fn)` that draws from Python's `random`, NumPy's or torch's global
+generator, or from state kept between calls (a counter, a cache, an RNG held by the function), gets other
+draws after a resume, and other draws on another thread count, because forebay runs `.python` on several
+threads in no fixed order. Draw from `sample["draw"]` or `batch["draw"]` with `forebay.random.uniform(draw,
+op, k)` and keep the function free of state that carries from one call to the next.
 
 ## Transforms
 

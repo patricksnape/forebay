@@ -486,8 +486,9 @@ class Writer:
     Args:
         out: The dataset's directory or `s3://` prefix.
         schema: Column name to its type: `Blob()`, `List(dtype)`, a NumPy dtype, a string column, or an array
-            column (`Tensor`, `Image`, `Video`, `Audio`). A number column keeps its dtype; one with missing values
-            (None) is stored as float64 with NaN. A string column is `Category()` (an attribute of the rows),
+            column (`Tensor`, `Image`, `Video`, `Audio`). A number or bool column keeps its dtype. A missing value
+            (None) is a null in an integer or bool column, so an int64 ID stays exact, and NaN in a float column.
+            A string column is `Category()` (an attribute of the rows),
             `Text()` (free text), or `str`: a category when at most half its values differ, else text. A `Video` column gets a `<column>_index` blob, and the first one the `duration_s`, `fps`,
             `frames` and `video_codec` columns; the first `Audio` column gets `duration`. Each PNG, JPEG or FBZC
             `Image` column and each `Video` column records its images' or frames' sizes: in `width` and `height`
@@ -681,10 +682,14 @@ def _exists(out: str, endpoint: str | None) -> bool:
 
 
 def _numbers(vals: list[Any], t: ColumnType) -> Any:
-    """A number column in its dtype; with missing values (None), float64 with NaN."""
-    if any(v is None for v in vals):
-        return np.asarray([np.nan if v is None else float(v) for v in vals], np.float64)
-    return np.asarray(vals, np.dtype(t))
+    """A number column in its dtype; with missing values (None), masked there (integers and bools) or NaN (floats)."""
+    dt = np.dtype(t)
+    missing = [v is None for v in vals]
+    if not any(missing):
+        return np.asarray(vals, dt)
+    if dt.kind == "f":
+        return np.asarray([np.nan if v is None else v for v in vals], dt)
+    return np.ma.MaskedArray(np.asarray([0 if v is None else v for v in vals], dt), mask=missing)
 
 
 def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
@@ -694,7 +699,7 @@ def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
     if t is str or isinstance(t, _STRING_TYPES):
         return [None if v is None else str(v) for v in values]
     vals: list[Any] = values.tolist() if isinstance(values, np.ndarray) else list(values)
-    # (missing numbers stay None here: `finish` stores the column as float64 with NaN, the manifest's convention)
+    # (missing numbers stay None here: `finish` stores them as nulls, or NaN in a float column)
     return vals
 
 

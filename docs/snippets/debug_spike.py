@@ -34,9 +34,11 @@ print(
 
 # 3. What the plan read for that step: its rows and bytes, from the manifest alone.
 view = pipe.plan_view(steps=1, start=spike)
+rows_match = sorted(view.samples["row"].tolist()) == sorted(again["row"].tolist())
+assert rows_match
 print(
     "planned rows match:",
-    sorted(view.samples["row"].tolist()) == sorted(again["row"].tolist()),
+    rows_match,
     "bytes read:",
     int(view.steps["bytes"][0]),
 )

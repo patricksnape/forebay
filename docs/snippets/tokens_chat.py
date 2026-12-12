@@ -70,4 +70,6 @@ pipe = (
     .to_numpy()
 )
 step, again = next(iter(pipe))
-print("same targets:", bool(np.array_equal(again["loss_mask"], mask)))
+same_targets = bool(np.array_equal(again["loss_mask"], mask))
+assert same_targets
+print("same targets:", same_targets)

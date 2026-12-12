@@ -89,11 +89,14 @@ if not args.resume:
         steps = (
             everyone.reshape(accelerator.num_processes, len(rows), -1).permute(1, 0, 2).flatten(1)
         )
+        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        assert disjoint
         print(
             f"world size {accelerator.num_processes}: no row is in two ranks' shares of a step: "
-            f"{all(len(s.unique()) == len(s) for s in steps)}"
+            f"{disjoint}"
         )
 else:
     first = np.load(f"ckpt-accelerate/rows-{rank}.npy")
     same = all(np.array_equal(a, b) for a, b in zip(first[10:], rows, strict=True))
+    assert same
     print(f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}")

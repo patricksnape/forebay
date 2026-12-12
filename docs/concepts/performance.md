@@ -378,7 +378,8 @@ What scales with the number of GPUs, and what does not:
   is per lane.
 - Each rank reads only its slice, so a shared store sees the union of the reads, not `world_size` copies.
   A shuffle that is cheap on one GPU is as cheap on eight; what grows is the request rate against the store.
-- A run stopped on 8 GPUs resumes on 2 from the same `state_dict`.
+- A run stopped on 8 GPUs resumes on 2 from the same `state_dict` (an audio `forebay.Budget` resumes only on
+  the world size it was saved on).
 
 ## One process, several GPUs
 

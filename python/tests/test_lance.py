@@ -70,3 +70,14 @@ def test_new_format_plain_binary_is_refused(tmp_path):
 def test_blob_path_matches_lance():
     # lance-core blob_path: the 32-bit id, bit-reversed, as 32 binary digits.
     assert forebay.lance.blob_path("d", "k", 1).endswith("/k/10000000000000000000000000000000.blob")
+
+
+def test_a_nullable_integer_column_stays_exact(tmp_path):
+    ids = [2**53, 2**53 + 1, None] * 3
+    sch = pa.schema([lance.blob_field("image"), pa.field("id_", pa.int64())])
+    t = pa.table([lance.blob_array([b"x"] * 9), pa.array(ids, pa.int64())], schema=sch)
+    uri = str(tmp_path / "ids.lance")
+    lance.write_dataset(t, uri, data_storage_version="2.2", max_rows_per_file=4)  # (nulls in every fragment)
+    forebay.lance.index(uri)
+    stored = forebay.attributes(forebay.Dataset(uri)).stored["id_"]
+    assert stored.dtype == np.int64 and stored.tolist() == ids

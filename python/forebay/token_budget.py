@@ -52,14 +52,18 @@ class TokenBudget:
 
     Args:
         asked: The budget asked for, in input tokens over all ranks.
-        steps: The global steps that hold it: `asked` over `global_batch_size * seq_len`, rounded up.
+        steps: The fewest global steps whose delivered samples hold at least `asked` tokens, across epoch boundaries.
+            Each step delivers `global_batch_size * seq_len` tokens, but under `Last.PARTIAL` an epoch's last step
+            delivers only the epoch's remaining samples. With a limit on the epochs, at most their steps.
         epochs: The pipeline's epochs those steps make (`steps` over `steps_per_epoch`, counting each epoch's own).
         sources: Each source's samples, tokens, passes and supervised targets.
+        shortfall: The tokens asked for that the limited epochs do not deliver (0: the budget is reached).
     """
     asked: int
     steps: int
     epochs: float
     sources: tuple[SourceBudget, ...]
+    shortfall: int = 0
 
     @property
     def tokens(self) -> int:
@@ -77,6 +81,8 @@ class TokenBudget:
         """Return the budget as text: the steps and epochs, then one line per source."""
         lines = [f"token budget: {_count(self.asked)} tokens = {self.steps} steps ({self.epochs:.2f} epochs), "
                  f"{_count(self.tokens)} tokens delivered"]
+        if self.shortfall:
+            lines.append(f"  short by {_count(self.shortfall)} tokens: the epochs end before the budget")
         w = max((len(s.name) for s in self.sources), default=6)
         sup = self.supervised is not None
         head = f"  {'source':<{w}}  {'samples':>10}  {'tokens':>8}  {'share':>6}  {'passes':>7}"
@@ -94,7 +100,7 @@ class TokenBudget:
     def as_dict(self) -> dict[str, Any]:
         """Return the budget as plain values (for JSON)."""
         return {"asked": self.asked, "steps": self.steps, "epochs": self.epochs, "tokens": self.tokens,
-                "sources": [dict(s.__dict__, supervised_share=s.supervised_share) for s in self.sources]}
+                "shortfall": self.shortfall, "sources": [dict(s.__dict__, supervised_share=s.supervised_share) for s in self.sources]}
 
 
 def _count(n: int) -> str:
@@ -105,40 +111,60 @@ def _count(n: int) -> str:
     return str(n)
 
 
-def token_budget(pipe: Pipeline, tokens: int) -> TokenBudget:
+def _steps_for(planner: Any, samples: int, batch: int, partial: bool) -> int:
+    """The fewest global steps from step 0 that deliver at least `samples` samples.
+
+    Every step delivers `batch` samples but, under `Last.PARTIAL`, an epoch's last step, which delivers what is left
+    of the epoch. Every epoch is the same number of samples and steps."""
+    if not partial:
+        return math.ceil(samples / batch)
+    steps_e = int(planner.epoch_first_step(1)) - int(planner.epoch_first_step(0))
+    per_epoch = (steps_e - 1) * batch + int(planner.valid(steps_e - 1))
+    whole = (samples - 1) // per_epoch  # (epochs passed whole; then the rest, 1 to per_epoch samples, in the next)
+    return whole * steps_e + math.ceil((samples - whole * per_epoch) / batch)
+
+
+def token_budget(pipe: Pipeline, tokens: int, epochs: int | None = None) -> TokenBudget:
     """`Pipeline.token_budget`: the steps that hold `tokens`, and what each source contributes to them.
 
     Raises:
-        ValueError: The pipeline is not a token pipeline, or `tokens` is not positive."""
+        ValueError: The pipeline is not a token pipeline, or `tokens` or `epochs` is not positive."""
     from forebay import _forebay
+    from forebay.options import Last
 
     tk = pipe._tokens
     if tk is None:
         raise ValueError("token_budget: a token pipeline (Pipeline.tokens)")
     if int(tokens) < 1:
         raise ValueError("token_budget(tokens=): a positive number of tokens")
+    if epochs is not None and int(epochs) < 1:
+        raise ValueError("token_budget(epochs=): a positive number of epochs, or None for steps without end")
     p = pipe.plan
-    per_step = p.global_batch_size * tk.seq_len
-    steps = math.ceil(int(tokens) / per_step)
     args, kw = pipe._token_args()
     kw.pop("device", None)
     kw.pop("start_step", None)
     kw.update(dp_size=1, dp_rank=0)
     args = (args[0], p.global_batch_size, *args[2:])
     planner = _forebay.TokenPlanner(*args, **kw)  # (one rank holding the global batch: the whole plan's steps)
+    # (at least `tokens`: the samples that hold them, then the steps that deliver those samples)
+    steps = _steps_for(planner, math.ceil(int(tokens) / tk.seq_len), p.global_batch_size, p.last is Last.PARTIAL)
+    shortfall = 0
+    if epochs is not None and steps > int(planner.epoch_first_step(int(epochs))):
+        steps = int(planner.epoch_first_step(int(epochs)))
+        shortfall = int(tokens) - sum(planner.source_samples(steps)) * tk.seq_len
     samples = planner.source_samples(steps)
     per_pass = planner.sources()["windows"]
     supervision = planner.supervision() if tk.loss_mask else None
     names = pipe._token_source_names()
     total = sum(samples)
-    epochs, e, at = 0.0, 0, 0
+    epochs_made, e, at = 0.0, 0, 0
     while at < steps:  # (epochs can differ in steps: whole ones, then the share of the last)
         a, b = planner.epoch_first_step(e), planner.epoch_first_step(e + 1)
         n = b - a
         if n <= 0:
             break
         take = min(steps - at, n)
-        epochs += take / n
+        epochs_made += take / n
         at += take
         e += 1
     out = []
@@ -146,4 +172,4 @@ def token_budget(pipe: Pipeline, tokens: int) -> TokenBudget:
         passes = n / per_pass[i] if per_pass[i] else 0.0
         sup = None if supervision is None else round(passes * supervision[i][1])
         out.append(SourceBudget(names[i], int(n), int(n) * tk.seq_len, n / total if total else 0.0, passes, sup))
-    return TokenBudget(int(tokens), steps, epochs, tuple(out))
+    return TokenBudget(int(tokens), steps, epochs_made, tuple(out), max(shortfall, 0))

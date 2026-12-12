@@ -30,9 +30,10 @@ replaces `__getitem__` depends on what it did:
 
 | `__getitem__` does | in forebay |
 |---|---|
-| opens a file, decodes an image, crops, resizes | `index_files` once, then `.image(...)` (the lane decodes, on native threads) |
-| reads a label or metadata from a CSV / a list | `index_table(rows=...)`: columns of the manifest, usable in `where=`, weights, `.fields(...)` ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)) |
-| reads several files per sample (a pair, a camera rig) | one `index_table` row with several `File()` columns; one lane per column |
+| opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then `.image(...)` (the lane decodes, on native threads) |
+| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, files=...)`: columns of the manifest, usable in `where=`, weights, `.fields(...)` ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)) |
+| reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one lane per column |
+| builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | `forebay.index.from_loader` writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader)) |
 | reads video clips, audio, tensors, 3D patches | the matching lane ([Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), `.tensor`, `.patches`) |
 | calls a library on bytes or anything else | `Pipeline.python(fn)`: `fn(sample)` per sample on forebay's threads |
 

@@ -18,6 +18,7 @@ use crate::sampler::{Sampler, Selection};
 use crate::shuffle::{EpochOrder, Shuffle};
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 
 /// What an epoch's last step holds when the epoch is not a multiple of the global batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +78,8 @@ pub struct Plan<U: Units> {
     explicit: Option<Order>,
     /// The most recently used epochs' sequences (with an order).
     seqs: Mutex<Vec<(u32, Arc<EpochSeq>)>>,
+    /// Digest of every unit's bucket (computed on first use by the cursor fingerprint).
+    pub(crate) bucket_digest: OnceLock<u64>,
 }
 
 /// Consecutive empty epochs (fractional weights) after which a step is deemed never planned.
@@ -101,6 +104,7 @@ impl<U: Units> Plan<U> {
             step_starts: Mutex::new(vec![0]),
             explicit: None,
             seqs: Mutex::new(Vec::new()),
+            bucket_digest: OnceLock::new(),
         }
     }
 

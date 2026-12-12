@@ -211,10 +211,13 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
 
     A dataset's own number and bool column keeps the dtype it was written with; a category is its int64 codes; an
     annotation's number is float64. int8, uint32 and uint64, which not every array library carries, widen to int16
-    and int64.
+    and int64. An integer or bool column with nulls is its values, 0 at each null, plus a bool field
+    `forebay.keys.is_null_of(name)`, True at each null.
 
     Raises:
         ValueError: A field is unknown, a tags attribute, or a uint64 column with values past int64."""
+    from forebay.keys import is_null_of
+
     attrs = pipe.unit_attributes() or pipe.attributes()
     out: dict[str, NDArray] = {}
     for n in pipe._fields:
@@ -223,14 +226,18 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
         kind = attrs.kinds[n]
         if kind is _options.AttrKind.TAGS:
             raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
-        v = np.asarray(attrs.stored[n] if n in attrs.stored else
-                       attrs[n].astype(np.int64) if kind is _options.AttrKind.CATEGORY else attrs[n])
+        col = (attrs.stored[n] if n in attrs.stored else
+               attrs[n].astype(np.int64) if kind is _options.AttrKind.CATEGORY else attrs[n])
+        null = np.ma.getmaskarray(col) if isinstance(col, np.ma.MaskedArray) and col.dtype.kind in "biu" else None
+        v = np.asarray(np.ma.getdata(col))
         dt = _WIDER.get(v.dtype.name, v.dtype.name)
         if dt not in _FIELD_DTYPES:
             raise ValueError(f"fields: {n!r} has dtype {v.dtype}, which a batch cannot carry")
         if v.dtype.name == "uint64" and len(v) and int(v.max()) > np.iinfo(np.int64).max:
             raise ValueError(f"fields: {n!r} is uint64 with values past int64, which a batch cannot carry")
-        out[n] = np.ascontiguousarray(v, dt)
+        out[n] = np.ascontiguousarray(v if null is None else np.where(null, 0, v).astype(v.dtype), dt)
+        if null is not None:
+            out[is_null_of(n)] = np.ascontiguousarray(null, bool)
     return out
 
 
@@ -1290,7 +1297,8 @@ class Budget:
     Each batch holds as many clips from one duration bucket as fit in `seconds`, so the batch size varies from step
     to step and from rank to rank, where each rank takes its own batch of a step. Like every plan, the batches are
     deterministic and resumable. A rank's batch holds at most `Plan.local_batch_size` clips (`global_batch_size //
-    world_size`). Pass it as
+    world_size`), so the batches depend on the world size: a checkpoint resumes on the world size it was saved on,
+    and `load_state_dict` refuses it on another. Pass it as
     `Pipeline.audio(budget=)`.
 
     Args:
@@ -1474,6 +1482,8 @@ class Pipeline:
     #: load_state_dict's step, until an iteration starts from it: the epoch(e) that holds it continues from it (kept
     #: by builder calls, as the start is).
     _resume_step: int | None = None
+    #: The data-parallel world size the loaded state was saved under (None: no state loaded, or it names none).
+    _resume_ranks: int | None = None
     _devices: tuple[int, ...] = ()
     #: The .map stages (batch -> batch): fn, Augment, Geometric, Text, ...
     _maps: tuple[Callable[[Batch], Batch], ...] = ()
@@ -1888,6 +1898,8 @@ class Pipeline:
 
     def _named(self) -> list[tuple[str, str]]:
         """The keys this pipeline's user-chosen names put in its batches: (key, what names it)."""
+        from forebay import keys as K
+
         out: list[tuple[str, str]] = []
         for im in ([self._image] if self._image is not None else []) + list(self._more_images):
             out.append((im.column, "image column"))
@@ -1901,6 +1913,7 @@ class Pipeline:
         if self._python is not None and self._python.columns is not None:
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
+        out.extend((K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)") for f in self._fields)
         if self._python is None:
             out.extend((c, "Pipeline.raw_bytes column") for c in self._bytes)
         for f in self._maps:
@@ -2080,9 +2093,11 @@ class Pipeline:
         if self._video is not None:
             return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
                                                 audio_seconds=seconds))
-        return replace(self._without_implicit_lane(), _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
-                                           None if buckets is None else tuple(float(b) for b in buckets), column,
-                                           budget))
+        out = replace(self._without_implicit_lane(), _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
+                                          None if buckets is None else tuple(float(b) for b in buckets), column,
+                                          budget))
+        out._check_resume_layout(out._start_step, out._resume_ranks)
+        return out
 
     def patches(self, size: int | tuple[int, int, int] = (96, 96, 96), samples: int = 4, pos: float = 1.0,
                 neg: float = 1.0, ratios: Sequence[float] | None = None, pad_value: float = 0.0,
@@ -2601,8 +2616,10 @@ class Pipeline:
         Each attribute has its own array, with one value per sample, on the output device. A column of the
         dataset's own keeps the dtype it was written with: an int64 ID stays exact, and int32, float64 and bool
         columns stay int32, float64 and bool. int8, uint32 and uint64 columns widen to int16, int64 and int64,
-        since not every array library carries them. A number column written with missing values is float64,
-        with NaN for each missing value. An annotation's number is float64. Categorical (string) values are
+        since not every array library carries them. An integer or bool column with missing values (nulls)
+        arrives with 0 at each null, beside a bool array `batch[forebay.keys.is_null_of(name)]`
+        (`<name>_is_null`), True at each null. A float column's missing values are NaN. An annotation's number
+        is float64. Categorical (string) values are
         `int64` codes assigned in sorted order, with -1 for a missing value. Look up a category by indexing
         `forebay.attributes(ds).names[name]` with its code.
 
@@ -3408,12 +3425,19 @@ class Pipeline:
         if key not in cache:
             from forebay import _resume
 
-            tk = self._tokens
+            tk, au, vd = self._tokens, self._audio, self._video
+            own: dict[str, Any] = {}
             # (a token pipeline's settings choose each sample's tokens: its window, boundaries, packing, FIM, mask)
-            own = None if tk is None else {"tokens": {
-                "column": tk.column, "seq_len": tk.seq_len, "documents": tk.documents, "fim": tk.fim,
-                "loss_mask": tk.loss_mask, "packing": tk.packing, "document_order": tk.document_order}}
-            cache[key] = (self.plan, _resume.fingerprint(self.plan, own))  # (the plan kept alive: ids stay unique)
+            if tk is not None:
+                own["tokens"] = {
+                    "column": tk.column, "seq_len": tk.seq_len, "documents": tk.documents, "fim": tk.fim,
+                    "loss_mask": tk.loss_mask, "packing": tk.packing, "document_order": tk.document_order}
+            # (an audio or video lane's buckets and budget choose which clips share a batch)
+            if au is not None and (au.buckets is not None or au.budget is not None):
+                own["audio"] = {"buckets": au.buckets, "budget": au.budget, "max_seconds": au.max_seconds}
+            if vd is not None and (vd.buckets is not None or vd.sample_buckets is not None):
+                own["video"] = {"buckets": vd.buckets, "sample_buckets": vd.sample_buckets}
+            cache[key] = (self.plan, _resume.fingerprint(self.plan, own or None))  # (the plan kept alive: ids stay unique)
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
 
@@ -3443,15 +3467,16 @@ class Pipeline:
         delivered, the dictionary includes the rank's position in the sample stream.
         Skipping unreadable items can change that position. When the rank layout changes,
         Forebay resumes from the saved global step. Bucketed video also resumes from the step.
+        A [`Budget`][forebay.Budget] plan resumes only on the world size it was saved on.
 
         Returns:
-            A [`ResumeState`][forebay.ResumeState] containing the next step and, when
-            available, the stream position and rank layout. The plan fingerprint and its
+            A [`ResumeState`][forebay.ResumeState] containing the next step, the rank layout and,
+            when available, the stream position. The plan fingerprint and its
             fields are omitted for an order supplied as a Python function."""
         d: ResumeState = {"step": self._state.get("step", self._start_step)}
         if "position" in self._state:
             d["position"] = self._state["position"]
-            d["ranks"], d["rank"] = int(self.plan.world_size), int(self.plan.rank)
+        d["ranks"], d["rank"] = int(self.plan.world_size), int(self.plan.rank)
         if not (self.plan.order is not None and callable(self.plan.order.source)):
             d["plan"], d["plan_fields"] = self._plan_fingerprint()
         data = self._state["_data"] if "_data" in self._state else self._data_identity()
@@ -3469,7 +3494,9 @@ class Pipeline:
 
         The next iteration of this pipeline, and of any pipeline derived from it afterwards, starts there. The saved
         sample position is used only when the state was saved under the same data-parallel layout (`Plan.world_size` and `rank`);
-        otherwise the pipeline resumes at the saved step. The plan must be the one the state was saved from, with the
+        otherwise the pipeline resumes at the saved step. A step names the same global batches on any world size,
+        except under an audio [`Budget`][forebay.Budget], whose batches depend on the world size: its state resumes
+        only on the world size it was saved on. The plan must be the one the state was saved from, with the
         same fields and the same dataset rows, wherever the dataset is now stored, and a token pipeline the same
         `tokens()` settings but `dtype`. A state that carries a `plan` fingerprint is checked against this pipeline's.
 
@@ -3477,13 +3504,15 @@ class Pipeline:
             state: A dictionary from `state_dict()`.
 
         Raises:
-            ValueError: The state is from a different plan (the message names the fields that differ), or the
-                dataset's rows changed since it was saved (indexed again)."""
+            ValueError: The state is from a different plan (the message names the fields that differ), the
+                dataset's rows changed since it was saved (indexed again), or a `Budget` plan's state was saved on
+                another world size."""
         if "plan" in state and not (self.plan.order is not None and callable(self.plan.order.source)):
             fp, fields = self._plan_fingerprint()
             if state["plan"] != fp:
                 old = state.get("plan_fields") or {}
-                diff = [f"{k}: {old.get(k, '?')} -> {v}" for k, v in fields.items() if old.get(k) != v]
+                diff = [f"{k}: {old.get(k, '-')} -> {fields.get(k, '-')}" for k in sorted({*fields, *old})
+                        if old.get(k) != fields.get(k)]
                 raise ValueError("forebay: this state was saved from a different plan, so resuming here would train "
                                  "on another sequence of samples; build the same plan (" + "; ".join(diff or ["fields"])
                                  + "), or pass the state without its 'plan' key to resume at the step regardless")
@@ -3494,6 +3523,7 @@ class Pipeline:
                                  "data changed (the manifest's rows and locations differ), so resuming here would "
                                  "train on other samples; resume against the version it was saved from, or pass the "
                                  "state without its 'data' key to resume at the step regardless")
+        self._check_resume_layout(int(state["step"]), None if state.get("ranks") is None else int(state["ranks"]))
         layout = (state.get("ranks"), state.get("rank"))
         same = "position" in state and (layout == (None, None) or layout == (self.plan.world_size, self.plan.rank))
         position = int(state["position"]) if same else None
@@ -3502,8 +3532,28 @@ class Pipeline:
         self._state.pop("position", None)
         self._state["step"] = int(state["step"])
         object.__setattr__(self, "_resume_step", int(state["step"]))  # (an epoch(e) loop continues from it)
+        object.__setattr__(self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"]))
         if position is not None:
             self._state["position"] = position
+
+    def _check_resume_layout(self, step: int, ranks: int | None) -> None:
+        """Refuse a loaded state that this pipeline's plan cannot resume under its rank layout.
+
+        A budgeted audio plan groups clips into batches of at most `local_batch_size` clips and gives each step
+        `world_size` consecutive batches, so its batches past a step depend on the world size the run had before
+        it: a state saved on one world size names no step of the schedule on another.
+
+        Raises:
+            ValueError: The state was saved past step 0 of a budgeted audio plan under another world size."""
+        au = self._audio
+        if au is None or au.budget is None or ranks is None or ranks == self.plan.world_size or step == 0:
+            return
+        raise ValueError(f"forebay: this state was saved at step {step} on {ranks} ranks, and this "
+                         f"pipeline runs on {self.plan.world_size}; a Budget plan's batches depend on the world size "
+                         "(each rank's batch holds at most global_batch_size // world_size clips, and a step takes "
+                         "world_size consecutive batches), so no step of this layout continues the saved one. Resume "
+                         f"on {ranks} ranks, or pass the state without its 'ranks' key to replay this layout's "
+                         "schedule to the saved step regardless")
 
     def positions_of(self, row: int, epochs: Iterable[int] = (0,)) -> list[int]:
         """Return the positions at which dataset row `row` is delivered in `epochs`, in order.
@@ -3608,7 +3658,8 @@ class Pipeline:
         """Return the sample at `position` (its absolute index in the plan's stream), as training will receive it.
 
         The sample's entries of its step's batch (`batch_at`): its tensors (`image`, `label`, ...) on the output
-        device and its metadata (`row`, `position`, `epoch`), with the step added. `positions_of(row)` gives the
+        device and its metadata (`row`, `position`, `epoch`), with the step added. A token sample's `cu_seqlens`
+        are its own segment offsets, from 0 to `seq_len`, and its `max_seqlen` its longest segment. `positions_of(row)` gives the
         positions of a dataset row, so `item_at(positions_of(row, epochs=[89])[0])` shows how that row will be
         augmented in epoch 89. The step comes from the plan (duration buckets and budgets regroup positions), and
         the sample is found in it by its position: exact while no read failed before it in the run. A failed read is
@@ -3650,11 +3701,28 @@ class Pipeline:
                                  "and start_position)")
         else:
             step, batch, hit = self._find(position, start_step, start_position)
-        slot = int(hit[0])
+        item = self._sample_of(batch, int(hit[0]))
+        item["step"] = step
+        return item
+
+    def _sample_of(self, batch: Batch, slot: int) -> dict[str, Any]:
+        """One sample's entries of a batch, each key cut by what it holds.
+
+        A per-sample key (one entry per sample) gives the sample's entry. A token batch's `cu_seqlens`, offsets in
+        the flattened `(B * seq_len)` inputs, gives the offsets within the sample's window, from 0, and
+        `max_seqlen` the longest of those segments. Batch-wide counts (`failures`, `skipped`) are left out."""
+        from forebay.keys import TokenKey
+
         n = len(batch["position"])
         item = {k: v[slot] for k, v in batch.items()
                 if not isinstance(v, (str, bytes, int, float)) and hasattr(v, "__len__") and len(v) == n}
-        item["step"] = step
+        cu = batch.get(TokenKey.CU_SEQLENS.value)
+        if cu is not None and self._tokens is not None:
+            seq = self._tokens.seq_len
+            a, b = slot * seq, (slot + 1) * seq
+            own = cu[(cu >= a) & (cu <= b)] - a  # (each window starts a segment: a and b are offsets)
+            item[TokenKey.CU_SEQLENS.value] = own
+            item[TokenKey.MAX_SEQLEN.value] = int((own[1:] - own[:-1]).max()) if len(own) > 1 else 0
         return item
 
     def _find(self, position: int, start_step: int, start_position: int | None) -> tuple[int, Batch, Any]:
@@ -5129,11 +5197,13 @@ class Pipeline:
             if "stats" in sub._state:  # (stats() and explain() report this epoch's run)
                 self._state["stats"] = sub._state["stats"]
 
-    def token_budget(self, tokens: int) -> TokenBudget:
+    def token_budget(self, tokens: int, epochs: int | None = None) -> TokenBudget:
         """Return what a token pipeline delivers over a budget of `tokens` training tokens, before training starts.
 
-        The budget is in input tokens over all ranks: `seq_len` per sample, so its steps are `tokens` over
-        `global_batch_size * seq_len`, rounded up. For each source of a `Mixture`, the result gives its samples and
+        The budget is in input tokens over all ranks, `seq_len` per sample, and it is a target to reach: its steps
+        are the fewest, counted from step 0 across epoch boundaries, whose delivered samples hold at least `tokens`.
+        Each step delivers `global_batch_size * seq_len` tokens, except that under `Last.PARTIAL` an epoch's last
+        step delivers only the epoch's remaining samples. For each source of a `Mixture`, the result gives its samples and
         tokens in those steps, its share, and its passes over its own data: a small source weighted up repeats, and
         a large one may not finish one pass. With `.tokens(loss_mask=True)` it also gives each source's supervised
         targets, the ones its loss mask counts, since two sources of equal share can carry very different amounts of
@@ -5142,15 +5212,18 @@ class Pipeline:
 
         Args:
             tokens: The training budget in tokens.
+            epochs: The epochs the run iterates (`pipe.epoch(0)` to `pipe.epoch(epochs - 1)`), or `None` for
+                `pipe.steps()`, without end. When those epochs end before the budget, the result holds all their
+                steps and its `shortfall` the tokens they lack.
 
         Returns:
             A `forebay.token_budget.TokenBudget`; `print(budget.text())` shows it.
 
         Raises:
-            ValueError: The pipeline has no `.tokens` lane, or `tokens` is not positive."""
+            ValueError: The pipeline has no `.tokens` lane, or `tokens` or `epochs` is not positive."""
         from forebay.token_budget import token_budget
 
-        return token_budget(self, tokens)
+        return token_budget(self, tokens, epochs)
 
     def _token_source_names(self) -> list[str]:
         """The name of each source of a token pipeline, by the lane's source code (`batch["source"]`)."""

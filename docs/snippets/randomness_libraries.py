@@ -26,4 +26,6 @@ def first_batch() -> np.ndarray:
     return next(iter(pipe))[1]["x"]
 
 
-print("the same draws on a second run:", np.array_equal(first_batch(), first_batch()))
+same = np.array_equal(first_batch(), first_batch())
+assert same
+print("the same draws on a second run:", same)

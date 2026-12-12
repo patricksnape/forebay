@@ -64,29 +64,37 @@ base = (
 
 for step, batch in base.to_torch("cuda:0"):  # torch tensors
     c = batch["centred"]
+    zero_mean = c.mean(dim=(1, 2, 3)).abs().max().item() < 1e-3
+    assert zero_mean
+    kept = "mean" in batch
+    assert not kept  # (a scratch output is dropped from the batch)
     print(
         "torch :",
         type(c).__name__,
         tuple(c.shape),
         "means are zero:",
-        c.mean(dim=(1, 2, 3)).abs().max().item() < 1e-3,
+        zero_mean,
         "| scratch kept:",
-        "mean" in batch,
+        kept,
     )
     break
 for step, batch in base.to_dlpack(0):  # no array library: forebay's own tensors
     c = batch["centred"]
     print("dlpack:", c)
-    print("       ", torch.from_dlpack(c).mean(dim=(1, 2, 3)).abs().max().item() < 1e-3)
+    zero_mean = torch.from_dlpack(c).mean(dim=(1, 2, 3)).abs().max().item() < 1e-3
+    assert zero_mean
+    print("       ", zero_mean)
     break
 
 # The same kernels outside a pipeline, on any DLPack array (a test, a notebook):
 x = torch.randint(0, 255, (4, 3, 16, 16), dtype=torch.uint8, device="cuda:0")
 out = K.run(center, {"image": x}, draws=range(4))  # samples() counts the draw keys: pass them
+close = torch.allclose(
+    out["centred"], x.float() - x.float().mean(dim=(1, 2, 3), keepdim=True), atol=0.001
+)
+assert close
 print(
     "K.run :",
     sorted(out),
-    torch.allclose(
-        out["centred"], x.float() - x.float().mean(dim=(1, 2, 3), keepdim=True), atol=1e-3
-    ),
+    close,
 )

@@ -31,10 +31,16 @@ def images(
 
 
 ref = images()
-print("same run twice:     ", all(torch.equal(a, b) for a, b in zip(ref, images())))
-print("resumed at step 3:  ", torch.equal(ref[3], images(start=3, steps=1)[0]))
+same_twice = all(torch.equal(a, b) for a, b in zip(ref, images()))
+assert same_twice
+print("same run twice:     ", same_twice)
+resumed = torch.equal(ref[3], images(start=3, steps=1)[0])
+assert resumed
+print("resumed at step 3:  ", resumed)
 r0, r1 = images(world_size=2, rank=0), images(world_size=2, rank=1)
-print(
-    "2 ranks == 1 rank:  ", all(torch.equal(torch.cat([a, b]), c) for a, b, c in zip(r0, r1, ref))
-)
-print("another seed differs:", not torch.equal(images(seed=8)[0], ref[0]))
+ranks_agree = all(torch.equal(torch.cat([a, b]), c) for a, b, c in zip(r0, r1, ref))
+assert ranks_agree
+print("2 ranks == 1 rank:  ", ranks_agree)
+seed_differs = not torch.equal(images(seed=8)[0], ref[0])
+assert seed_differs
+print("another seed differs:", seed_differs)

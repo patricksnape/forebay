@@ -83,6 +83,7 @@ def train(resume: str | None = None) -> list[np.ndarray]:
 first = train()
 resumed = train(resume="ckpt-fabric/step5.ckpt")
 same = all(np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True))
+assert same
 print(
     f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
 )
@@ -92,7 +93,6 @@ if fabric.global_rank == 0:
     steps = (
         everyone.reshape(fabric.world_size, len(first), -1).permute(1, 0, 2).reshape(len(first), -1)
     )
-    print(
-        f"world size {fabric.world_size}: no row is in two ranks' shares of a step: "
-        f"{all(len(s.unique()) == len(s) for s in steps)}"
-    )
+    disjoint = all(len(s.unique()) == len(s) for s in steps)
+    assert disjoint
+    print(f"world size {fabric.world_size}: no row is in two ranks' shares of a step: {disjoint}")

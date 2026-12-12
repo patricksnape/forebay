@@ -8,8 +8,8 @@ removes or replaces one fails on the first batch. The members are strings, so `b
 `batch[forebay.keys.Meta.ROW]` are the same key.
 
 Keys derived from a column's name come from functions: [`length_of`][forebay.keys.length_of] (`<column>_len`),
-[`is_pad_of`][forebay.keys.is_pad_of] (`<out>_is_pad`) and [`camera_key`][forebay.keys.camera_key]
-(`<camera>.<key>`).
+[`is_pad_of`][forebay.keys.is_pad_of] (`<out>_is_pad`), [`is_null_of`][forebay.keys.is_null_of]
+(`<column>_is_null`) and [`camera_key`][forebay.keys.camera_key] (`<camera>.<key>`).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "camera_key"]
+           "is_pad_of", "is_null_of", "camera_key"]
 
 
 class Meta(StrEnum):
@@ -153,6 +153,17 @@ def is_pad_of(out: str) -> str:
     Args:
         out: The stage's output key."""
     return f"{out}_is_pad"
+
+
+def is_null_of(column: str) -> str:
+    """The key of a field's null mask: `<column>_is_null`.
+
+    `Pipeline.fields` delivers it beside an integer or bool column that holds nulls: True where the value is
+    missing (the column's own value there is 0).
+
+    Args:
+        column: The field's column."""
+    return f"{column}_is_null"
 
 
 def camera_key(camera: str, key: str) -> str:

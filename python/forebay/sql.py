@@ -129,9 +129,10 @@ def labels(ds: Any) -> dict[str, Any]:
             texts = all(isinstance(n, str) for n in names)
             if texts:
                 out[c] = [names[i] if 0 <= i < len(names) else None for i in np.asarray(v).tolist()]
-            else:
-                out[c] = np.asarray([names[i] if 0 <= i < len(names) else -1 for i in np.asarray(v).tolist()],
-                                    np.int64)
+            else:  # (integer names; a code of -1, a null, is NULL)
+                codes = np.asarray(v)
+                out[c] = np.ma.MaskedArray(np.asarray([names[i] if 0 <= i < len(names) else 0
+                                                       for i in codes.tolist()], np.int64), mask=codes < 0)
         elif names is not None and k is AttrKind.TAGS:
             out[c] = [[str(names[i]) for i in np.asarray(x).tolist()] for x in v]
         else:

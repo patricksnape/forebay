@@ -131,6 +131,7 @@ again, resumed = fit(10, resume=step5)
 # checkpoint.)
 done = len(model.rows) - len(resumed.rows)
 same = all(np.array_equal(a, b) for a, b in zip(model.rows[done:], resumed.rows, strict=True))
+assert same
 print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")
 trainer.strategy.barrier()
 if rank == 0:
@@ -138,4 +139,5 @@ if rank == 0:
     disjoint = all(
         len(np.unique(np.concatenate(step))) == sum(map(len, step)) for step in zip(*every)
     )
+    assert disjoint
     print(f"world size {len(every)}: no row is in two ranks' shares of a step: {disjoint}")

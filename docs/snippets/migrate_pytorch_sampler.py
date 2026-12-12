@@ -23,26 +23,34 @@ def planned(steps: int, batch: int = 64, **plan: Any) -> dict[str, NDArray]:
 # the seed and the epoch.
 s = planned(8)
 e0, e1 = (s["row"][s["epoch"] == e].tolist() for e in (0, 1))
-print("epoch 0 and 1: same rows", sorted(e0) == sorted(e1), "| different order", e0 != e1)
+same_rows = sorted(e0) == sorted(e1)
+assert same_rows
+reordered = e0 != e1
+assert reordered
+print("epoch 0 and 1: same rows", same_rows, "| different order", reordered)
 
 # shuffle=False, as for evaluation: every epoch is in storage order.
 s = planned(8, shuffle=forebay.Shuffle.NONE)
+none_repeats = s["row"][s["epoch"] == 0].tolist() == s["row"][s["epoch"] == 1].tolist()
+assert none_repeats
 print(
     "Shuffle.NONE: epoch 0 == epoch 1 ==",
     s["row"][:3].tolist(),
     "...",
-    s["row"][s["epoch"] == 0].tolist() == s["row"][s["epoch"] == 1].tolist(),
+    none_repeats,
 )
 
 # DistributedSampler: every rank builds the same plan with its own world_size=size, rank=r, and gets a slice
 # of each global batch.
 one = planned(1)["row"].tolist()
 two = [planned(1, world_size=2, rank=r)["row"].tolist() for r in range(2)]
+sliced = two[0] + two[1] == one
+assert sliced
 print(
     "global batch 64 on 2 ranks: slices of",
     len(two[0]),
     "== the 1-rank batch:",
-    two[0] + two[1] == one,
+    sliced,
 )
 
 # drop_last: with 100 rows per step, the default plan's third step holds the last 56 rows of epoch 0

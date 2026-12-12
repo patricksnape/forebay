@@ -634,8 +634,8 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
 
     From a path (.csv, .arrow / .feather; .parquet with pyarrow), a pyarrow Table, a pandas DataFrame or a
     dict."""
-    if isinstance(t, dict):
-        return {k: list(v) for k, v in t.items()}
+    if isinstance(t, dict):  # (a masked array's masked values: None)
+        return {k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()}
     if isinstance(t, str):
         if t.endswith(".csv"):
             return _read_csv(t)
@@ -652,8 +652,9 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
         pydict: dict[str, list[Any]] = to_pydict()
         return pydict
     to_dict = getattr(t, "to_dict", None)  # (a pandas DataFrame)
-    if callable(to_dict):
-        return {k: list(v) for k, v in to_dict(orient="list").items()}
+    if callable(to_dict):  # (a nullable column's pandas.NA: None)
+        return {k: [None if type(x).__name__ == "NAType" else x for x in v]
+                for k, v in to_dict(orient="list").items()}
     raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
 
 
@@ -806,7 +807,8 @@ class Attributes:
             AttrKind}, "names"}`.
         rows: The number of rows.
         stored: The dataset's own number and bool columns among the attributes, in the dtypes they were written
-            with (`values` holds them as float64, or integer `label` / `*_id` columns as category codes).
+            with (`values` holds them as float64, NaN for a null, or integer `label` / `*_id` columns as category
+            codes, -1 for a null). An integer or bool column with nulls is a NumPy masked array (masked: null).
             `Pipeline.fields` delivers these.
     """
 
@@ -891,12 +893,16 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf" and c != "id":
             idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
                            "chapter", "source", "split", "fold") or c.endswith("_id")
+            null = np.ma.getmaskarray(col)  # (an integer or bool column's nulls)
+            data = np.ma.getdata(col)
             if idlike and col.dtype.kind in "iu":
-                uniq, inv = np.unique(col, return_inverse=True)
-                vals[c], kinds[c] = inv.astype(np.int32), AttrKind.CATEGORY
+                uniq, inv = np.unique(data[~null], return_inverse=True)
+                codes = np.full(len(data), -1, np.int32)  # (a null: -1, as a missing string)
+                codes[~null] = inv
+                vals[c], kinds[c] = codes, AttrKind.CATEGORY
                 names[c] = [int(x) for x in uniq]
             else:
-                vals[c], kinds[c] = col.astype(float), AttrKind.NUMERIC
+                vals[c], kinds[c] = np.where(null, np.nan, data.astype(float)), AttrKind.NUMERIC
             stored[c] = col
         elif isinstance(col, list) and all(x is None or isinstance(x, str) for x in col):
             # (the test that keeps a string column out of text.arrow: one rule for both)

@@ -129,7 +129,9 @@ The plan is a function, so the step is all a resume needs. `state_dict()` record
 the rank's item position, the data-parallel layout that the position belongs to, and the plan's
 fingerprint. The fingerprint leaves out the rank, so it matches on any number of GPUs. `load_state_dict`
 uses the position when the layout is the same, and otherwise continues at the step. Save the whole state,
-and load it on any number of GPUs into a pipeline built on a new `Plan(world_size=new_size, rank=rank)`:
+and load it on any number of GPUs into a pipeline built on a new `Plan(world_size=new_size, rank=rank)`. An
+audio [`Budget`][forebay.Budget] is the exception: its batches depend on the world size, so `load_state_dict`
+refuses its state on another world size ([Resume](migrate-pytorch.md#resume)).
 
 ```python
 torch.save({"model": ..., "data": pipe.state_dict()}, "ckpt.pt")

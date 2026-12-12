@@ -269,8 +269,11 @@ passes.
 ### A token budget
 
 [`pipe.token_budget(tokens)`][forebay.Pipeline.token_budget] says, before training, what a budget of training tokens
-holds. The budget counts input tokens over all ranks, `seq_len` per sample, so its steps are `tokens` over
-`global_batch_size * seq_len`. For each source it gives the samples and tokens in those steps, its share, and its
+holds. The budget counts input tokens over all ranks, `seq_len` per sample, and is a target to reach: its steps
+are the fewest, from step 0 and across epoch boundaries, whose samples hold at least `tokens`. Each step delivers
+`global_batch_size * seq_len` tokens, except an epoch's last step under `Last.PARTIAL`, which delivers what is left
+of the epoch. `token_budget(tokens, epochs=n)` counts a run of `n` epochs instead; when they end first, the budget
+reports its `shortfall`, the tokens they lack. For each source it gives the samples and tokens in those steps, its share, and its
 passes over its own data. A small source weighted up repeats, and a large one may not finish a pass. With
 `loss_mask=True` it also gives each source's supervised targets, since two sources of equal share can carry very
 different amounts of loss. Counting those reads the loss masks once, one byte per id; otherwise nothing is read

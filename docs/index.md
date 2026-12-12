@@ -9,7 +9,7 @@ hide:
 
 ![forebay](assets/forebay-wordmark.png){ .fb-wordmark }
 
-Forebay is a framework agnostic data loading library that prevents data loading from ever being your training bottleneck. Plan upfront to guarantee your sample distribution and enable optimizing your dataset to maximize throughput.
+Forebay is a framework agnostic data loading library that plans every read before training reaches it. Planning upfront fixes your sample distribution, and it lets forebay merge reads, decode ahead of the model and optimize your dataset for throughput.
 
 [Install](getting-started/install.md){ .md-button .md-button--primary }
 [First pipeline](getting-started/first-pipeline.md){ .md-button }
@@ -63,6 +63,17 @@ normal case rather than the exception.
 </div>
 
 
+## When planning helps
+
+Planning removes waiting for data when reading or decoding is what holds training back: many small reads
+against an object store, a request rate the store caps, decode that saturates the CPU cores, or batches that
+cross PCIe larger than they need to. It cannot speed up a step that the GPU limits. On a Modal machine with 4
+A100-SXM4-40GB GPUs and 32 cores, training
+ResNet-18, forebay delivered 39,154 images/s against the torch DataLoader's 14,403, and priming the data added
+nothing more, because the GPUs and DDP's gradient exchange set the pace
+([measured on 4 A100s](concepts/performance.md#measured-on-4-a100s)). [`pipe.explain()`](concepts/explain.md)
+says which case a run is in, and `pipe.ceiling(train_step)` how fast its step could go with free data.
+
 ## So plan ahead
 
 The samples a training run reads, their order, their crops and their augmentations all follow from a
@@ -88,7 +99,10 @@ of the design follows from knowing the future.
 - **The memory, before the job starts.** `resources()` lists what every lane will hold in host, pinned and GPU
   memory against what the machine has free, and which setting shrinks each part.
 - **Exact resume and reproducibility.** To resume, ask for step `s`. The plan's global row sequence is the
-  same on 1 or 64 GPUs, and the same seed gives the same rows on any machine. Pixels can differ slightly
+  same on 1 or 64 GPUs, so a checkpoint resumes on another number of GPUs, except under an audio
+  [`Budget`][forebay.Budget], whose batches depend on the world size
+  ([resuming](guides/migrate-pytorch.md#resume)). The same seed gives the same rows on
+  any machine. Pixels can differ slightly
   between CPU and GPU decoders, and batch-level Mixup and Mosaic depend on which samples share a GPU
   ([determinism and resume](help/faq.md#is-a-run-reproducible)).
 

@@ -26,14 +26,16 @@ def rows(view: "forebay.plan_view.PlanView", step: int) -> NDArray:
 whole = pipe().plan_view(steps=4)
 for size in (2, 4):
     views = [pipe(size, r).plan_view(steps=4) for r in range(size)]
+    union_ok = all(
+        np.array_equal(np.concatenate([rows(v, s) for v in views]), rows(whole, s))
+        for s in range(4)
+    )
+    assert union_ok
     print(
         f"world size {size}: rank 0 reads",
         rows(views[0], 1).tolist(),
         "of step 1; union == global batch:",
-        all(
-            np.array_equal(np.concatenate([rows(v, s) for v in views]), rows(whole, s))
-            for s in range(4)
-        ),
+        union_ok,
     )
 
 # 2. The global batch must divide by the world size.

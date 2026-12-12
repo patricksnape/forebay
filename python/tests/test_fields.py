@@ -30,7 +30,8 @@ def _expected() -> dict[str, np.ndarray]:
     rows = [_row(i) for i in range(N)]
     out = {c: np.asarray([r[c] for r in rows], dt) for c, dt in _SCHEMA.items() if c not in ("x", "maybe", "u32")}
     out["u32"] = np.asarray([r["u32"] for r in rows], np.int64)  # (uint32 widens to int64)
-    out["maybe"] = np.asarray([np.nan if r["maybe"] is None else r["maybe"] for r in rows], np.float64)
+    out["maybe"] = np.asarray([0 if r["maybe"] is None else r["maybe"] for r in rows], np.int64)  # (0 at a null)
+    out["maybe_is_null"] = np.asarray([r["maybe"] is None for r in rows])
     return out
 
 
@@ -40,7 +41,7 @@ def _plan(ds: forebay.Dataset, **kw: object) -> forebay.Plan:
 
 def _check(b: dict, rows: np.ndarray) -> None:
     want = _expected()
-    for c in _NAMES:
+    for c in [*_NAMES, "maybe_is_null"]:
         got = np.asarray(b[c])
         assert got.dtype == want[c].dtype, (c, got.dtype, want[c].dtype)
         np.testing.assert_array_equal(got, want[c][rows], err_msg=c)
@@ -282,3 +283,141 @@ def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> Non
             assert srv.media == []
     finally:
         srv.shutdown()
+
+
+_IDS = [2**53, 2**53 + 1, None]
+
+
+def _nullable_rows(ids: list[int | None]) -> list[dict]:
+    return [{"t": b"x", "id_": v, "flag": None if v is None else v % 2 == 0, "small": None if v is None else 7}
+            for v in ids]
+
+
+_NULLABLE = {"t": writer.Blob(), "id_": np.int64, "flag": np.bool_, "small": np.int32}
+
+
+def _deliver(d: forebay.Dataset, names: tuple[str, ...] = ("id_", "flag", "small"), torch: bool = False) -> dict:
+    plan = forebay.Plan(d, global_batch_size=forebay.attributes(d).rows, shuffle=forebay.Shuffle.NONE)
+    pipe = forebay.Pipeline(plan).fields(*names)
+    _, b = next(iter(pipe.to_torch("cpu") if torch else pipe.to_numpy()))
+    return {k: v.numpy() if hasattr(v, "numpy") else v for k, v in b.items()}
+
+
+def _check_nullable(b: dict, ids: list[int | None]) -> None:
+    from forebay.keys import is_null_of
+
+    null = [v is None for v in ids]
+    assert b["id_"].dtype == np.int64 and b["id_"].tolist() == [0 if v is None else v for v in ids]
+    assert b[is_null_of("id_")].dtype == np.bool_ and b[is_null_of("id_")].tolist() == null
+    assert b["flag"].dtype == np.bool_ and b[is_null_of("flag")].tolist() == null
+    assert b["small"].dtype == np.int32 and b["small"].tolist() == [0 if v is None else 7 for v in ids]
+
+
+def test_nullable_integers_stay_exact_through_writer_and_from_loader(tmp_path: Path) -> None:
+    """Adjacent IDs at 2**53 with a null: int64 values plus a null mask, never float64."""
+    from forebay.tools import _manifest as M
+
+    rows = _nullable_rows(_IDS)
+    with writer.Writer(str(tmp_path / "w"), _NULLABLE) as w:
+        w.write({c: [r[c] for r in rows] for c in _NULLABLE})
+    looped = forebay.index.from_loader(str(tmp_path / "l"), rows, _NULLABLE).dataset
+    for d in (forebay.Dataset(str(tmp_path / "w")), looped):
+        meta = M.read_meta(M.manifest_path(d.uri + "/_forebay"))
+        assert meta["dtypes"]["id_"] == "int64" and meta["dtypes"]["small"] == "int32"
+        a = forebay.attributes(d)
+        assert a.stored["id_"].dtype == np.int64 and a.stored["id_"].tolist() == _IDS  # (masked: None)
+        assert np.isnan(a["id_"][2]) and a.kinds["id_"] is forebay.options.AttrKind.NUMERIC
+        _check_nullable(_deliver(d), _IDS)
+        if pytest.importorskip("torch"):
+            _check_nullable(_deliver(d, torch=True), _IDS)
+        # (where= sees a null as a missing number: NaN fails every comparison but !=)
+        plan = forebay.Plan(d, global_batch_size=1, shuffle=forebay.Shuffle.NONE, where="not isnan(id_)")
+        assert sorted(forebay.Pipeline(plan).fields("id_").to_numpy().plan_view(steps=2).samples["row"]) == [0, 1]
+
+
+def _indexed(tmp_path: Path, cols: dict) -> forebay.Dataset:
+    """forebay.index.table over `cols` and a file per row."""
+    n = len(next(iter(cols.values())))
+    for i in range(n):
+        (tmp_path / f"{i}.bin").write_bytes(b"x")
+    forebay.index.table(str(tmp_path / "t"), {"f": [str(tmp_path / f"{i}.bin") for i in range(n)], **cols},
+                        files={"f": forebay.index.File()})
+    return forebay.Dataset(str(tmp_path / "t"))
+
+
+def test_a_nullable_id_category_codes_a_null_as_minus_one(tmp_path: Path) -> None:
+    d = _indexed(tmp_path, {"camera_id": [2**53 + 1, None, 2**53]})
+    a = forebay.attributes(d)
+    assert a.kinds["camera_id"] is forebay.options.AttrKind.CATEGORY
+    assert a.names["camera_id"] == [2**53, 2**53 + 1] and a["camera_id"].tolist() == [1, -1, 0]
+    b = _deliver(d, ("camera_id",))
+    assert b["camera_id"].tolist() == [2**53 + 1, 0, 2**53] and b["camera_id_is_null"].tolist() == [False, True, False]
+
+
+def test_index_table_keeps_nullable_integers(tmp_path: Path) -> None:
+    d = _indexed(tmp_path, {"id_": _IDS, "flag": [True, None, False], "small": [7, None, 7]})
+    b = _deliver(d)
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({"id_": pd.array(_IDS, dtype="Int64"), "flag": pd.array([True, None, False], "boolean"),
+                          "small": pd.array([7, None, 7], "Int64")})
+    (tmp_path / "pd").mkdir()
+    frame["f"] = [str(tmp_path / f"{i}.bin") for i in range(3)]
+    forebay.index.table(str(tmp_path / "pd"), frame, files={"f": forebay.index.File()})
+    keys = ("id_", "id__is_null", "flag", "flag_is_null", "small", "small_is_null")
+    got = _deliver(forebay.Dataset(str(tmp_path / "pd")))
+    assert {k: got[k].tolist() for k in keys} == {k: b[k].tolist() for k in keys}
+    assert b["id_"].tolist() == [2**53, 2**53 + 1, 0] and b["id__is_null"].tolist() == [False, False, True]
+    assert b["flag"].tolist() == [True, False, False] and b["flag_is_null"].tolist() == [False, True, False]
+    assert b["small"].tolist() == [7, 0, 7]  # (narrowed to int32 on disk, delivered as int64: index.table's ints)
+
+
+def test_a_column_of_only_nulls_and_an_empty_one(tmp_path: Path) -> None:
+    from forebay import _table
+
+    with writer.Writer(str(tmp_path / "w"), {"t": writer.Blob(), "id_": np.int64}) as w:
+        w.write({"t": [b"x"] * 2, "id_": [None, None]})
+    b = _deliver(forebay.Dataset(str(tmp_path / "w")), ("id_",))
+    assert b["id_"].tolist() == [0, 0] and b["id__is_null"].tolist() == [True, True]
+    d = _indexed(tmp_path, {"id_": np.ma.MaskedArray([2**53 + 1, 0, 2**53], mask=[False, True, False])})
+    b = _deliver(d, ("id_",))
+    assert b["id_"].tolist() == [2**53 + 1, 0, 2**53] and b["id__is_null"].tolist() == [False, True, False]
+    t = _table.decode(_table.encode({"e": np.zeros(0, np.int64), "m": np.ma.masked_all(0, np.int64)}))[0]
+    assert t["e"].dtype == np.int64 and len(t["e"]) == 0 and t["m"].dtype == np.int64 and len(t["m"]) == 0
+
+
+def test_nullable_integers_survive_union_and_priming(tmp_path: Path) -> None:
+    from forebay.tools.union import union
+
+    def part(name: str, ids: list[int | None], with_small: bool = True) -> str:
+        schema = dict(_NULLABLE) if with_small else {c: t for c, t in _NULLABLE.items() if c != "small"}
+        rows = _nullable_rows(ids)
+        with writer.Writer(str(tmp_path / name), schema) as w:
+            w.write({c: [r[c] for r in rows] for c in schema})
+        return str(tmp_path / name)
+
+    out = str(tmp_path / "u")
+    union(out, [part("a", _IDS), part("b", [None, 2**60 + 1], with_small=False)], names=["a", "b"])
+    ids = [*_IDS, None, 2**60 + 1]
+    b = _deliver(forebay.Dataset(out))
+    assert b["id_"].tolist() == [0 if v is None else v for v in ids]
+    assert b["id__is_null"].tolist() == [v is None for v in ids]
+    assert b["small"].dtype == np.int32 and b["small_is_null"].tolist() == [False, False, True, True, True]
+    forebay.prime(forebay.Dataset(out), str(tmp_path / "p"))
+    b = _deliver(forebay.Dataset(str(tmp_path / "p")))
+    assert b["id_"].tolist() == [0 if v is None else v for v in ids]
+    assert b["id__is_null"].tolist() == [v is None for v in ids]
+
+
+def test_union_refuses_a_lossy_common_type(tmp_path: Path) -> None:
+    from forebay.tools.union import union
+
+    def part(name: str, t: type, v: object) -> str:
+        with writer.Writer(str(tmp_path / name), {"t": writer.Blob(), "v": t}) as w:
+            w.write({"t": [b"x"], "v": [v]})
+        return str(tmp_path / name)
+
+    with pytest.raises(ValueError, match="2\\*\\*53"):
+        union(str(tmp_path / "u"), [part("a", np.int64, 2**53 + 1), part("b", np.float64, 0.5)], names=["a", "b"])
+    union(str(tmp_path / "v"), [part("c", np.int64, -5), part("d", np.uint64, 2**62)], names=["c", "d"])
+    b = _deliver(forebay.Dataset(str(tmp_path / "v")), ("v",))
+    assert b["v"].dtype == np.int64 and b["v"].tolist() == [-5, 2**62]

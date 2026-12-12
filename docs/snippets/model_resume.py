@@ -33,6 +33,10 @@ print({k: v for k, v in state.items() if k != "plan_fields"})
 
 resumed = make()  # as in a new process
 resumed.load_state_dict(state)
-print("resumed run == uninterrupted run:", rows(resumed, 3) == reference[3:])
+resumed_equal = rows(resumed, 3) == reference[3:]
+assert resumed_equal
+print("resumed run == uninterrupted run:", resumed_equal)
 
-print("steps(start_step=3):            ", rows(make().steps(start_step=3), 3) == reference[3:])
+started_equal = rows(make().steps(start_step=3), 3) == reference[3:]
+assert started_equal
+print("steps(start_step=3):            ", started_equal)

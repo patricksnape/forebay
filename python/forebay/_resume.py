@@ -6,7 +6,8 @@ of GPUs), the dataset's identity (its rows, by key, not its location: a moved da
 or re-primed one with other rows does not) and the values of the attributes the plan samples by (those `where`
 names, and those its weights, batch rule and units read: the same rows with other labels do not resume). A
 pipeline adds the settings of its own that choose what a step's samples hold: a token pipeline's window length,
-document boundaries, packing, FIM and loss mask."""
+document boundaries, packing, FIM and loss mask; an audio lane's duration buckets, budget and clip length; a video
+lane's buckets."""
 from __future__ import annotations
 
 import ast
@@ -128,6 +129,9 @@ def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
 def _values_digest(h: Any, v: object) -> None:
     """Feed a column's values into the hash `h` (arrays by their bytes, Python objects by their JSON)."""
     a = np.asarray(v) if not isinstance(v, np.ndarray) else v
+    if isinstance(a, np.ma.MaskedArray):  # (nulls: the mask too)
+        h.update(b"null" + np.ascontiguousarray(np.ma.getmaskarray(a)).tobytes())
+        a = np.ma.getdata(a)
     if a.dtype != object:
         a = np.ascontiguousarray(a)
         h.update(f"{a.dtype}{a.shape}".encode())

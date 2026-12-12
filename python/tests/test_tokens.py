@@ -726,3 +726,106 @@ def test_explain_counts_supervised_targets(tmp_path: Path) -> None:
         if step == 5:
             break
     assert not any(x.startswith("supervised:") for x in plain.explain(print_report=False).summary)
+
+
+def _packed(tmp_path: Path, lens: list[int], seq: int, batch: int, shuffle: Any, loss_mask: bool) -> Any:
+    ids = (100 + np.arange(sum(lens))).astype(np.uint16)
+    _megatron(tmp_path / "a", ids, lens)
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
+    plan = forebay.Plan(ix.dataset, global_batch_size=batch, seed=2, shuffle=shuffle)
+    return forebay.Pipeline(plan).tokens(
+        seq, packing=forebay.DocumentPacking(pad_id=7), loss_mask=loss_mask,
+        documents=forebay.Documents(cu_seqlens=True, segment_ids=True, position_ids=True)).to_numpy()
+
+
+def test_item_at_rebases_a_packed_samples_offsets(tmp_path: Path) -> None:
+    """Two seven-input samples of two four-id documents each: offsets [0, 4, 7, 11, 14]; the second's are [0, 4, 7]."""
+    pipe = _packed(tmp_path, [4] * 8, 7, 2, forebay.Shuffle.NONE, False)
+    _, b = next(iter(pipe))
+    assert np.asarray(b["cu_seqlens"]).tolist() == [0, 4, 7, 11, 14] and b["max_seqlen"] == 4
+    item = pipe.item_at(int(b["position"][1]))
+    assert np.asarray(item["cu_seqlens"]).tolist() == [0, 4, 7] and item["max_seqlen"] == 4
+    assert np.asarray(item["segment_ids"]).tolist() == [0, 0, 0, 0, 1, 1, 1]
+    assert np.asarray(item["position_ids"]).tolist() == [0, 1, 2, 3, 0, 1, 2]
+
+
+@pytest.mark.parametrize("shuffle", [forebay.Shuffle.GLOBAL, forebay.Blocks(16, 4)])
+@pytest.mark.parametrize("loss_mask", [False, True])
+def test_item_at_is_the_delivered_samples_slice(tmp_path: Path, shuffle: Any, loss_mask: bool) -> None:
+    """Every sample of a few packed batches: item_at's tokens, mask, positions and boundaries are its batch's."""
+    seq = 31
+    lens = np.random.default_rng(4).integers(3, 40, size=150).tolist()
+    pipe = _packed(tmp_path, lens, seq, 4, shuffle, loss_mask)
+    per_sample = ["tokens", "segment_ids", "position_ids", *(["loss_mask"] if loss_mask else [])]
+    for step, b in pipe.steps():
+        cu = np.asarray(b["cu_seqlens"])
+        for slot, position in enumerate(np.asarray(b["position"]).tolist()):
+            item = pipe.item_at(position)
+            assert item["step"] == step and item["position"] == position
+            for k in per_sample:
+                np.testing.assert_array_equal(np.asarray(item[k]), np.asarray(b[k])[slot], err_msg=k)
+            want = cu[(cu >= slot * seq) & (cu <= (slot + 1) * seq)] - slot * seq
+            got = np.asarray(item["cu_seqlens"])
+            np.testing.assert_array_equal(got, want)
+            assert got.dtype == np.int32 and item["max_seqlen"] == int(np.diff(want).max())
+            # (the boundaries are where the segment ids change, and positions restart there)
+            seg = np.asarray(item["segment_ids"])
+            assert got.tolist() == [0, *(np.flatnonzero(np.diff(seg)) + 1).tolist(), seq]
+            assert (np.asarray(item["position_ids"])[got[:-1]] == 0).all()
+        if step == 3:
+            break
+
+
+def _delivered(pipe: Any, steps: int, sources: int) -> np.ndarray:
+    """Each source's samples in the run's first `steps` steps, from the batches themselves."""
+    out = np.zeros(sources, np.int64)
+    for step, b in pipe.steps():
+        if step == steps:
+            break
+        out += np.bincount(np.asarray(b["source"]), minlength=sources)
+    return out
+
+
+@pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.DROP, forebay.Last.PARTIAL])
+def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(tmp_path: Path, last: forebay.Last) -> None:
+    """Five windows of 4, batches of 2: 24 tokens are six samples. WRAP and DROP deliver 2 a step (three steps);
+    PARTIAL's epoch ends with one, so it takes a fourth step, into epoch 1: 7 samples, 28 tokens."""
+    _megatron(tmp_path / "a", np.arange(21, dtype=np.uint16), [21])
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
+    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=2, seed=0, last=last)).tokens(4).to_numpy()
+    want = {forebay.Last.WRAP: (3, 6), forebay.Last.DROP: (3, 6), forebay.Last.PARTIAL: (4, 7)}[last]
+    for asked in (1, 8, 9, 20, 24, 40, 41, 100):
+        budget = pipe.token_budget(asked)
+        delivered = _delivered(pipe, budget.steps, 1)
+        assert budget.sources[0].samples == int(delivered[0]) and budget.tokens == int(delivered[0]) * 4
+        assert budget.tokens >= asked and budget.shortfall == 0
+        fewer = _delivered(pipe, budget.steps - 1, 1)
+        assert int(fewer[0]) * 4 < asked, (asked, budget.steps)  # (one step fewer falls short)
+        if asked == 24:
+            assert (budget.steps, budget.sources[0].samples) == want
+    # One epoch of DROP or PARTIAL cannot hold 24 tokens (WRAP's fills its last batch from the next epoch): the
+    # budget is all of its steps, and says what they lack.
+    one = pipe.token_budget(24, epochs=1)
+    assert one.tokens == int(_delivered(pipe, one.steps, 1)[0]) * 4
+    if last is forebay.Last.WRAP:
+        assert one == budget.__class__(24, 3, 1.0, one.sources) and one.shortfall == 0
+    else:
+        assert one.steps == pipe.steps_per_epoch(0) and one.shortfall == 24 - one.tokens > 0
+        assert "short by" in one.text()
+    assert pipe.token_budget(8, epochs=1).shortfall == 0
+    with pytest.raises(ValueError, match="epochs"):
+        pipe.token_budget(8, epochs=0)
+
+
+@pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.DROP, forebay.Last.PARTIAL])
+def test_a_mixtures_token_budget_matches_its_batches(tmp_path: Path, last: forebay.Last) -> None:
+    ix, _ = _sft_mixture(tmp_path)
+    plan = forebay.Plan(ix.dataset, global_batch_size=6, seed=2, last=last,
+                        weights=forebay.Mixture("corpus", proportion={"chat": 0.3}))
+    pipe = forebay.Pipeline(plan).tokens(16).to_numpy()
+    for asked in (16, 5_000, 40_000):
+        budget = pipe.token_budget(asked)
+        delivered = _delivered(pipe, budget.steps, 2)
+        assert [s.samples for s in budget.sources] == delivered.tolist()
+        assert budget.tokens == delivered.sum() * 16 >= asked
+        assert _delivered(pipe, budget.steps - 1, 2).sum() * 16 < asked

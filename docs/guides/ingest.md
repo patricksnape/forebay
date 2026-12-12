@@ -325,8 +325,9 @@ order, with a `dataset` category column. It writes only a manifest and copies no
 rules, resume and `plan_view` work across the parts as they do within one dataset. The blob and scalar
 columns are the union of the parts' columns, and missing values are empty blobs or nulls. A number or bool
 column keeps the dtype the parts wrote it with. Where the parts wrote it in different dtypes, it takes NumPy's
-`result_type` of them (int32 and int16 give int32, int64 and uint64 give float64), and a number or bool column
-that some part lacks is float64 with NaN for that part's rows. A declared category stays a category, and a column
+`result_type` of them (int32 and int16 give int32). int64 and uint64 give int64 when every value fits, and a
+mix that no dtype holds exactly, such as a float with an integer past 2**53, is refused. A number or bool column
+that some part lacks is null for that part's rows (NaN in a float column). A declared category stays a category, and a column
 that is text in every part that has it stays text. All the parts and the output must live in one store.
 
 ```python

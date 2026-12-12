@@ -9,8 +9,9 @@ The union is a manifest only (nothing copied): rows of every dataset in order, o
 offset, each dataset's objects named as it is found now; blob columns and scalar columns are the
 union (missing values: empty blobs / nulls) plus a `dataset` category column. A number or bool column keeps the
 dtype it was written with; where the datasets wrote it in different dtypes, it takes NumPy's `result_type` of
-them (int32 and int16: int32; int64 and uint64: float64), and a number or bool column some dataset lacks is
-float64 with NaN for its rows. Declared categories stay categories, and a column that is text in every dataset
+them (int32 and int16: int32), except that int64 and uint64 make int64 when every value fits, and a type that
+cannot hold every value exactly (an integer past 2**53 as a float) is refused. A dataset that lacks a number or
+bool column has nulls there (NaN in a float column). Declared categories stay categories, and a column that is text in every dataset
 that has it stays text. Mixtures, `where=`,
 rules, resume and `plan_view` then work across datasets like within one. All datasets live in one
 store (filesystem / bucket / host).
@@ -55,6 +56,26 @@ def _objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
         else:
             out.append(o)
     return out
+
+
+def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
+    """The dtype every dataset's values of a number or bool column fit: NumPy's `result_type`, refusing a loss.
+
+    int64 with uint64 is int64 when every value fits it. An integer whose magnitude exceeds 2**53 never becomes a
+    float.
+
+    Raises:
+        ValueError: No dtype holds every value exactly."""
+    dt = np.result_type(*arrays)
+    ints = [np.ma.compressed(a) for a in arrays if a.dtype.kind in "iu"]
+    if dt.kind == "f" and ints and all(a.dtype.kind in "iu" for a in arrays):  # (int64 and uint64)
+        if all(not len(a) or int(a.max()) <= np.iinfo(np.int64).max for a in ints):
+            return np.dtype(np.int64)
+        raise ValueError(f"union: column {column!r} holds int64 and uint64 values past int64; no dtype holds both")
+    if dt.kind == "f" and any(len(a) and max(-int(a.min()), int(a.max())) > 2**53 for a in ints):
+        raise ValueError(f"union: column {column!r} is a float in one dataset and an integer past 2**53 in another, "
+                         "which a float cannot hold exactly; write it with one type")
+    return np.dtype(dt)
 
 
 def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | None = None,
@@ -102,11 +123,19 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
         for c in scalar_cols:
             scalars[c].extend(_pylist(rows[c]) if c in cols else [None] * n)
         scalars["dataset"].extend([name] * n)
-    for c in scalar_cols:  # (a number or bool column of every dataset keeps its written dtype)
+    for c in scalar_cols:  # (a number or bool column keeps its written dtype; a dataset without it: nulls)
         vs = [rows.get(c) for rows, _, _ in parts]
         arrays = [v for v in vs if isinstance(v, np.ndarray) and v.dtype.kind in "biuf"]
-        if len(arrays) == len(vs):
-            scalars[c] = np.concatenate(arrays).astype(np.result_type(*arrays), copy=False)
+        if arrays and len(arrays) == sum(v is not None for v in vs):
+            dt = _common_dtype(c, arrays)
+            if dt.kind == "f":
+                filled = [np.ma.filled(v.astype(dt), np.nan) for v in arrays]
+                scalars[c] = np.concatenate([np.full(rows.num_rows, np.nan, dt) if v is None else filled.pop(0)
+                                             for v, (rows, _, _) in zip(vs, parts)])
+            else:
+                scalars[c] = np.ma.concatenate([
+                    np.ma.masked_all(rows.num_rows, dt) if v is None else np.ma.asarray(v).astype(dt)
+                    for v, (rows, _, _) in zip(vs, parts)])
     # (the parts' declared categories, and `dataset`: a category however many rows each dataset has; a column
     # that is text in every dataset that has it stays text)
     cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]

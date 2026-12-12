@@ -31,10 +31,14 @@ pipe = (
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
+    same_crop = bool((batch["crop"] == batch["same.crop"]).all())
+    assert same_crop
+    same_pixels = bool((batch["image"] == batch["same"]).all())
+    assert same_pixels
     print(
         "same crop box:",
-        bool((batch["crop"] == batch["same.crop"]).all()),
+        same_crop,
         "; same pixels:",
-        bool((batch["image"] == batch["same"]).all()),
+        same_pixels,
     )
     break

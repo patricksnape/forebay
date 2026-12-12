@@ -35,9 +35,11 @@ few, many = (
     first_steps(base.to_torch("cuda:0", tuning=few)),
     first_steps(base.to_torch("cuda:0", tuning=many)),
 )
+same = all(a[0] == b[0] and torch.equal(a[1], b[1]) for a, b in zip(few, many))
+assert same
 print(
     "threads=2 lookahead=2 vs threads=8 lookahead=8:",
-    all(a[0] == b[0] and torch.equal(a[1], b[1]) for a, b in zip(few, many)),
+    same,
 )
 
 # The same knobs as a per-machine profile, to save and load. forebay.tune measures one.

@@ -158,8 +158,12 @@ resumed = make()  # a new process: restore, and take the next step
 resumed.load_state_dict(state)
 step, batch = next(iter(resumed))
 
-print("restored step", step, "same pixels:", np.array_equal(batch["image"], seen[2]))
-print("batch_at(2) same pixels:", np.array_equal(make().batch_at(2)["image"], seen[2]))
+restored_same = np.array_equal(batch["image"], seen[2])
+assert restored_same
+print("restored step", step, "same pixels:", restored_same)
+batch_at_same = np.array_equal(make().batch_at(2)["image"], seen[2])
+assert batch_at_same
+print("batch_at(2) same pixels:", batch_at_same)
 ```
 
 ```text

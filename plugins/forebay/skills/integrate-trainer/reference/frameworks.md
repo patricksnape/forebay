@@ -176,6 +176,7 @@ again, resumed = fit(10, resume=step5)
 # checkpoint.)
 done = len(model.rows) - len(resumed.rows)
 same = all(np.array_equal(a, b) for a, b in zip(model.rows[done:], resumed.rows, strict=True))
+assert same
 print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")
 trainer.strategy.barrier()
 if rank == 0:
@@ -183,6 +184,7 @@ if rank == 0:
     disjoint = all(
         len(np.unique(np.concatenate(step))) == sum(map(len, step)) for step in zip(*every)
     )
+    assert disjoint
     print(f"world size {len(every)}: no row is in two ranks' shares of a step: {disjoint}")
 ```
 
@@ -290,6 +292,7 @@ def train(resume: str | None = None) -> list[np.ndarray]:
 first = train()
 resumed = train(resume="ckpt-fabric/step5.ckpt")
 same = all(np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True))
+assert same
 print(
     f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
 )
@@ -299,10 +302,9 @@ if fabric.global_rank == 0:
     steps = (
         everyone.reshape(fabric.world_size, len(first), -1).permute(1, 0, 2).reshape(len(first), -1)
     )
-    print(
-        f"world size {fabric.world_size}: no row is in two ranks' shares of a step: "
-        f"{all(len(s.unique()) == len(s) for s in steps)}"
-    )
+    disjoint = all(len(s.unique()) == len(s) for s in steps)
+    assert disjoint
+    print(f"world size {fabric.world_size}: no row is in two ranks' shares of a step: {disjoint}")
 ```
 
 ```text
@@ -408,13 +410,16 @@ if not args.resume:
         steps = (
             everyone.reshape(accelerator.num_processes, len(rows), -1).permute(1, 0, 2).flatten(1)
         )
+        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        assert disjoint
         print(
             f"world size {accelerator.num_processes}: no row is in two ranks' shares of a step: "
-            f"{all(len(s.unique()) == len(s) for s in steps)}"
+            f"{disjoint}"
         )
 else:
     first = np.load(f"ckpt-accelerate/rows-{rank}.npy")
     same = all(np.array_equal(a, b) for a, b in zip(first[10:], rows, strict=True))
+    assert same
     print(f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}")
 ```
 
@@ -605,16 +610,17 @@ if not args.resume:
     )  # (every process's rows)
     if trainer.is_world_process_zero():
         steps = everyone.reshape(targs.world_size, len(rows), -1).permute(1, 0, 2).flatten(1)
+        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        assert disjoint
         print(
-            f"world size {targs.world_size}: no row is in two ranks' shares of a step: "
-            f"{all(len(s.unique()) == len(s) for s in steps)}"
+            f"world size {targs.world_size}: no row is in two ranks' shares of a step: {disjoint}"
         )
 else:
     first = np.load(f"ckpt-hf/rows-{rank}.npy")
     done = len(first) - len(rows)
-    print(
-        f"rank {rank}: resumed after batch {done}, the same rows as the first run: {np.array_equal(first[done:], rows)}"
-    )
+    same = np.array_equal(first[done:], rows)
+    assert same
+    print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")
 ```
 
 ```text
@@ -1237,6 +1243,7 @@ m.fit(
     batches(again, more), epochs=3, initial_epoch=1, steps_per_epoch=steps, verbose=0, shuffle=False
 )
 same = all(np.array_equal(a, b) for a, b in zip(rows[steps:], more, strict=True))
+assert same
 print(f"resumed after epoch 0: {len(more)} more batches, the same rows as the first run: {same}")
 ```
 
@@ -1370,6 +1377,7 @@ first = train()
 multihost_utils.sync_global_devices("saved")
 resumed = train(resume="ckpt-jax-batch10.pkl")
 same = all(np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True))
+assert same
 print(
     f"process {jax.process_index()}: {len(first)} batches of {len(first[0])}; resumed after batch 10, "
     f"same rows: {same}"
@@ -1377,10 +1385,9 @@ print(
 everyone = multihost_utils.process_allgather(np.stack(first))  # (every process's rows)
 if jax.process_index() == 0:
     steps = np.moveaxis(np.asarray(everyone).reshape(jax.process_count(), len(first), -1), 0, 1)
-    print(
-        f"world size {jax.process_count()}: no row is in two ranks' shares of a step: "
-        f"{all(len(np.unique(s)) == s.size for s in steps)}"
-    )
+    disjoint = all(len(np.unique(s)) == s.size for s in steps)
+    assert disjoint
+    print(f"world size {jax.process_count()}: no row is in two ranks' shares of a step: {disjoint}")
 ```
 
 ```text

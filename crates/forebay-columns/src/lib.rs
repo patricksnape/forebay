@@ -2,8 +2,9 @@
 //! tuple of plain buffers that NumPy builds arrays over, so neither side needs pyarrow.
 //!
 //! - `("num", dtype, bytes, nullable[, valid])` (bytes: a writable bytearray when read): a primitive column (`int8` .. `uint64`, `float32`, `float64`,
-//!   `bool` as one byte per value); integers with nulls read as `float64` with NaN; written with an optional
-//!   `valid` (one byte per row, 0: null);
+//!   `bool` as one byte per value), with an optional `valid` (one byte per row, 0: null). Integers and
+//!   booleans with nulls read in their own dtype, 0 at each null, with `valid`; floats with nulls read as
+//!   `float64` with NaN;
 //! - `("str", [str | None], nullable)`: strings (dictionary-encoded and large strings included);
 //! - `("list", dtype, values, offsets, nullable[, valid])`: lists of a primitive (offsets: int64, one more than
 //!   rows; `valid` as for numbers, when written);
@@ -89,20 +90,53 @@ pub fn to_python<'py>(
         let v: Vec<Option<&str>> = s.iter().collect();
         return ("str", PyList::new(py, v)?, nullable).into_pyobject(py);
     }
+    // (one byte per row, 0: null; None without nulls)
+    let valid = |a: &ArrayRef| -> Option<Vec<u8>> {
+        (a.null_count() > 0).then(|| (0..a.len()).map(|i| u8::from(a.is_valid(i))).collect())
+    };
     if let DataType::Boolean = t {
         let b: &BooleanArray = a.as_boolean();
         let v: Vec<u8> = (0..b.len())
             .map(|i| u8::from(b.is_valid(i) && b.value(i)))
             .collect();
-        return ("num", "bool", PyByteArray::new(py, &v), nullable).into_pyobject(py);
+        return match valid(a) {
+            Some(m) => (
+                "num",
+                "bool",
+                PyByteArray::new(py, &v),
+                nullable,
+                PyBytes::new(py, &m),
+            )
+                .into_pyobject(py),
+            None => ("num", "bool", PyByteArray::new(py, &v), nullable).into_pyobject(py),
+        };
     }
     if matches!(t, DataType::Null) {
         let v: Vec<Option<&str>> = vec![None; a.len()];
         return ("str", PyList::new(py, v)?, true).into_pyobject(py);
     }
     if dtype_name(&t).is_some() {
+        if let (Some(m), false) = (valid(a), t.is_floating()) {
+            // (integers with nulls: their values, 0 at each null, and the validity)
+            let (dt, bytes) = primitive(a).expect("primitive");
+            let size = bytes.len() / a.len();
+            let mut v = bytes.to_vec();
+            for (i, chunk) in v.chunks_exact_mut(size).enumerate() {
+                if m[i] == 0 {
+                    chunk.fill(0);
+                }
+            }
+            return (
+                "num",
+                dt,
+                PyByteArray::new(py, &v),
+                nullable,
+                PyBytes::new(py, &m),
+            )
+                .into_pyobject(py);
+        }
         if a.null_count() > 0 {
-            // (integers with nulls: float64 with NaN, as pandas reads them)
+            // (floats with nulls: float64 with NaN)
             let f = cast(a, &DataType::Float64).map_err(err)?;
             let f = f.as_primitive::<Float64Type>();
             let v: Vec<f64> = (0..f.len())

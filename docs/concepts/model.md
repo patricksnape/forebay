@@ -50,9 +50,10 @@ step 2 planned on its own:   True
 
 ### Exact resume
 
-A resumed run gets exactly the batches the uninterrupted run would have had, with no replay of the
-steps before. Step `s` can be planned without planning steps `0 .. s-1`, so resuming means starting at
-step `s`. [`Pipeline.state_dict`][forebay.Pipeline.state_dict] returns a small dict. It holds the step, the
+A resumed run gets exactly the batches the uninterrupted run would have had. For most plans, step `s` can be
+planned without planning steps `0 .. s-1`, so resuming means starting at step `s`. Duration buckets and audio
+budgets group items by scanning the stream in order, so resuming one replays that scan up to step `s`: planning
+only, with no reads, in a time that grows with `s`. [`Pipeline.state_dict`][forebay.Pipeline.state_dict] returns a small dict. It holds the step, the
 position in this rank's item stream, and the data-parallel layout that the position belongs to.
 [`Pipeline.load_state_dict`][forebay.Pipeline.load_state_dict] continues from that dict, and
 [`Pipeline.steps`][forebay.Pipeline.steps] can start at a given step:
@@ -82,7 +83,9 @@ points matter when you checkpoint:
 - `position` is a position in *this rank's* item stream. It equals `step * local_batch_size` unless unreadable
   items were skipped ([below](#samples-that-cannot-be-read)). `load_state_dict` uses it only when the state
   was saved under the same data-parallel layout (`ranks` and `rank`). Under any other layout it resumes at
-  the step, so the whole state can be saved and loaded on any number of GPUs.
+  the step, so the whole state can be saved and loaded on any number of GPUs. An audio
+  [`Budget`][forebay.Budget] is the exception: its batches depend on the world size, so `load_state_dict`
+  refuses its state on another world size.
 
 ### Any sample, before training reaches it
 
@@ -229,8 +232,9 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 1. **The lane's outputs** are the decoded data, such as `image` for the image lane.
 2. **Dataset columns** come when you ask for them. `label` always comes with the image and video lanes,
    and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. A number or bool column arrives in the dtype it
-   was written with, so an `int64` ID stays exact; a number column with missing values arrives as `float64` with
-   NaN. String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
+   was written with, so an `int64` ID stays exact. An integer or bool column with missing values arrives with
+   0 at each missing value, beside a bool mask `batch[forebay.keys.is_null_of(name)]` (`<name>_is_null`) that is
+   True there; a float column's missing values are NaN. String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
    Codes number the sorted values, so they do not depend on row order: a dataset and its primed dataset
    code a class the same way.
 3. **Metadata** says where each item came from. `row` is the dataset row, `position` is the position in

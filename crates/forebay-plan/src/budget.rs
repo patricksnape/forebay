@@ -15,7 +15,8 @@
 //! filler batch (another rank's items again, marked [`BudgetBatch::filler`]: no real items), so
 //! every rank runs every step and each epoch's items are delivered exactly once. The scan is
 //! deterministic, so a [`crate::BucketCursor`] (saved with the checkpoint, or replayed) resumes it
-//! exactly.
+//! exactly under the layout it was made with. The batches depend on `dp` and `max_items` (a
+//! rank's capacity), so step `s` under one layout is not step `s` under another.
 use crate::bucket::BucketCursor;
 use crate::items::Units;
 use crate::plan::{Item, Plan};
