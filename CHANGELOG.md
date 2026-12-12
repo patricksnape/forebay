@@ -11,9 +11,9 @@ All notable changes to forebay are recorded here. The format follows
 
 - `forebay.writer.Video(fps=, gop=, crf=, ...)` and `forebay.writer.Audio(rate, codec=)` write video and audio from
   arrays, in a `Writer` and `forebay.index.from_loader`. A video value is a uint8 array `(frames, height, width, 3)`,
-  encoded to H.264 MP4 with a keyframe grid of `gop` seconds, by libx264 in the `ffmpeg` program (frames on its
-  standard input) or, with `encoder=forebay.options.Encoder.NVENC`, by NVENC in-process (frames converted to YUV
-  4:2:0, `crf` as its constant-quality level).
+  encoded to H.264 MP4 with a keyframe grid of `gop` seconds (one second by default), by libx264 in the `ffmpeg`
+  program (frames on its standard input) or, with `encoder=forebay.options.Encoder.NVENC`, by NVENC in-process
+  (frames converted to YUV 4:2:0, `crf` as its constant-quality level).
   The dataset gets each video's media index and frame size, and `duration_s`, `fps`, `frames` and
   `video_codec` for the first video column, so `Pipeline.video(column=)` reads it, several cameras included. An
   audio value is an int16 or float32 array `(samples,)` or `(channels, samples)`, encoded losslessly as FLAC (or as

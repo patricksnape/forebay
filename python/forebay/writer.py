@@ -167,7 +167,8 @@ class Video:
 
     Args:
         fps: The frame rate of the arrays a `Writer` encodes. `prime` takes none.
-        gop: The keyframe interval. A `Writer` takes seconds or `None`; `prime` takes any of:
+        gop: The keyframe interval. A `Writer` takes seconds, `None` or `forebay.options.Gop.AUTO` (the default),
+            which there is a keyframe every second: a `Writer` has no clips to measure. `prime` takes any of:
 
             - a number of seconds;
             - `forebay.options.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for `pipeline`;
@@ -363,6 +364,10 @@ def _image_bytes(name: str, t: Image, v: Any) -> bytes:
     return _image_job(png, t, Role.IMAGE)[0]
 
 
+# The keyframe interval, in seconds, of a `Writer`'s videos encoded with `Video(gop=Gop.AUTO)`.
+_WRITER_GOP_S = 1.0
+
+
 def _encoded_file(name: str, suffix: str, encode: Callable[[str], None]) -> bytes:
     """The bytes of the file that `encode(path)` writes, through a temporary directory.
 
@@ -388,9 +393,10 @@ def _video_bytes(name: str, t: Video, v: Any) -> bytes:
         raise ValueError(f"writer: column {name!r}: Video needs fps= to encode frames")
     if h % 2 or w % 2:
         raise ValueError(f"writer: column {name!r} takes frames with even sides (Video, yuv420p), not {h}x{w}")
-    gop = t.gop
+    # (Gop.AUTO measures a pipeline's clips over encoded videos: frames being written have none, so one second)
+    gop = _WRITER_GOP_S if t.gop is Gop.AUTO else t.gop
     if gop is not None and not isinstance(gop, (int, float)):
-        raise ValueError(f"writer: column {name!r}: Video(gop=) is seconds or None for frames, not {gop!r}")
+        raise ValueError(f"writer: column {name!r}: Video(gop=) is seconds, None or Gop.AUTO for frames, not {gop!r}")
     frames = np.ascontiguousarray(a).tobytes()
     return _encoded_file(name, ".mp4", lambda dst: _forebay.encode_frames(
         frames, w, h, float(t.fps or 0), dst, None if gop is None else float(gop), t.short_side, int(t.crf),

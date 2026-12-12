@@ -339,8 +339,20 @@ def test_video_arrays_that_do_not_fit_name_the_sample(tmp_path: Path, bad: np.nd
 def test_video_needs_fps_and_a_number_gop_to_encode_frames() -> None:
     with pytest.raises(ValueError, match="fps"):
         writer._video_bytes("v", writer.Video(gop=None), np.zeros((2, 16, 16, 3), np.uint8))
-    with pytest.raises(ValueError, match="seconds or None"):
-        writer._video_bytes("v", writer.Video(fps=4.0), np.zeros((2, 16, 16, 3), np.uint8))
+    with pytest.raises(ValueError, match="seconds, None or Gop.AUTO"):
+        writer._video_bytes("v", writer.Video(fps=4.0, gop=forebay.options.Gop.PER_VIDEO),
+                            np.zeros((2, 16, 16, 3), np.uint8))
+
+
+@needs_ffmpeg
+def test_a_written_video_defaults_to_a_keyframe_every_second(tmp_path: Path) -> None:
+    """`Video(fps=)` alone (gop=Gop.AUTO) writes: a keyframe every second, as `gop=1.0`."""
+    frames = np.zeros((30, 32, 32, 3), np.uint8)
+    frames[:] = np.arange(30, dtype=np.uint8)[:, None, None, None] * 8
+    auto = writer._video_bytes("v", writer.Video(fps=10.0), frames)
+    assert auto == writer._video_bytes("v", writer.Video(fps=10.0, gop=1.0), frames)
+    _, s = _forebay.ingest_bytes(auto)
+    assert s["frames"] == 30
 
 
 @needs_ffmpeg
