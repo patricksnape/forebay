@@ -208,7 +208,7 @@ lifetime.
 |---|---|
 | `text.arrow` | string columns that can be long or unique per row, such as `source` (the sample's key or path) and captions like the shards' `txt`; they are kept out of `rows.arrow` so planning reads only the small columns |
 | `fragments.arrow` | contiguous row ranges as `fragment_id`, `first_row` and `rows`: a Lance dataset's fragments, or one range for indexed files |
-| `columns.arrow` | one row per column: its name, its role (a blob, a scalar or a text column) and, for a blob, its kind: `codec`, `kind_role`, `dtype` and `shape` |
+| `columns.arrow` | one row per column: its name, its role (a blob, a scalar, a category or a text column) and, for a blob, its kind: `codec`, `kind_role`, `dtype` and `shape`. A number or bool scalar's `dtype` is the one it was written with, which `rows.arrow` may store narrower. A category is a string column declared one, such as a path template's field |
 | `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it |
 
 A blob's kind says how its lane decodes it: here, JPEG images (the last line of the output below). Tensors

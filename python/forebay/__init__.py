@@ -199,16 +199,36 @@ def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
     return size, idx
 
 
-def _resolve_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, _options.AttrKind]]:
-    """{name: (numpy per-row (per-unit: Intervals / TimeWindows) values, kind)} of the pipeline's fields."""
+#: The dtypes a lane delivers a field in; others widen to the next of these that holds every value (`_WIDER`).
+_FIELD_DTYPES = frozenset({"bool", "uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64"})
+_WIDER = {"int8": "int16", "uint32": "int64", "uint64": "int64"}
+
+
+def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
+    """{name: per-row (per-unit: Intervals / TimeWindows) values} of the pipeline's fields, in the delivered dtypes.
+
+    A dataset's own number and bool column keeps the dtype it was written with; a category is its int64 codes; an
+    annotation's number is float64. int8, uint32 and uint64, which not every array library carries, widen to int16
+    and int64.
+
+    Raises:
+        ValueError: A field is unknown, a tags attribute, or a uint64 column with values past int64."""
     attrs = pipe.unit_attributes() or pipe.attributes()
-    out: dict[str, tuple[NDArray, _options.AttrKind]] = {}
+    out: dict[str, NDArray] = {}
     for n in pipe._fields:
         if n not in attrs:
             raise ValueError(f"fields: unknown attribute {n!r} (have {sorted(attrs.keys())})")
-        if attrs.kinds[n] is _options.AttrKind.TAGS:
+        kind = attrs.kinds[n]
+        if kind is _options.AttrKind.TAGS:
             raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
-        out[n] = (attrs[n], attrs.kinds[n])
+        v = np.asarray(attrs.stored[n] if n in attrs.stored else
+                       attrs[n].astype(np.int64) if kind is _options.AttrKind.CATEGORY else attrs[n])
+        dt = _WIDER.get(v.dtype.name, v.dtype.name)
+        if dt not in _FIELD_DTYPES:
+            raise ValueError(f"fields: {n!r} has dtype {v.dtype}, which a batch cannot carry")
+        if v.dtype.name == "uint64" and len(v) and int(v.max()) > np.iinfo(np.int64).max:
+            raise ValueError(f"fields: {n!r} is uint64 with values past int64, which a batch cannot carry")
+        out[n] = np.ascontiguousarray(v, dt)
     return out
 
 
@@ -322,18 +342,14 @@ class _LaneSnapshot:
         return str(self._io)
 
 
-def _lane_fields(fields: Mapping[str, tuple[NDArray, _options.AttrKind]] | None) -> list[tuple[str, NDArray, str]] | None:
-    """Return `fields` as a lane's `fields=` argument.
+def _lane_fields(fields: Mapping[str, NDArray] | None) -> list[tuple[str, NDArray, str]] | None:
+    """Return `fields` (`_resolve_fields`'s) as a lane's `fields=` argument.
 
-    Each column's values as bytes, which the lane gathers and uploads with every batch. None when there are no
-    fields."""
+    Each column's values as bytes and its dtype's name, which the lane gathers and uploads with every batch. None
+    when there are no fields."""
     if not fields:
         return None
-    out = []
-    for n, (v, kind) in fields.items():
-        dt = "float32" if kind is _options.AttrKind.NUMERIC else "int64"
-        out.append((n, np.ascontiguousarray(v, dt).view(np.uint8), dt))
-    return out
+    return [(n, v.view(np.uint8), v.dtype.name) for n, v in fields.items()]
 
 
 
@@ -1476,7 +1492,9 @@ class Pipeline:
                                                     ("video", [self._video, *self._more_videos]))
                  for m in ms if m is not None]
         lanes += ["audio()"] * (self._audio is not None) + [f"tensor({t[0]!r})" for t in self._tensors]
-        lanes += ["patches()"] * (self._patches is not None) + ["python()"] * (self._python is not None)
+        alone = not self._has_lane()  # (fields alone: the rows lane)
+        lanes += ["patches()"] * (self._patches is not None) + ["python()"] * (self._python is not None and not alone)
+        lanes += [f"fields({', '.join(map(repr, self._fields))})"] * (alone and bool(self._fields))
         if self._tokens is not None:
             lanes.append(f"tokens({self._tokens.seq_len})")
         stages = [type(f).__name__ for f in self._maps]
@@ -1573,7 +1591,7 @@ class Pipeline:
         spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
                       Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
                       float(jpeg_share), pixels=pixels, jpeg2000=jpeg2000, tiff=tiff)
-        p = self._without_bytes_lane()
+        p = self._without_implicit_lane()
         if p._image is not None and p._image.column != column:
             if any(m.column == column for m in p._more_images):
                 return replace(p, _more_images=tuple(spec if m.column == column else m for m in p._more_images))
@@ -2025,7 +2043,7 @@ class Pipeline:
                 raise ValueError("several video columns cannot use buckets")
             others = tuple(m for m in self._more_videos if m.column != column)
             return replace(self, _more_videos=others + (spec,))
-        return replace(self, _video=spec)
+        return replace(self._without_implicit_lane(), _video=spec)
 
     def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None,
               max_seconds: float = 30.0, buckets: Sequence[float] | None = None, column: str = "audio",
@@ -2056,7 +2074,7 @@ class Pipeline:
         if self._video is not None:
             return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
                                                 audio_seconds=seconds))
-        return replace(self, _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
+        return replace(self._without_implicit_lane(), _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
                                            None if buckets is None else tuple(float(b) for b in buckets), column,
                                            budget))
 
@@ -2109,7 +2127,7 @@ class Pipeline:
             raise ValueError("size: (D, H, W) or an int")
         if intensity is not None and len(intensity) not in (4, 5):
             raise ValueError("intensity: (a_min, a_max, b_min, b_max[, clip])")
-        return replace(self, _patches=_Patches((sz[0], sz[1], sz[2]), int(samples), float(pos), float(neg),
+        return replace(self._without_implicit_lane(), _patches=_Patches((sz[0], sz[1], sz[2]), int(samples), float(pos), float(neg),
                                                None if ratios is None else tuple(float(r) for r in ratios),
                                                float(pad_value), None if intensity is None else tuple(intensity),
                                                decompress))
@@ -2243,17 +2261,27 @@ class Pipeline:
         if not columns:
             raise ValueError("Pipeline.raw_bytes: name at least one blob column")
         cols = tuple(dict.fromkeys((*self._bytes, *columns)))
-        alone = self._image is None and not self._more_images and not self._tensors
+        alone = not self._without_implicit_lane()._has_lane()
         python = _Python(BytesOf(cols), cols, None, None, OnError.RAISE, Blobs.BYTES) if alone else self._python
         return replace(self, _bytes=cols, _python=python)
 
-    def _without_bytes_lane(self) -> Self:
-        """This pipeline with its bytes columns as a lane beside the others (not as the .python lane)."""
-        from forebay.python_stage import BytesOf
+    def _without_implicit_lane(self) -> Self:
+        """This pipeline without the rows lane that `raw_bytes` or `fields` alone run on, for another lane to take.
 
-        if self._python is not None and isinstance(self._python.fn, BytesOf):
+        The bytes columns become a lane beside the others; the fields come with the other lane's batches."""
+        from forebay.python_stage import BytesOf, FieldsOf
+
+        if self._python is not None and isinstance(self._python.fn, (BytesOf, FieldsOf)):
             return replace(self, _python=None)
         return self
+
+    def _has_lane(self) -> bool:
+        """Whether the pipeline reads anything besides its fields: a media, tensor, token, patch or Python lane."""
+        from forebay.python_stage import FieldsOf
+
+        return (self._image is not None or bool(self._more_images) or bool(self._tensors) or self._video is not None
+                or self._audio is not None or self._patches is not None or self._tokens is not None
+                or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
 
     def _bytes_sub(self) -> Self:
         """The one-lane pipeline of this pipeline's bytes columns (a lane of several)."""
@@ -2331,7 +2359,7 @@ class Pipeline:
         dtype = dtype_of(dtype, "Pipeline.tokens(dtype=)")
         if dtype not in (DType.INT64, DType.INT32):
             raise ValueError("Pipeline.tokens(dtype=): forebay.DType.INT64 or forebay.DType.INT32")
-        return replace(self, _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing,
+        return replace(self._without_implicit_lane(), _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing,
                                              dtype))
 
     def tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
@@ -2392,7 +2420,7 @@ class Pipeline:
             return replace(self, _video=replace(self._video, feats=self._video.feats + (entry,)))
         if rate is not None or seconds is not None:
             raise ValueError("Pipeline.tensor(rate=, seconds=) are for a window per clip: call .video() first")
-        p = self._without_bytes_lane()
+        p = self._without_implicit_lane()
         return replace(p, _tensors=p._tensors + ((column, dtype, list(shape), bool(ragged), decompress),))
 
     def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
@@ -2550,9 +2578,17 @@ class Pipeline:
     def fields(self, *names: str) -> Pipeline:
         """Add the requested attributes to each batch.
 
-        Each attribute has its own array, with one value per sample. Numeric values use
-        `float32`. Categorical values use `int64` codes assigned in sorted order. Look up
-        a category by indexing `forebay.attributes(ds).names[name]` with its code.
+        Each attribute has its own array, with one value per sample, on the output device. A column of the
+        dataset's own keeps the dtype it was written with: an int64 ID stays exact, and int32, float64 and bool
+        columns stay int32, float64 and bool. int8, uint32 and uint64 columns widen to int16, int64 and int64,
+        since not every array library carries them. A number column written with missing values is float64,
+        with NaN for each missing value. An annotation's number is float64. Categorical (string) values are
+        `int64` codes assigned in sorted order, with -1 for a missing value. Look up a category by indexing
+        `forebay.attributes(ds).names[name]` with its code.
+
+        Without another lane, the fields are the batch: `Pipeline(plan).fields("price", "label")` delivers the
+        planned rows' values with their metadata (`row`, `position`, `epoch`, `draw`, `failures`), and reads no
+        blob.
 
         Args:
             *names: Attribute names. For example, `fields("quality")` adds `batch["quality"]`.
@@ -2563,7 +2599,12 @@ class Pipeline:
         Raises:
             ValueError: An attribute is unknown or contains multiple tags per sample.
                 Forebay checks the fields when iteration starts."""
-        return replace(self, _fields=self._fields + tuple(names))
+        from forebay.python_stage import FieldsOf, _Python
+
+        p = replace(self, _fields=self._fields + tuple(names))
+        if names and not p._has_lane() and p._python is None:
+            p = replace(p, _python=_Python(FieldsOf(), ()))
+        return p
 
     def attributes(self) -> Attributes:
         """Return the dataset's attributes (annotations + its own columns), see `forebay.attributes`.
@@ -4828,7 +4869,7 @@ class Pipeline:
             v = np.asarray(p.units.video, np.int64)
             ua = UnitAttributes(values={k: np.asarray(attrs[k])[v] for k in attrs.keys()}, kinds=dict(attrs.kinds),
                                 names=dict(attrs.names), row=v, start=np.asarray(p.units.start, float),
-                                end=np.asarray(p.units.end, float))
+                                end=np.asarray(p.units.end, float), stored={k: c[v] for k, c in attrs.stored.items()})
             return len(v), ua
         units = self.unit_attributes()
         if units is not None:

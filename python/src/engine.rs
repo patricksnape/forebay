@@ -865,7 +865,7 @@ impl AsRef<[u8]> for FieldValues {
     }
 }
 
-/// `Pipeline.fields` columns: (name, a C-contiguous uint8 view of the values, dtype "int64" / "float32").
+/// `Pipeline.fields` columns: (name, a C-contiguous uint8 view of the values, the values' dtype name).
 fn field_columns(
     fields: Vec<(String, Bound<'_, PyAny>, String)>,
 ) -> PyResult<Vec<forebay_engine::FieldColumn>> {
@@ -878,15 +878,8 @@ fn field_columns(
                     "fields: {name}: values must be C-contiguous"
                 )));
             }
-            let dtype = match dtype.as_str() {
-                "int64" => DType::I64,
-                "float32" => DType::F32,
-                d => {
-                    return Err(PyValueError::new_err(format!(
-                        "fields: {name}: dtype {d:?}"
-                    )));
-                }
-            };
+            let dtype = DType::parse(&dtype)
+                .map_err(|e| PyValueError::new_err(format!("fields: {name}: {e}")))?;
             Ok(forebay_engine::FieldColumn {
                 name,
                 values: std::sync::Arc::new(FieldValues { buf }),

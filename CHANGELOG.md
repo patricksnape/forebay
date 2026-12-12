@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Pipeline(plan).fields(...)` without another lane delivers the planned rows' attributes as the batch,
+  with `row`, `position`, `epoch` and `draw`, and reads no blob: a loader of table columns alone.
 - `forebay.writer.Video(fps=, gop=, crf=, ...)` and `forebay.writer.Audio(rate, codec=)` write video and audio from
   arrays, in a `Writer` and `forebay.index.from_loader`. A video value is a uint8 array `(frames, height, width, 3)`,
   encoded to H.264 MP4 with a keyframe grid of `gop` seconds (one second by default), by libx264 in the `ffmpeg`
@@ -158,6 +160,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Pipeline.fields` keeps each column's written dtype: int64, int32, float64, bool and so on, instead of float32
+  for every number. int8, uint32 and uint64 widen to int16, int64 and int64; a number column written with missing
+  values is float64 with NaN; an annotation's numbers are float64; categories stay int64 codes, and integer `label`
+  / `*_id` columns arrive as their values. The `.python` stage's samples carry the same values. Cast in a `.map`
+  where a float32 input is needed.
+- `forebay.attributes(ds).stored` holds the dataset's own number and bool attributes in their written dtypes, and
+  bool columns are numeric attributes. The manifest records each number column's written dtype and declared
+  category columns in `columns.arrow`.
 - A lane reading a grouped dataset from S3 fetches the index parts its first rows need 16 at a time when it
   opens, and the rest in the background (indexes of up to about a billion rows), instead of one part after
   another as rows are first read: the first batch of a 1M-row dataset in 1,000 parts on local MinIO (Ryzen 5 3600)
@@ -362,6 +372,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `Pipeline.fields` delivers each of the dataset's own number and bool columns in the dtype it was written with
+  (an int64 ID past 2**24 no longer collapses into its neighbours as float32); see Changed.
+- A path template's string field (`forebay.index.Template("{corpus}/**")` in `forebay.index.tokens`, `files`,
+  `table` and `shards`) is a category attribute however many files share each value: with one or two files per
+  value it was dropped from `forebay.attributes`. String columns with exactly half their values distinct are
+  categories too.
+- `Pipeline.raw_bytes(...)` without another lane delivers its `.fields(...)` in the batch; they were left out.
 - `Plan(rows=)` on a token pipeline selects rows: the streams are built from the named rows alone, so no window
   holds a token of a row left out. The selection was ignored, and the window at the end of a selected row ran on
   into the next row.

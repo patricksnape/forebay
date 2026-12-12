@@ -73,9 +73,9 @@ such as `sets={"meta": 1}`. It returns numpy arrays in row order, with their kin
 gives one name. A `Tags` attribute is an object array that holds each row's code array.
 `pipe.attributes()` does the same for a pipeline's source.
 
-A dataset's own columns appear there too. Integer `label` and `class` columns, and string columns with
-repeats, are categories. Other numbers are numeric. Blob columns and unique keys such as paths are
-skipped.
+A dataset's own columns appear there too. Integer `label` and `class` columns are categories, and so are a path
+template's string fields and string columns with at most half their values distinct. Other numbers and bools are
+numeric. Blob columns and unique keys such as paths are skipped.
 
 The row key is the `source` column (a path, for `index_files`), else `id`, or the key you give to
 `annotate(key=)`. A set records the dataset's version and a fingerprint of its keys in row order, and
@@ -136,11 +136,14 @@ None                                    256 items per epoch
 ## Attributes in the batch
 
 `Pipeline.fields(*names)` adds attributes to each batch; the `animal` codes counted above come from it.
-`batch[name]` holds one value per sample, in plan order, with category codes as `int64` and numbers as
-`float32`. Codes number the sorted values (numbers in numeric order, then text), so they are the same
+`batch[name]` holds one value per sample, in plan order. Category codes are `int64`, an annotation's numbers are
+`float64`, and a dataset's own number and bool columns keep the dtype they were written with. Codes number the sorted values (numbers in numeric order, then text), so they are the same
 whatever order the rows are in. In a `.map` stage, `pipe.attributes()` is the full table, indexed by `batch["row"]`. Side
 tables keyed by the *original* row of a primed dataset are indexed through
 [`forebay.source_rows(pipe)`][forebay.source_rows].
+
+A pipeline of fields alone, such as `forebay.Pipeline(plan).fields("price", "label")`, reads no blob: its batches
+are the planned rows' values with their `row`, `position` and `epoch`.
 
 ## Intervals for video
 

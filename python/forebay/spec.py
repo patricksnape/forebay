@@ -60,6 +60,11 @@ class AttrsLike(Protocol):
         """Each interval annotation set's columns."""
         ...
 
+    @property
+    def stored(self) -> Mapping[str, NDArray]:
+        """The dataset's own number and bool columns, in the dtypes they were written with."""
+        ...
+
     def __getitem__(self, k: str) -> NDArray: ...
 
     def __contains__(self, k: object) -> bool: ...
@@ -716,6 +721,8 @@ class UnitAttributes:
         start: Each unit's start, in seconds.
         end: Each unit's end, in seconds.
         intervals: Interval tables of the dataset's annotation sets.
+        stored: The units' values of the dataset's own number and bool columns, in the dtypes they were written
+            with (see `annotations.Attributes.stored`).
     """
 
     values: dict[str, NDArray]
@@ -725,6 +732,7 @@ class UnitAttributes:
     start: NDArray
     end: NDArray
     intervals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    stored: dict[str, NDArray] = field(default_factory=dict)
 
     @property
     def rows(self) -> int:  # the planner's items are units
@@ -838,4 +846,4 @@ def unit_attributes(attrs: AttrsLike, units: Intervals | TimeWindows) -> UnitAtt
         vals["seconds"], kinds["seconds"] = end - start, AttrKind.NUMERIC
     if "row" not in vals:  # the unit's video, e.g. Distinct("row"): one unit per video in a batch
         vals["row"], kinds["row"] = row.astype(np.int32), AttrKind.CATEGORY
-    return UnitAttributes(vals, kinds, names, row, start, end)
+    return UnitAttributes(vals, kinds, names, row, start, end, stored={k: v[row] for k, v in attrs.stored.items()})

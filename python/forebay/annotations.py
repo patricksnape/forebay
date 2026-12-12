@@ -107,7 +107,8 @@ def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _
     """The scalar columns of one manifest version (a penstock), as a table in row order."""
     from forebay.tools import _manifest as M
 
-    tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [])  # (int32 as stored -> int64)
+    # (each number column in the dtype it was written with: rows.arrow can store int64 as int32)
+    tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [], M.read_meta(version, endpoint)["dtypes"])
     out = _table.Table({c: v for c, v in tbl.items() if not c.endswith((".object", ".offset", ".len")) and c != "_row"})
     if text:
         t = M.read_text_table(version, endpoint)
@@ -804,6 +805,9 @@ class Attributes:
         intervals: Set name to its interval table: `{"row", "start", "end", columns..., "kinds": {column:
             AttrKind}, "names"}`.
         rows: The number of rows.
+        stored: The dataset's own number and bool columns among the attributes, in the dtypes they were written
+            with (`values` holds them as float64, or integer `label` / `*_id` columns as category codes).
+            `Pipeline.fields` delivers these.
     """
 
     values: dict[str, NDArray]
@@ -811,6 +815,7 @@ class Attributes:
     names: dict[str, list[Any]]
     intervals: dict[str, dict[str, Any]]
     rows: int
+    stored: dict[str, NDArray] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for c, k in self.kinds.items():
@@ -851,44 +856,55 @@ def _manifest_stamp(ds: _Ds) -> tuple[int, int] | None:
     return st.st_size, st.st_mtime_ns
 
 
-def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]]:
+_Builtin: TypeAlias = tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]], dict[str, NDArray]]
+
+
+def builtin_attributes(ds: _Ds) -> _Builtin:
     """The dataset's own scalar columns as attributes.
 
-    Integer `label` / `class` columns and string columns with repeats are categories; other numbers are
-    numeric. Blob columns and unique keys are skipped.
+    Integer `label` / `class` columns are categories, and so are string columns declared categories (a path
+    template's fields) or with at most half their values distinct; other numbers and bools are numeric. Blob
+    columns, text columns and the row keys are skipped.
 
     Args:
         ds: The dataset or pack.
 
     Returns:
-        `(values, kinds, names)`.
+        `(values, kinds, names, stored)`: `stored` holds the number and bool attributes in the dtypes they were
+        written with (see `Attributes.stored`).
     """
     ck = (ds.uri, "__builtin__", _manifest_stamp(ds))
     if ck in _CACHE:
-        cached: tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]] = _CACHE[ck]
+        cached: _Builtin = _CACHE[ck]
         return cached
     vals: dict[str, NDArray] = {}
     kinds: dict[str, AttrKind] = {}
     names: dict[str, list[Any]] = {}
+    stored: dict[str, NDArray] = {}
     cols: dict[str, Any]
+    from forebay.tools import _manifest as M
+
     mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
+    declared = set(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"])
     cols = {c: v for c, v in mt.items() if c != "source"}
     for c, col in cols.items():
-        if isinstance(col, np.ndarray) and col.dtype.kind in "iuf":
+        if isinstance(col, np.ndarray) and col.dtype.kind in "biuf" and c != "id":
             idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
                            "chapter", "source", "split", "fold") or c.endswith("_id")
-            if idlike and col.dtype.kind in "iu" and c != "id":
+            if idlike and col.dtype.kind in "iu":
                 uniq, inv = np.unique(col, return_inverse=True)
                 vals[c], kinds[c] = inv.astype(np.int32), AttrKind.CATEGORY
                 names[c] = [int(x) for x in uniq]
-            elif c != "id":
+            else:
                 vals[c], kinds[c] = col.astype(float), AttrKind.NUMERIC
+            stored[c] = col
         elif isinstance(col, list) and all(x is None or isinstance(x, str) for x in col):
-            if len(set(col)) < 0.5 * len(col):
+            # (the test that keeps a string column out of text.arrow: one rule for both)
+            if c in declared or not M.is_text_column(col):
                 codes, nm = _codes(col)
                 vals[c], kinds[c], names[c] = codes, AttrKind.CATEGORY, nm
-    _CACHE[ck] = (vals, kinds, names)
-    return vals, kinds, names
+    _CACHE[ck] = (vals, kinds, names, stored)
+    return vals, kinds, names, stored
 
 
 @overload
@@ -926,7 +942,7 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
     avail = {} if ds.uri.startswith(("http://", "https://")) else _set_versions(ds)
     ep = _endpoint(ds)
     current = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", ep) if avail else ""
-    bv, bk, bn = builtin_attributes(ds)
+    bv, bk, bn, bs = builtin_attributes(ds)
     vals, kinds, names = dict(bv), dict(bk), dict(bn)
     ivals: dict[str, dict[str, Any]] = {}
     builtin = set(bv)
@@ -1001,7 +1017,7 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
     if not include:
         return dict(vals)
     n = n_rows or (len(next(iter(vals.values()))) if vals else dataset_rows(ds))
-    return Attributes(vals, kinds, names, ivals, n)
+    return Attributes(vals, kinds, names, ivals, n, {c: v for c, v in bs.items() if c in builtin})
 
 
 def dataset_rows(ds: _Ds) -> int:

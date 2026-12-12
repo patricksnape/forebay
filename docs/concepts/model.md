@@ -228,8 +228,9 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
 1. **The lane's outputs** are the decoded data, such as `image` for the image lane.
 2. **Dataset columns** come when you ask for them. `label` always comes with the image and video lanes,
-   and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Numbers arrive as `float32`.
-   String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
+   and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. A number or bool column arrives in the dtype it
+   was written with, so an `int64` ID stays exact; a number column with missing values arrives as `float64` with
+   NaN. String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
    Codes number the sorted values, so they do not depend on row order: a dataset and its primed dataset
    code a class the same way.
 3. **Metadata** says where each item came from. `row` is the dataset row, `position` is the position in
@@ -249,11 +250,13 @@ image     array  Tensor     uint8      (8, 3, 16, 16)        cuda:0
 label     array  Tensor     int64      (8,)                  cuda:0
 position  array  ndarray    int64      (8,)                  cpu
 row       array  ndarray    int64      (8,)                  cpu
+flip      array  Tensor     bool       (8,)                  cpu
 failures  count  int
 skipped   count  int
 epoch     array  ndarray    int64      (8,)                  cpu
+draw      array  ndarray    int64      (8,)                  cpu
 kind      array  Tensor     int64      (8,)                  cuda:0
-quality   array  Tensor     float32    (8,)                  cuda:0
+quality   array  Tensor     float64    (8,)                  cuda:0
 ['cat', 'dog', 'fox', 'owl']
 ```
 

@@ -197,7 +197,8 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
 
     kinds: dict[str, Kind] = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
     return M.write_indexed(root if "://" in root else os.path.abspath(root), blobs, scalars,
-                            objects, "forebay.tools.index_shards", out, endpoint, kinds)
+                            objects, "forebay.tools.index_shards", out, endpoint, kinds,
+                            categories=key.categories() if key is not None else ())
 
 
 def main(argv: Sequence[str] | None = None) -> None:

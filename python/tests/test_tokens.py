@@ -91,7 +91,7 @@ def test_mixture_blends_sources_by_proportion(tmp_path: Path) -> None:
     for corpus, n, base in (("web", 40_000, 0), ("code", 3000, 100_000)):
         (tmp_path / corpus).mkdir()
         ids = (base + np.arange(n)).astype(np.uint32)
-        for k, part in enumerate(np.array_split(ids, 3)):  # (several files per corpus: a category with repeats)
+        for k, part in enumerate(np.array_split(ids, 3)):
             np.save(tmp_path / corpus / f"{k}.npy", part)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.npy"),
                               path=forebay.index.Template("{corpus}/**"))
@@ -506,7 +506,7 @@ def test_packed_chunks_stay_bounded_across_epochs_on_several_ranks(tmp_path: Pat
 def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
     for corpus, base in (("web", 0), ("code", 100_000)):
         (tmp_path / corpus).mkdir()
-        for k in range(3):  # (several files per corpus: a category with repeats)
+        for k in range(3):
             np.save(tmp_path / corpus / f"{k}.npy", (base + 10_000 * k + np.arange(3000)).astype(np.uint32))
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.npy"), path=forebay.index.Template("{corpus}/**"))
     mix = forebay.Mixture("corpus", proportion={"code": 0.5})

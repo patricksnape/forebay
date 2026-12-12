@@ -79,6 +79,20 @@ class BytesOf:
 
 
 @dataclass(frozen=True)
+class FieldsOf:
+    """The function of a pipeline of `Pipeline.fields` alone.
+
+    The fields are the batch, gathered per step, with no blob read and no call per sample."""
+
+    def __call__(self, sample: Sample) -> dict[str, Any]:
+        """Return nothing of the sample: the stage adds the fields to the batch.
+
+        Args:
+            sample: The sample."""
+        return {}
+
+
+@dataclass(frozen=True)
 class Worker:
     """One of the Python stage's worker threads, as `Pipeline.python(worker_init=)` receives it.
 
@@ -203,11 +217,11 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     fields = None
     if pipe._fields:
         from forebay import _resolve_fields
-        from forebay.options import AttrKind
 
-        # (typed as the built-in lanes deliver them: categories int64, numbers float32)
-        fields = {k: (np.asarray(v, np.float32 if kind is AttrKind.NUMERIC else np.int64), kind)
-                  for k, (v, kind) in _resolve_fields(pipe).items()}
+        fields = _resolve_fields(pipe)  # (typed as the built-in lanes deliver them)
+    # (the built-in stages, fields alone and raw_bytes: the fields go into the batch, gathered by its rows)
+    table = isinstance(spec.fn, FieldsOf)
+    builtin = table or isinstance(spec.fn, BytesOf)
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 
@@ -249,7 +263,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             empty = n == 0 and len(uses) > 0
             uses = uses[:max(n, 1 if empty else 0)]
         t = time.perf_counter()
-        blobs = src.read([u[0] for u in uses], step=s, copy=copy)
+        blobs = [] if table else src.read([u[0] for u in uses], step=s, copy=copy)
         add_time("read_s", t)
         return s, uses, blobs, empty
 
@@ -317,12 +331,12 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             raise item
         s, uses, blobs, empty = item
         futs = []
-        for (row, position, epoch, copy, draw), b in zip(uses, blobs):
+        for (row, position, epoch, copy, draw), b in zip(uses, [] if table else blobs):
             smp = {Meta.ROW.value: row, Meta.POSITION.value: position, Meta.EPOCH.value: epoch,
                    Meta.DRAW.value: draw, SampleKey.COPY.value: copy, SampleKey.READ.value: read}
             smp.update(zip(cols, b))
             if fields:
-                for k, (v, _) in fields.items():
+                for k, v in fields.items():
                     smp[k] = v[row]
             futs.append(pool.submit(call, smp))
         inflight.append((s, uses, futs, empty))
@@ -350,15 +364,20 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             if fails_out is not None:
                 fails_out.append(len(fails))
             t = time.perf_counter()
-            batch = (spec.collate or default_collate)(outs)
-            if empty:
-                batch = _none_of(batch)
-            if dev is not None:
-                batch = _to_device(batch, dev)
+            if table:
+                batch = {}
+            else:
+                batch = (spec.collate or default_collate)(outs)
+                if empty:
+                    batch = _none_of(batch)
+                if dev is not None:
+                    batch = _to_device(batch, dev)
             add_time("collate_s", t)
             if isinstance(batch, dict):
                 rows, positions, epochs = np.asarray([u[:3] for u in delivered], np.int64).reshape(-1, 3).T.copy()
                 draws = np.asarray([u[4] for u in delivered], np.int64)
+                if builtin and fields:
+                    batch.update({k: pipe._lib.device(v[rows]) for k, v in fields.items()})
                 for name, v in ((Meta.ROW, rows), (Meta.POSITION, positions), (Meta.EPOCH, epochs),
                                 (Meta.DRAW, draws), (Meta.FAILURES, len(fails))):
                     batch.setdefault(name.value, v)
@@ -380,6 +399,8 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     """
     from forebay.plan_view import PlanView
 
+    spec = pipe._python
+    assert spec is not None
     src = row_source(pipe)
     s0 = pipe._start_step if start is None else start
     per = src.steps(s0, steps)
@@ -387,7 +408,7 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
     for i, uses in enumerate(per):
         rows = [u[0] for u in uses]
-        by = src.row_bytes(rows)
+        by = [0] * len(rows) if isinstance(spec.fn, FieldsOf) else src.row_bytes(rows)  # (fields alone read no blob)
         for j, (u, b) in enumerate(zip(uses, by)):
             for k, v in zip(("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes"),
                             (s0 + i, j, u[1], u[2], u[0], u[3], u[4], b)):

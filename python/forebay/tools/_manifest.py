@@ -160,11 +160,12 @@ def _narrow(col: Any) -> Any:
     return col
 
 
-def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str]) -> dict[str, Any]:
+def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str], dtypes: Mapping[str, str]) -> dict[str, Any]:
     """`rows` (a manifest's rows.arrow columns) with the compact stored forms rebuilt, in place.
 
-    Each blob column gets its full `.object` (uint32), `.offset` (uint64) and `.len` columns, and int32 columns
-    become int64, as the manifest's readers in Python expect."""
+    Each blob column gets its full `.object` (uint32), `.offset` (uint64) and `.len` columns, and an int32 column
+    becomes int64 unless it was written as int32 (`dtypes`: `read_meta`'s), so every column has the dtype it was
+    written with."""
     n = len(next(iter(rows.values()))) if rows else 0
     for c in blob_columns:
         if f"{c}.len" not in rows:  # (grouped: the locations are in the index)
@@ -174,7 +175,7 @@ def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str]) -> dict[str, A
         rows[f"{c}.offset"] = (np.asarray(rows[f"{c}.offset"], np.uint64) if f"{c}.offset" in rows
                                else np.zeros(n, np.uint64))
     for k, v in rows.items():
-        if isinstance(v, np.ndarray) and v.dtype == np.int32:
+        if isinstance(v, np.ndarray) and v.dtype == np.int32 and dtypes.get(k) != "int32":
             rows[k] = v.astype(np.int64)
     return rows
 
@@ -187,8 +188,9 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     d = current(manifest_path, endpoint)
     rows = _table.read(d + "/rows.arrow", endpoint)
     rows.pop("_row", None)  # (a grouped manifest's row number: its locations come from the index)
-    blob_columns = read_meta(d, endpoint)["blob_columns"]
-    widen_rows(rows, blob_columns)
+    meta = read_meta(d, endpoint)
+    blob_columns = meta["blob_columns"]
+    widen_rows(rows, blob_columns, meta["dtypes"])
     rows.update(grouped_locations(d, blob_columns, endpoint))
     t = read_text_table(d, endpoint)
     if t is not None:
@@ -403,10 +405,13 @@ def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
          **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {}),
          **({"files": [str(meta["files"])]} if meta.get("files") else {})}
     blobs, text = list(meta.get("blob_columns", [])), set(meta.get("text_columns", []))
+    cats = set(meta.get("category_columns", []))
     names = blobs + [c for c in meta.get("scalar_columns", []) if c not in blobs]
-    roles = ["blob" if c in blobs else "text" if c in text else "scalar" for c in names]
-    kinds = meta.get("kinds") or {}
+    roles = ["blob" if c in blobs else "text" if c in text else "category" if c in cats else "scalar" for c in names]
+    kinds, dtypes = meta.get("kinds") or {}, meta.get("dtypes") or {}
     k = encode_kinds({c: kinds.get(c) for c in names})
+    # (a scalar column's dtype is its number type as written; a blob's is its kind's)
+    k["dtype"] = [d if c in blobs else dtypes.get(c) for c, d in zip(names, k["dtype"])]
     cols = {"name": names, "role": roles, **{c: v for c, v in k.items() if c != "name"}}
     return _table.encode(m), _table.encode(cols)
 
@@ -508,8 +513,10 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
 
     Returns:
         `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
-        kinds, row_keys, files}` (`row_keys`: the rows' key digest, `row_key_digest`; `files`: the objects' sizes
-        and modification times when it was written, `files_stamp`, for a local dataset).
+        category_columns, kinds, dtypes, row_keys, files}` (`category_columns`: string columns declared categories,
+        `stage_manifest(categories=)`; `dtypes`: each number or bool scalar column's dtype as written, which
+        rows.arrow may store narrower; `row_keys`: the rows' key digest, `row_key_digest`; `files`: the objects'
+        sizes and modification times when it was written, `files_stamp`, for a local dataset).
 
     Raises:
         FileNotFoundError: No manifest there."""
@@ -523,7 +530,9 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
             "blob_columns": [n for n, r in zip(names, roles) if r == "blob"],
             "scalar_columns": [n for n, r in zip(names, roles) if r != "blob"],
             "text_columns": [n for n, r in zip(names, roles) if r == "text"],
+            "category_columns": [n for n, r in zip(names, roles) if r == "category"],
             "kinds": decode_kinds(c),
+            "dtypes": {n: d for n, r, d in zip(names, roles, _table.tolist(c["dtype"])) if r != "blob" and d},
             "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None,
             "files": _table.tolist(m["files"])[0] if "files" in m else None}
 
@@ -638,7 +647,8 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
                    group_rows: int | None = None, tmpdir: str | None = None,
-                   carry: "str | None | bool" = True, carry_endpoint: str | None = None) -> "Staged":
+                   carry: "str | None | bool" = True, carry_endpoint: str | None = None,
+                   categories: Sequence[str] = ()) -> "Staged":
     """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -655,6 +665,10 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
     when they reach them (`index/`), instead of per-row object / offset / length columns in rows.arrow.
 
+    `categories`: string columns declared categories (a path template's fields), recorded with the role
+    `category`: attributes however many distinct values they have. Other string columns are categories when at
+    most half their values are distinct (`is_text_column`).
+
     Returns the staged version."""
     n = len(next(iter(blobs.values()))[0]) if blobs else len(next(iter(scalars.values())))
     rows: dict[str, Any] = {}
@@ -669,9 +683,13 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         required += [k for k in (f"{name}.object", f"{name}.offset", f"{name}.len") if k in rows]
     index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
+    dtypes: dict[str, str] = {}  # (each number column's dtype as written: rows.arrow may hold it narrower)
     for name, v in scalars.items():
-        col = _narrow(_scalar(v))
-        (text if is_text_column(col) else rows)[name] = col
+        col = _scalar(v)
+        if isinstance(col, np.ndarray) and col.dtype.kind in "biuf":
+            dtypes[name] = col.dtype.name
+        col = _narrow(col)
+        (text if is_text_column(col) and name not in categories else rows)[name] = col
     scheme = split(dataset_uri)[0]
     if out is None and scheme in ("http", "https"):
         raise ValueError("http(s) datasets are read-only: pass out= (then serve it as <dataset>/_forebay)")
@@ -680,7 +698,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
     members = _version_members(rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs,
-                               scalars, builder, kinds, index)
+                               scalars, builder, kinds, dtypes, [c for c in categories if c in scalars], index)
     if carry is True:
         try:
             carry, carry_endpoint = manifest_path(base, endpoint), endpoint
@@ -931,23 +949,24 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None) -> str:
+                   group_rows: int | None = None, categories: Sequence[str] = ()) -> str:
     """Write a manifest and publish it (`stage_manifest`, then `publish`).
 
     Returns the published penstock's URI."""
     return publish(stage_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds,
-                                  dataset_version, group_rows))
+                                  dataset_version, group_rows, categories=categories))
 
 
 def write_indexed(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
                   scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                   out: str | None = None, endpoint: str | None = None,
                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                  rows: int | None = None) -> "Indexed":
+                  rows: int | None = None, categories: Sequence[str] = ()) -> "Indexed":
     """`write_manifest`, returning what an indexer gives its caller: the dataset and the published version."""
     from forebay.tools._indexed import indexed
 
-    path = write_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds, dataset_version)
+    path = write_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds, dataset_version,
+                          categories=categories)
     if rows is None:
         first = next(iter(blobs.values()), None)
         rows = len(first[0]) if first is not None else len(next(iter(scalars.values()), []))
@@ -957,8 +976,8 @@ def write_indexed(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Seq
 def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],
                      objects: Sequence[str], n: int, dataset_uri: str, scheme: str, dataset_version: int,
                      blobs: Mapping[str, Any], scalars: Mapping[str, Any], builder: str,
-                     kinds: Mapping[str, "Kind | JSON"] | None,
-                     index: "GroupedIndex | None" = None) -> dict[str, bytes]:
+                     kinds: Mapping[str, "Kind | JSON"] | None, dtypes: Mapping[str, str],
+                     categories: Sequence[str], index: "GroupedIndex | None" = None) -> dict[str, bytes]:
     """One manifest version's tables, `{member name: Arrow IPC bytes}`, in the order the penstock stores them."""
     members: dict[str, bytes] = {}
 
@@ -989,8 +1008,8 @@ def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Map
                                          required=["fragment_id", "first_row", "rows"]))
     meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
                   "dataset_version": int(dataset_version), "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
-                  "text_columns": list(text), "builder": builder, "row_keys": row_key_digest({**scalars, **rows}),
-                  "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()},
+                  "text_columns": list(text), "category_columns": list(categories), "builder": builder, "row_keys": row_key_digest({**scalars, **rows}),
+                  "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()}, "dtypes": dict(dtypes),
                   "files": files_stamp(dataset_uri, objects)}
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)

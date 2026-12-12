@@ -273,7 +273,8 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
                   "loss_mask": DType.UINT8}
     kinds = {"tokens": Kind(Codec.RAW, dtype=found), **{c: Kind(Codec.RAW, dtype=doc_dtypes[c]) for c in blobs
                                                          if c != "tokens"}}
-    return M.write_indexed(dataset_uri, blobs, scalars, objects, "forebay.tools.index_tokens", out, endpoint, kinds)
+    return M.write_indexed(dataset_uri, blobs, scalars, objects, "forebay.tools.index_tokens", out, endpoint, kinds,
+                           categories=path.categories() if path is not None else ())
 
 
 def main(argv: Sequence[str] | None = None) -> None:

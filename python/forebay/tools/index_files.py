@@ -103,6 +103,13 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
             the files are not all in the dataset's store.
     """
+    return _index_table(dataset_uri, rows, files, scalars, out, endpoint, key)
+
+
+def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]",
+                 files: Mapping[str, File], scalars: Sequence[str] | None = None, out: str | None = None,
+                 endpoint: str | None = None, key: str | None = None, categories: Sequence[str] = ()) -> Indexed:
+    # (`index_table`; `categories`: string columns declared categories besides the file columns' path templates')
     dataset_uri = location(dataset_uri)
     from forebay.annotations import _read_table
 
@@ -209,7 +216,9 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         first_ref = next((r for r in refs[c] if r is not None), None)
         maybe_kinds[c] = spec.kind if spec.kind is not None else (infer(first_ref[0], first_ref[1]) if first_ref else None)
     kinds = {c: k for c, k in maybe_kinds.items() if k is not None}
-    return M.write_indexed(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
+    cats = [*categories, *(k for spec in files.values() if spec.path is not None for k in spec.path.categories())]
+    return M.write_indexed(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds,
+                           categories=cats)
 
 
 def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
@@ -272,7 +281,8 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
         root = (canonical(glob_root(files if "://" in files else files.replace(os.sep, "/"))) + "/"
                 if glob and isinstance(files, str) else common_dir(canon))
         rows.update(path.columns(canon, root.rstrip("/") + "/" if root else ""))
-    return index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint)
+    return _index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint,
+                        categories=path.categories() if path is not None else ())
 
 
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")

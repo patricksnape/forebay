@@ -84,6 +84,13 @@ class Template:
         named = [k for k in self._kinds if k != self.label]
         return (["label", "class"] if self.label is not None else []) + named
 
+    def categories(self) -> list[str]:
+        """Return the string columns this template adds (`class` for its label field).
+
+        They are categories of the rows, however many distinct values they have."""
+        return (["class"] if self.label is not None else []) + [
+            k for k, kind in self._kinds.items() if kind == "str" and k != self.label]
+
     def columns(self, paths: Sequence[str], root: str, keys: bool = False) -> dict[str, list[Any]]:
         """Return the fields of `paths` (relative to `root`, or this template's own root) as columns.
 

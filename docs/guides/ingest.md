@@ -91,7 +91,8 @@ classes: ['ant', 'zebra'] | val codes follow train's: [1]
 
 The pattern is matched against each path below the glob's fixed part, or below the common directory of a list
 of paths (`root=` sets another). Every path must match: one that does not raises an error naming it, rather than
-a row quietly losing its fields. `classes=` fixes the codes, such as a validation split's to the training split's.
+a row quietly losing its fields. A string field is a category attribute however many files share each value.
+`classes=` fixes the codes, such as a validation split's to the training split's.
 Two layouts are ready-made:
 
 | template | the class is |
@@ -124,8 +125,8 @@ torch.Size([4, 4, 4]) [0.0, 0.0, 10.0, 10.0] [0.0, 0.0, 1.0, 1.0]
 ```
 
 Every column that is not a file becomes a scalar column, which filters, weights, rules and `.fields()` can
-use ([Annotations](annotations.md)). Columns of mostly distinct strings, such as `scene` here, are stored as
-text rather than as attributes. The rows can also be given as a path to a `.csv`, `.parquet` or `.jsonl`
+use ([Annotations](annotations.md)). Columns of strings more than half of which are distinct, such as `scene`
+here, are stored as text rather than as attributes. The rows can also be given as a path to a `.csv`, `.parquet` or `.jsonl`
 file.
 
 ## WebDataset shards

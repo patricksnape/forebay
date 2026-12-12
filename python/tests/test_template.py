@@ -123,3 +123,25 @@ def test_an_index_result_feeds_a_plan(tmp_path):
     assert res.columns[0] == "image" and "label" in res.columns
     plan = forebay.Plan(res.dataset, global_batch_size=2)
     assert len(plan.source) == 2
+
+
+@pytest.mark.parametrize("per", [1, 2, 3])
+def test_a_template_field_is_a_category_however_many_files_share_a_value(tmp_path, per):
+    """A template's string field is a category of the rows, even when half or all of its values are distinct."""
+    for corpus in ("code", "web"):
+        (tmp_path / "tok" / corpus).mkdir(parents=True)
+        for k in range(per):
+            np.save(tmp_path / "tok" / corpus / f"{k}.npy", np.arange(100, dtype=np.uint32))
+    ix = forebay.index.tokens(str(tmp_path / "tok"), str(tmp_path / "tok" / "**/*.npy"),
+                              path=forebay.index.Template("{corpus}/**"))
+    a = forebay.attributes(ix.dataset)
+    assert a.names["corpus"] == ["code", "web"]
+    assert a["corpus"].tolist() == [0] * per + [1] * per
+    _tree(tmp_path / "img", [f"{c}/{k}.jpg" for c in ("ant", "bee") for k in range(per)])
+    files = forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"),
+                                path=forebay.index.Template("{kind}/{_}"))
+    a = forebay.attributes(files.dataset)
+    assert a.names["kind"] == ["ant", "bee"] and a["kind"].tolist() == [0] * per + [1] * per
+    table = forebay.index.table(str(tmp_path / "t"), {"image": sorted(str(p) for p in (tmp_path / "img").rglob("*.jpg"))},
+                                files={"image": forebay.index.File(path=forebay.index.Template("{kind}/{_}"))})
+    assert forebay.attributes(table.dataset).names["kind"] == ["ant", "bee"]

@@ -137,7 +137,8 @@ Differences to know:
   is the escape hatch, not the fast path ([Custom kernels and .map](kernels.md#which-to-use)).
 - The returned batch stays on the host unless you give a device.
 - Dataset columns named with `.fields(...)` are keys of the sample dict. The collated batch holds them as
-  arrays, with categories as `int64` and numbers as `float32`, as the built-in lanes deliver them.
+  arrays, with categories as `int64` and numbers in the dtype they were written with, as the built-in lanes deliver
+  them.
 
 Some existing `Dataset` classes cannot be turned into a manifest, such as one over a database cursor or an
 in-memory structure. To keep using one, index its sample ids as a table, and look each sample up inside

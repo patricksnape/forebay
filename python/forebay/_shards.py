@@ -1036,10 +1036,14 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     blobs = {c: (u_obj[refs[c]].tolist(), u_off[refs[c]].tolist(), u_len[refs[c]].tolist()) for c in cols}
     rows_tbl, _, meta = _read_manifest(spec.src_uri, spec.endpoint)
     perm = spec.perm
-    scalars: dict[str, list[Any]] = {}
+    scalars: dict[str, Any] = {}
     for c in [c for c in meta["scalar_columns"] if c in rows_tbl]:
-        col = _table.tolist(rows_tbl[c])
-        scalars[c] = [col[int(r)] for r in perm]
+        v = rows_tbl[c]
+        if isinstance(v, np.ndarray) and v.dtype != object:  # (numbers and bools keep their dtype)
+            scalars[c] = v[np.asarray(perm, np.int64)]
+        else:
+            col = _table.tolist(v)
+            scalars[c] = [col[int(r)] for r in perm]
     # Provenance: each primed row's row in the source (composed through a primed dataset of a primed dataset: the
     # source's own source_row is carried above), for side tables keyed by the original rows (forebay.source_rows).
     scalars.setdefault("source_row", [int(r) for r in perm])
@@ -1079,7 +1083,7 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     staged = M.stage_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
                               group_rows=spec.group_rows,
                               carry=M.manifest_path(spec.src_uri.rstrip("/") + "/_forebay", spec.endpoint),
-                              carry_endpoint=spec.endpoint)
+                              carry_endpoint=spec.endpoint, categories=meta["category_columns"])
     carried = sorted({n.split("/")[1] for n, _, _, _ in _forebay.penstock_index(staged.path)
                       if n.startswith("annotations/") and n.endswith("/meta.arrow")})
     if carried:

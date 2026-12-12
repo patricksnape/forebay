@@ -61,8 +61,8 @@ class AvaMap:
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         cam = b["camera"].long().cuda()
-        # The head pose is 12 scalar fields, a 3 x 4 matrix per sample.
-        hp = torch.stack([b[f"pose{k}"] for k in range(12)], 1).cuda().view(-1, 3, 4)
+        # The head pose is 12 float64 scalar fields, a 3 x 4 float32 matrix per sample.
+        hp = torch.stack([b[f"pose{k}"] for k in range(12)], 1).cuda().float().view(-1, 3, 4)
         R, t = hp[:, :, :3], hp[:, :, 3]
         out = dict(b)
         out["camrot"] = (R.transpose(1, 2) @ self.rot[cam].transpose(1, 2)).transpose(1, 2)

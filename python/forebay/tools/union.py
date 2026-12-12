@@ -96,4 +96,6 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
         for c in scalar_cols:
             scalars[c].extend(_pylist(rows[c]) if c in cols else [None] * n)
         scalars["dataset"].extend([name] * n)
-    return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint)
+    # (the parts' declared categories, and `dataset`: a category however many rows each dataset has)
+    cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]
+    return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint, categories=cats)
