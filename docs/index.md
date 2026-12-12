@@ -74,7 +74,7 @@ nothing more, because the GPUs and DDP's gradient exchange set the pace
 ([measured on 4 A100s](concepts/performance.md#measured-on-4-a100s)). [`pipe.explain()`](concepts/explain.md)
 says which case a run is in, and `pipe.ceiling(train_step)` how fast its step could go with free data. On one
 Ryzen 5 3600 with an RTX 2060 SUPER, forebay delivered timm's ImageNet augmentation 12 times faster than a torch
-`DataLoader` at its best worker count, but trained ResNet-18 only 13% faster, because the GPU set the pace
+`DataLoader` at its best worker count, but trained ResNet-18 only 12% faster, because the GPU set the pace
 ([measured in the migration guide](guides/migrate-pytorch.md#worker-processes-against-forebay-measured)).
 
 ## So plan ahead
