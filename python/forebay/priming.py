@@ -777,7 +777,8 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     p2 = replace(p2, **ims, _more_images=more)
     if p2._video is None and not p2._more_videos and not isinstance(p2.plan.units, forebay.UnitTable):
         return p2
-    scale = _video_scales(pipe.plan.source, src, rows)  # (per primed row: primed / source size, x and y)
+    vcol = (p2._video or next(iter(p2._more_videos), None) or forebay._Video()).column
+    scale = _video_scales(pipe.plan.source, src, rows, vcol)  # (per primed row: primed / source size, x and y)
 
     def boxes(bx: Sequence[Sequence[float]], at: Sequence[int]) -> tuple[tuple[float, float, float, float], ...]:
         return tuple((b[0] * scale[i][0], b[1] * scale[i][1], b[2] * scale[i][0], b[3] * scale[i][1])
@@ -806,15 +807,17 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     return p2
 
 
-def _video_scales(source: "Dataset | Pack", primed: "Dataset", rows: I64) -> list[tuple[float, float]]:
-    """Per primed row: (primed width / source width, primed height / source height); 1 where unknown."""
+def _video_scales(source: "Dataset | Pack", primed: "Dataset", rows: I64, column: str) -> list[tuple[float, float]]:
+    """Per primed row: (primed width / source width, primed height / source height) of video column `column`; 1 where unknown."""
+    from forebay import _forebay
     from forebay.annotations import attributes
 
     a, b = attributes(source), attributes(primed)
-    if not all(k in a and k in b for k in ("width", "height")):
+    an, bn = _forebay.size_columns(column, list(a.keys())), _forebay.size_columns(column, list(b.keys()))
+    if an is None or bn is None:
         return [(1.0, 1.0)] * len(rows)
-    sw, sh = np.asarray(a["width"], np.float64)[rows], np.asarray(a["height"], np.float64)[rows]
-    pw, ph = np.asarray(b["width"], np.float64), np.asarray(b["height"], np.float64)
+    sw, sh = np.asarray(a[an[0]], np.float64)[rows], np.asarray(a[an[1]], np.float64)[rows]
+    pw, ph = np.asarray(b[bn[0]], np.float64), np.asarray(b[bn[1]], np.float64)
     return [(pw[i] / sw[i] if sw[i] > 0 and pw[i] > 0 else 1.0, ph[i] / sh[i] if sh[i] > 0 and ph[i] > 0 else 1.0)
             for i in range(len(rows))]
 
@@ -999,6 +1002,7 @@ def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
     size (its bucket's, else `size`) one to one, with 1.43x headroom for random crop jitter or unit boxes; the
     largest over the videos (the encode never scales a smaller video up). Without the videos' sizes in the
     manifest: the largest output side, with the headroom when cropping."""
+    from forebay import _forebay
     from forebay.annotations import attributes
     from forebay.options import VideoCrop
 
@@ -1007,12 +1011,13 @@ def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
     jitter = any(vd.crop_jitter) or vd.crop is VideoCrop.UNITS
     head = 1.43 if jitter else 1.0
     a = attributes(pipe.plan.source)
+    names = _forebay.size_columns(vd.column, list(a.keys()))
     boxes = vd.crop if vd.crop is not None and not isinstance(vd.crop, VideoCrop) else None
-    if "width" not in a or "height" not in a or vd.crop is VideoCrop.UNITS:
+    if names is None or vd.crop is VideoCrop.UNITS:
         oh, ow = max(shapes, key=lambda s: max(s))
         side = int(max(oh, ow) * (1.43 if vd.crop is not None or jitter else 1.0))
         return side + side % 2
-    ws, hs = np.asarray(a["width"], np.float64), np.asarray(a["height"], np.float64)
+    ws, hs = np.asarray(a[names[0]], np.float64), np.asarray(a[names[1]], np.float64)
     need, src_short = 0.0, 0.0
     for v in range(len(ws)):
         w, h = ws[v], hs[v]

@@ -805,7 +805,7 @@ class UnitTable:
 
     @classmethod
     def multiview(cls, ds: Dataset | Pack, clips: int = 5, crops: int = 3, frames: int = 16, stride: int = 1,
-                  short: int = 224) -> UnitTable:
+                  short: int = 224, column: str = "media") -> UnitTable:
         """Build the units for test-time multi-view evaluation, as mmaction2's `SampleFrames(test_mode=True)` with `ThreeCrop` or `CenterCrop`.
 
         For each video, Forebay places `clips` clips at the centres of equal parts of the frames, leaving room for a clip
@@ -826,6 +826,7 @@ class UnitTable:
             frames: The frames per clip.
             stride: The source-frame stride within a clip.
             short: The short side the boxes are measured at, as in `Resize(-1, short)`.
+            column: The video column, as `Pipeline.video(column=)`: its frame sizes place the boxes.
 
         Returns:
             The unit table, with a box for each unit.
@@ -834,13 +835,16 @@ class UnitTable:
             ValueError: `crops` is not 1 or 3."""
         if crops not in (1, 3):
             raise ValueError("multiview: crops 1 (centre) or 3 (ThreeCrop)")
-        a = Pipeline(Plan(ds, global_batch_size=1)).video().attributes().values
+        a = Pipeline(Plan(ds, global_batch_size=1)).video(column=column).attributes().values
+        wh = _forebay.size_columns(column, list(a))
+        if wh is None:
+            raise ValueError(f"UnitTable.multiview: the dataset records no frame sizes of video column {column!r}")
         vid: list[int] = []
         st: list[float] = []
         en: list[float] = []
         box: list[tuple[float, float, float, float]] = []
         ori = frames * stride
-        for v, (n, fps, w, h) in enumerate(zip(a["frames"], a["fps"], a["width"], a["height"])):
+        for v, (n, fps, w, h) in enumerate(zip(a["frames"], a["fps"], a[wh[0]], a[wh[1]])):
             n, w, h = int(n), int(w), int(h)
             avg = (n - ori + 1) / clips
             offs = [int(i * avg + avg / 2) if n > ori - 1 else 0 for i in range(clips)]
@@ -1619,7 +1623,7 @@ class Pipeline:
 
     def _resolved_video(self, vd: _Video) -> _Video:
         """`vd` with its stored size filled in (a video column no transform sized)."""
-        return vd if vd.size is not None else replace(vd, size=self._stored_size())
+        return vd if vd.size is not None else replace(vd, size=self._stored_size(vd.column))
 
     def _left_behind(self, cols: Sequence[str], targets: Mapping[str, Role | str] | None) -> dict[str, Role]:
         """Return the spatial targets decoder-side sizing of `cols` would not handle.
@@ -1748,23 +1752,25 @@ class Pipeline:
                                  "they were added after the chain that sizes the images; read them (or name them in "
                                  "its targets=) before that .transform()")
 
-    def _stored_size(self) -> tuple[int, int]:
-        """The one `(height, width)` every image is stored at, from the dataset's recorded sizes.
+    def _stored_size(self, column: str) -> tuple[int, int]:
+        """The one `(height, width)` every image of `column` is stored at, from the dataset's recorded sizes.
 
         Raises:
-            ValueError: The dataset records no image sizes, or the images are not all one size."""
-        k = "_stored_size"
+            ValueError: The dataset records no sizes of `column`, or its images are not all one size."""
+        k = f"_stored_size:{column}"
         if k in self._state:
             hw: tuple[int, int] = self._state[k]
             return hw
         a = self.attributes()
-        if "width" not in a.keys() or "height" not in a.keys():
+        names = _forebay.size_columns(column, list(a.keys()))
+        if names is None:
             raise ValueError("Pipeline.image: the images keep their stored size until a transform sizes them, and "
-                             "this dataset records no image sizes (width, height) to check that they are all one "
+                             f"this dataset records no sizes of column {column!r} (width, height) to check that they "
+                             "are all one "
                              "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)). "
                              "forebay.index.files records the sizes of local images when every file's header "
                              "reads, and warns which files it could not read")
-        both = np.stack([np.asarray(a["height"], np.int64), np.asarray(a["width"], np.int64)], 1)
+        both = np.stack([np.asarray(a[names[1]], np.int64), np.asarray(a[names[0]], np.int64)], 1)
         shapes, counts = np.unique(both, axis=0, return_counts=True)
         if len(shapes) != 1:
             top = np.argsort(-counts)[:3]
@@ -1816,7 +1822,7 @@ class Pipeline:
         That is an image column no transform sized, or a centre crop of images stored at one size."""
         if im.size is not None and not (im.stored_crop and im.crop_resize is None):
             return im
-        hw = self._stored_size()
+        hw = self._stored_size(im.column)
         if im.size is None:
             return replace(im, size=hw)
         return replace(im, crop_resize=hw)  # (CenterCrop alone: the centre of the stored size, not resized)
@@ -4574,9 +4580,10 @@ class Pipeline:
             if "_pool_sizes" not in self._state:
                 try:
                     a = self.attributes()
-                    w, h = a["width"], a["height"]
-                    self._state["_pool_sizes"] = [(int(x), int(y)) for x, y in zip(w, h)]
-                except (KeyError, ValueError):
+                    names = _forebay.size_columns(self._image.column, list(a.keys()))
+                    self._state["_pool_sizes"] = None if names is None else [
+                        (int(x), int(y)) for x, y in zip(a[names[0]], a[names[1]])]
+                except ValueError:
                     self._state["_pool_sizes"] = None
             if self._state["_pool_sizes"] is not None:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
@@ -4597,7 +4604,9 @@ class Pipeline:
         if "_wh" not in self._state:
             from forebay.annotations import set_sizes
 
-            self._state["_wh"] = None if self.plan.source.kind is SourceKind.PACK else set_sizes(self.plan.source)
+            assert self._image is not None  # (an image lane's crops)
+            self._state["_wh"] = None if self.plan.source.kind is SourceKind.PACK else set_sizes(self.plan.source,
+                                                                                               self._image.column)
         wh = self._state["_wh"]
         if wh is not None:
             cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], draws)
@@ -4725,9 +4734,11 @@ class Pipeline:
             b = np.asarray(self.attributes()[im.bucket_of], np.int64)
         else:
             attrs = self.attributes()
-            if "width" not in attrs or "height" not in attrs:
-                raise ValueError("image buckets: the dataset has no width / height attributes; pass bucket_of=")
-            ar = np.log(np.maximum(np.asarray(attrs["width"], float), 1) / np.maximum(np.asarray(attrs["height"], float), 1))
+            names = _forebay.size_columns(im.column, list(attrs.keys()))
+            if names is None:
+                raise ValueError(f"image buckets: the dataset records no sizes of column {im.column!r} (width / "
+                                 "height attributes); pass bucket_of=")
+            ar = np.log(np.maximum(np.asarray(attrs[names[0]], float), 1) / np.maximum(np.asarray(attrs[names[1]], float), 1))
             target = np.log(np.asarray([w / h for h, w in im.buckets]))
             b = np.abs(ar[:, None] - target[None, :]).argmin(1)
         if (b < 0).any() or (b >= len(im.buckets)).any():
@@ -5238,7 +5249,11 @@ class Pipeline:
         if im.crop is Crop.SHORT_EDGE:
             assert im.crop_resize is not None  # (set from short_edge=)
             a = self.attributes()
-            se_w, se_h = np.asarray(a["width"]), np.asarray(a["height"])
+            names = _forebay.size_columns(im.column, list(a.keys()))
+            if names is None:
+                raise ValueError(f"Pipeline.image: forebay.ResizeShortestEdge needs each image's size, and the dataset "
+                                 f"records no sizes of column {im.column!r} (width, height)")
+            se_w, se_h = np.asarray(a[names[0]]), np.asarray(a[names[1]])
             kw.update(crop_mode="short_edge", short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
                       item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)])
         elif im.crop is not Crop.RANDOM_RESIZED:

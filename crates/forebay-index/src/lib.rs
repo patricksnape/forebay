@@ -13,7 +13,7 @@ mod libav;
 mod matroska;
 
 pub use codec::CodecError;
-pub use ingest::{IngestError, IngestOptions, ingest, ingest_with};
+pub use ingest::{IngestError, IngestOptions, ingest, ingest_bytes, ingest_with};
 use serde::{Deserialize, Serialize};
 
 /// Rational time base: a timestamp `t` means `t * num / den` seconds.

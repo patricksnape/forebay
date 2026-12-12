@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import forebay
-from forebay import writer
+from forebay import _forebay, writer
 
 
 class Scans:
@@ -300,7 +300,7 @@ def test_video_arrays_are_encoded_and_read_by_the_video_lane(tmp_path: Path) -> 
 
 
 @needs_ffmpeg
-def test_a_second_video_column_gets_only_its_index(tmp_path: Path) -> None:
+def test_a_second_video_column_gets_its_index_and_sizes(tmp_path: Path) -> None:
     class Two:
         def __len__(self) -> int:
             return 2
@@ -310,8 +310,8 @@ def test_a_second_video_column_gets_only_its_index(tmp_path: Path) -> None:
 
     spec = writer.Video(fps=4.0, gop=None)
     forebay.index.from_loader(str(tmp_path / "ds"), Two(), {"a": spec, "b": spec})
-    assert set(forebay.Dataset(str(tmp_path / "ds"))[0]) == {"duration_s", "fps", "frames", "width", "height",
-                                                              "video_codec", "id"}
+    assert set(forebay.Dataset(str(tmp_path / "ds"))[0]) == {"duration_s", "fps", "frames", "video_codec", "id",
+                                                              "a_width", "a_height", "b_width", "b_height"}
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
     pipe = forebay.Pipeline(plan).video(frames=4, column="a").video(frames=4, column="b")
     _, batch = next(iter(pipe.to_numpy()))
@@ -341,9 +341,44 @@ def test_video_needs_fps_and_a_number_gop_to_encode_frames() -> None:
         writer._video_bytes("v", writer.Video(gop=None), np.zeros((2, 16, 16, 3), np.uint8))
     with pytest.raises(ValueError, match="seconds or None"):
         writer._video_bytes("v", writer.Video(fps=4.0), np.zeros((2, 16, 16, 3), np.uint8))
-    with pytest.raises(ValueError, match="NVENC"):
-        writer._video_bytes("v", writer.Video(fps=4.0, gop=None, encoder=forebay.options.Encoder.NVENC),
-                            np.zeros((2, 16, 16, 3), np.uint8))
+
+
+@needs_ffmpeg
+def test_image_and_video_columns_each_record_their_sizes(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    clips = Clips(n=4, frames=12, hw=(32, 48))
+    images = [rng.integers(0, 256, (12, 16, 3), dtype=np.uint8) for _ in range(4)]
+    schema = {"image": writer.Image(), "video": writer.Video(fps=12.0, gop=0.5, crf=10), "label": np.int64}
+    with writer.Writer(str(tmp_path / "ds"), schema) as w:
+        w.write({"image": images, "video": [clips[i]["video"] for i in range(4)], "label": list(range(4))})
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    a = forebay.attributes(ds)
+    assert "width" not in a and "height" not in a
+    assert list(np.asarray(a["image_width"])) == [16] * 4 and list(np.asarray(a["image_height"])) == [12] * 4
+    assert list(np.asarray(a["video_width"])) == [48] * 4 and list(np.asarray(a["video_height"])) == [32] * 4
+    assert list(np.asarray(a["frames"])) == [12] * 4
+    assert _forebay.size_columns("image", list(a.keys())) == ("image_width", "image_height")
+    assert _forebay.size_columns("video", list(a.keys())) == ("video_width", "video_height")
+    assert _forebay.size_columns("media", list(a.keys())) is None
+    plan = forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
+    # Each lane keeps its column's stored size, checked from that column's own sizes.
+    _, b = next(iter(forebay.Pipeline(plan).image(column="image").to_numpy()))
+    assert np.asarray(b["image"]).shape == (4, 3, 12, 16)
+    np.testing.assert_array_equal(np.asarray(b["image"])[2], images[2].transpose(2, 0, 1))
+    pipe = forebay.Pipeline(plan).video(frames=12, column="video", align=forebay.Align.KEYFRAME)
+    assert abs(float(pipe.attributes().values["duration_s"][0]) - 1.0) < 0.1
+    _, v = next(iter(pipe.to_numpy()))
+    assert np.asarray(v["video"]).shape == (4, 12, 3, 32, 48)
+    # The planner's units take the video column's frame size: a centre box of the short side.
+    units = forebay.UnitTable.multiview(ds, clips=1, crops=1, frames=4, short=32, column="video")
+    assert units.box is not None and tuple(units.box[0]) == (8.0, 0.0, 40.0, 32.0)
+
+
+def test_size_columns_prefer_the_columns_own() -> None:
+    assert _forebay.size_columns("image", ["width", "height", "label"]) == ("width", "height")
+    assert _forebay.size_columns("image", ["width", "height", "image_width", "image_height"]) == \
+        ("image_width", "image_height")
+    assert _forebay.size_columns("image", ["image_width", "height"]) is None
 
 
 class Tones:
@@ -417,3 +452,14 @@ def test_audio_rejects_a_bad_rate_and_codec() -> None:
         writer.Audio(0)
     with pytest.raises(TypeError):
         writer.Audio(8000, "flac")  # type: ignore[arg-type]
+
+
+@needs_ffmpeg
+def test_media_in_memory_indexes_as_its_file(tmp_path: Path) -> None:
+    video = writer._video_bytes("v", writer.Video(fps=12.0, gop=0.5), Clips()[1]["video"])
+    audio = writer._audio_bytes("a", writer.Audio(16000), Tones()[0]["audio"])
+    for name, data in (("v.mp4", video), ("a.flac", audio)):
+        (tmp_path / name).write_bytes(data)
+        assert _forebay.ingest_bytes(data) == _forebay.ingest(str(tmp_path / name))
+    with pytest.raises(RuntimeError, match="in memory"):
+        _forebay.ingest_bytes(b"not media")

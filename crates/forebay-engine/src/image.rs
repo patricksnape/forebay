@@ -74,16 +74,18 @@ enum Items {
         m: Arc<forebay_manifest::Manifest>,
         blob: usize,
         labels: Option<forebay_manifest::IntColumn>,
-        /// The `width` and `height` columns, when the manifest records them (batches report crop boxes and flips).
+        /// The blob column's size columns ([`crate::size_columns`]), when the manifest records them (batches
+        /// report crop boxes and flips).
         sizes: Option<(forebay_manifest::IntColumn, forebay_manifest::IntColumn)>,
         mean_len: u64,
     },
 }
 
 impl Items {
-    fn manifest(m: Arc<forebay_manifest::Manifest>, blob: usize) -> Self {
+    fn manifest(m: Arc<forebay_manifest::Manifest>, blob: usize, name: &str) -> Self {
         let labels = m.int_column("label");
-        let sizes = m.int_column("width").zip(m.int_column("height"));
+        let sizes = crate::size_columns(name, |c| m.meta.scalar_columns.iter().any(|x| x == c))
+            .and_then(|(w, h)| m.int_column(&w).zip(m.int_column(&h)));
         let (sum, k) = crate::rows::sample_rows(m.len()).fold((0u64, 0u64), |(s, k), r| {
             (s + m.location_index(r, blob).2 as u64, k + 1)
         });
@@ -160,7 +162,7 @@ fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<A
         .blob(name)
         .ok_or_else(|| Error::Other(format!("manifest has no `{name}` blob column")))?;
     let objects: Vec<Arc<str>> = m.objects_at(uri);
-    Ok((objects, Items::manifest(Arc::new(m), blob)))
+    Ok((objects, Items::manifest(Arc::new(m), blob, name)))
 }
 
 /// Which part of each image becomes the output (item mode; clips crop their unit's box).

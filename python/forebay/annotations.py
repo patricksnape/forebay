@@ -702,18 +702,22 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
     return out
 
 
-def set_sizes(ds: _Ds) -> tuple[NDArray, NDArray] | None:
-    """Each row's `(width, height)` as int64 arrays when an annotation set defines them, else `None`.
+def set_sizes(ds: _Ds, column: str) -> tuple[NDArray, NDArray] | None:
+    """Each row's `(width, height)` of image column `column` as int64 arrays when an annotation set defines them.
 
-    The manifest's own `width` and `height` columns are read by the image lane itself, per row."""
+    The set's columns are found as the lanes find a column's sizes (`<column>_width` and `<column>_height`, else
+    `width` and `height`). `None` when no set defines them. The manifest's own size columns are read by the image
+    lane itself, per row."""
+    from forebay import _forebay
+
     ep = _endpoint(ds)
     held = {} if ds.uri.startswith(("http://", "https://")) else _set_versions(ds)
     for name, versions in held.items():
         v = max(versions)
-        if {"width", "height"} & set(_read_set_meta(f"{versions[v]}/{SETS}{name}/v{v}", ep)["columns"]):
+        if _forebay.size_columns(column, list(_read_set_meta(f"{versions[v]}/{SETS}{name}/v{v}", ep)["columns"])):
             a = attributes(ds)
-            return (np.asarray(a["width"], np.int64), np.asarray(a["height"], np.int64)) \
-                if "width" in a and "height" in a else None
+            names = _forebay.size_columns(column, list(a.keys()))
+            return None if names is None else (np.asarray(a[names[0]], np.int64), np.asarray(a[names[1]], np.int64))
     return None
 
 

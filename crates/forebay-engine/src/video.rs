@@ -464,12 +464,19 @@ fn manifest_rows(
         })
         .collect::<Result<_>>()?;
     // (planning needs every video's duration and frame size; locations and labels are read per row)
+    let sizes = crate::size_columns(blob, |c| m.meta.scalar_columns.iter().any(|x| x == c));
+    let size = |r: u64, i: usize| -> u32 {
+        sizes
+            .as_ref()
+            .and_then(|s| num(r, if i == 0 { &s.0 } else { &s.1 }))
+            .unwrap_or(0.0) as u32
+    };
     let meta = (0..m.len())
         .map(|r| {
             (
                 num(r, "duration_s").unwrap_or(f64::NAN),
-                num(r, "width").unwrap_or(0.0) as u32,
-                num(r, "height").unwrap_or(0.0) as u32,
+                size(r, 0),
+                size(r, 1),
             )
         })
         .collect();

@@ -19,25 +19,29 @@ fn encode_video(
     preset: String,
     ffmpeg: std::path::PathBuf,
 ) -> PyResult<()> {
-    let encoder = match encoder {
-        "x264" => forebay_encode::Encoder::X264 { preset },
-        "nvenc" => forebay_encode::Encoder::Nvenc,
-        e => return Err(PyValueError::new_err(format!("encoder {e:?}"))),
-    };
     let spec = forebay_encode::VideoEncode {
         gop,
         short_side,
         crf,
-        encoder,
+        encoder: encoder_of(encoder, preset)?,
     };
     py.detach(|| forebay_encode::encode_video(&src, &dst, &spec, ffmpeg.as_os_str()))
         .map_err(PyRuntimeError::new_err)
 }
 
-/// Encode `rgb`, whole `(height, width, 3)` frames one after another shown at `fps`, into the MP4 `dst` with libx264
-/// in the program `ffmpeg` (read from its standard input), with the settings of `encode_video`.
+/// The encoder named `encoder` ("x264" at `preset`, or "nvenc").
+fn encoder_of(encoder: &str, preset: String) -> PyResult<forebay_encode::Encoder> {
+    match encoder {
+        "x264" => Ok(forebay_encode::Encoder::X264 { preset }),
+        "nvenc" => Ok(forebay_encode::Encoder::Nvenc),
+        e => Err(PyValueError::new_err(format!("encoder {e:?}"))),
+    }
+}
+
+/// Encode `rgb`, whole `(height, width, 3)` frames one after another shown at `fps`, into the MP4 `dst` with the
+/// settings of `encode_video`: libx264 in the program `ffmpeg` (read from its standard input), or NVENC in-process.
 #[pyfunction]
-#[pyo3(signature = (rgb, width, height, fps, dst, gop, short_side, crf, preset, ffmpeg))]
+#[pyo3(signature = (rgb, width, height, fps, dst, gop, short_side, crf, encoder, preset, ffmpeg))]
 #[allow(clippy::too_many_arguments)]
 fn encode_frames(
     py: Python<'_>,
@@ -49,6 +53,7 @@ fn encode_frames(
     gop: Option<f64>,
     short_side: Option<u32>,
     crf: u32,
+    encoder: &str,
     preset: String,
     ffmpeg: std::path::PathBuf,
 ) -> PyResult<()> {
@@ -56,7 +61,7 @@ fn encode_frames(
         gop,
         short_side,
         crf,
-        encoder: forebay_encode::Encoder::X264 { preset },
+        encoder: encoder_of(encoder, preset)?,
     };
     py.detach(|| {
         forebay_encode::encode_frames(rgb, width, height, fps, &dst, &spec, ffmpeg.as_os_str())

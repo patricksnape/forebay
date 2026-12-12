@@ -260,6 +260,14 @@ with writer.Writer("data/ds", schema) as w:
     w.write({"image": jpegs, "label": labels, "caption": captions})
 ```
 
+Array columns are encoded on the way in: [`writer.Image`][forebay.writer.Image] for pixel arrays,
+[`writer.Video`][forebay.writer.Video] for RGB frames (H.264, with x264 in the `ffmpeg` program or with NVENC on
+the GPU) and [`writer.Audio`][forebay.writer.Audio] for waveforms. The writer also records the size of each
+image and video. A schema with one PNG, JPEG or FBZC image column or one video column gets `width` and `height`,
+as `forebay.index.files` writes them. A schema with several, such as an image column beside a video column,
+gets `<column>_width` and `<column>_height` for each. Each lane looks for its column's own pair first, then for
+`width` and `height`, so every column is read with its own sizes.
+
 These tools read real media folders and take a while, so they are not part of the docs' tested snippets.
 The dataset is then opened with `forebay.Dataset("data/img")`.
 

@@ -151,8 +151,8 @@ class Video:
     """An H.264 video column: encoded from frame arrays by `Writer`, or re-encoded by [`forebay.prime`][forebay.prime].
 
     A `Writer` value is a uint8 array `(frames, height, width, 3)` of RGB frames with even sides (read with
-    `Pipeline.video`). It is encoded to an MP4 file with libx264 in the `ffmpeg` program, at `fps`, and the row
-    gets the media index and the planner's columns (`duration_s`, `fps`, `frames`, `width`, `height` and
+    `Pipeline.video`). It is encoded to an MP4 file at `fps` with `encoder`, and the row gets the media index, the
+    frame size (see [`Writer`][forebay.writer.Writer]) and the planner's columns (`duration_s`, `fps`, `frames` and
     `video_codec`, on the first video column). `prime` takes the column's encoded videos and keeps their frame rate.
 
     The keyframe interval, or GOP, trades decode work for bytes. A clip that starts at a random time is decoded
@@ -182,8 +182,8 @@ class Video:
         encoder: `forebay.options.Encoder.X264` encodes on the CPU; `forebay.options.Encoder.NVENC` encodes in-process on an
             NVIDIA GPU.
         ffmpeg: The ffmpeg program that runs `forebay.options.Encoder.X264`. libx264 is GPL-licensed, so Forebay never
-            links it and runs the encode in this program instead. NVENC needs no ffmpeg program. A `Writer` encodes
-            with x264 only: NVENC re-encodes files.
+            links it and runs the encode in this program instead. NVENC needs no ffmpeg program: a `Writer` converts
+            the RGB frames to YUV 4:2:0 and hands them to the GPU's encoder in-process.
         candidates: The intervals, in seconds, that `forebay.options.Gop.AUTO` and `PER_VIDEO` choose among.
         budget: The bytes the chosen interval may cost, as a multiple of the smallest candidate re-encode. With
             `PER_VIDEO`, a multiple of the longest interval's re-encode.
@@ -364,7 +364,10 @@ def _image_bytes(name: str, t: Image, v: Any) -> bytes:
 
 
 def _encoded_file(name: str, suffix: str, encode: Callable[[str], None]) -> bytes:
-    """The bytes of the file that `encode(path)` writes, through a temporary directory."""
+    """The bytes of the file that `encode(path)` writes, through a temporary directory.
+
+    MP4 with `+faststart` moves its index to the front when the encode ends, so the encoders write a file; the
+    writer indexes the bytes in memory (`_forebay.ingest_bytes`)."""
     with tempfile.TemporaryDirectory(prefix="forebay-encode-") as d:
         path = os.path.join(d, "media" + suffix)
         try:
@@ -385,16 +388,13 @@ def _video_bytes(name: str, t: Video, v: Any) -> bytes:
         raise ValueError(f"writer: column {name!r}: Video needs fps= to encode frames")
     if h % 2 or w % 2:
         raise ValueError(f"writer: column {name!r} takes frames with even sides (Video, yuv420p), not {h}x{w}")
-    if t.encoder is not Encoder.X264:
-        raise ValueError(f"writer: column {name!r}: Video encodes frames with forebay.options.Encoder.X264, not "
-                         f"{t.encoder.name} (which re-encodes files)")
     gop = t.gop
     if gop is not None and not isinstance(gop, (int, float)):
         raise ValueError(f"writer: column {name!r}: Video(gop=) is seconds or None for frames, not {gop!r}")
     frames = np.ascontiguousarray(a).tobytes()
     return _encoded_file(name, ".mp4", lambda dst: _forebay.encode_frames(
         frames, w, h, float(t.fps or 0), dst, None if gop is None else float(gop), t.short_side, int(t.crf),
-        t.preset.value, t.ffmpeg))
+        t.encoder.value, t.preset.value, t.ffmpeg))
 
 
 def _audio_bytes(name: str, t: Audio, v: Any) -> bytes:
@@ -412,19 +412,14 @@ def _audio_bytes(name: str, t: Audio, v: Any) -> bytes:
                                                                         dst, t.ffmpeg))
 
 
-def _media_facts(data: bytes, codec: Codec) -> tuple[bytes, dict[str, Any]]:
-    """A media file's index and summary (`_forebay.ingest`)."""
-    suffix = {Codec.H264: ".mp4", Codec.FLAC: ".flac", Codec.AAC: ".m4a", Codec.WAV: ".wav"}[codec]
-    with tempfile.TemporaryDirectory(prefix="forebay-ingest-") as d:
-        path = os.path.join(d, "media" + suffix)
-        with open(path, "wb") as f:
-            f.write(data)
-        index, s = _forebay.ingest(path)
+def _media_facts(data: bytes) -> tuple[bytes, dict[str, Any]]:
+    """An encoded media value's index and summary, indexed in memory (`_forebay.ingest_bytes`)."""
+    index, s = _forebay.ingest_bytes(data)
     return index, dict(s)
 
 
 def _blob_value(name: str, t: Any, v: Any) -> bytes:
-    """A blob column's value as bytes: a Tensor's raw bytes, an Image encoded, a Blob as it is."""
+    """A blob column's value as bytes: a Tensor's raw bytes, an Image, Video or Audio encoded, a Blob as it is."""
     if v is None:
         return b""
     if isinstance(t, Tensor):
@@ -467,7 +462,10 @@ class Writer:
         schema: Column name to its type: `Blob()`, `List(dtype)`, a NumPy dtype or `str`, or an array column
             (`Tensor`, `Image`, `Video`, `Audio`). A number column with missing values (None) is stored as float64
             with NaN. A `Video` column gets a `<column>_index` blob, and the first one the `duration_s`, `fps`,
-            `frames`, `width`, `height` and `video_codec` columns; the first `Audio` column gets `duration`.
+            `frames` and `video_codec` columns; the first `Audio` column gets `duration`. Each PNG, JPEG or FBZC
+            `Image` column and each `Video` column records its images' or frames' sizes: in `width` and `height`
+            when the schema has one such column, else in `<column>_width` and `<column>_height` for each. The
+            lanes find a column's sizes by the same names. A size column the schema already has is not written.
         endpoint: The object-store endpoint for an `s3://` output.
         group_rows: Rows per record batch of the media files.
         file_mb: Target media file size in MiB. Forebay finishes the current row group before starting a new file.
@@ -503,33 +501,33 @@ class Writer:
         self._size = 0
         self._objects: list[str] = []
         self._scalars: dict[str, list[Any]] = {c: [] for c, t in schema.items() if not isinstance(t, _BLOB_TYPES)}
-        # The first image column's sizes, as width / height columns (as forebay.index.files records them), so the
-        # image lane knows the images' sizes without reading them: unless the schema has those columns itself.
-        self._sized = next((c for c in self._schema_blobs if (k := self.kinds.get(c)) is not None and k.role is Role.IMAGE
-                            and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC)), None)
-        if self._sized is not None and {"width", "height"} & set(schema):
-            self._sized = None
-        self._derived: dict[str, Any] = {}  # the columns the writer adds, with their types
-        if self._sized is not None:
-            self._derived.update(width=np.int64, height=np.int64)
         # A video column gets a media index (its `<column>_index` blob), the first one the planner's columns; an
         # audio column's first gets its duration: unless the schema has those columns itself.
         self._videos = [c for c in self._schema_blobs if (k := self.kinds.get(c)) is not None
                         and k.codec is Codec.H264 and f"{c}_index" not in schema]
         self._audios = [c for c in self._schema_blobs if (k := self.kinds.get(c)) is not None
                         and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)]
-        planner = dict(duration_s=np.float64, fps=np.float32, frames=np.int32, width=np.int32, height=np.int32,
-                       video_codec=str)
+        # Each image and video column's sizes (as forebay.index.files records them), so that its lane knows them
+        # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
+        # `<column>_height` for each (forebay_engine::size_columns finds either).
+        sized = [c for c in self._schema_blobs if c in self._videos or (
+            (k := self.kinds.get(c)) is not None and k.role is Role.IMAGE
+            and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC))]
+        names = {c: ("width", "height") if len(sized) == 1 else (f"{c}_width", f"{c}_height") for c in sized}
+        self._sizes = {c: wh for c, wh in names.items() if not set(wh) & set(schema)}
+        self._derived: dict[str, Any] = {}  # the columns the writer adds, with their types
+        for w, h in self._sizes.values():
+            self._derived.update({w: np.int32, h: np.int32})
+        planner = dict(duration_s=np.float64, fps=np.float32, frames=np.int32, video_codec=str)
         self._planner = bool(self._videos) and not set(planner) & set(schema)
         if self._planner:
-            if self._sized is not None:
-                raise ValueError("Writer: a schema with an Image column and a Video column would both write "
-                                 "'width' and 'height': give those columns in the schema, or use two datasets")
             self._derived.update(planner)
         self._timed = bool(self._audios) and "duration" not in schema
         if self._timed:
             self._derived["duration"] = np.float64
         self._scalars.update({c: [] for c in self._derived})
+        # The columns whose values are indexed: a video's media index, sizes and planner columns, the audio duration
+        self._indexed = set(self._videos) | ({self._audios[0]} if self._timed else set())
         self.blobs = self._schema_blobs + [f"{c}_index" for c in self._videos]
         self._loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in self.blobs}
         self.rows = 0
@@ -550,25 +548,20 @@ class Writer:
         for c, t in self.schema.items():
             if not isinstance(t, _BLOB_TYPES):
                 self._scalars[c].extend(_values(c, t, batch[c]))
-        cols = [[_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self._schema_blobs]
-        if self._sized is not None:
-            for v in cols[self._schema_blobs.index(self._sized)]:
-                w, h = _forebay.image_size(v) if v else (0, 0)
-                self._scalars["width"].append(w)
-                self._scalars["height"].append(h)
-        for c in self._videos:
-            indexes = []
-            for v in cols[self._schema_blobs.index(c)]:
-                index, s = _media_facts(v, Codec.H264) if v else (b"", {})
-                indexes.append(index)
-                if self._planner and c == self._videos[0]:
-                    for key, default in (("duration_s", 0.0), ("fps", 0.0), ("frames", 0), ("width", 0),
-                                       ("height", 0), ("video_codec", "")):
-                        self._scalars[key].append(s.get(key, default))
-            cols.append(indexes)
+        vals = {c: [_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self._schema_blobs}
+        facts = {c: [_media_facts(v) if v else (b"", {}) for v in vals[c]] for c in self._indexed}
+        for c, (wn, hn) in self._sizes.items():  # (a video's from its index, an image's from its header)
+            sizes = [(s.get("width", 0), s.get("height", 0)) for _, s in facts[c]] if c in facts else [
+                _forebay.image_size(v) if v else (0, 0) for v in vals[c]]
+            self._scalars[wn].extend(w for w, _ in sizes)
+            self._scalars[hn].extend(h for _, h in sizes)
+        cols = [vals[c] for c in self._schema_blobs] + [[ix for ix, _ in facts[c]] for c in self._videos]
+        if self._planner:
+            for _, s in facts[self._videos[0]]:
+                for key, default in (("duration_s", 0.0), ("fps", 0.0), ("frames", 0), ("video_codec", "")):
+                    self._scalars[key].append(s.get(key, default))
         if self._timed:
-            for v in cols[self._schema_blobs.index(self._audios[0])]:
-                s = _media_facts(v, self.kinds[self._audios[0]].codec)[1] if v else {}
+            for _, s in facts[self._audios[0]]:
                 self._scalars["duration"].append(float(s.get("duration_s", 0.0)))
         for i in range(k):
             self._pending.append([col[i] for col in cols])

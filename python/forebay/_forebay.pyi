@@ -52,12 +52,12 @@ __version__: str
 HAS_CUDA: bool
 #: Registration order (python/src/lib.rs); a build without CUDA lacks the cuda.rs / engine.rs names.
 __all__ = [
-    "__version__", "HAS_CUDA", "ingest", "prime_blob_table", "mosaic_draws", "mosaic_tables", "DrawOp",
+    "__version__", "HAS_CUDA", "ingest", "ingest_bytes", "prime_blob_table", "mosaic_draws", "mosaic_tables", "DrawOp",
     "MixupMode", "MixupSpec",
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "encode_frames", "encode_pcm", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "image_info", "CpuPixelNormalize", "transcode_image", "encode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "encode_frames", "encode_pcm", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "size_columns", "image_info", "CpuPixelNormalize", "transcode_image", "encode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner", "TokenShardWriter",
@@ -71,6 +71,7 @@ __all__ = [
 # Media indexing (index.rs).
 
 def ingest(path: _Path) -> tuple[bytes, dict[str, _IngestValue]]: ...
+def ingest_bytes(data: bytes) -> tuple[bytes, dict[str, _IngestValue]]: ...
 
 # ---------------------------------------------------------------------------------------------
 # Tokenizer (text.rs).
@@ -1997,7 +1998,7 @@ def host_memory() -> tuple[int | None, int | None]: ...
 def encode_video(src: _Path, dst: _Path, gop: float | None, short_side: int | None, crf: int, encoder: str,
                  preset: str, ffmpeg: _Path) -> None: ...
 def encode_frames(rgb: bytes, width: int, height: int, fps: float, dst: _Path, gop: float | None,
-                  short_side: int | None, crf: int, preset: str, ffmpeg: _Path) -> None: ...
+                  short_side: int | None, crf: int, encoder: str, preset: str, ffmpeg: _Path) -> None: ...
 def encode_pcm(pcm: bytes, rate: int, channels: int, codec: str, dst: _Path, ffmpeg: _Path) -> None: ...
 def transcode_audio(src: _Path, dst: _Path, codec: str, ffmpeg: _Path) -> None: ...
 def decode_video_frames(data: bytes, k: int, size: tuple[int, int] | None = ...) -> list[tuple[bytes, int, int]]: ...
@@ -2058,6 +2059,11 @@ def draw_keys(draws: str, seed: int, units: Any, epochs: Any, positions: Any) ->
     int64 arrays in, int64 bytes out."""
     ...
 
+
+def size_columns(column: str, columns: Sequence[str]) -> tuple[str, str] | None:
+    """Return the columns among `columns` that hold blob column `column`'s (width, height), or None.
+
+    `<column>_width` and `<column>_height` when both are there, else `width` and `height` when both are there."""
 
 def image_size(data: bytes) -> tuple[int, int]:
     """Return (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image from its header."""

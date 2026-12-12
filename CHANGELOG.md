@@ -11,8 +11,10 @@ All notable changes to forebay are recorded here. The format follows
 
 - `forebay.writer.Video(fps=, gop=, crf=, ...)` and `forebay.writer.Audio(rate, codec=)` write video and audio from
   arrays, in a `Writer` and `forebay.index.from_loader`. A video value is a uint8 array `(frames, height, width, 3)`,
-  encoded to H.264 MP4 by libx264 in the `ffmpeg` program (frames on its standard input) with a keyframe grid of
-  `gop` seconds; the dataset gets each video's media index, and `duration_s`, `fps`, `frames`, `width`, `height` and
+  encoded to H.264 MP4 with a keyframe grid of `gop` seconds, by libx264 in the `ffmpeg` program (frames on its
+  standard input) or, with `encoder=forebay.options.Encoder.NVENC`, by NVENC in-process (frames converted to YUV
+  4:2:0, `crf` as its constant-quality level).
+  The dataset gets each video's media index and frame size, and `duration_s`, `fps`, `frames` and
   `video_codec` for the first video column, so `Pipeline.video(column=)` reads it, several cameras included. An
   audio value is an int16 or float32 array `(samples,)` or `(channels, samples)`, encoded losslessly as FLAC (or as
   AAC), with a `duration` column for `Pipeline.audio`.
@@ -20,8 +22,12 @@ All notable changes to forebay are recorded here. The format follows
   `writer.Volume(label=True)` make a volume dataset for `.patches`, and a `writer.Tokens(dtype)` column (with a
   `writer.LossMask()`) makes Megatron shards, indexed for `.tokens`. `forebay.tools.ingest_volumes.ingest` streams its
   cases (one batch of volumes in memory) and takes `verbose=`.
-- `forebay.writer` records `width` and `height` for the first image column (as `forebay.index.files` does), so the
-  image lane reads written images of one size without a sizing transform.
+- `forebay.writer` records the size of every PNG, JPEG or FBZC image column and every video column: `width` and
+  `height` when the schema has one such column (as `forebay.index.files` does), else `<column>_width` and
+  `<column>_height` for each, so a schema may hold image and video columns together. The image and video lanes,
+  `UnitTable.multiview(column=)`, aspect buckets, short-edge canvases, the stored-size check and `forebay.prime`
+  find a column's sizes in `<column>_width` / `<column>_height` first, then in `width` / `height`. The image lane
+  reads written images of one size without a sizing transform.
 - `forebay.writer.Tensor(dtype, shape, codec=forebay.Codec.FBZC)` stores a tensor column as chunked lossless zstd
   blobs (byte-shuffled for multi-byte dtypes). `Pipeline.tensor` reads it transparently, decoding on the tensor
   lane's CPU threads, or on the GPU with nvCOMP (`Pipeline.tensor(decompress=forebay.Decompress.AUTO / GPU / CPU)`,

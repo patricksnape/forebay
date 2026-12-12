@@ -4171,6 +4171,7 @@ fn draw_keys<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(draw_keys, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
+    m.add_function(wrap_pyfunction!(size_columns, m)?)?;
     m.add_function(wrap_pyfunction!(image_info, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_image, m)?)?;
     m.add_function(wrap_pyfunction!(encode_image, m)?)?;
@@ -4493,6 +4494,12 @@ fn image_info(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32, u32, bool, &'s
         Depth::F32 => "f32",
     };
     Ok((i.width, i.height, i.channels, i.alpha, depth))
+}
+
+/// The columns among `columns` that hold blob column `column`'s `(width, height)`: `forebay_engine::size_columns`.
+#[pyfunction]
+fn size_columns(column: &str, columns: Vec<String>) -> Option<(String, String)> {
+    forebay_engine::size_columns(column, |c| columns.iter().any(|x| x == c))
 }
 
 /// (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image, from its header.

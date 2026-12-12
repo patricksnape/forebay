@@ -175,9 +175,9 @@ fn x264(
     run(&mut c, ffmpeg, src, "libx264")
 }
 
-/// Encode RGB frames into the MP4 `dst` with libx264 in the program `ffmpeg`, with the settings of
-/// [`encode_video`]. `rgb` holds `width * height * 3` bytes per frame, frames one after another, shown at `fps`;
-/// the program reads them from its standard input. Only [`Encoder::X264`] encodes frames.
+/// Encode RGB frames into the MP4 `dst`, with the settings of [`encode_video`]. `rgb` holds `width * height * 3`
+/// bytes per frame, frames one after another, shown at `fps`. [`Encoder::X264`] runs in the program `ffmpeg`, which
+/// reads the frames from its standard input; [`Encoder::Nvenc`] encodes them in-process.
 pub fn encode_frames(
     rgb: &[u8],
     width: u32,
@@ -187,9 +187,6 @@ pub fn encode_frames(
     spec: &VideoEncode,
     ffmpeg: &OsStr,
 ) -> Result<(), String> {
-    let Encoder::X264 { preset } = &spec.encoder else {
-        return Err("encoding frames needs the x264 encoder".into());
-    };
     if spec.gop.is_some_and(|g| !(g > 0.0 && g.is_finite())) {
         return Err(format!("gop {:?}: seconds > 0", spec.gop));
     }
@@ -206,6 +203,13 @@ pub fn encode_frames(
             rgb.len()
         ));
     }
+    let preset = match &spec.encoder {
+        Encoder::X264 { preset } => preset,
+        #[cfg(feature = "libav")]
+        Encoder::Nvenc => return nvenc::encode_frames(rgb, width, height, fps, dst, spec),
+        #[cfg(not(feature = "libav"))]
+        Encoder::Nvenc => return Err("NVENC encoding needs forebay's CUDA build".into()),
+    };
     let mut c = Command::new(ffmpeg);
     c.args(["-hide_banner", "-loglevel", "error", "-y"]);
     c.args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s"])

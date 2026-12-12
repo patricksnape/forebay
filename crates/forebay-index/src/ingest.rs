@@ -54,15 +54,32 @@ pub fn ingest(path: impl AsRef<Path>) -> Result<MediaIndex, IngestError> {
 
 pub fn ingest_with(path: impl AsRef<Path>, opts: IngestOptions) -> Result<MediaIndex, IngestError> {
     let path = path.as_ref();
+    finish(demux(path)?, opts, || std::fs::File::open(path))
+}
+
+/// Index a whole media file held in memory, as [`ingest`] indexes a file: the packets' positions are offsets
+/// into `data`.
+pub fn ingest_bytes(data: &[u8]) -> Result<MediaIndex, IngestError> {
+    finish(demux_bytes(data)?, IngestOptions::default(), || {
+        Ok(std::io::Cursor::new(data))
+    })
+}
+
+/// The container fix-ups and the packet check of a demuxed file, reading it again through `open`.
+fn finish<R: Read + Seek>(
+    demuxed: Demuxed,
+    opts: IngestOptions,
+    open: impl Fn() -> std::io::Result<R>,
+) -> Result<MediaIndex, IngestError> {
     let Demuxed {
         format: format_name,
         size,
         duration_s,
         mut video,
         mut audio,
-    } = demux(path)?;
+    } = demuxed;
     if format_name.contains("matroska") || format_name.contains("webm") {
-        let mut f = std::fs::File::open(path)?;
+        let mut f = open()?;
         if let Some(v) = video.as_mut() {
             crate::matroska::fix_positions(&mut f, &mut v.packets)?;
         }
@@ -74,7 +91,7 @@ pub fn ingest_with(path: impl AsRef<Path>, opts: IngestOptions) -> Result<MediaI
         && let Some(v) = &video
         && v.nal_length_size > 0
     {
-        let mut f = std::fs::File::open(path)?;
+        let mut f = open()?;
         let mut buf = Vec::new();
         for i in 0..v.packets.len() {
             buf.resize(v.packets.size[i] as usize, 0);
@@ -105,5 +122,15 @@ fn demux(path: &Path) -> Result<Demuxed, IngestError> {
 
 #[cfg(not(feature = "libav"))]
 fn demux(_: &Path) -> Result<Demuxed, IngestError> {
+    Err(IngestError::Unavailable)
+}
+
+#[cfg(feature = "libav")]
+fn demux_bytes(data: &[u8]) -> Result<Demuxed, IngestError> {
+    crate::libav::demux_bytes(data)
+}
+
+#[cfg(not(feature = "libav"))]
+fn demux_bytes(_: &[u8]) -> Result<Demuxed, IngestError> {
     Err(IngestError::Unavailable)
 }

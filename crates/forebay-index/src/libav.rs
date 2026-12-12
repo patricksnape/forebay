@@ -3,7 +3,7 @@
 //! read from the same library, so an index does not depend on an external program.
 use crate::annexb;
 use crate::{AudioTrack, Packets, TimeBase, VideoCodec, VideoTrack};
-use std::ffi::{CStr, CString, c_int};
+use std::ffi::{CStr, CString, c_int, c_void};
 use std::path::Path;
 use std::ptr;
 
@@ -20,20 +20,63 @@ fn averr(r: c_int, what: &str) -> IngestError {
     IngestError::Demux(format!("{what}: {msg}"))
 }
 
-/// The demuxer and packet, freed on every path out.
+/// The demuxer and packet (and, for media in memory, its reader), freed on every path out.
 struct Input {
     ic: *mut ff::AVFormatContext,
     pkt: *mut ff::AVPacket,
+    avio: *mut ff::AVIOContext,
 }
 
 impl Drop for Input {
     fn drop(&mut self) {
-        // SAFETY: both were allocated by libav (or are null, which the free functions accept).
+        // SAFETY: each was allocated by libav (or is null, which the free functions accept); a custom reader is
+        // freed after the demuxer that used it.
         unsafe {
             ff::av_packet_free(&mut self.pkt);
             ff::avformat_close_input(&mut self.ic);
+            if !self.avio.is_null() {
+                ff::av_freep(&mut (*self.avio).buffer as *mut *mut u8 as *mut c_void);
+                ff::avio_context_free(&mut self.avio);
+            }
         }
     }
+}
+
+/// Media held in memory, read through a custom AVIO context.
+struct Memory<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+unsafe extern "C" fn read(opaque: *mut c_void, buf: *mut u8, size: c_int) -> c_int {
+    // SAFETY: opaque is the Memory demux_bytes passed; buf holds `size` bytes.
+    let m = unsafe { &mut *(opaque as *mut Memory) };
+    let n = (m.data.len() - m.pos).min(size.max(0) as usize);
+    if n == 0 {
+        return ff::AVERROR_EOF;
+    }
+    // SAFETY: n bytes fit in both.
+    unsafe { ptr::copy_nonoverlapping(m.data.as_ptr().add(m.pos), buf, n) };
+    m.pos += n;
+    n as c_int
+}
+
+unsafe extern "C" fn seek(opaque: *mut c_void, offset: i64, whence: c_int) -> i64 {
+    // SAFETY: as in read.
+    let m = unsafe { &mut *(opaque as *mut Memory) };
+    let len = m.data.len() as i64;
+    let to = match whence & !(ff::AVSEEK_FORCE as c_int) {
+        w if w == ff::AVSEEK_SIZE as c_int => return len,
+        0 => offset,                // SEEK_SET
+        1 => m.pos as i64 + offset, // SEEK_CUR
+        2 => len + offset,          // SEEK_END
+        _ => return -1,
+    };
+    if !(0..=len).contains(&to) {
+        return -1;
+    }
+    m.pos = to as usize;
+    to
 }
 
 fn tb(r: ff::AVRational) -> TimeBase {
@@ -66,14 +109,67 @@ pub(crate) fn demux(path: &Path) -> Result<Demuxed, IngestError> {
     let mut inp = Input {
         ic: ptr::null_mut(),
         pkt: ptr::null_mut(),
+        avio: ptr::null_mut(),
     };
-    // SAFETY: standard libavformat use: open, probe the streams, then read packets until EOF; every pointer read
-    // below belongs to `inp.ic` or `inp.pkt`, which live until `inp` drops.
+    // SAFETY: libavformat opens the file; `inp` owns what it allocates.
+    let r =
+        unsafe { ff::avformat_open_input(&mut inp.ic, c.as_ptr(), ptr::null(), ptr::null_mut()) };
+    if r < 0 {
+        return Err(averr(r, &format!("opening {}", path.display())));
+    }
+    // SAFETY: inp.ic is open.
+    unsafe { read_packets(&mut inp) }
+}
+
+/// [`demux`] of a whole media file held in memory.
+pub(crate) fn demux_bytes(data: &[u8]) -> Result<Demuxed, IngestError> {
+    const BUF: usize = 1 << 16;
+    let mut mem = Memory { data, pos: 0 };
+    let mut inp = Input {
+        ic: ptr::null_mut(),
+        pkt: ptr::null_mut(),
+        avio: ptr::null_mut(),
+    };
+    // SAFETY: a custom AVIO context over `mem`, which outlives `inp` (declared before it, dropped after); every
+    // allocation is checked and owned by `inp`.
     unsafe {
-        let r = ff::avformat_open_input(&mut inp.ic, c.as_ptr(), ptr::null(), ptr::null_mut());
-        if r < 0 {
-            return Err(averr(r, &format!("opening {}", path.display())));
+        let buf = ff::av_malloc(BUF) as *mut u8;
+        if buf.is_null() {
+            return Err(IngestError::Demux("allocating a read buffer".into()));
         }
+        inp.avio = ff::avio_alloc_context(
+            buf,
+            BUF as c_int,
+            0,
+            &mut mem as *mut Memory as *mut c_void,
+            Some(read),
+            None,
+            Some(seek),
+        );
+        if inp.avio.is_null() {
+            ff::av_free(buf as *mut c_void);
+            return Err(IngestError::Demux("allocating a reader".into()));
+        }
+        inp.ic = ff::avformat_alloc_context();
+        if inp.ic.is_null() {
+            return Err(IngestError::Demux("allocating a demuxer".into()));
+        }
+        (*inp.ic).pb = inp.avio;
+        let r = ff::avformat_open_input(&mut inp.ic, ptr::null(), ptr::null(), ptr::null_mut());
+        if r < 0 {
+            return Err(averr(r, "opening the media in memory"));
+        }
+        read_packets(&mut inp)
+    }
+}
+
+/// Probe the streams of the open demuxer, then read its packets until EOF.
+///
+/// SAFETY: `inp.ic` is an open demuxer.
+unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
+    // SAFETY: standard libavformat use: probe the streams, then read packets until EOF; every pointer read below
+    // belongs to `inp.ic` or `inp.pkt`, which live until `inp` drops.
+    unsafe {
         let r = ff::avformat_find_stream_info(inp.ic, ptr::null_mut());
         if r < 0 {
             return Err(averr(r, "reading the stream parameters"));

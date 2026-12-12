@@ -1046,13 +1046,23 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     transcode = spec.transcode
     videos = [c for c, v in transcode.items() if isinstance(v, Video)]
     geo = [c for c in transcode if c in cols]
-    if len(geo) == 1 or videos:  # width / height (/ fps / duration) describe the one transcoded column
-        gcol = videos[0] if videos else geo[0]
+    # A transcoded column's recorded sizes follow its transcode: its own `<column>_width` / `_height`, or the
+    # dataset's `width` / `height` when they describe it (the first video, else the one transcoded column), which
+    # also owns `fps` and `duration_s`.
+    owner = videos[0] if videos else (geo[0] if len(geo) == 1 else None)
+    for c in geo:
+        names = _forebay.size_columns(c, list(scalars))
+        own: dict[str, str] = {}
+        if names is not None and (c == owner or names[0] == f"{c}_width"):
+            own.update(width=names[0], height=names[1])
+        if c == owner:
+            own.update(fps="fps", duration_s="duration_s")
         for j, sk in enumerate(_STATS):
-            if sk in scalars:
-                got = stats[refs[gcol], j]
-                scalars[sk] = [x if np.isnan(g) else (int(g) if sk in ("width", "height") else float(g))
-                               for g, x in zip(got.tolist(), scalars[sk])]
+            dst = own.get(sk, "")
+            if dst in scalars:
+                got = stats[refs[c], j]
+                scalars[dst] = [x if np.isnan(g) else (int(g) if sk in ("width", "height") else float(g))
+                                for g, x in zip(got.tolist(), scalars[dst])]
     ks = kinds_of(spec.src_uri, spec.endpoint)
     out_kinds: dict[str, Kind] = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():

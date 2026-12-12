@@ -18,6 +18,38 @@ fn ingest<'py>(
             Ok::<_, forebay_index::IngestError>(ix)
         })
         .map_err(|e| PyRuntimeError::new_err(format!("{}: {e}", path.display())))?;
+    summary(py, &ix)
+}
+
+/// Index a whole media file held in memory, as `ingest` indexes a file: the index's positions are offsets into
+/// `data`. Returns `(index_bytes, summary)`.
+#[pyfunction]
+fn ingest_bytes<'py>(
+    py: Python<'py>,
+    data: &[u8],
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let ix = py
+        .detach(|| {
+            let mut ix = forebay_index::ingest_bytes(data)?;
+            // (sample-accurate audio placement; a track that fails to decode keeps its timestamps)
+            let _ = forebay_audio::refine_timeline(&mut ix, &mut |pos, len| {
+                usize::try_from(pos)
+                    .ok()
+                    .and_then(|p| data.get(p..p.checked_add(len)?))
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
+            });
+            Ok::<_, forebay_index::IngestError>(ix)
+        })
+        .map_err(|e| PyRuntimeError::new_err(format!("media in memory: {e}")))?;
+    summary(py, &ix)
+}
+
+/// An index's bytes and its summary (the planner's metadata).
+fn summary<'py>(
+    py: Python<'py>,
+    ix: &forebay_index::MediaIndex,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
     let d = PyDict::new(py);
     d.set_item("format", &ix.format)?;
     d.set_item("size", ix.size)?;
@@ -53,5 +85,6 @@ fn ingest<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(ingest, m)?)
+    m.add_function(wrap_pyfunction!(ingest, m)?)?;
+    m.add_function(wrap_pyfunction!(ingest_bytes, m)?)
 }

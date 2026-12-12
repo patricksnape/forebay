@@ -1,7 +1,8 @@
-//! The in-process NVENC transcode: what `ffmpeg -i SRC -map 0:v:0 -map 0:a? [-vf scale] -fps_mode passthrough
+//! The in-process NVENC encodes. [`transcode`] does what `ffmpeg -i SRC -map 0:v:0 -map 0:a? [-vf scale] -fps_mode passthrough
 //! -c:v h264_nvenc -preset p4 -rc vbr -cq CRF -b:v 0 [-forced-idr 1 -g 100000 -no-scenecut 1
 //! -force_key_frames expr:gte(t,n_forced*GOP)] -pix_fmt yuv420p -c:a copy -movflags +faststart DST` does, through
-//! libavformat / libavcodec / libswscale.
+//! libavformat / libavcodec / libswscale. [`encode_frames`] encodes RGB frames held in memory with the same
+//! settings, as `ffmpeg -f rawvideo -pix_fmt rgb24 -i - ...` does with h264_nvenc.
 use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr;
@@ -157,74 +158,28 @@ unsafe fn run(j: &mut Job, src: &CStr, dst: &CStr, spec: &VideoEncode) -> Result
         let (iw, ih) = (par.width as u32, par.height as u32);
         let (ow, oh) = spec.short_side.map_or((iw, ih), |s| scaled_size(iw, ih, s));
 
-        let encoder = ff::avcodec_find_encoder_by_name(c"h264_nvenc".as_ptr());
-        if encoder.is_null() {
-            return Err("this FFmpeg has no h264_nvenc encoder".into());
-        }
-        check(
-            ff::avformat_alloc_output_context2(
-                &mut j.oc,
-                ptr::null(),
-                c"mp4".as_ptr(),
-                dst.as_ptr(),
-            ),
-            "mp4 muxer",
-        )?;
-        let oc = j.oc;
-        j.enc = ff::avcodec_alloc_context3(encoder);
-        let enc = &mut *j.enc;
-        enc.width = ow as i32;
-        enc.height = oh as i32;
-        enc.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_YUV420P;
-        enc.time_base = (*ist).time_base;
-        enc.framerate = ff::av_guess_frame_rate(j.ic, ist, ptr::null_mut());
         // The scale filter's SAR: the input's, corrected for the change of shape.
         let sar = par.sample_aspect_ratio;
-        if sar.num > 0 && (ow, oh) != (iw, ih) {
-            ff::av_reduce(
-                &mut enc.sample_aspect_ratio.num,
-                &mut enc.sample_aspect_ratio.den,
-                sar.num as i64 * oh as i64 * iw as i64,
-                sar.den as i64 * ow as i64 * ih as i64,
-                i32::MAX as i64,
-            );
-        } else {
-            enc.sample_aspect_ratio = sar;
-        }
-        enc.color_range = par.color_range;
-        enc.color_primaries = par.color_primaries;
-        enc.color_trc = par.color_trc;
-        enc.colorspace = par.color_space;
-        enc.chroma_sample_location = par.chroma_location;
-        enc.bit_rate = 0;
-        if (*(*oc).oformat).flags & ff::AVFMT_GLOBALHEADER != 0 {
-            enc.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        }
-        let priv_ = enc.priv_data;
-        set(priv_, c"preset", "p4")?;
-        set(priv_, c"rc", "vbr")?;
-        set(priv_, c"cq", &spec.crf.to_string())?;
-        if spec.gop.is_some() {
-            // Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames.
-            enc.gop_size = 100_000;
-            set(priv_, c"forced-idr", "1")?;
-            set(priv_, c"no-scenecut", "1")?;
-        }
-        check(
-            ff::avcodec_open2(j.enc, encoder, ptr::null_mut()),
-            "open h264_nvenc (needs an NVIDIA GPU with NVENC: the A100 and H100 have none, re-encode with x264 there; and frames of at least NVENC's minimum size)",
-        )?;
-
-        let vost = ff::avformat_new_stream(oc, ptr::null());
-        if vost.is_null() {
-            return Err("new stream".into());
-        }
-        check(
-            ff::avcodec_parameters_from_context((*vost).codecpar, j.enc),
-            "video stream parameters",
-        )?;
-        (*vost).time_base = (*j.enc).time_base;
-        (*vost).sample_aspect_ratio = (*j.enc).sample_aspect_ratio;
+        let framerate = ff::av_guess_frame_rate(j.ic, ist, ptr::null_mut());
+        let vost = open_encoder(j, dst, (ow, oh), (*ist).time_base, framerate, spec, |enc| {
+            if sar.num > 0 && (ow, oh) != (iw, ih) {
+                ff::av_reduce(
+                    &mut enc.sample_aspect_ratio.num,
+                    &mut enc.sample_aspect_ratio.den,
+                    sar.num as i64 * oh as i64 * iw as i64,
+                    sar.den as i64 * ow as i64 * ih as i64,
+                    i32::MAX as i64,
+                );
+            } else {
+                enc.sample_aspect_ratio = sar;
+            }
+            enc.color_range = par.color_range;
+            enc.color_primaries = par.color_primaries;
+            enc.color_trc = par.color_trc;
+            enc.colorspace = par.color_space;
+            enc.chroma_sample_location = par.chroma_location;
+        })?;
+        let oc = j.oc;
         // Audio streams copied (input index -> output stream).
         let mut audio: Vec<Option<*mut ff::AVStream>> = vec![None; streams.len()];
         for (i, &s) in streams.iter().enumerate() {
@@ -242,16 +197,7 @@ unsafe fn run(j: &mut Job, src: &CStr, dst: &CStr, spec: &VideoEncode) -> Result
                 audio[i] = Some(os);
             }
         }
-        check(
-            ff::avio_open(&mut (*oc).pb, dst.as_ptr(), ff::AVIO_FLAG_WRITE),
-            "open output",
-        )?;
-        j.opened_output = true;
-        let mut opts: *mut ff::AVDictionary = ptr::null_mut();
-        ff::av_dict_set(&mut opts, c"movflags".as_ptr(), c"+faststart".as_ptr(), 0);
-        let r = ff::avformat_write_header(oc, &mut opts);
-        ff::av_dict_free(&mut opts);
-        check(r, "write header")?;
+        write_header(j, dst)?;
 
         // ffmpeg's default: the output starts at 0 (every stream shifted by the file's start time).
         let start = if ic.start_time == ff::AV_NOPTS_VALUE {
@@ -305,6 +251,206 @@ unsafe fn run(j: &mut Job, src: &CStr, dst: &CStr, spec: &VideoEncode) -> Result
         packets(j, vost)?;
         check(ff::av_write_trailer(oc), "write trailer")?;
         Ok(())
+    }
+}
+
+/// Allocate the MP4 muxer for `dst` and open an `h264_nvenc` encoder of `ow x oh` frames at `time_base` and
+/// `framerate` (preset p4, constant quality `spec.crf`, only forced keyframes when `spec.gop` is set), with its
+/// video stream. `configure` sets the rest of the context (aspect ratio, colour) before the encoder opens.
+unsafe fn open_encoder(
+    j: &mut Job,
+    dst: &CStr,
+    (ow, oh): (u32, u32),
+    time_base: ff::AVRational,
+    framerate: ff::AVRational,
+    spec: &VideoEncode,
+    configure: impl FnOnce(&mut ff::AVCodecContext),
+) -> Result<*mut ff::AVStream, String> {
+    // SAFETY: (the whole function) FFmpeg's C API; the objects live in `j`.
+    unsafe {
+        let encoder = ff::avcodec_find_encoder_by_name(c"h264_nvenc".as_ptr());
+        if encoder.is_null() {
+            return Err("this FFmpeg has no h264_nvenc encoder".into());
+        }
+        check(
+            ff::avformat_alloc_output_context2(
+                &mut j.oc,
+                ptr::null(),
+                c"mp4".as_ptr(),
+                dst.as_ptr(),
+            ),
+            "mp4 muxer",
+        )?;
+        let oc = j.oc;
+        j.enc = ff::avcodec_alloc_context3(encoder);
+        let enc = &mut *j.enc;
+        enc.width = ow as i32;
+        enc.height = oh as i32;
+        enc.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_YUV420P;
+        enc.time_base = time_base;
+        enc.framerate = framerate;
+        configure(enc);
+        enc.bit_rate = 0;
+        if (*(*oc).oformat).flags & ff::AVFMT_GLOBALHEADER != 0 {
+            enc.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+        }
+        let priv_ = enc.priv_data;
+        set(priv_, c"preset", "p4")?;
+        set(priv_, c"rc", "vbr")?;
+        set(priv_, c"cq", &spec.crf.to_string())?;
+        if spec.gop.is_some() {
+            // Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames.
+            enc.gop_size = 100_000;
+            set(priv_, c"forced-idr", "1")?;
+            set(priv_, c"no-scenecut", "1")?;
+        }
+        check(
+            ff::avcodec_open2(j.enc, encoder, ptr::null_mut()),
+            "open h264_nvenc (needs an NVIDIA GPU with NVENC: the A100 and H100 have none, re-encode with x264 there; and frames of at least NVENC's minimum size)",
+        )?;
+        let vost = ff::avformat_new_stream(oc, ptr::null());
+        if vost.is_null() {
+            return Err("new stream".into());
+        }
+        check(
+            ff::avcodec_parameters_from_context((*vost).codecpar, j.enc),
+            "video stream parameters",
+        )?;
+        (*vost).time_base = (*j.enc).time_base;
+        (*vost).sample_aspect_ratio = (*j.enc).sample_aspect_ratio;
+        Ok(vost)
+    }
+}
+
+/// Open `dst` and write the MP4 header, with `+faststart` (the index moves to the front at the trailer).
+unsafe fn write_header(j: &mut Job, dst: &CStr) -> Result<(), String> {
+    // SAFETY: (the whole function) j.oc is the muxer open_encoder allocated.
+    unsafe {
+        let oc = j.oc;
+        check(
+            ff::avio_open(&mut (*oc).pb, dst.as_ptr(), ff::AVIO_FLAG_WRITE),
+            "open output",
+        )?;
+        j.opened_output = true;
+        let mut opts: *mut ff::AVDictionary = ptr::null_mut();
+        ff::av_dict_set(&mut opts, c"movflags".as_ptr(), c"+faststart".as_ptr(), 0);
+        let r = ff::avformat_write_header(oc, &mut opts);
+        ff::av_dict_free(&mut opts);
+        check(r, "write header").map(|_| ())
+    }
+}
+
+/// Encode `rgb`, whole `width x height` RGB frames one after another shown at `fps`, into the MP4 `dst` with
+/// NVENC: each frame converted to yuv420p (and scaled to the spec's short side) with swscale, keyframes forced
+/// at `t >= n * gop`.
+pub(crate) fn encode_frames(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    fps: f64,
+    dst: &Path,
+    spec: &VideoEncode,
+) -> Result<(), String> {
+    quiet();
+    let cdst = cpath(dst)?;
+    let mut j = Job {
+        ic: ptr::null_mut(),
+        oc: ptr::null_mut(),
+        dec: ptr::null_mut(),
+        enc: ptr::null_mut(),
+        sws: ptr::null_mut(),
+        pkt: ptr::null_mut(),
+        frame: ptr::null_mut(),
+        scaled: ptr::null_mut(),
+        opened_output: false,
+    };
+    // SAFETY: as in transcode; `rgb` holds whole frames (checked by the caller).
+    unsafe { run_frames(&mut j, rgb, (width, height), fps, &cdst, spec) }
+        .map_err(|e| format!("{}: {e}", dst.display()))
+}
+
+unsafe fn run_frames(
+    j: &mut Job,
+    rgb: &[u8],
+    (iw, ih): (u32, u32),
+    fps: f64,
+    dst: &CStr,
+    spec: &VideoEncode,
+) -> Result<(), String> {
+    // SAFETY: (the whole function) see encode_frames.
+    unsafe {
+        let (ow, oh) = spec.short_side.map_or((iw, ih), |s| scaled_size(iw, ih, s));
+        let framerate = ff::av_d2q(fps, 1 << 20);
+        let vost = open_encoder(
+            j,
+            dst,
+            (ow, oh),
+            ff::av_inv_q(framerate),
+            framerate,
+            spec,
+            |enc| {
+                // (swscale's RGB to YUV: BT.601, limited range, as ffmpeg's rgb24 input gets)
+                enc.color_range = ff::AVColorRange::AVCOL_RANGE_MPEG;
+            },
+        )?;
+        write_header(j, dst)?;
+        j.sws = ff::sws_getContext(
+            iw as i32,
+            ih as i32,
+            ff::AVPixelFormat::AV_PIX_FMT_RGB24,
+            ow as i32,
+            oh as i32,
+            ff::AVPixelFormat::AV_PIX_FMT_YUV420P,
+            // (the scale filter's default)
+            ff::SwsFlags::SWS_BICUBIC as i32,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+        );
+        if j.sws.is_null() {
+            return Err("swscale context".into());
+        }
+        j.pkt = ff::av_packet_alloc();
+        j.scaled = ff::av_frame_alloc();
+        let mut kf = Keyframes {
+            gop: spec.gop,
+            forced: 0,
+        };
+        let row = iw as usize * 3;
+        for (i, frame) in rgb.chunks_exact(row * ih as usize).enumerate() {
+            // (a fresh buffer per frame: the encoder may still hold the previous one)
+            ff::av_frame_unref(j.scaled);
+            let s = &mut *j.scaled;
+            s.width = ow as i32;
+            s.height = oh as i32;
+            s.format = ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32;
+            check(ff::av_frame_get_buffer(j.scaled, 0), "frame buffer")?;
+            let src = [frame.as_ptr(), ptr::null(), ptr::null(), ptr::null()];
+            let strides = [row as i32, 0, 0, 0];
+            check(
+                ff::sws_scale(
+                    j.sws,
+                    src.as_ptr(),
+                    strides.as_ptr(),
+                    0,
+                    ih as i32,
+                    s.data.as_ptr(),
+                    s.linesize.as_ptr(),
+                ),
+                "scale",
+            )?;
+            s.pts = i as i64;
+            s.pict_type = if kf.force(i as f64 / fps) {
+                ff::AVPictureType::AV_PICTURE_TYPE_I
+            } else {
+                ff::AVPictureType::AV_PICTURE_TYPE_NONE
+            };
+            check(ff::avcodec_send_frame(j.enc, j.scaled), "encode")?;
+            packets(j, vost)?;
+        }
+        check(ff::avcodec_send_frame(j.enc, ptr::null()), "flush encoder")?;
+        packets(j, vost)?;
+        check(ff::av_write_trailer(j.oc), "write trailer").map(|_| ())
     }
 }
 
