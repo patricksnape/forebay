@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- The Claude Code plugin's `integrate-trainer` skill wires a forebay pipeline into an existing trainer (a plain
+  loop, Lightning, Fabric, Accelerate, the Transformers `Trainer`, TRL, FSDP, DeepSpeed, Megatron-style loops,
+  Keras, JAX) and checks sharding, resume, evaluation coverage and devices on one and two ranks.
 - `forebay.Pipeline(plan).fields(...)` without another lane delivers the planned rows' attributes as the batch,
   with `row`, `position`, `epoch` and `draw`, and reads no blob: a loader of table columns alone. It holds no read
   buffers, window reads or disk cache, so it runs on a dataset whose media are gone and fetches nothing from a

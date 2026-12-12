@@ -6,7 +6,7 @@
     {
       "name": "forebay",
       "source": "./plugins/forebay",
-      "description": "Convert existing data loaders to forebay and optimize forebay pipelines by measurement.",
+      "description": "Convert existing data loaders to forebay, wire it into trainers, and optimize forebay pipelines by measurement.",
       "category": "development"
     }
   ]

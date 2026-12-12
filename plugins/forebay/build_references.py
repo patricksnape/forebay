@@ -5,8 +5,10 @@
 
 `convert-loader/reference/mapping.md` comes from docs/guides/migrate-pytorch.md, and
 `optimize-loader/reference/levers.md` from docs/concepts/performance.md: their tables and sections, with the
-site's relative links made absolute and snippet includes dropped. Edit the docs, then run this; never edit the two
-files by hand.
+site's relative links made absolute and snippet includes dropped. `integrate-trainer/reference/frameworks.md` and
+`training-loop.md` come from docs/guides/trainers.md and docs/examples/train.md, with each included snippet written
+out in full: they are the tested examples the skill points to. Edit the docs or the snippets, then run this; never
+edit these files by hand.
 """
 from __future__ import annotations
 
@@ -51,6 +53,14 @@ def _section(src: str, title: str, cut: str | None = None) -> str:
     return s.rstrip()
 
 
+def _inline(text: str) -> str:
+    """Write out each `--8<--` snippet include (a path under docs/) as the snippet's code."""
+    def code(m: re.Match[str]) -> str:
+        return m.group(1) + (REPO / "docs" / m.group(2)).read_text().rstrip() + "\n```"
+
+    return re.sub(r"(```python\n)--8<-- \"([^\"]+)\"\n```", code, text)
+
+
 def mapping() -> str:
     page = "guides/migrate-pytorch"
     src = (REPO / "docs" / f"{page}.md").read_text()
@@ -76,15 +86,42 @@ def levers() -> str:
     return head + _links(body, page).rstrip() + "\n"
 
 
+def frameworks() -> str:
+    page = "guides/trainers"
+    src = (REPO / "docs" / f"{page}.md").read_text()
+    body = src[src.index("## What every framework needs"):]
+    head = (f"# Training frameworks: the tested examples\n\nExtracted from \"Training frameworks\" ({BASE}{page}/) by "
+            "`build_references.py`, with each example script written out in full (in forebay's repository: "
+            "`docs/snippets/trainer_*.py`, run by `python/tests/test_trainers.py`). The online page is the current "
+            "version. Each script trains on the docs' toy images and checks two things: no row is in two ranks' shares "
+            "of a step, and a resumed run trains on the rows of the uninterrupted one. Use `help(...)` on the installed "
+            "package for exact signatures.\n\n")
+    return head + _inline(_links(body, page)).rstrip() + "\n"
+
+
+def training_loop() -> str:
+    page = "examples/train"
+    src = (REPO / "docs" / f"{page}.md").read_text()
+    body = src[src.index("\n") + 1:].lstrip()
+    head = (f"# A plain PyTorch loop, and the same loop under torchrun\n\nExtracted from \"A complete training loop\" "
+            f"({BASE}{page}/) by `build_references.py`, with the example script written out in full (in forebay's "
+            "repository: `docs/snippets/train_loop.py`, run by the test suite; the DDP section is not run). The online "
+            "page is the current version.\n\n")
+    return head + _inline(_links(body, page)).rstrip() + "\n"
+
+
 def main(argv: list[str]) -> int:
     out = {SKILLS / "convert-loader/reference/mapping.md": mapping(),
-           SKILLS / "optimize-loader/reference/levers.md": levers()}
+           SKILLS / "optimize-loader/reference/levers.md": levers(),
+           SKILLS / "integrate-trainer/reference/frameworks.md": frameworks(),
+           SKILLS / "integrate-trainer/reference/training-loop.md": training_loop()}
     stale = [p for p, text in out.items() if not p.exists() or p.read_text() != text]
     if "--check" in argv:
         for p in stale:
             print(f"{p.relative_to(REPO)} is out of date with the docs: run {Path(__file__).relative_to(REPO)}")
         return 1 if stale else 0
     for p, text in out.items():
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
     print(f"wrote {len(out)} files ({len(stale)} changed)")
     return 0

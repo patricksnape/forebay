@@ -20,6 +20,10 @@ it with `/plugin install forebay --marketplace patricksnape/forebay`. Other agen
   [reference/verify.md](plugins/forebay/skills/convert-loader/reference/verify.md).
 - **Making a forebay loader faster**: [optimize-loader/SKILL.md](plugins/forebay/skills/optimize-loader/SKILL.md).
   First find out whether training waits for data, then change one thing at a time and re-measure fairly.
+- **Wiring forebay into a trainer** (a plain loop, Lightning, Fabric, Accelerate, the Transformers `Trainer`, TRL,
+  FSDP or DeepSpeed, Megatron-style loops, Keras, JAX):
+  [integrate-trainer/SKILL.md](plugins/forebay/skills/integrate-trainer/SKILL.md). It is finished when its checks
+  pass on one and two ranks: sharding, resume, evaluation coverage and devices.
 
 ### The model in a few lines
 
@@ -169,8 +173,10 @@ These are decisions, not suggestions; a change that breaks one needs the maintai
 - Code examples live in `docs/snippets/*.py` and are included with `--8<--`; the test suite runs every one, so an
   example in the docs is a tested example. Keep printed outputs in the page in step with the snippet.
 - Every number names its machine. Keep every link and heading anchor working (`mkdocs build --strict`).
-- The plugin's skills quote `docs/guides/migrate-pytorch.md` and `docs/concepts/performance.md`. After editing
-  either, run `python plugins/forebay/build_references.py`; CI fails while the skills are stale.
+- The plugin's skills quote `docs/guides/migrate-pytorch.md`, `docs/concepts/performance.md`,
+  `docs/guides/trainers.md` and `docs/examples/train.md`, with the snippets those two include (`trainer_*.py`,
+  `train_loop.py`). After editing any of them, run `python plugins/forebay/build_references.py`; CI fails while the
+  skills are stale.
 
 ### Benchmarks
 

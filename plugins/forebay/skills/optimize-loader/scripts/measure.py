@@ -23,10 +23,15 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 
+def _batch(item: Any) -> Any:
+    """The batch of an iterator's item: forebay yields `(step, batch)`, other loaders the batch."""
+    if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], int):
+        return item[1]
+    return item
+
+
 def _samples(batch: Any) -> int:
     """The number of samples in a batch: the first dimension of its first array or tensor."""
-    if isinstance(batch, tuple) and len(batch) == 2 and isinstance(batch[0], int):
-        batch = batch[1]  # (forebay yields (step, batch))
     vals = batch.values() if isinstance(batch, dict) else batch if isinstance(batch, (list, tuple)) else [batch]
     for v in vals:
         shape = getattr(v, "shape", None)
@@ -87,7 +92,7 @@ def measure(make: Callable[[], Iterable[Any]], seconds: float = 20.0, warm_s: fl
     try:
         t0 = time.perf_counter()
         while time.perf_counter() - t0 < warm_s:  # (start-up and warm-up, not timed)
-            b = next(it)
+            b = _batch(next(it))
             if first_s is None:
                 first_s = time.perf_counter() - t_make
             if step is not None:
@@ -96,7 +101,7 @@ def measure(make: Callable[[], Iterable[Any]], seconds: float = 20.0, warm_s: fl
         n = batches = 0
         t0 = time.perf_counter()
         while batches < min_batches or time.perf_counter() - t0 < seconds:
-            b = next(it)
+            b = _batch(next(it))
             if step is not None:
                 step(b)
             _sync(b)
