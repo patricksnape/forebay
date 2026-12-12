@@ -2,9 +2,9 @@
 //! geometric_boxes, geometric_intrinsics) through the batch's draws and per-image tables
 //! (forebay_plan::augment: geometric_params, warp_params, point_maps, point_perm,
 //! intrinsics_maps), with the kernels' arithmetic: the warp's grid in float64 normalised to
-//! float32, grid_sample's unnormalisation, bilinear in PyTorch's corner order or nearest (round
-//! half to even), uint8 rounded half to even; points through float32 maps in torch's operation
-//! order.
+//! float32, grid_sample's unnormalisation, bilinear in PyTorch's corner order or nearest (the pixel
+//! under the sample point, as the image decoder's nearest resize), uint8 rounded half to even;
+//! points through float32 maps in torch's operation order.
 use forebay_plan::augment::{GeoOp, GeoParams, WARP_PARAMS, WarpFlag, geometric_params};
 use rayon::prelude::*;
 
@@ -117,7 +117,9 @@ impl Axis {
         let (lf, li) = (len as f32, len as i32);
         let g = (s / len as f64).mul_add(2.0, -1.0) as f32;
         let i = (g + 1.0).mul_add(lf, -1.0) / 2.0;
-        let n = i.round_ties_even() as i32;
+        // (nearest: the pixel under the float64 sample point, `floor(s)`; a point on a pixel boundary takes the
+        // pixel it starts, as the image decoder's nearest resize does)
+        let n = s.floor() as i32;
         let i0f = i.floor();
         let i0 = i0f as i32;
         let i1 = i0 + 1;

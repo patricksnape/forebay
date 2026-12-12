@@ -4,7 +4,8 @@ geometric_warp: x [B, C, H, W]
 (any strides, uint8 / float / half) resampled through the batch's maps exactly as the grid_sample
 reference (forebay.geometric.apply_reference): the grid in float64 normalised to float32,
 grid_sample's unnormalisation (align_corners False), bilinear with zero padding (corner weights in
-PyTorch's order) or nearest (round half to even); vector fields through the forward linear map;
+PyTorch's order) or nearest (the pixel under the sample point, floor, as the image decoder's nearest resize);
+vector fields through the forward linear map;
 pixels outside the pre-affine image take the fill; uint8 rounds half to even and clamps."""
 import triton
 import triton.language as tl
@@ -51,8 +52,8 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_
     oxi = offs % cw
     base = src + b * s_b
     # (Both samplers' indices: the switch is a runtime flag.)
-    nx = libdevice.rint(ix).to(tl.int32)
-    ny = libdevice.rint(iy).to(tl.int32)
+    nx = tl.floor(sx).to(tl.int32)
+    ny = tl.floor(sy).to(tl.int32)
     ok = live & (nx >= 0) & (nx < W) & (ny >= 0) & (ny < H)
     x0f = tl.floor(ix)
     y0f = tl.floor(iy)

@@ -446,9 +446,7 @@ def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: bool = False
     ch, cw = pr["ch"], pr["cw"]
     oy, ox = torch.meshgrid(torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
                             torch.arange(cw, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
-    inv = T(pr["inv"])
-    sx = inv[:, 0, 0, None, None] * ox + inv[:, 0, 1, None, None] * oy + inv[:, 0, 2, None, None]
-    sy = inv[:, 1, 0, None, None] * ox + inv[:, 1, 1, None, None] * oy + inv[:, 1, 2, None, None]
+    sx, sy = _source(pr, dev)
     grid = torch.stack([sx / W * 2 - 1, sy / H * 2 - 1], -1).float()
     if not with_mask:
         return grid
@@ -456,6 +454,32 @@ def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: bool = False
     qx = a[:, 0, 0, None, None] * ox + a[:, 0, 1, None, None] * oy + a[:, 0, 2, None, None]
     qy = a[:, 1, 0, None, None] * ox + a[:, 1, 1, None, None] * oy + a[:, 1, 2, None, None]
     return grid, (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
+
+
+def _source(pr: Params, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return each output pixel centre's source point (x, y), float64 [B, ch, cw], in pixel units."""
+    import torch
+
+    ch, cw = pr["ch"], pr["cw"]
+    oy, ox = torch.meshgrid(torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
+                            torch.arange(cw, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
+    inv = to_device(np.asarray(pr["inv"], np.float64), dev)
+    sx = inv[:, 0, 0, None, None] * ox + inv[:, 0, 1, None, None] * oy + inv[:, 0, 2, None, None]
+    sy = inv[:, 1, 0, None, None] * ox + inv[:, 1, 1, None, None] * oy + inv[:, 1, 2, None, None]
+    return sx, sy
+
+
+def _nearest(t: torch.Tensor, pr: Params) -> torch.Tensor:
+    """Resample [B, C, H, W] by nearest neighbour: the pixel under each source point (zero past the image)."""
+    import torch
+
+    B, C, H, W = t.shape
+    sx, sy = _source(pr, t.device)
+    nx, ny = sx.floor().long(), sy.floor().long()
+    ok = (nx >= 0) & (nx < W) & (ny >= 0) & (ny < H)
+    idx = (ny.clamp(0, H - 1) * W + nx.clamp(0, W - 1)).reshape(B, 1, -1).expand(B, C, -1)
+    y = torch.gather(t.float().reshape(B, C, H * W), 2, idx).reshape(B, C, *sx.shape[1:])
+    return y * ok[:, None]
 
 
 def _nchw(x: torch.Tensor, role: Role) -> tuple[torch.Tensor, Callable[[torch.Tensor], torch.Tensor]]:
@@ -644,8 +668,10 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
         if role in _DENSE:
             assert grid is not None and inside is not None  # (a dense target is in `spatial`)
             t, back = _nchw(x, role)
-            mode = "nearest" if role is Role.MASK else "bilinear"
-            y = F.grid_sample(t.float(), grid, mode=mode, align_corners=False)
+            if role is Role.MASK:
+                y = _nearest(t, pr)
+            else:
+                y = F.grid_sample(t.float(), grid, mode="bilinear", align_corners=False)
             if role is Role.VECTOR_FIELD:
                 # Vectors through the forward linear map: the drawn scale and flips (RAFT scales
                 # flow by the draw, not the rounded size), then the affine's rotation / shear / scale.
