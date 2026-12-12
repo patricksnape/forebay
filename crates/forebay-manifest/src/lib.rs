@@ -633,20 +633,37 @@ impl BlobCols {
 
 /// Grouped locations (`groups.arrow` + `index/part-NNNNN.arrow`, written by priming and forebay.writer): per
 /// group and blob column the chunk's object and base offset, loaded at open; per row its offset from the base
-/// and its length, in parts loaded when a row of theirs is first located.
+/// and its length, in parts loaded when a row of theirs is first located (or ahead of that: [`Manifest::prefetch`]).
 struct Grouped {
     first_row: Vec<u64>,
     /// `[blob][group]`.
     object: Vec<Vec<u32>>,
     base: Vec<Vec<u64>>,
-    part_first: Vec<u64>,
-    part_shared: Vec<bool>,
-    parts: Vec<std::sync::OnceLock<Part>>,
+    parts: Arc<Parts>,
+}
+
+/// A grouped manifest's index parts, each loaded once: shared with the thread that loads them ahead of use.
+struct Parts {
+    first: Vec<u64>,
+    shared: Vec<bool>,
+    slots: Vec<std::sync::OnceLock<Part>>,
+    /// Held while a part loads, so two threads never fetch the same part.
+    loading: Vec<std::sync::Mutex<()>>,
     files: Arc<Files>,
     names: Vec<String>,
     /// Where parts' uncompressed copies go (shared by every process on the machine).
     cache_dir: PathBuf,
+    /// The parts are fetched from a remote store (a fetcher is registered for the local mirror).
+    remote: bool,
 }
+
+/// Index parts loaded at once by [`Manifest::prefetch`] and the background loader.
+const PART_FETCHES: usize = 16;
+
+/// The most index parts (of about a million rows each) a remote manifest fetches in the background: past that
+/// (about a billion rows), each part is fetched when a row of it is first read, so a machine never copies an
+/// index of hundreds of gigabytes it may not need.
+const BACKGROUND_PARTS: usize = 1024;
 
 /// One index part: per blob column each row's (offset from its group's base, length), and the rows whose value
 /// lives elsewhere (a value shared with an earlier group): `(row, blob) -> (object, offset, len)`.
@@ -734,30 +751,109 @@ impl Grouped {
                 }
             }
         }
+        let remote = files.dir().is_some_and(|d| fetcher(d).is_some());
+        let n = part_first.len();
         Ok(Some(Grouped {
             first_row: u64s(&g, "first_row")?,
             object,
             base,
-            parts: (0..part_first.len())
-                .map(|_| std::sync::OnceLock::new())
-                .collect(),
-            part_first,
-            part_shared,
-            files: files.clone(),
-            names: names.to_vec(),
-            cache_dir: cache_dir.to_path_buf(),
+            parts: Arc::new(Parts {
+                first: part_first,
+                shared: part_shared,
+                slots: (0..n).map(|_| std::sync::OnceLock::new()).collect(),
+                loading: (0..n).map(|_| std::sync::Mutex::new(())).collect(),
+                files: files.clone(),
+                names: names.to_vec(),
+                cache_dir: cache_dir.to_path_buf(),
+                remote,
+            }),
         }))
     }
 
-    fn part(&self, p: usize) -> &Part {
-        self.parts[p].get_or_init(|| {
-            self.load(p).unwrap_or_else(|e| {
-                panic!(
+    /// `(object index, offset, len)` of `row`'s value of blob column `blob`.
+    fn locate(&self, row: u64, blob: usize) -> (u32, u64, u32) {
+        let parts = &self.parts;
+        let p = parts.of(row);
+        let part = parts.get_or_retry(p);
+        let i = row - parts.first[p];
+        let b = part.starts.partition_point(|&s| s <= i) - 1;
+        let j = (i - part.starts[b]) as usize;
+        let (rel, len) = (part.rel[blob][b].value(j), part.len[blob][b].value(j));
+        if rel == 0
+            && len == 0
+            && let Some(&loc) = part.shared.get(&(row, blob as u16))
+        {
+            return loc;
+        }
+        let g = self.first_row.partition_point(|&s| s <= row) - 1;
+        (self.object[blob][g], self.base[blob][g] + rel as u64, len)
+    }
+}
+
+impl Parts {
+    /// The part holding `row`.
+    fn of(&self, row: u64) -> usize {
+        self.first.partition_point(|&s| s <= row) - 1
+    }
+
+    /// Part `p`, loaded (and fetched, when remote) on first use.
+    fn get(&self, p: usize) -> Result<&Part, ManifestError> {
+        if let Some(part) = self.slots[p].get() {
+            return Ok(part);
+        }
+        let _held = self.loading[p].lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(part) = self.slots[p].get() {
+            return Ok(part);
+        }
+        let part = self.load(p)?;
+        Ok(self.slots[p].get_or_init(|| part))
+    }
+
+    /// Part `p` for a row being located, which has no error to return: a remote part is fetched up to three times
+    /// before the read fails. ([`Manifest::prefetch`] reports a part that cannot be read as an error.)
+    fn get_or_retry(&self, p: usize) -> &Part {
+        let mut tries = 0;
+        loop {
+            match self.get(p) {
+                Ok(part) => return part,
+                Err(e) if !self.remote || tries == 2 => panic!(
                     "forebay manifest {}: index part {p} unreadable: {e}",
                     self.files.label("")
-                )
-            })
-        })
+                ),
+                Err(_) => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100 << (2 * tries)));
+                }
+            }
+        }
+    }
+
+    /// Load parts `ps`, [`PART_FETCHES`] at a time; the first error, if any.
+    fn load_all(&self, ps: &[usize]) -> Result<(), ManifestError> {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let first_err = std::sync::Mutex::new(None);
+        std::thread::scope(|sc| {
+            for _ in 0..PART_FETCHES.min(ps.len()) {
+                sc.spawn(|| {
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&p) = ps.get(k) else { break };
+                        if let Err(e) = self.get(p) {
+                            first_err.lock().unwrap().get_or_insert(e);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        first_err.into_inner().unwrap().map_or(Ok(()), Err)
+    }
+
+    /// The parts not loaded yet, of `ps`.
+    fn missing(&self, ps: impl IntoIterator<Item = usize>) -> Vec<usize> {
+        ps.into_iter()
+            .filter(|&p| self.slots[p].get().is_none())
+            .collect()
     }
 
     fn load(&self, p: usize) -> Result<Part, ManifestError> {
@@ -766,7 +862,7 @@ impl Grouped {
 
         let name = format!("index/part-{p:05}.arrow");
         self.fetch_missing(&name)?;
-        if self.part_shared[p] {
+        if self.shared[p] {
             self.fetch_missing(&format!("index/part-{p:05}.shared.arrow"))?;
         }
         // (the part's mapped batches: shared by every process on the machine, nothing copied)
@@ -794,7 +890,7 @@ impl Grouped {
             len.push(col(&format!("{c}.len"))?);
         }
         let mut shared = HashMap::new();
-        if self.part_shared[p] {
+        if self.shared[p] {
             let s = self
                 .files
                 .small(&format!("index/part-{p:05}.shared.arrow"))?;
@@ -857,24 +953,6 @@ impl Grouped {
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
-    }
-
-    /// `(object index, offset, len)` of `row`'s value of blob column `blob`.
-    fn locate(&self, row: u64, blob: usize) -> (u32, u64, u32) {
-        let p = self.part_first.partition_point(|&s| s <= row) - 1;
-        let part = self.part(p);
-        let i = row - self.part_first[p];
-        let b = part.starts.partition_point(|&s| s <= i) - 1;
-        let j = (i - part.starts[b]) as usize;
-        let (rel, len) = (part.rel[blob][b].value(j), part.len[blob][b].value(j));
-        if rel == 0
-            && len == 0
-            && let Some(&loc) = part.shared.get(&(row, blob as u16))
-        {
-            return loc;
-        }
-        let g = self.first_row.partition_point(|&s| s <= row) - 1;
-        (self.object[blob][g], self.base[blob][g] + rel as u64, len)
     }
 }
 
@@ -1225,6 +1303,52 @@ impl Manifest {
         }
         let (b, i) = self.locate(row);
         self.blobs[blob].at(b, i, row)
+    }
+
+    /// Load the index parts that hold `rows`, [`PART_FETCHES`] at a time, so locating those rows reads no part.
+    /// A grouped manifest loads a part when a row of it is first located, one part after another, and a remote
+    /// one fetches it first: prefetching the rows a lane reads at open turns those fetches into one parallel wait,
+    /// and reports a part that cannot be read as an error. Other manifests hold every location already.
+    pub fn prefetch(&self, rows: impl IntoIterator<Item = u64>) -> Result<(), ManifestError> {
+        let Some(g) = &self.grouped else {
+            return Ok(());
+        };
+        let parts = &g.parts;
+        let mut want: Vec<usize> = rows
+            .into_iter()
+            .filter(|&r| r < self.meta.rows)
+            .map(|r| parts.of(r))
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        parts.load_all(&parts.missing(want))
+    }
+
+    /// Fetch a remote grouped manifest's remaining index parts on a background thread, [`PART_FETCHES`] at a
+    /// time, in row order. A row whose part has not arrived yet waits for it (or fetches it, when its turn has not
+    /// come). The thread ends when every part is loaded or the manifest is dropped; a part it cannot read is
+    /// left to the row that needs it. A local manifest maps its parts on use, and a manifest of more than
+    /// [`BACKGROUND_PARTS`] parts fetches each on use: neither starts a thread.
+    pub fn prefetch_rest(&self) {
+        let Some(g) = self
+            .grouped
+            .as_ref()
+            .filter(|g| g.parts.remote && g.parts.slots.len() <= BACKGROUND_PARTS)
+        else {
+            return;
+        };
+        let weak = Arc::downgrade(&g.parts);
+        let n = g.parts.slots.len();
+        let _ = std::thread::Builder::new()
+            .name("forebay-index-parts".into())
+            .spawn(move || {
+                for at in (0..n).step_by(PART_FETCHES) {
+                    let Some(parts) = weak.upgrade() else {
+                        return;
+                    };
+                    let _ = parts.load_all(&parts.missing(at..(at + PART_FETCHES).min(n)));
+                }
+            });
     }
 
     /// Column `column` read per row, or `None` when the manifest does not carry it. `Int64` columns are read from
@@ -1642,7 +1766,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(g.parts[0].get().is_none()); // (not read until a row is located)
+        assert!(g.parts.slots[0].get().is_none()); // (not read until a row is located)
         let got: Vec<_> = (0..5).map(|r| g.locate(r, 0)).collect();
         assert_eq!(
             got,
@@ -1654,7 +1778,25 @@ mod tests {
                 (1, 7, 3)
             ]
         );
-        assert!(g.parts[0].get().is_some());
+        assert!(g.parts.slots[0].get().is_some());
+        // Loaded ahead of use, in parallel: and a part that cannot be read is an error, not a panic.
+        let open = || {
+            Grouped::open(
+                &Arc::new(Files::Dir(d.to_path_buf())),
+                &["img".to_string()],
+                cache.path(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let g = open();
+        assert_eq!(g.parts.missing(0..1), vec![0]);
+        g.parts.load_all(&[0]).unwrap();
+        assert!(g.parts.missing(0..1).is_empty());
+        let g = open();
+        std::fs::remove_file(d.join("index/part-00000.arrow")).unwrap();
+        assert!(g.parts.load_all(&[0]).is_err());
+        assert!(g.parts.slots[0].get().is_none());
     }
 
     #[test]

@@ -180,8 +180,7 @@ fn doc_starts(
     transport: &Arc<dyn forebay_io::Transport>,
     rt: &tokio::runtime::Runtime,
 ) -> Result<Vec<Vec<u64>>> {
-    let m = forebay_manifest::Manifest::open(dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = crate::rows::open_manifest(dir)?;
     let names: Vec<String> = if m.blob("doc_lengths").is_some() && m.blob("doc_index").is_some() {
         vec!["doc_lengths".into(), "doc_index".into()]
     } else if m.blob("doc_ends").is_some() {

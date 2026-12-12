@@ -185,8 +185,7 @@ pub(crate) fn manifest_locs(
     names: &[String],
     uri: &str,
 ) -> Result<(Vec<Arc<str>>, Locs)> {
-    let m = forebay_manifest::Manifest::open(dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = crate::rows::open_manifest(dir)?;
     let cols: Vec<usize> = names
         .iter()
         .map(|n| {

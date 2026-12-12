@@ -181,8 +181,10 @@ lists the row with a location of its own. Opening the dataset loads one entry pe
 row, plus 12 bytes per blob column (its object and base). With one blob column in groups of 64, that is about 0.3
 bytes per row, instead of 16 bytes per row for each blob column. A dataset of ten billion rows therefore opens with
 about 3 GB of index in memory (less on disk, where the tables are compressed), rather than 160 GB per blob
-column. Each machine, on a local disk or S3, then loads only the parts that hold the rows it
-reads, one request per million rows.
+column. Each machine then loads only the parts that hold the rows it reads, one part per million rows. From S3,
+a lane fetches the parts its first rows need 16 at a time when it opens; for an index of up to about a billion rows
+it fetches the other parts in the background, so the first steps seldom wait for an index request. A larger index
+fetches each part when a row of it is first read.
 
 ## How a job reads the manifest
 

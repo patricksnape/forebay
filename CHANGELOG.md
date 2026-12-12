@@ -152,6 +152,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A lane reading a grouped dataset from S3 fetches the index parts its first rows need 16 at a time when it
+  opens, and the rest in the background (indexes of up to about a billion rows), instead of one part after
+  another as rows are first read: the first batch of a 1M-row dataset in 1,000 parts on local MinIO (Ryzen 5 3600)
+  arrives in 3.0 s rather than 10.3 s. An index part that cannot be fetched at open is an error rather than a panic.
 - `Pipeline.tokens` reads each step's new chunks from one task, and reads that the page cache holds complete without a
   task of their own, so `DocumentPacking` under `Shuffle.GLOBAL` (one read per document) delivers more samples per second.
 - `forebay.gop.Video` is now `forebay.writer.Video`, the column type of video for writing and priming (it gains

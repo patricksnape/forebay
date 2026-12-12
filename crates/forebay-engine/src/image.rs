@@ -154,8 +154,7 @@ fn manifest_uri(s: &Source) -> Option<&str> {
 }
 
 fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<Arc<str>>, Items)> {
-    let m = forebay_manifest::Manifest::open(dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = crate::rows::open_manifest(dir)?;
     let name = blob;
     let blob = m
         .blob(name)
@@ -3483,8 +3482,7 @@ fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Resu
         Some(x) => {
             let dir = manifest_dir
                 .ok_or_else(|| Error::Other("clip extras need a Lance (manifest) source".into()))?;
-            let m = forebay_manifest::Manifest::open(dir)
-                .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+            let m = crate::rows::open_manifest(dir)?;
             let bl = m
                 .blob(&x.blob)
                 .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", x.blob)))?;

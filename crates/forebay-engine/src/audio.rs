@@ -427,8 +427,7 @@ fn open_audio(
 ) -> Result<(Arc<dyn Transport>, AudioModel)> {
     let (transport, dir): (Arc<dyn Transport>, PathBuf) =
         crate::rows::open_store(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region, None, rt)?;
-    let m = forebay_manifest::Manifest::open(&dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = crate::rows::open_manifest(&dir)?;
     let bl = m
         .blob(&cfg.blob)
         .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", cfg.blob)))?;

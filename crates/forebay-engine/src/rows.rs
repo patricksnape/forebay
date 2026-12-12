@@ -93,6 +93,18 @@ pub(crate) fn sample_rows(n: u64) -> impl Iterator<Item = u64> {
     (0..runs).flat_map(move |i| i * stride..(i * stride + run).min(n))
 }
 
+/// Open the manifest in `dir` for a lane: the index parts of the rows it samples at open ([`sample_rows`]) are
+/// loaded in parallel, and a remote manifest fetches its other parts in the background
+/// ([`forebay_manifest::Manifest::prefetch_rest`]), so the first steps rarely wait for a part.
+pub(crate) fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::Manifest> {
+    let m = forebay_manifest::Manifest::open(dir)
+        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    m.prefetch(sample_rows(m.len()))
+        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    m.prefetch_rest();
+    Ok(m)
+}
+
 /// Each row's locations of a lane's blob columns, `(object index, offset, length)` per column: read from the
 /// manifest when a row is planned or read (its arrays are memory-mapped, shared by every process on the machine), or
 /// held (tests).
@@ -275,8 +287,7 @@ impl RowSource {
             cfg.manifest.as_ref(),
             &rt,
         )?;
-        let m = forebay_manifest::Manifest::open(&dir)
-            .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+        let m = crate::rows::open_manifest(&dir)?;
         let names: Vec<String> = if cfg.columns.is_empty() {
             // Every blob column of the manifest.
             m.meta.blob_columns.clone()

@@ -698,8 +698,7 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
         cfg.manifest.as_ref(),
         rt,
     )?;
-    let m = forebay_manifest::Manifest::open(&dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = crate::rows::open_manifest(&dir)?;
     let cols: Vec<usize> = ["image", "label", "patch_index"]
         .iter()
         .map(|c| {

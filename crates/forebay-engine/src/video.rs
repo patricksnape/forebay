@@ -431,8 +431,7 @@ fn manifest_rows(
 ) -> Result<(Vec<Arc<str>>, VideoRows)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
-    let m = forebay_manifest::Manifest::open(dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = crate::rows::open_manifest(dir)?;
     let index_col = format!("{blob}_index");
     let mb = m
         .blob(blob)
