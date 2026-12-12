@@ -7,9 +7,10 @@ group's values of one column are one contiguous range.
 ```python
 from forebay import writer
 
-schema = {"image": writer.Blob(), "label": np.int64, "caption": str, "boxes": writer.List(np.float32)}
+schema = {"image": writer.Blob(), "label": np.int64, "speaker": writer.Category(), "caption": writer.Text(),
+          "boxes": writer.List(np.float32)}
 with writer.Writer("data/ds", schema) as w:
-    w.write({"image": jpegs, "label": labels, "caption": captions, "boxes": boxes})
+    w.write({"image": jpegs, "label": labels, "speaker": speakers, "caption": captions, "boxes": boxes})
 ds = forebay.Dataset("data/ds")
 ```
 """
@@ -48,6 +49,22 @@ class List:
         dtype: The element type."""
 
     dtype: Any
+
+
+@dataclass(frozen=True)
+class Category:
+    """A column of strings that name a category of each row (a speaker, a source, a split).
+
+    The column is an attribute however many of its values differ: `Plan(where=)`, weights and `Pipeline.fields`
+    use it, and `fields` delivers its int64 codes. A plain `str` column is a category only when at most half its
+    values differ, and text otherwise."""
+
+
+@dataclass(frozen=True)
+class Text:
+    """A column of free text (captions, transcripts), stored as text however few of its values differ.
+
+    Text is not an attribute: `Pipeline.text` and `forebay.text` read it, filters and weights do not."""
 
 
 @dataclass(frozen=True)
@@ -307,11 +324,14 @@ class LossMask:
 
 
 ColumnType = Any
-"""A NumPy dtype, `str`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)`, `Image()`, `Video(fps)`, `Audio(rate)`, or (for
-`forebay.index.from_loader`) `Volume()`, `Tokens()` and `LossMask()`."""
+"""A NumPy dtype, `str`, `Category()`, `Text()`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)`, `Image()`,
+`Video(fps)`, `Audio(rate)`, or (for `forebay.index.from_loader`) `Volume()`, `Tokens()` and `LossMask()`."""
 
 #: Column types with layouts of their own (`forebay.index.from_loader` writes them, not `Writer`).
 _LAYOUT_TYPES = (Volume, Tokens, LossMask)
+
+#: The string column types: `str` is a category or text by how many of its values differ.
+_STRING_TYPES = (Category, Text)
 
 #: The column types stored in the media files.
 _BLOB_TYPES = (Blob, Tensor, Image, Video, Audio)
@@ -465,9 +485,10 @@ class Writer:
 
     Args:
         out: The dataset's directory or `s3://` prefix.
-        schema: Column name to its type: `Blob()`, `List(dtype)`, a NumPy dtype or `str`, or an array column
-            (`Tensor`, `Image`, `Video`, `Audio`). A number column with missing values (None) is stored as float64
-            with NaN. A `Video` column gets a `<column>_index` blob, and the first one the `duration_s`, `fps`,
+        schema: Column name to its type: `Blob()`, `List(dtype)`, a NumPy dtype, a string column, or an array
+            column (`Tensor`, `Image`, `Video`, `Audio`). A number column keeps its dtype; one with missing values
+            (None) is stored as float64 with NaN. A string column is `Category()` (an attribute of the rows),
+            `Text()` (free text), or `str`: a category when at most half its values differ, else text. A `Video` column gets a `<column>_index` blob, and the first one the `duration_s`, `fps`,
             `frames` and `video_codec` columns; the first `Audio` column gets `duration`. Each PNG, JPEG or FBZC
             `Image` column and each `Video` column records its images' or frames' sizes: in `width` and `height`
             when the schema has one such column, else in `<column>_width` and `<column>_height` for each. The
@@ -622,10 +643,12 @@ class Writer:
         self._flush()
         blobs = {c: (v[0], v[1], v[2]) for c, v in self._loc.items()}
         types = {**self.schema, **self._derived}
-        scalars = {c: (v if isinstance(types[c], List) or types[c] is str else _numbers(v, types[c]))
+        scalars = {c: (v if isinstance(types[c], (List, *_STRING_TYPES)) or types[c] is str else _numbers(v, types[c]))
                    for c, v in self._scalars.items()}
         M.write_manifest(self.out, blobs, scalars, self._objects, self.builder, None, self.endpoint,
-                         self.kinds or None, group_rows=self.group_rows if self.blobs else None)
+                         self.kinds or None, group_rows=self.group_rows if self.blobs else None,
+                         categories=[c for c, t in types.items() if isinstance(t, Category)],
+                         texts=[c for c, t in types.items() if isinstance(t, Text)])
         return self.rows
 
     def __enter__(self) -> Writer:
@@ -668,14 +691,15 @@ def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
     """A batch of a non-blob column as manifest values."""
     if isinstance(t, List):
         return [np.asarray([] if v is None else v, t.dtype) for v in values]
-    if t is str:
+    if t is str or isinstance(t, _STRING_TYPES):
         return [None if v is None else str(v) for v in values]
     vals: list[Any] = values.tolist() if isinstance(values, np.ndarray) else list(values)
     # (missing numbers stay None here: `finish` stores the column as float64 with NaN, the manifest's convention)
     return vals
 
 
-__all__ = ["Audio", "Blob", "ColumnType", "Image", "List", "LossMask", "Tensor", "Tokens", "Video", "Volume", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
+__all__ = ["Audio", "Blob", "Category", "ColumnType", "Image", "List", "LossMask", "Tensor", "Text", "Tokens", "Video",
+           "Volume", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:

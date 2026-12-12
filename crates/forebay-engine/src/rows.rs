@@ -25,6 +25,9 @@ pub struct RowConfig {
     pub region: String,
     /// Blob columns read for each row.
     pub columns: Vec<String>,
+    /// Whether the rows' blobs are read. False: the plan alone (`Pipeline.fields` alone), with no read arena,
+    /// window reads or disk cache; a window plan still sizes its windows by `columns`' bytes.
+    pub read_blobs: bool,
     pub batch: usize,
     pub seed: u64,
     pub rank: crate::Rank,
@@ -51,6 +54,7 @@ impl RowConfig {
             endpoint: None,
             region: "us-east-1".into(),
             columns,
+            read_blobs: true,
             batch,
             seed: 0,
             rank: crate::Rank::default(),
@@ -177,7 +181,8 @@ pub struct RowSource {
     locs: Arc<Locs>,
     names: Vec<String>,
     plan: Arc<Plan<PerSample>>,
-    window: Option<(Arc<WindowPlan>, Arc<crate::window_io::RangeCache>)>,
+    /// A window plan, and its reads (none when the blobs are not read).
+    window: Option<(Arc<WindowPlan>, Option<Arc<crate::window_io::RangeCache>>)>,
     disk: Option<crate::plan_cache::LaneCache>,
 }
 
@@ -239,6 +244,9 @@ fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
 /// What a row source holds while it runs (see crate::footprint).
 pub fn footprint(cfg: &RowConfig) -> Vec<crate::footprint::Use> {
     use crate::footprint::{Place, Use};
+    if !cfg.read_blobs {
+        return vec![];
+    }
     let mut v = vec![Use::new(
         "read arena",
         Place::Host,
@@ -313,11 +321,13 @@ impl RowSource {
             max_limit: 1024,
             ..Default::default()
         });
-        let sched = Scheduler::new(
-            transport.clone(),
-            Arena::heap(cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes)),
-            io_cfg.clone(),
-        );
+        // (a source that reads no blob holds the smallest arena)
+        let arena = if cfg.read_blobs {
+            cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes)
+        } else {
+            0
+        };
+        let sched = Scheduler::new(transport.clone(), Arena::heap(arena), io_cfg.clone());
         let plan = Arc::new(
             Plan::new(
                 PerSample(n),
@@ -353,31 +363,34 @@ impl RowSource {
                     )?
                     .with_last(cfg.last),
                 );
-                let (l2, o2) = (locs.clone(), objects.clone());
-                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
-                    l2.row(u)
-                        .iter()
-                        .map(|&(o, off, len)| {
-                            Read::new(o2[o as usize].clone(), off..off + len as u64)
-                        })
-                        .collect()
-                });
-                let wsched = Scheduler::new(transport, Arena::heap(window_arena(spec)), io_cfg);
-                let disk = crate::plan_cache::for_dataset(
-                    &cfg.tuning,
-                    &cfg.uri,
-                    wsched.arena().clone(),
-                    rt.handle(),
-                );
-                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
-                sched.set_cache(rc.clone());
-                Some((wp, rc))
+                if !cfg.read_blobs {
+                    Some((wp, None))
+                } else {
+                    let (l2, o2) = (locs.clone(), objects.clone());
+                    let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                        l2.row(u)
+                            .iter()
+                            .map(|&(o, off, len)| {
+                                Read::new(o2[o as usize].clone(), off..off + len as u64)
+                            })
+                            .collect()
+                    });
+                    let wsched = Scheduler::new(transport, Arena::heap(window_arena(spec)), io_cfg);
+                    let disk = crate::plan_cache::for_dataset(
+                        &cfg.tuning,
+                        &cfg.uri,
+                        wsched.arena().clone(),
+                        rt.handle(),
+                    );
+                    let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
+                    sched.set_cache(rc.clone());
+                    Some((wp, Some(rc)))
+                }
             }
         };
         // A remote dataset's disk cache (not with window plans), evicted by this plan's next uses
         // (steps; `step` advances it).
-        let disk = window
-            .is_none()
+        let disk = (window.is_none() && cfg.read_blobs)
             .then(|| {
                 crate::plan_cache::for_dataset(
                     &cfg.tuning,
@@ -522,6 +535,11 @@ impl RowSource {
         window: Option<(u32, u32)>,
     ) -> Result<Vec<Vec<Option<Buf>>>> {
         let _span = crate::trace::span(c"rows.read");
+        if !self.cfg.read_blobs {
+            return Err(Error::Other(
+                "this row source reads no blob (read_blobs: false)".into(),
+            ));
+        }
         let all: Vec<usize> = (0..self.names.len()).collect();
         let cols = columns.unwrap_or(&all);
         let mut reqs = Vec::with_capacity(rows.len() * cols.len());
@@ -542,7 +560,7 @@ impl RowSource {
         }
         let (sched, rc) = (
             self.sched.clone(),
-            self.window.as_ref().map(|w| w.1.clone()),
+            self.window.as_ref().and_then(|w| w.1.clone()),
         );
         let got = self.rt.block_on(async move {
             if let (Some(rc), Some((e, w))) = (rc, window) {
@@ -580,7 +598,10 @@ impl RowSource {
     }
 
     pub fn window_scheduler(&self) -> Option<&Scheduler> {
-        self.window.as_ref().map(|(_, rc)| rc.scheduler())
+        self.window
+            .as_ref()
+            .and_then(|(_, rc)| rc.as_ref())
+            .map(|rc| rc.scheduler())
     }
 }
 

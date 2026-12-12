@@ -16,6 +16,10 @@
 
 ::: forebay.writer.List
 
+::: forebay.writer.Category
+
+::: forebay.writer.Text
+
 ::: forebay.writer.Tensor
 
 ::: forebay.writer.Image

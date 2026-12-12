@@ -7,7 +7,11 @@ plan = forebay.Plan(forebay.Dataset("s3://bucket/mix"), weights=forebay.Mixture(
 
 The union is a manifest only (nothing copied): rows of every dataset in order, object indices
 offset, each dataset's objects named as it is found now; blob columns and scalar columns are the
-union (missing values: empty blobs / nulls) plus a `dataset` category column. Mixtures, `where=`,
+union (missing values: empty blobs / nulls) plus a `dataset` category column. A number or bool column keeps the
+dtype it was written with; where the datasets wrote it in different dtypes, it takes NumPy's `result_type` of
+them (int32 and int16: int32; int64 and uint64: float64), and a number or bool column some dataset lacks is
+float64 with NaN for its rows. Declared categories stay categories, and a column that is text in every dataset
+that has it stays text. Mixtures, `where=`,
 rules, resume and `plan_view` then work across datasets like within one. All datasets live in one
 store (filesystem / bucket / host).
 """
@@ -16,6 +20,8 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from forebay import _table
 from forebay._paths import location
@@ -77,7 +83,7 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
     blob_cols = sorted({c for _, _, m in parts for c in m["blob_columns"]})
     scalar_cols = [c for c in dict.fromkeys(c for _, _, m in parts for c in m["scalar_columns"]) if c != "dataset"]
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {c: ([], [], []) for c in blob_cols}
-    scalars: dict[str, list[Any]] = {c: [] for c in scalar_cols}
+    scalars: dict[str, Any] = {c: [] for c in scalar_cols}
     scalars["dataset"] = []
     objects: list[str] = []
     for (rows, objs, meta), u, name in zip(parts, uris, names):
@@ -96,6 +102,15 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
         for c in scalar_cols:
             scalars[c].extend(_pylist(rows[c]) if c in cols else [None] * n)
         scalars["dataset"].extend([name] * n)
-    # (the parts' declared categories, and `dataset`: a category however many rows each dataset has)
+    for c in scalar_cols:  # (a number or bool column of every dataset keeps its written dtype)
+        vs = [rows.get(c) for rows, _, _ in parts]
+        arrays = [v for v in vs if isinstance(v, np.ndarray) and v.dtype.kind in "biuf"]
+        if len(arrays) == len(vs):
+            scalars[c] = np.concatenate(arrays).astype(np.result_type(*arrays), copy=False)
+    # (the parts' declared categories, and `dataset`: a category however many rows each dataset has; a column
+    # that is text in every dataset that has it stays text)
     cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]
-    return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint, categories=cats)
+    texts = [c for c in scalar_cols if c not in cats
+             and all(c in m["text_columns"] for _, _, m in parts if c in m["scalar_columns"])]
+    return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint, categories=cats,
+                            texts=texts)

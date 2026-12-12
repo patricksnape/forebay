@@ -196,8 +196,10 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
     kw.update(pipe._spec_kw())
+    # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
     return _forebay.RowSource(p.source.uri, p.local_batch_size,
-                              None if spec.columns is None else list(spec.columns), **kw)
+                              None if spec.columns is None else list(spec.columns),
+                              read_blobs=not isinstance(spec.fn, FieldsOf), **kw)
 
 
 def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:

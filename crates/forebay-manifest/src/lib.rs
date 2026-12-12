@@ -32,7 +32,7 @@ use arrow::ipc::convert::fb_to_schema;
 use arrow::ipc::reader::{FileDecoder, read_footer_length};
 use arrow::ipc::root_as_footer;
 use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -284,15 +284,41 @@ pub enum ManifestError {
     Invalid(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta {
     pub format_version: u32,
     pub dataset_uri: String,
     pub dataset_version: u64,
     pub blob_columns: Vec<String>,
     pub scalar_columns: Vec<String>,
+    /// String scalar columns declared categories (role `category` in columns.arrow): attributes however many of
+    /// their values differ.
+    pub category_columns: Vec<String>,
+    /// Each number or bool scalar column's dtype as written, by NumPy's name (`int32`, `uint8`, `float32`,
+    /// `bool`): columns.arrow's `dtype`, which the readers keep. [`ManifestWriter::finish`] records the rows'
+    /// schema's type for a column not named here.
+    pub dtypes: BTreeMap<String, String>,
     pub rows: u64,
     pub builder: String,
+}
+
+/// The NumPy name of a number or bool Arrow type (what columns.arrow's `dtype` records); `None` for others.
+pub fn numpy_dtype(t: &DataType) -> Option<&'static str> {
+    Some(match t {
+        DataType::Boolean => "bool",
+        DataType::Int8 => "int8",
+        DataType::Int16 => "int16",
+        DataType::Int32 => "int32",
+        DataType::Int64 => "int64",
+        DataType::UInt8 => "uint8",
+        DataType::UInt16 => "uint16",
+        DataType::UInt32 => "uint32",
+        DataType::UInt64 => "uint64",
+        DataType::Float16 => "float16",
+        DataType::Float32 => "float32",
+        DataType::Float64 => "float64",
+        _ => return None,
+    })
 }
 
 /// The store-relative path of a dataset URI, which its objects are named under: `s3://bucket/a/b`
@@ -336,6 +362,7 @@ pub fn location_fields(blob: &str) -> [Field; 3] {
 pub struct ManifestWriter {
     dir: PathBuf,
     rows: FileWriter<File>,
+    schema: SchemaRef,
     n: u64,
 }
 
@@ -344,7 +371,12 @@ impl ManifestWriter {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
         let rows = compressed_writer(&dir.join(ROWS), &schema)?;
-        Ok(Self { dir, rows, n: 0 })
+        Ok(Self {
+            dir,
+            rows,
+            schema,
+            n: 0,
+        })
     }
 
     pub fn write(&mut self, batch: &RecordBatch) -> Result<(), ManifestError> {
@@ -388,12 +420,24 @@ impl ManifestWriter {
         w.finish()?;
         meta.rows = self.n;
         meta.format_version = FORMAT_VERSION;
+        // (each number or bool scalar column's dtype, as the rows store it, unless the caller named another)
+        for f in self.schema.fields() {
+            if let Some(d) = numpy_dtype(f.data_type())
+                && meta.scalar_columns.contains(f.name())
+            {
+                meta.dtypes
+                    .entry(f.name().clone())
+                    .or_insert_with(|| d.to_string());
+            }
+        }
         write_meta(&self.dir, &meta)
     }
 }
 
 /// Write `meta.arrow` (one row) and `columns.arrow` (one row per column: name, role and kind) into `dir`; meta.arrow
-/// goes last, so a manifest is complete once it exists. Kinds are left unset (the Python writers record them).
+/// goes last, so a manifest is complete once it exists. A blob's kind is left unset (the Python writers record
+/// them); a scalar column's `dtype` is its [`Meta::dtypes`] entry, and a [`Meta::category_columns`] column has the
+/// role `category`.
 pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
     use arrow::array::{Int32Array, Int64Builder, ListBuilder, UInt32Array as U32};
 
@@ -411,6 +455,8 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
         .map(|c| {
             if meta.blob_columns.contains(c) {
                 "blob"
+            } else if meta.category_columns.contains(c) {
+                "category"
             } else {
                 "scalar"
             }
@@ -444,7 +490,13 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
             Arc::new(StringArray::from_iter_values(roles.iter().copied())),
             none(),
             none(),
-            none(),
+            Arc::new(StringArray::from_iter(names.iter().map(|c| {
+                if meta.blob_columns.contains(c) {
+                    None
+                } else {
+                    meta.dtypes.get(c.as_str()).map(String::as_str)
+                }
+            }))),
             Arc::new(Int32Array::from(vec![-1; n])),
             Arc::new(shape.finish()),
         ],
@@ -536,6 +588,10 @@ fn read_meta_of(files: &Files) -> Result<Meta, ManifestError> {
     };
     let names = s(&c, "name")?;
     let roles = s(&c, "role")?;
+    let dtypes = match c.column_by_name("dtype") {
+        Some(_) => s(&c, "dtype")?,
+        None => vec![String::new(); names.len()],
+    };
     let fv = arrow::compute::cast(
         m.column_by_name("format_version")
             .ok_or_else(|| ManifestError::Invalid("meta.arrow: no format_version".into()))?,
@@ -556,6 +612,19 @@ fn read_meta_of(files: &Files) -> Result<Meta, ManifestError> {
             .zip(&roles)
             .filter(|(_, r)| r.as_str() != "blob")
             .map(|(n, _)| n.clone())
+            .collect(),
+        category_columns: names
+            .iter()
+            .zip(&roles)
+            .filter(|(_, r)| r.as_str() == "category")
+            .map(|(n, _)| n.clone())
+            .collect(),
+        dtypes: names
+            .iter()
+            .zip(&roles)
+            .zip(&dtypes)
+            .filter(|((_, r), d)| r.as_str() != "blob" && !d.is_empty())
+            .map(|((n, _), d)| (n.clone(), d.clone()))
             .collect(),
         rows: u64_of("rows")?,
         builder: s(&m, "builder")?.remove(0),
@@ -1525,6 +1594,7 @@ mod tests {
             scalar_columns: vec!["label".into()],
             rows: 0,
             builder: "test".into(),
+            ..Default::default()
         };
         w.finish(&["o".to_string()], &[], meta).unwrap();
         let m = Manifest::open_with_cache(dir.path(), &dir.path().join("cache")).unwrap();
@@ -1568,6 +1638,7 @@ mod tests {
             scalar_columns: vec!["duration_s".into()],
             rows: 0,
             builder: "test".into(),
+            ..Default::default()
         };
         w.finish(
             &["a.blob".into(), "b.blob".into()],
@@ -1596,6 +1667,99 @@ mod tests {
     }
 
     #[test]
+    fn scalar_columns_record_their_written_dtypes_and_categories() {
+        use arrow::array::{BooleanArray, Float32Array, Int32Array, UInt8Array};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut fields: Vec<Field> = location_fields("media").into();
+        fields.extend([
+            Field::new("i32", DataType::Int32, false),
+            Field::new("u8", DataType::UInt8, false),
+            Field::new("f32", DataType::Float32, false),
+            Field::new("flag", DataType::Boolean, false),
+            Field::new("speaker", DataType::Utf8, false),
+        ]);
+        let schema = Arc::new(Schema::new(fields));
+        let mut w = ManifestWriter::create(dir.path(), schema.clone()).unwrap();
+        let b = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(UInt32Array::from(vec![0, 0])),
+                Arc::new(UInt64Array::from(vec![0, 4])),
+                Arc::new(UInt32Array::from(vec![4, 4])),
+                Arc::new(Int32Array::from(vec![-7, 1 << 30])),
+                Arc::new(UInt8Array::from(vec![3, 255])),
+                Arc::new(Float32Array::from(vec![0.5, 1.5])),
+                Arc::new(BooleanArray::from(vec![true, false])),
+                Arc::new(StringArray::from(vec!["a", "b"])),
+            ],
+        )
+        .unwrap();
+        w.write(&b).unwrap();
+        let meta = Meta {
+            format_version: FORMAT_VERSION,
+            dataset_uri: "x".into(),
+            dataset_version: 1,
+            blob_columns: vec!["media".into()],
+            scalar_columns: ["i32", "u8", "f32", "flag", "speaker"]
+                .map(String::from)
+                .into(),
+            category_columns: vec!["speaker".into()],
+            rows: 0,
+            builder: "test".into(),
+            ..Default::default()
+        };
+        w.finish(&["o".to_string()], &[], meta).unwrap();
+        let got = read_meta(dir.path()).unwrap();
+        let want: BTreeMap<String, String> = [
+            ("i32", "int32"),
+            ("u8", "uint8"),
+            ("f32", "float32"),
+            ("flag", "bool"),
+        ]
+        .map(|(c, d)| (c.to_string(), d.to_string()))
+        .into();
+        assert_eq!(got.dtypes, want);
+        assert_eq!(got.category_columns, vec!["speaker".to_string()]);
+        // (columns.arrow as the Python readers see it: each scalar's role and dtype)
+        let files = Files::open(&resolve(dir.path())).unwrap();
+        let c = files.small(COLUMNS).unwrap();
+        let col = |n: &str| -> Vec<Option<String>> {
+            c.column_by_name(n)
+                .unwrap()
+                .as_string::<i32>()
+                .iter()
+                .map(|v| v.map(str::to_string))
+                .collect()
+        };
+        let s = |v: &[Option<&str>]| -> Vec<Option<String>> {
+            v.iter().map(|x| x.map(str::to_string)).collect()
+        };
+        assert_eq!(
+            col("role"),
+            s(&[
+                Some("blob"),
+                Some("scalar"),
+                Some("scalar"),
+                Some("scalar"),
+                Some("scalar"),
+                Some("category")
+            ])
+        );
+        assert_eq!(
+            col("dtype"),
+            s(&[
+                None,
+                Some("int32"),
+                Some("uint8"),
+                Some("float32"),
+                Some("bool"),
+                None
+            ])
+        );
+    }
+
+    #[test]
     fn store_roots() {
         assert_eq!(store_root("s3://bucket/a/b/"), "a/b");
         assert_eq!(store_root("s3://bucket"), "");
@@ -1616,6 +1780,7 @@ mod tests {
             scalar_columns: vec![],
             rows: 0,
             builder: "test".into(),
+            ..Default::default()
         };
         let objs = [
             "home/u/ds/data/a.blob".to_string(),
@@ -1661,6 +1826,7 @@ mod tests {
                 scalar_columns: vec!["x".into()],
                 rows: 0,
                 builder: "test".into(),
+                ..Default::default()
             };
             w.finish(&[], &[(0, 0, n)], meta).unwrap();
             let names = [ROWS, OBJECTS, FRAGMENTS, COLUMNS, META];

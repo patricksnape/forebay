@@ -251,15 +251,22 @@ seeded random order so that adjacent rows mix classes, which the cheaper shuffle
 `--transcode-audio flac|aac` remuxes audio that forebay cannot decode and leaves the video untouched.
 
 From Python, [`forebay.writer`](../reference/data.md#forebay.writer) writes any columns: media as
-`writer.Blob()`, lists of numbers as `writer.List(dtype)`, and numbers or strings as their NumPy dtype or `str`:
+`writer.Blob()`, lists of numbers as `writer.List(dtype)`, numbers as their NumPy dtype, and strings as one of
+three types:
 
 ```python
 from forebay import writer
 
-schema = {"image": writer.Blob(), "label": np.int64, "caption": str}
+schema = {"image": writer.Blob(), "label": np.int64, "speaker": writer.Category(), "caption": writer.Text()}
 with writer.Writer("data/ds", schema) as w:
-    w.write({"image": jpegs, "label": labels, "caption": captions})
+    w.write({"image": jpegs, "label": labels, "speaker": speakers, "caption": captions})
 ```
+
+A number column keeps the dtype it was written with, which `.fields()` delivers. A
+[`writer.Category()`][forebay.writer.Category] column is an attribute however many of its values differ, so
+filters, weights and `.fields()` can use a speaker or source name that most rows do not share. A
+[`writer.Text()`][forebay.writer.Text] column is free text, read by `Pipeline.text`, however often its values
+repeat. A plain `str` column is a category when at most half its values differ, and text otherwise.
 
 Array columns are encoded on the way in: [`writer.Image`][forebay.writer.Image] for pixel arrays,
 [`writer.Video`][forebay.writer.Video] for RGB frames (H.264, with x264 in the `ffmpeg` program or with NVENC on
@@ -316,8 +323,11 @@ only for frames of at most 16 KiB.
 [`union`][forebay.tools.union.union] writes a manifest whose rows are the rows of several datasets, in
 order, with a `dataset` category column. It writes only a manifest and copies nothing. Mixtures, filters,
 rules, resume and `plan_view` work across the parts as they do within one dataset. The blob and scalar
-columns are the union of the parts' columns, and missing values are empty blobs or nulls. All the parts and
-the output must live in one store.
+columns are the union of the parts' columns, and missing values are empty blobs or nulls. A number or bool
+column keeps the dtype the parts wrote it with. Where the parts wrote it in different dtypes, it takes NumPy's
+`result_type` of them (int32 and int16 give int32, int64 and uint64 give float64), and a number or bool column
+that some part lacks is float64 with NaN for that part's rows. A declared category stays a category, and a column
+that is text in every part that has it stays text. All the parts and the output must live in one store.
 
 ```python
 --8<-- "snippets/ingest_union.py"

@@ -1859,6 +1859,7 @@ class RowSource:
         rule: str | None = ...,
         rule_policy: str | None = ...,
         groups: Sequence[int] | None = ...,
+        read_blobs: bool = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

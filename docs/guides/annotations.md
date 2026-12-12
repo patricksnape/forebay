@@ -74,7 +74,8 @@ gives one name. A `Tags` attribute is an object array that holds each row's code
 `pipe.attributes()` does the same for a pipeline's source.
 
 A dataset's own columns appear there too. Integer `label` and `class` columns are categories, and so are a path
-template's string fields and string columns with at most half their values distinct. Other numbers and bools are
+template's string fields, [`writer.Category`][forebay.writer.Category] columns, and other string columns with at
+most half their values distinct. Other numbers and bools are
 numeric. Blob columns and unique keys such as paths are skipped.
 
 The row key is the `source` column (a path, for `index_files`), else `id`, or the key you give to

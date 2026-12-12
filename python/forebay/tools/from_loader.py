@@ -176,8 +176,10 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
         dataset_uri: Where to write the dataset (a directory or `s3://` prefix).
         loader: The samples.
         schema: Each column's type ([`forebay.writer`][forebay.writer]): `writer.Tensor(dtype, shape)`,
-            `writer.Image()`, `writer.Video(fps=)`, `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`, a NumPy dtype or `str`. Values that do
-            not fit their column raise, naming the sample. Two schemas write other layouts: an `image`
+            `writer.Image()`, `writer.Video(fps=)`, `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`,
+            a NumPy dtype, or a string column: `writer.Category()`, `writer.Text()` or `str` (see
+            [`forebay.writer.Writer`][forebay.writer.Writer]). Values that do not fit their column raise, naming the
+            sample. Two schemas write other layouts: an `image`
             `writer.Volume()` and a `label` `writer.Volume(label=True)` write a volume dataset for
             `Pipeline.patches`, and a `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a
             document of Megatron shards for `Pipeline.tokens`.

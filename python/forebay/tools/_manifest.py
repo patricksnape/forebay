@@ -648,7 +648,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
                    group_rows: int | None = None, tmpdir: str | None = None,
                    carry: "str | None | bool" = True, carry_endpoint: str | None = None,
-                   categories: Sequence[str] = ()) -> "Staged":
+                   categories: Sequence[str] = (), texts: Sequence[str] = ()) -> "Staged":
     """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -665,9 +665,10 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
     when they reach them (`index/`), instead of per-row object / offset / length columns in rows.arrow.
 
-    `categories`: string columns declared categories (a path template's fields), recorded with the role
-    `category`: attributes however many distinct values they have. Other string columns are categories when at
-    most half their values are distinct (`is_text_column`).
+    `categories`: string columns declared categories (a path template's fields, `writer.Category`), recorded with
+    the role `category`: attributes however many distinct values they have. `texts`: string columns declared text
+    (`writer.Text`), stored in text.arrow however few distinct values they have. Other string columns are
+    categories when at most half their values are distinct (`is_text_column`).
 
     Returns the staged version."""
     n = len(next(iter(blobs.values()))[0]) if blobs else len(next(iter(scalars.values())))
@@ -689,7 +690,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf":
             dtypes[name] = col.dtype.name
         col = _narrow(col)
-        (text if is_text_column(col) and name not in categories else rows)[name] = col
+        (text if name in texts or (is_text_column(col) and name not in categories) else rows)[name] = col
     scheme = split(dataset_uri)[0]
     if out is None and scheme in ("http", "https"):
         raise ValueError("http(s) datasets are read-only: pass out= (then serve it as <dataset>/_forebay)")
@@ -949,12 +950,12 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None, categories: Sequence[str] = ()) -> str:
+                   group_rows: int | None = None, categories: Sequence[str] = (), texts: Sequence[str] = ()) -> str:
     """Write a manifest and publish it (`stage_manifest`, then `publish`).
 
     Returns the published penstock's URI."""
     return publish(stage_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds,
-                                  dataset_version, group_rows, categories=categories))
+                                  dataset_version, group_rows, categories=categories, texts=texts))
 
 
 def write_indexed(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],

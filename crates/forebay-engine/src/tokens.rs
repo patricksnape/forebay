@@ -1671,6 +1671,7 @@ mod tests {
             scalar_columns: vec![],
             rows: 0,
             builder: "test".into(),
+            ..Default::default()
         };
         w.finish(&objects, &[(0, 0, shards.len() as u64)], meta)
             .unwrap();

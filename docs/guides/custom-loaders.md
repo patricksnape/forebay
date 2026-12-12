@@ -21,7 +21,8 @@ a forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tens
 [`writer.Image`][forebay.writer.Image] for images (PNG, lossless, unless you choose another codec),
 [`writer.Video`][forebay.writer.Video] for clips (uint8 RGB frames `(T, H, W, 3)`, encoded to H.264 with x264 in
 the `ffmpeg` program, or with NVENC on the GPU), [`writer.Audio`][forebay.writer.Audio] for waveforms (int16 or float32, encoded as FLAC),
-[`writer.Blob`][forebay.writer.Blob] for bytes, [`writer.List`][forebay.writer.List], NumPy number types and `str`.
+[`writer.Blob`][forebay.writer.Blob] for bytes, [`writer.List`][forebay.writer.List], NumPy number types, and
+[`writer.Category`][forebay.writer.Category], [`writer.Text`][forebay.writer.Text] or `str` for strings.
 Training then reads the result with forebay's lanes. A loader that decodes slowly pays that cost once instead of
 every epoch.
 

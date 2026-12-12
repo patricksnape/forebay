@@ -3249,6 +3249,7 @@ impl RowSource {
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
         let mut c = forebay_engine::rows::RowConfig::new(uri, batch, columns.unwrap_or_default());
+        c.read_blobs = kwarg(kw, "read_blobs", true)?;
         c.tuning = tuning_kw(kw)?;
         c.seed = kwarg(kw, "seed", 0u64)?;
         c.rank = Rank {

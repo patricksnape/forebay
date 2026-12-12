@@ -10,7 +10,13 @@ All notable changes to forebay are recorded here. The format follows
 ### Added
 
 - `forebay.Pipeline(plan).fields(...)` without another lane delivers the planned rows' attributes as the batch,
-  with `row`, `position`, `epoch` and `draw`, and reads no blob: a loader of table columns alone.
+  with `row`, `position`, `epoch` and `draw`, and reads no blob: a loader of table columns alone. It holds no read
+  buffers, window reads or disk cache, so it runs on a dataset whose media are gone and fetches nothing from a
+  remote one.
+- `forebay.writer.Category()` and `forebay.writer.Text()` declare a string column's role in a `Writer` or
+  `forebay.index.from_loader` schema: a category is an attribute (for `Plan(where=)`, weights and
+  `Pipeline.fields`) however many of its values differ, and text stays text however often its values repeat. A
+  plain `str` column is still a category when at most half its values differ, and text otherwise.
 - `forebay.writer.Video(fps=, gop=, crf=, ...)` and `forebay.writer.Audio(rate, codec=)` write video and audio from
   arrays, in a `Writer` and `forebay.index.from_loader`. A video value is a uint8 array `(frames, height, width, 3)`,
   encoded to H.264 MP4 with a keyframe grid of `gop` seconds (one second by default), by libx264 in the `ffmpeg`
@@ -168,6 +174,8 @@ All notable changes to forebay are recorded here. The format follows
 - `forebay.attributes(ds).stored` holds the dataset's own number and bool attributes in their written dtypes, and
   bool columns are numeric attributes. The manifest records each number column's written dtype and declared
   category columns in `columns.arrow`.
+- In Rust, `forebay_manifest::Meta` has `category_columns` and `dtypes`, and `ManifestWriter` records each number
+  or bool scalar column's type from its rows' schema, so readers keep those dtypes for a manifest written in Rust.
 - A lane reading a grouped dataset from S3 fetches the index parts its first rows need 16 at a time when it
   opens, and the rest in the background (indexes of up to about a billion rows), instead of one part after
   another as rows are first read: the first batch of a 1M-row dataset in 1,000 parts on local MinIO (Ryzen 5 3600)
@@ -376,6 +384,9 @@ All notable changes to forebay are recorded here. The format follows
   instead of tokenizing its Python representation.
 - `Pipeline.fields` delivers each of the dataset's own number and bool columns in the dtype it was written with
   (an int64 ID past 2**24 no longer collapses into its neighbours as float32); see Changed.
+- `forebay.tools.union.union` keeps each number and bool column's written dtype: int32, uint8, float32 and bool
+  columns were widened to int64 and float64. Where the datasets wrote a column in different dtypes it takes
+  NumPy's `result_type` of them. A column that is text in every dataset that has it stays text.
 - A path template's string field (`forebay.index.Template("{corpus}/**")` in `forebay.index.tokens`, `files`,
   `table` and `shards`) is a category attribute however many files share each value: with one or two files per
   value it was dropped from `forebay.attributes`. String columns with exactly half their values distinct are

@@ -1083,7 +1083,8 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     staged = M.stage_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
                               group_rows=spec.group_rows,
                               carry=M.manifest_path(spec.src_uri.rstrip("/") + "/_forebay", spec.endpoint),
-                              carry_endpoint=spec.endpoint, categories=meta["category_columns"])
+                              carry_endpoint=spec.endpoint, categories=meta["category_columns"],
+                              texts=meta["text_columns"])
     carried = sorted({n.split("/")[1] for n, _, _, _ in _forebay.penstock_index(staged.path)
                       if n.startswith("annotations/") and n.endswith("/meta.arrow")})
     if carried:

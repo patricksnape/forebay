@@ -281,8 +281,9 @@ def resources(pipe: Pipeline) -> Resources:
         for u in planner.footprint():
             uses.append(Use(lane, u["what"], Place(u["place"]), int(u["bytes"]), bool(u["up_front"]), u["knob"]))
     remote = is_remote(pipe)
+    reads = pipe._has_lane()  # (fields alone read no blob: nothing to cache)
     io = pipe._tuning.io if pipe._tuning is not None else None
-    cache_mb = float(io.cache_mb or 0) if io is not None else 0.0
+    cache_mb = float(io.cache_mb or 0) if io is not None and reads else 0.0
     store = (io.cache_store if io is not None else None) or CacheStore.DISK
     if remote and cache_mb > 0:
         uses.append(Use("cache", f"items of the dataset ({store!r})", Place.HOST if store is CacheStore.RAM else Place.DISK,
@@ -321,12 +322,12 @@ def resources(pipe: Pipeline) -> Resources:
         free = available[Place.DISK]
         if store is not CacheStore.RAM and free is not None and cache_mb * _MB > free:
             notes.append(f"the cache's {cache_mb:,.0f} MiB is more than the {_size(free)} free in {cache_dir(pipe)}")
-    elif remote:
+    elif remote and reads:
         left = None if host_avail is None else host_avail - host
         cache = suggest_cache(pipe, per_epoch, left)
         if cache is not None:
             notes.append(cache_note(cache))
-    elif per_epoch is not None and host_avail is not None:
+    elif reads and per_epoch is not None and host_avail is not None:
         left = host_avail - host
         if per_epoch <= 0.8 * left:
             notes.append(f"the epoch's {_size(per_epoch)} fits in the page cache beside the pipeline: epochs after the "

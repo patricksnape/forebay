@@ -161,3 +161,124 @@ def test_raw_bytes_alone_carry_the_fields(ds: forebay.Dataset) -> None:
     assert len(b["x"]) == N
     np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
     assert b["small"].dtype == np.int32
+
+
+@pytest.mark.filterwarnings("ignore:forebay. oversampling costs reads")
+def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path: Path) -> None:
+    """writer.Category() makes a string column an attribute with every value distinct; writer.Text() keeps one out."""
+    from forebay.tools import _manifest as M
+
+    n = 8
+    rows = {"x": [np.zeros(1, np.int64)] * n, "speaker": [f"s{i}" for i in range(n)], "caption": ["a", "b"] * (n // 2),
+            "note": [f"n{i}" for i in range(n)], "kind": ["p", "q"] * (n // 2)}
+    schema = {"x": writer.Tensor(forebay.DType.INT64, (1,)), "speaker": writer.Category(), "caption": writer.Text(),
+              "note": str, "kind": str}
+    with writer.Writer(str(tmp_path / "w"), schema) as w:
+        w.write(rows)
+    looped = forebay.index.from_loader(str(tmp_path / "l"), [{k: v[i] for k, v in rows.items()} for i in range(n)],
+                                       schema).dataset
+    for d in (forebay.Dataset(str(tmp_path / "w")), looped):
+        meta = M.read_meta(M.manifest_path(d.uri + "/_forebay"))
+        assert "speaker" in meta["category_columns"] and "caption" in meta["text_columns"]
+        a = forebay.attributes(d)
+        assert a.names["speaker"] == [f"s{i}" for i in range(n)] and a["speaker"].tolist() == list(range(n))
+        assert "caption" not in a.keys() and "note" not in a.keys()  # (forced text; mostly distinct: text)
+        assert a.names["kind"] == ["p", "q"]  # (str: a category when at most half the values differ)
+        plan = forebay.Plan(d, global_batch_size=2, shuffle=forebay.Shuffle.NONE,
+                            where="speaker == 's3' or speaker == 's5'")
+        _, b = next(iter(forebay.Pipeline(plan).fields("speaker").to_numpy()))
+        assert b["speaker"].dtype == np.int64 and sorted(b["speaker"].tolist()) == [3, 5]
+        plan = forebay.Plan(d, global_batch_size=n + 2, seed=0, weights=forebay.Mixture("speaker", repeat={"s0": 3}))
+        _, b = next(iter(forebay.Pipeline(plan).fields("speaker").to_numpy()))
+        assert sorted(b["speaker"].tolist()) == [0, 0, 0, *range(1, n)]
+
+
+def test_union_keeps_each_columns_written_dtype(tmp_path: Path) -> None:
+    """A union's number and bool columns keep their dtypes; where the members differ, NumPy's result_type."""
+    from forebay.tools import _manifest as M
+    from forebay.tools.union import union
+
+    def part(name: str, mix: type, k: int) -> str:
+        schema = {"t": writer.Blob(), "i32": np.int32, "u8": np.uint8, "f32": np.float32, "flag": np.bool_, "mix": mix}
+        with writer.Writer(str(tmp_path / name), schema) as w:
+            w.write({"t": [b"x"] * 3, "i32": [-(2**31) + k, 7, 2**31 - 1], "u8": [k, 200, 255],
+                     "f32": [0.5 + k, 1.25, -2.0], "flag": [True, False, k == 1], "mix": [k, 2, 3]})
+        return str(tmp_path / name)
+
+    out = str(tmp_path / "u")
+    union(out, [part("a", np.int32, 0), part("b", np.int16, 1)], names=["a", "b"])
+    meta = M.read_meta(M.manifest_path(out + "/_forebay"))
+    want = {"i32": "int32", "u8": "uint8", "f32": "float32", "flag": "bool", "mix": "int32"}
+    assert {c: meta["dtypes"][c] for c in want} == want
+    plan = forebay.Plan(forebay.Dataset(out), global_batch_size=6, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).fields(*want).to_numpy()))
+    assert {c: b[c].dtype.name for c in want} == want
+    assert b["i32"].tolist() == [-(2**31), 7, 2**31 - 1, -(2**31) + 1, 7, 2**31 - 1]
+    assert b["u8"].tolist() == [0, 200, 255, 1, 200, 255]
+    assert b["flag"].tolist() == [True, False, False, True, False, True]
+    np.testing.assert_array_equal(b["f32"], np.asarray([0.5, 1.25, -2.0, 1.5, 1.25, -2.0], np.float32))
+
+
+def _no_blobs(tmp_path: Path) -> forebay.Dataset:
+    """A dataset of N rows whose blob objects are deleted: only its manifest is left."""
+    import shutil
+
+    d = forebay.index.from_loader(str(tmp_path / "gone"), [_row(i) for i in range(N)], _SCHEMA).dataset
+    shutil.rmtree(tmp_path / "gone" / "data")
+    return d
+
+
+@pytest.mark.parametrize("window", [None, forebay.StorageWindow()])
+def test_fields_alone_read_no_blob(tmp_path: Path, window: forebay.StorageWindow | None) -> None:
+    d = _no_blobs(tmp_path)
+    plan = forebay.Plan(d, global_batch_size=4, seed=2, last=forebay.Last.PARTIAL, window=window)
+    pipe = forebay.Pipeline(plan).fields("near53", "small").to_numpy()
+    assert not [u for u in pipe.resources().uses if "arena" in u.what]  # (nothing is read: no read buffers)
+    rows = []
+    for _, b in pipe.epoch(0):
+        np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
+        rows += np.asarray(b["row"]).tolist()
+    assert sorted(rows) == list(range(N))
+    view = pipe.plan_view(steps=2, start=0)
+    assert np.asarray(view.samples["row"]).tolist() == rows
+    assert int(pipe.item_at(int(np.asarray(view.samples["position"])[3]))["near53"]) == 2**53 + rows[3]
+    it = iter(pipe)
+    next(it)
+    state = pipe.state_dict()
+    want = [np.asarray(next(it)[1]["row"]).tolist() for _ in range(2)]
+    it.close()
+    again = forebay.Pipeline(plan).fields("near53", "small").to_numpy()
+    again.load_state_dict(state)
+    it = iter(again)
+    assert [np.asarray(next(it)[1]["row"]).tolist() for _ in range(2)] == want
+    it.close()
+
+
+def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> None:
+    """Over HTTP, with a disk cache of the dataset's reads, a fields-only pipeline sends no GET for a blob."""
+    import threading
+    import time
+
+    from test_plan_view_transport import _Server
+
+    rng = np.random.default_rng(0)
+    with writer.Writer(str(tmp_path / "ds"), {"t": writer.Blob(), "label": np.int64}, group_rows=16) as w:
+        w.write({"t": [rng.bytes(4096) for _ in range(256)], "label": list(range(256))})
+    srv = _Server(str(tmp_path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/ds"
+        tuning = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path / "cache")))
+        pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset(url), global_batch_size=16, seed=0)).fields("label")
+                .tuned(tuning).to_numpy())
+        assert not [u for u in pipe.resources().uses if u.lane == "cache"]
+        it = iter(pipe)
+        for _ in range(8):
+            _, b = next(it)
+            np.testing.assert_array_equal(b["label"], b["row"])
+        time.sleep(1.0)  # (time for any read-ahead to start)
+        it.close()
+        with srv.lock:
+            assert srv.media == []
+    finally:
+        srv.shutdown()
