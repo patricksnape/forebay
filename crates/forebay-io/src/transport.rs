@@ -667,7 +667,7 @@ pub struct FileTransport {
     /// Open files by object, at most `open_cap()` of them: a folder of a million images would otherwise keep a
     /// million descriptors open. The oldest is closed first; a read in flight holds its own `Arc`, so closing it
     /// here never closes it under the read.
-    files: std::sync::Mutex<OpenFiles>,
+    files: std::sync::RwLock<OpenFiles>,
     stats: Arc<FileStats>,
 }
 
@@ -723,7 +723,10 @@ impl FileTransport {
     }
 
     fn open(&self, object: &Arc<str>) -> Result<Arc<OpenFile>, Error> {
-        let mut m = self.files.lock().unwrap();
+        if let Some(f) = self.files.read().unwrap().by_object.get(object) {
+            return Ok(f.clone());
+        }
+        let mut m = self.files.write().unwrap();
         if let Some(f) = m.by_object.get(object) {
             return Ok(f.clone());
         }
@@ -1421,7 +1424,7 @@ mod open_file_cap_tests {
         for i in 0..n {
             t.open(&Arc::from(format!("{i}.bin").as_str())).unwrap();
         }
-        let m = t.files.lock().unwrap();
+        let m = t.files.read().unwrap();
         assert_eq!(m.by_object.len(), open_cap());
         assert_eq!(m.order.len(), open_cap());
         assert!(

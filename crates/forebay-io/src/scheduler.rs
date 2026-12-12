@@ -360,6 +360,19 @@ impl Limiter {
         }
     }
 
+    /// Admit a read of `size` that fits with nobody queued (what [`Limiter::pump`] does for a queue of one).
+    fn admit_now(&self, s: &mut LimState, size: usize) {
+        if let Some(t) = s.idle_since.take() {
+            let now = Instant::now();
+            if now.duration_since(t) > IDLE_RESTART {
+                s.restart(now);
+            }
+        }
+        s.inflight += 1;
+        s.inflight_bytes += size;
+        s.epoch_peak = s.epoch_peak.max(s.inflight);
+    }
+
     fn release(&self, size: usize) {
         let mut s = self.st.lock().unwrap();
         s.inflight -= 1;
@@ -537,6 +550,15 @@ impl Future for Acquire {
         let mut s = lim.st.lock().unwrap();
         let id = match this.id {
             Some(id) => id,
+            None if s.queue.is_empty() && lim.fits(&s, this.size) => {
+                // Nobody waits and the read fits: admitted without joining the queue.
+                lim.admit_now(&mut s, this.size);
+                this.done = true;
+                return Poll::Ready(Permit {
+                    lim: this.lim.clone(),
+                    size: this.size,
+                });
+            }
             None => {
                 s.seq += 1;
                 let id = (this.key, s.seq);

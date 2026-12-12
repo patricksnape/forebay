@@ -15,6 +15,9 @@ CORPUS is `bench/tokens/corpus.py`'s output directory. LOADER is one of:
   `--workers` workers, each sample decoded from bytes as llm-foundry's text dataset does.
 - `forebay-global`, `forebay-blocks`: `Pipeline.tokens` with `Shuffle.GLOBAL` (a read per window) and
   `Blocks(1 MiB of ids, 64)` (1 MiB reads), on the CPU.
+- `forebay-global-packed`, `forebay-blocks-packed`: `Pipeline.tokens` with `DocumentPacking()` (whole documents
+  packed into each sample) under `Shuffle.GLOBAL` (a read per document) and `Blocks(64, 64)` (64 documents per
+  read); for a corpus of short documents (`corpus.py --forebay-only --tokens 12000000 --median 300`) with `--seq 1023`.
 
 Every loader delivers host arrays or tensors of `batch` windows. Time to the first batch (which includes building
 indexes) is reported apart; the rate is taken over `--seconds` after 10 warm-up batches. Run cold under
@@ -127,7 +130,9 @@ def mosaic(corpus: str, batch: int, seq: int, workers: int) -> Iterator[Any]:
         yield from loader
 
 
-def _forebay(shuffle: Any, corpus: str, batch: int, seq: int) -> Iterator[Any]:
+def _forebay(
+    shuffle: Any, corpus: str, batch: int, seq: int, packed: bool = False
+) -> Iterator[Any]:
     import forebay
 
     plan = forebay.Plan(
@@ -136,7 +141,9 @@ def _forebay(shuffle: Any, corpus: str, batch: int, seq: int) -> Iterator[Any]:
         seed=0,
         shuffle=shuffle,
     )
-    for _, b in forebay.Pipeline(plan).tokens(seq_len=seq).to_numpy().steps():
+    packing = forebay.DocumentPacking() if packed else None
+    pipe = forebay.Pipeline(plan).tokens(seq_len=seq, packing=packing).to_numpy()
+    for _, b in pipe.steps():
         yield b["tokens"]
 
 
@@ -154,6 +161,18 @@ def forebay_blocks(corpus: str, batch: int, seq: int, workers: int) -> Iterator[
     )
 
 
+def forebay_global_packed(corpus: str, batch: int, seq: int, workers: int) -> Iterator[Any]:
+    import forebay
+
+    yield from _forebay(forebay.Shuffle.GLOBAL, corpus, batch, seq, packed=True)
+
+
+def forebay_blocks_packed(corpus: str, batch: int, seq: int, workers: int) -> Iterator[Any]:
+    import forebay
+
+    yield from _forebay(forebay.Blocks(64, 64), corpus, batch, seq, packed=True)
+
+
 LOADERS = {
     "memmap": memmap,
     "megatron": megatron,
@@ -161,6 +180,8 @@ LOADERS = {
     "mosaic": mosaic,
     "forebay-global": forebay_global,
     "forebay-blocks": forebay_blocks,
+    "forebay-global-packed": forebay_global_packed,
+    "forebay-blocks-packed": forebay_blocks_packed,
 }
 
 

@@ -5,7 +5,7 @@
 //! pools of chunks. A worker thread reads the chunks the next steps need (each chunk once, its shard spans in
 //! parallel), keeps a chunk until its source's stream has passed its pool, and copies each window's tokens into the
 //! batch. On the GPU the batch is staged in pinned memory and uploaded on the lane's stream, with a ready event.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -699,6 +699,8 @@ impl TokenLane {
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
+            // (a step's reads go out from one task and mostly small: those the page cache holds complete inline)
+            inline_first: true,
             ..Default::default()
         });
         let sched = Scheduler::new(transport, arena, io_cfg);
@@ -967,7 +969,83 @@ struct Worker {
     stop: Arc<AtomicBool>,
 }
 
-type ChunkTask = tokio::task::JoinHandle<Result<Arc<Chunk>>>;
+type ChunkKey = (u32, u64, u64);
+
+/// The reads of one chunk, in a [`Group`]: its ids' spans, and (with a loss mask) its mask's spans.
+struct ChunkReads {
+    first: u64,
+    /// The chunk's bytes.
+    len: usize,
+    ids: Vec<Read>,
+    masks: Vec<Read>,
+    /// Each span's mask: a read of `masks` (in order), or the span's length for a row without a mask (every id
+    /// counts).
+    loss: Vec<std::result::Result<(), u64>>,
+}
+
+/// The reads of `reads`, in order.
+async fn read_all(
+    sched: &Scheduler,
+    mut reads: Vec<Read>,
+) -> Result<Vec<forebay_core::arena::Buf>> {
+    let to_err = |e: forebay_io::Error| Error::Read(e.to_string());
+    match reads.len() {
+        0 => Ok(Vec::new()),
+        1 => Ok(vec![
+            sched.read(reads.pop().unwrap()).await.map_err(to_err)?,
+        ]),
+        _ => futures::future::join_all(reads.into_iter().map(|r| sched.read(r)))
+            .await
+            .into_iter()
+            .map(|p| p.map_err(to_err))
+            .collect(),
+    }
+}
+
+impl ChunkReads {
+    /// Read the chunk. Its reads' buffers are released as soon as its bytes are copied out, so a group's finished
+    /// chunks never hold the read arena while its other chunks wait for it.
+    async fn read(self, sched: &Scheduler) -> Result<Arc<Chunk>> {
+        let (ids, masks) = if self.masks.is_empty() {
+            (read_all(sched, self.ids).await?, Vec::new())
+        } else {
+            let (i, m) =
+                futures::future::join(read_all(sched, self.ids), read_all(sched, self.masks)).await;
+            (i?, m?)
+        };
+        let mut bytes = Vec::with_capacity(self.len);
+        for p in &ids {
+            bytes.extend_from_slice(p);
+        }
+        let mut mask = Vec::new();
+        let mut masks = masks.iter();
+        for l in &self.loss {
+            match l {
+                Ok(()) => mask.extend_from_slice(masks.next().expect("a read per masked span")),
+                Err(n) => mask.resize(mask.len() + *n as usize, 1),
+            }
+        }
+        Ok(Arc::new(Chunk {
+            first: self.first,
+            bytes,
+            loss: mask,
+        }))
+    }
+}
+
+/// The chunks one step is first to need, read by one task: their reads go out together, and the step waits for
+/// the task. Each chunk comes with how long it is kept.
+struct Group {
+    keys: Vec<(ChunkKey, u64)>,
+    task: tokio::task::JoinHandle<Result<Vec<Arc<Chunk>>>>,
+}
+
+/// A planned step: its items and the group of chunks it is first to need.
+struct Planned {
+    step: u64,
+    items: Vec<(u64, Item)>,
+    group: Option<Group>,
+}
 
 /// The most steps a worker plans ahead of the one it assembles.
 const MAX_AHEAD: usize = 4096;
@@ -1014,81 +1092,73 @@ impl Worker {
         }
     }
 
-    /// Read source `s`'s chunk `c`: its token range, span by span across shards.
-    fn read_chunk(&self, s: u32, c: u64) -> ChunkTask {
-        let (first, end) = match &self.docs_plan {
-            Some(dp) => dp.chunk_tokens(s, c),
-            None => self.plan.chunk_tokens(s, c),
-        };
-        let spans = self.plan.spans(s, first, end);
+    /// Read the chunks `wanted` (source, epoch, chunk; with how long each is kept) in one task: each chunk's token
+    /// range, span by span across shards. The task starts all the reads, and each chunk is complete when its own
+    /// reads are.
+    fn read_group(&self, wanted: Vec<(ChunkKey, u64)>) -> Group {
         let tb = self.cfg.token_bytes as u64;
-        let reads: Vec<Read> = spans
+        let chunks: Vec<ChunkReads> = wanted
             .iter()
-            .map(|&(shard, at, n)| {
-                let row = self.rows_of[s as usize][shard as usize];
-                let (o, off, _) = self.locs.at(row, 0);
-                let start = off + at * tb;
-                Read::new(self.objects[o as usize].clone(), start..start + n * tb)
+            .map(|&((s, _, c), _)| {
+                let (first, end) = match &self.docs_plan {
+                    Some(dp) => dp.chunk_tokens(s, c),
+                    None => self.plan.chunk_tokens(s, c),
+                };
+                let spans = self.plan.spans(s, first, end);
+                let rows = &self.rows_of[s as usize];
+                let ids = spans
+                    .iter()
+                    .map(|&(shard, off, n)| {
+                        let (o, base, _) = self.locs.at(rows[shard as usize], 0);
+                        let start = base + off * tb;
+                        Read::new(self.objects[o as usize].clone(), start..start + n * tb)
+                    })
+                    .collect();
+                // The loss mask's spans: one byte per id, or none (every id counts) for a row without a mask.
+                let mut masks = Vec::new();
+                let loss = match self.loss_locs.as_ref() {
+                    None => Vec::new(),
+                    Some(l) => spans
+                        .iter()
+                        .map(|&(shard, off, n)| {
+                            let (o, base, len) = l.at(rows[shard as usize], 0);
+                            if len == 0 {
+                                Err(n)
+                            } else {
+                                masks.push(Read::new(
+                                    self.objects[o as usize].clone(),
+                                    base + off..base + off + n,
+                                ));
+                                Ok(())
+                            }
+                        })
+                        .collect(),
+                };
+                ChunkReads {
+                    first,
+                    len: ((end - first) * tb) as usize,
+                    ids,
+                    masks,
+                    loss,
+                }
             })
             .collect();
-        // The loss mask's spans: one byte per id, or none (every id counts) for a row without a mask.
-        let loss: Vec<std::result::Result<Read, u64>> = match self.loss_locs.as_ref() {
-            None => Vec::new(),
-            Some(l) => spans
-                .iter()
-                .map(|&(shard, at, n)| {
-                    let (o, off, len) = l.at(self.rows_of[s as usize][shard as usize], 0);
-                    if len == 0 {
-                        Err(n)
-                    } else {
-                        Ok(Read::new(
-                            self.objects[o as usize].clone(),
-                            off + at..off + at + n,
-                        ))
-                    }
-                })
-                .collect(),
-        };
         let sched = self.sched.clone();
-        tokio::spawn(async move {
-            // (the ids and their mask read together)
-            let mask_reads: Vec<Read> = loss
-                .iter()
-                .filter_map(|l| l.as_ref().ok().cloned())
-                .collect();
-            let (parts, mask_parts) = futures::future::join(
-                futures::future::join_all(reads.into_iter().map(|r| sched.read(r))),
-                futures::future::join_all(mask_reads.into_iter().map(|r| sched.read(r))),
-            )
-            .await;
-            let mut bytes = Vec::with_capacity(((end - first) * tb) as usize);
-            for p in parts {
-                bytes.extend_from_slice(&p.map_err(|e| Error::Read(e.to_string()))?);
-            }
-            let mut mask = Vec::new();
-            let mut mask_parts = mask_parts.into_iter();
-            for l in loss {
-                match l {
-                    Ok(_) => {
-                        let m = mask_parts.next().expect("a read per masked span");
-                        mask.extend_from_slice(&m.map_err(|e| Error::Read(e.to_string()))?);
-                    }
-                    Err(n) => mask.resize(mask.len() + n as usize, 1),
-                }
-            }
-            Ok(Arc::new(Chunk {
-                first,
-                bytes,
-                loss: mask,
-            }))
-        })
+        let task = tokio::spawn(async move {
+            futures::future::join_all(chunks.into_iter().map(|c| c.read(&sched)))
+                .await
+                .into_iter()
+                .collect()
+        });
+        Group { keys: wanted, task }
     }
 
     async fn run(self) {
         // (keyed by source, epoch and chunk: a chunk number is another pool's in the next epoch)
-        let mut tasks: HashMap<(u32, u64, u64), ChunkTask> = HashMap::new();
-        let mut chunks: HashMap<(u32, u64, u64), (Arc<Chunk>, u64)> = HashMap::new();
-        let mut ahead: VecDeque<(u64, Vec<(u64, Item)>)> = VecDeque::new();
+        let mut chunks: HashMap<ChunkKey, (Arc<Chunk>, u64)> = HashMap::new();
+        // The chunks planned and not yet awaited.
+        let mut pending: HashSet<ChunkKey> = HashSet::new();
+        let mut ahead: VecDeque<Planned> = VecDeque::new();
         let t1 = self.cfg.seq as usize + 1;
         let mut next_plan = self.cfg.start_step;
         // Chunks read or held at most: a pool per source and two rounds of reads (the scheduler runs `io_limit` at
@@ -1100,43 +1170,49 @@ impl Worker {
             // the budget.
             loop {
                 let more = ahead.len() <= self.cfg.lookahead
-                    || (tasks.len() + chunks.len() < budget && ahead.len() < MAX_AHEAD);
+                    || (pending.len() + chunks.len() < budget && ahead.len() < MAX_AHEAD);
                 if !more {
                     break;
                 }
                 let items = self.step_items(next_plan);
+                let mut wanted: Vec<(ChunkKey, u64)> = Vec::new();
                 for (_, it) in &items {
                     for c in self.item_chunks(it) {
                         let k = (it.source(), it.epoch(), c);
-                        if !tasks.contains_key(&k) && !chunks.contains_key(&k) {
-                            tasks.insert(k, self.read_chunk(it.source(), c));
+                        if !chunks.contains_key(&k) && pending.insert(k) {
+                            wanted.push((k, self.keep(it, it.source(), c)));
                         }
                     }
                 }
-                ahead.push_back((next_plan, items));
+                let group = (!wanted.is_empty()).then(|| self.read_group(wanted));
+                ahead.push_back(Planned {
+                    step: next_plan,
+                    items,
+                    group,
+                });
                 next_plan += 1;
             }
-            let (t, items) = ahead.pop_front().unwrap();
-            // This step's chunks, waited for.
-            for (_, it) in &items {
-                for c in self.item_chunks(it) {
-                    let k = (it.source(), it.epoch(), c);
-                    if chunks.contains_key(&k) {
-                        continue;
+            let Planned {
+                step: t,
+                items,
+                group,
+            } = ahead.pop_front().unwrap();
+            // This step's new chunks, waited for.
+            if let Some(g) = group {
+                match g.task.await {
+                    Ok(Ok(read)) => {
+                        for ((k, keep), ch) in g.keys.into_iter().zip(read) {
+                            pending.remove(&k);
+                            chunks.insert(k, (ch, keep));
+                        }
                     }
-                    let task = tasks.remove(&k).expect("planned");
-                    match task.await {
-                        Ok(Ok(ch)) => {
-                            chunks.insert(k, (ch, self.keep(it, it.source(), c)));
-                        }
-                        Ok(Err(e)) => {
-                            let _ = self.tx.send(Err(e));
-                            return;
-                        }
-                        Err(e) => {
-                            let _ = self.tx.send(Err(Error::Other(e.to_string())));
-                            return;
-                        }
+                    Ok(Err(e)) => {
+                        let _ = self.tx.send(Err(e));
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = self.tx.send(Err(Error::Other(e.to_string())));
+                        return;
                     }
                 }
             }

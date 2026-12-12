@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -284,7 +285,9 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
         forebay.Pipeline(plan).tokens(16, loss_mask=True, fim=forebay.FIM(0.5, 2, 3, 4))
 
 
-def test_document_packing_packs_whole_documents(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shuffle", [forebay.Blocks(16, 4), forebay.Shuffle.GLOBAL, forebay.Shuffle.NONE])
+@pytest.mark.parametrize("batch", [4, 64])
+def test_document_packing_packs_whole_documents(tmp_path: Path, shuffle: Any, batch: int) -> None:
     rng = np.random.default_rng(5)
     lens = rng.integers(10, 120, size=400).tolist() + [500]  # (one longer than a sample: cut to it)
     ids = (100 + np.arange(sum(lens)) % 60000).astype(np.uint16)
@@ -294,7 +297,7 @@ def test_document_packing_packs_whole_documents(tmp_path: Path) -> None:
     starts = np.concatenate([[0], np.cumsum(lens)])
     first_ids = {int(ids[a]): k for k, a in enumerate(starts[:-1])}
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=1, shuffle=forebay.Blocks(16, 4))
+    plan = forebay.Plan(ix.dataset, global_batch_size=batch, seed=1, shuffle=shuffle)
     pipe = forebay.Pipeline(plan).tokens(
         seq_len=255, packing=forebay.DocumentPacking(pad_id=7), loss_mask=True,
         documents=forebay.Documents(cu_seqlens=True)).to_numpy()

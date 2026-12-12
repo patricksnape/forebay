@@ -1,6 +1,6 @@
 """The token-loader benchmark corpus: synthetic uint16 ids in Megatron's format, converted for each loader.
 
-    python bench/tokens/corpus.py OUT [--tokens 2147483648] [--seq 2048]
+    python bench/tokens/corpus.py OUT [--tokens 2147483648] [--seq 2048] [--median 600] [--forebay-only]
 
 Writes, under OUT:
 
@@ -10,6 +10,10 @@ Writes, under OUT:
 - `mds/`: Mosaic Streaming MDS shards of consecutive `seq + 1`-id samples (as llm-foundry's `concat_tokens`
   conversion cuts them), in a `tokens` bytes column.
 - `megatron/_forebay/`: forebay's manifest of the shard (`forebay.index.tokens`), which forebay reads in place.
+
+`--median` sets the documents' median length and `--forebay-only` writes just the Megatron shard and forebay's
+manifest: a small corpus of short documents (`--tokens 12000000 --median 300`, about 25k documents) is the packing
+benchmark's.
 
 The ids are uniform over a 50,257-id vocabulary from `numpy.random.default_rng(0)`: loaders read bytes, so the
 values do not matter, only the sizes. Every loader reads the same tokens.
@@ -28,7 +32,7 @@ VOCAB = 50257
 BLOCK = 1 << 24  # ids generated at once
 
 
-def megatron(out: str, tokens: int) -> np.ndarray:
+def megatron(out: str, tokens: int, median: int = 600) -> np.ndarray:
     """Write the Megatron shard; return the documents' lengths."""
     os.makedirs(out, exist_ok=True)
     rng = np.random.default_rng(0)
@@ -36,7 +40,7 @@ def megatron(out: str, tokens: int) -> np.ndarray:
     total = 0
     while total < tokens:
         ls = np.maximum(
-            rng.lognormal(np.log(600), 1.0, size=1 << 16).astype(np.int64), 2
+            rng.lognormal(np.log(median), 1.0, size=1 << 16).astype(np.int64), 2
         )
         lens.append(ls)
         total += int(ls.sum())
@@ -112,20 +116,23 @@ def main() -> None:
     ap.add_argument("out")
     ap.add_argument("--tokens", type=int, default=1 << 31)
     ap.add_argument("--seq", type=int, default=2048)
+    ap.add_argument("--median", type=int, default=600)
+    ap.add_argument("--forebay-only", action="store_true")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
     t = time.time()
-    doc = megatron(os.path.join(out, "megatron"), a.tokens)
+    doc = megatron(os.path.join(out, "megatron"), a.tokens, a.median)
     print(
         f"megatron: {a.tokens} ids, {len(doc)} documents (median {int(np.median(doc))}) in {time.time() - t:.0f} s"
     )
     src = os.path.join(out, "megatron", "corpus.bin")
-    t = time.time()
-    litdata_dir(src, os.path.join(out, "litdata"))
-    print(f"litdata in {time.time() - t:.0f} s")
-    t = time.time()
-    mds_dir(src, os.path.join(out, "mds"), a.seq)
-    print(f"mds in {time.time() - t:.0f} s")
+    if not a.forebay_only:
+        t = time.time()
+        litdata_dir(src, os.path.join(out, "litdata"))
+        print(f"litdata in {time.time() - t:.0f} s")
+        t = time.time()
+        mds_dir(src, os.path.join(out, "mds"), a.seq)
+        print(f"mds in {time.time() - t:.0f} s")
     import forebay
 
     t = time.time()

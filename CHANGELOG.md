@@ -152,6 +152,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Pipeline.tokens` reads each step's new chunks from one task, and reads that the page cache holds complete without a
+  task of their own, so `DocumentPacking` under `Shuffle.GLOBAL` (one read per document) delivers more samples per second.
 - `forebay.gop.Video` is now `forebay.writer.Video`, the column type of video for writing and priming (it gains
   `fps` for the arrays a `Writer` encodes). `forebay.prime(transcode=)` takes it as before.
 - `forebay.priming.Image` is now `forebay.writer.Image`: one type for writing and priming. Its default codec is

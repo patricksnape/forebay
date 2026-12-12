@@ -78,8 +78,8 @@ class IO:
         max_inflight_mb: The MiB requested but not yet received, at most (default 512). Set it to about the
             target bandwidth multiplied by the round-trip time.
         inline_first: Poll a read of one part once on the calling task before handing it to the runtime
-            (default off). This helps sequential readers whose data is in the page cache, and hurts callers that
-            issue many reads from one task.
+            (default off; on in the token lane). This helps readers of many small reads whose data is in the page
+            cache, and hurts callers that issue many large reads from one task.
         read_arena_mb: Each lane's read arena, in MiB: the host memory the bytes of reads in flight land in, taken in
             full when the lane starts. By default the image and audio lanes size it from the batches in flight
             (twice their bytes, 32 to 256 MiB, for local item reads), and the other lanes and remote reads use
