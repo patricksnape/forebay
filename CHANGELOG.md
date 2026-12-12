@@ -405,6 +405,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A loop that keeps more batches than the lanes' output buffers no longer deadlocks the pipeline: the Transformers
+  `Trainer` and TRL with gradient accumulation (which hold an optimizer step's micro-batches while fetching the
+  next step's), or a list of kept tensors. When the loop holds every output buffer and asks for the next batch,
+  the lane makes another buffer (on the device, or on the host on the CPU) and keeps it, so the pool grows to what
+  the loop holds; loops that release their batches use the same buffers as before. Every lane is covered (image,
+  video, audio, tensor, patches, tokens). The 30 s "held all N output batch buffers" warning is gone, and the
+  trainer examples no longer raise `loader.max_batches_out`.
 - `forebay.index.tokenize` raises on a record value that is not text (chat messages, a dict, a number, null)
   instead of tokenizing its Python representation.
 - `Pipeline.fields` delivers each of the dataset's own number and bool columns in the dtype it was written with

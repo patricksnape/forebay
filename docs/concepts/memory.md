@@ -19,7 +19,7 @@ you can size a container and know which knob to turn when memory runs short or a
 | host, staging regions | decoded pixels or samples on their way to the GPU: pinned on a GPU pipeline, plain host memory on the CPU | batch bytes x regions | when the pipeline is closed |
 | host, decoded pool | optional: decoded audio or decompressed volume chunks (`forebay.tuning.Pools(decoded_pool_mb=)`) | what you set | when the pipeline is closed |
 | local disk or host, cache | optional: a remote dataset's items (`forebay.tuning.IO(cache_mb=)`), on disk or in host memory (`cache_store`) | what you set | on disk: kept for later runs; in memory: when the process ends |
-| GPU, output pools | one buffer per batch in flight, per output column | batch bytes x `max_batches_out` | when the pipeline is closed |
+| GPU, output pools | one buffer per batch in flight, per output column | batch bytes x `max_batches_out`, or the batches your loop keeps if more | when the pipeline is closed |
 | GPU, device staging | the lane's upload target, the same size as one staging region | batch bytes | when the pipeline is closed |
 | GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`) | what you set | when the pipeline is closed |
 | page cache | every file the pipeline read, for as long as the kernel keeps it | the data read | by the kernel, under pressure |
@@ -50,7 +50,8 @@ decoded into pageable memory and copied, and `explain()` counts them in its "spi
 `forebay.tuning.Image(staging_mb=)` sets the starting size.
 
 On the CPU path the regions are the batches themselves. The lane adds `max_batches_out` more regions, one
-for each batch your loop may hold, and each is one batch: `3 x B x H x W` bytes plus a small header.
+for each batch your loop may hold, and each is one batch: `3 x B x H x W` bytes plus a small header. A loop
+that keeps more batches makes the lane add more ([What holding batches costs](#what-holding-batches-costs)).
 
 The other lanes keep pinned regions too:
 
@@ -79,7 +80,8 @@ takes its full size in host memory when on. What it holds and when it pays is in
   batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor and patch lanes
   each have their own pools, and a tensor lane has one per tensor column. With `loader.prefetch` (2 by
   default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
-  10. Batches waiting in the helper queues count, not only the ones your loop holds. Stages after the lane,
+  10. Batches waiting in the helper queues count, not only the ones your loop holds. A loop that keeps more
+  batches grows the pool beyond the cap ([What holding batches costs](#what-holding-batches-costs)). Stages after the lane,
   such as `.transform` and `Normalize`, write new arrays outside these pools. A float32 batch after
   `Normalize` is four times the size of the uint8 one.
 - **Device staging.** The lane's upload target is the size of one staging region.
@@ -99,20 +101,19 @@ Each batch your loop receives is a view of a pool buffer for as long as you hold
 that buffer until you drop the last reference. The batch returns to the pool when the tensor is
 garbage-collected or, for DLPack and `export()`, when the consumer releases it.
 
-A loop that lets each batch go out of scope costs nothing extra. Code that keeps batches, such as a list
-of the last N images, a replay buffer or a logged example, keeps pool buffers. If it keeps all
-`max_batches_out` of them, the lane has nothing to write into and stops. After 30 s the pipeline prints, for
-example with `max_batches_out=2` and no prefetch (the number it prints counts every buffer in the pool,
-including the ones prefetched batches hold):
+A loop that lets each batch go out of scope costs nothing extra. Code that keeps batches, such as a trainer
+that holds an optimizer step's micro-batches for gradient accumulation, a list of the last N images, a replay
+buffer or a logged example, keeps pool buffers. The lane makes up to `max_batches_out` buffers (plus those for
+prefetched batches) and then reuses the ones you released. When your loop holds every buffer and asks for the
+next batch, no buffer can come back first, so the lane makes one more and keeps it for later batches. Keeping
+batches never stalls the pipeline; it costs one batch of memory (on the device, or on the host on the CPU) for
+each batch kept beyond the pool, for as long as the pipeline lives.
 
-```text
-forebay: the training loop has held all 2 output batch buffers for 30 s; if it keeps batches (e.g. a list of tensors), clone what you keep or raise max_batches_out
-```
-
-and goes on waiting: the pipeline is deadlocked until you release a batch. There are two fixes:
+To keep that memory out of the pipeline:
 
 - `.clone()` what you keep, which moves it into your own memory (torch's allocator);
-- raise `loader.max_batches_out` by the number of batches you keep.
+- or raise `loader.max_batches_out` by the number of batches you keep, which makes the same buffers from the
+  start.
 
 Only the lane's own output is pooled. An array made by a stage such as `.transform` or `.map` is not, so
 keeping it does not stall the lane. It is still your memory, and it grows with what you keep.
@@ -232,7 +233,7 @@ The window plan's knobs are on `StorageWindow`.
 
 | knob | sizes | default | change it when |
 |---|---|---|---|
-| `loader.max_batches_out` | output buffers per column, per lane (on the device, or on the host on the CPU) | 4 (+ `2 x prefetch + 2` with prefetch) | your loop keeps batches (raise it by that number); memory is tight and the loop keeps none (lower it: 2 is enough) |
+| `loader.max_batches_out` | output buffers per column, per lane (on the device, or on the host on the CPU), before the lane waits for one you release; more when your loop keeps more | 4 (+ `2 x prefetch + 2` with prefetch) | memory is tight and the loop keeps none (lower it: 2 is enough) |
 | `loader.lookahead` | batches planned and read ahead; the read arena; audio and patches staging regions | 4 | a high-latency store needs more reads in flight; memory is tight |
 | `loader.threads` | decode threads per lane, each with its own scratch memory | cores | cores are shared, or memory per thread matters (large images) |
 | `loader.prefetch` | batches gathered and mapped ahead on helper threads, each costing 2 more lane buffers | 2 (0 with a GIL-bound `.map`) | see above; 0 saves buffers at some cost in throughput |

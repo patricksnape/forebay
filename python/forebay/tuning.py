@@ -45,9 +45,12 @@ class Loader:
         lookahead: The number of batches planned and read ahead of the one being delivered (default 4). More
             lookahead hides slow or variable reads at the cost of memory for the batches in flight. The video
             lane counts batches too, with at least 16 items in flight, or 32 in hybrid decode.
-        max_batches_out: The finished batches the lanes hold at once, waiting for the consumer (default 4).
-            Each holds a full output buffer, so lowering it saves memory when batches are large, such as long
-            video clips, at the cost of less slack when the consumer's step time varies.
+        max_batches_out: The finished batches the lanes hold at once, waiting for the consumer (default 4): the
+            output buffers each lane makes before it waits for the consumer to release one. Each holds a full
+            output buffer, so lowering it saves memory when batches are large, such as long video clips, at the
+            cost of less slack when the consumer's step time varies. A loop that keeps more batches, such as a
+            trainer holding an optimizer step's micro-batches for gradient accumulation, does not stall: when it
+            holds every buffer and asks for the next batch, the lane makes another and keeps it.
         prefetch: The batches gathered, and passed through map stages, ahead of time on helper threads. The
             default is 2 when there are no map stages, so that the lanes' uploads and kernels are issued off the
             training loop's thread and its host synchronisations do not delay them. It is also 2 when every stage

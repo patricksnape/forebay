@@ -28,7 +28,9 @@ use forebay_io::{Config as IoConfig, Read, Scheduler, Transport};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
+use crate::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -378,6 +380,8 @@ pub struct AudioLane {
     cuda: Option<AudioCuda>,
     /// Device::Cpu: the host [B, C, T] output buffers (back from the consumer's HostTensors).
     host_out: Option<HostFree>,
+    /// The consumer in next_batch (the output buffers grow when it holds them all).
+    waiting: Waiting,
     done_rx: Receiver<Arc<Batch>>,
     free_tx: SyncSender<Arc<PinnedRegion>>,
     pending: BTreeMap<u64, Arc<Batch>>,
@@ -1197,8 +1201,9 @@ impl AudioLane {
                 .send(Arc::new(PinnedRegion::new(ctx.as_ref(), staging_bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
+        let waiting = Waiting::default();
         let cuda = cuda0.map(|(ctx, stream)| AudioCuda {
-            pool: BufferPool::new(ctx.clone(), pool_bytes, cfg.max_batches_out),
+            pool: BufferPool::new(ctx.clone(), pool_bytes, cfg.max_batches_out, &waiting),
             ctx,
             stream,
             inflight: VecDeque::new(),
@@ -1207,7 +1212,7 @@ impl AudioLane {
         // On the CPU: the [B, C, T] batches the consumer may hold, as host buffers.
         let host_out = match cuda {
             // (The device pool's count, plus the batches the consumer may hold as HostTensors.)
-            None => Some(HostFree::new(host_outputs(&cfg), pool_bytes)?),
+            None => Some(HostFree::new(host_outputs(&cfg), pool_bytes, &waiting)),
             Some(_) => None,
         };
 
@@ -1436,6 +1441,7 @@ impl AudioLane {
             sched,
             cuda,
             host_out,
+            waiting,
             done_rx,
             free_tx,
             pending: BTreeMap::new(),
@@ -1492,6 +1498,7 @@ impl AudioLane {
     /// The next batch in step order (blocks until its clips are decoded; GPU work is queued, not
     /// waited for: consumers wait on the tensor's ready event).
     pub fn next_batch(&mut self) -> Result<AudioBatch> {
+        let _waiting = self.waiting.enter();
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
@@ -1615,13 +1622,7 @@ impl AudioLane {
                     .into_iter()
                     .map(|(n, f)| Ok((n, f.tensor(vec![rows as i64], None)?)))
                     .collect::<Result<Vec<_>>>()?;
-                let audio = BatchTensor::Host(HostTensor::new(
-                    out,
-                    0,
-                    Some(free.tx.clone()),
-                    shape,
-                    DType::F32,
-                )?);
+                let audio = BatchTensor::Host(HostTensor::lane(out, 0, free, shape, DType::F32)?);
                 (audio, fields)
             }
             (None, None) => return Err(Error::Other("audio lane: no output buffers".into())),

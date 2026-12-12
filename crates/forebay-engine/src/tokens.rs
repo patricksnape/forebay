@@ -19,7 +19,9 @@ use forebay_plan::Last;
 use forebay_plan::packing::{Bin, DocConfig, DocPlan};
 use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 
-use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
+use crate::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use crate::rows::Locs;
 use crate::{Error, Result};
 
@@ -1070,6 +1072,7 @@ pub struct TokenLane {
     free_tx: SyncSender<Arc<PinnedRegion>>,
     host: Option<HostFree>,
     cuda: Option<Cuda>,
+    waiting: Waiting,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
     plan: Arc<TokenPlan>,
@@ -1128,17 +1131,22 @@ impl TokenLane {
                 .send(Arc::new(PinnedRegion::new(ctx.as_ref(), batch_bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
+        let waiting = Waiting::default();
         let cuda = match &ctx {
             Some(ctx) => Some(Cuda {
                 ctx: ctx.clone(),
                 stream: ctx.new_stream()?,
-                pool: BufferPool::new(ctx.clone(), batch_bytes, cfg.max_batches_out),
+                pool: BufferPool::new(ctx.clone(), batch_bytes, cfg.max_batches_out, &waiting),
                 inflight: VecDeque::new(),
             }),
             None => None,
         };
         let host = match cuda {
-            None => Some(HostFree::new(cfg.max_batches_out + 2, batch_bytes)?),
+            None => Some(HostFree::new(
+                cfg.max_batches_out + 2,
+                batch_bytes,
+                &waiting,
+            )),
             Some(_) => None,
         };
         let (tx, rx) = sync_channel::<Result<Staged>>(cfg.lookahead.max(1));
@@ -1169,6 +1177,7 @@ impl TokenLane {
             free_tx,
             host,
             cuda,
+            waiting,
             stop,
             worker: Some(worker),
             plan,
@@ -1196,6 +1205,7 @@ impl TokenLane {
 
     /// The next step's batch.
     pub fn next_batch(&mut self) -> Result<TokenBatch> {
+        let _waiting = self.waiting.enter();
         let st = loop {
             match self.rx.recv_timeout(std::time::Duration::from_millis(20)) {
                 Ok(r) => break r?,
@@ -1255,13 +1265,7 @@ impl TokenLane {
                     );
                 }
                 let _ = self.free_tx.send(st.region.clone());
-                BatchTensor::Host(HostTensor::new(
-                    out,
-                    0,
-                    Some(free.tx.clone()),
-                    shape,
-                    self.cfg.id_dtype(),
-                )?)
+                BatchTensor::Host(HostTensor::lane(out, 0, free, shape, self.cfg.id_dtype())?)
             }
             (None, None) => unreachable!("an output on the host or the GPU"),
         };

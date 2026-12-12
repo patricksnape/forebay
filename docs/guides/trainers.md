@@ -190,10 +190,6 @@ with `shift_labels` and `use_cache=False`, and leaves the normalisation to the `
 callback that keeps the pipeline's position in each checkpoint, and `ignore_data_skip` or
 `get_resumed_dataloader`.
 
-The `Trainer` holds an optimizer step's micro-batches while it fetches the next step's, so the pipeline keeps
-more batches out than its default 4: `forebay.tuning.Loader(max_batches_out=)` of twice
-`gradient_accumulation_steps` plus 2.
-
 The script trains four optimizer steps of two micro-batches each, then trains the same batches in a plain loop
 with the explicit loss and checks that both give the same weights. It then resumes from the checkpoint at step 2
 and checks that the resumed run ends with the same weights again.

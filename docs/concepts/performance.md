@@ -291,7 +291,7 @@ A tuning belongs to one machine and one pipeline shape, so tune again after prim
 
 The batches in flight are set by `loader.lookahead` (default 4, swept by `forebay.tune`) and
 `loader.max_batches_out` (default 4). Batches your loop keeps alive, such as a list of tensors, hold their
-buffers ([Memory](memory.md)).
+buffers, and the lane makes more when your loop holds them all ([Memory](memory.md#what-holding-batches-costs)).
 
 ## Several GPUs, one process per GPU (torchrun)
 

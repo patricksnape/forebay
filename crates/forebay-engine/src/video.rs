@@ -32,7 +32,9 @@ use forebay_plan::{
 };
 use futures::StreamExt;
 
-use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
+use crate::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use crate::video_source::{IndexStats, Indexes, VideoRows, folder_rows, s3_folder_rows};
 use crate::{Error, Result};
 use forebay_cuda::pinned::PinnedRegion;
@@ -1886,10 +1888,12 @@ pub struct VideoLane {
     n: u64,
     /// Host free list (pinned for an upload; plain host memory on the CPU) and shape (C, S) for
     /// audio.
-    audio_free: Option<SyncSender<Arc<PinnedRegion>>>,
+    audio_free: Option<HostFree>,
     audio_shape: Option<(u32, usize)>,
     /// Host free list of the feature windows' batch buffers (`VideoConfig::feats`).
-    feat_free: Vec<SyncSender<Arc<PinnedRegion>>>,
+    feat_free: Vec<HostFree>,
+    /// The consumer in next_batch (the output buffers grow when it holds them all).
+    waiting: Waiting,
     stats: Arc<LaneStats>,
     index_stats: Arc<IndexStats>,
     facts: Facts,
@@ -3320,14 +3324,20 @@ impl VideoLane {
         let sizes = Sizes::of(&cfg, &shapes, bucketed)?;
         let (slot_bytes, out_bytes, hybrid_extra) =
             (sizes.slot_bytes, sizes.out_bytes, sizes.hybrid_extra);
-        let pool = ctx
-            .as_ref()
-            .map(|c| BufferPool::new(c.clone(), out_bytes, cfg.max_batches_out + hybrid_extra));
+        let waiting = Waiting::default();
+        let pool = ctx.as_ref().map(|c| {
+            BufferPool::new(
+                c.clone(),
+                out_bytes,
+                cfg.max_batches_out + hybrid_extra,
+                &waiting,
+            )
+        });
         // On the CPU: host regions instead, one per batch in flight plus those the consumer holds
         // (they come back when its HostTensors drop).
         // (The device pool's count, plus the max_batches_out batches the consumer may hold.)
         let frames_free = match &ctx {
-            None => Some(HostFree::new(host_outputs(&cfg), out_bytes)?),
+            None => Some(HostFree::new(host_outputs(&cfg), out_bytes, &waiting)),
             Some(_) => None,
         };
 
@@ -3340,35 +3350,34 @@ impl VideoLane {
             sizes.audio_bytes,
             sizes.n_audio,
         );
-        let (audio_free_tx, audio_free2) = if audio_bytes > 0 {
-            let (tx, rx) = sync_channel::<Arc<PinnedRegion>>(n_audio);
-            for _ in 0..n_audio {
-                tx.send(Arc::new(PinnedRegion::new(ctx.as_ref(), audio_bytes)?))
-                    .map_err(|e| Error::Other(e.to_string()))?;
-            }
-            (Some(tx), Some(rx))
-        } else {
-            (None, None)
+        // Pinned host regions of a batch's audio / feature windows (the batch itself on the CPU).
+        let regions = |n: usize, bytes: usize| -> Result<HostFree> {
+            let r = (0..n)
+                .map(|_| PinnedRegion::new(ctx.as_ref(), bytes))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(HostFree::of(r, bytes, ctx.as_ref(), &waiting))
         };
+        let audio_free = (audio_bytes > 0)
+            .then(|| regions(n_audio, audio_bytes))
+            .transpose()?;
         let audio_pool = ctx
             .as_ref()
             .filter(|_| audio_bytes > 0)
-            .map(|c| BufferPool::new(c.clone(), audio_bytes, cfg.max_batches_out));
-        let (mut feat_free_tx, mut feat_free2, mut feat_pool) =
-            (Vec::new(), Vec::new(), Vec::new());
+            .map(|c| BufferPool::new(c.clone(), audio_bytes, cfg.max_batches_out, &waiting));
+        let (mut feat_free, mut feat_pool) = (Vec::new(), Vec::new());
         for f in &cfg.feats {
             let bytes = cfg.batch * f.rows * f.row_bytes;
-            let (tx, rx) = sync_channel::<Arc<PinnedRegion>>(n_audio);
-            for _ in 0..n_audio {
-                tx.send(Arc::new(PinnedRegion::new(ctx.as_ref(), bytes)?))
-                    .map_err(|e| Error::Other(e.to_string()))?;
-            }
-            feat_free_tx.push(tx);
-            feat_free2.push(rx);
+            feat_free.push(regions(n_audio, bytes)?);
             if let Some(c) = &ctx {
-                feat_pool.push(BufferPool::new(c.clone(), bytes, cfg.max_batches_out));
+                feat_pool.push(BufferPool::new(
+                    c.clone(),
+                    bytes,
+                    cfg.max_batches_out,
+                    &waiting,
+                ));
             }
         }
+        let (audio_free2, feat_free2) = (audio_free.clone(), feat_free.clone());
         let feats_io = cfg.feats.clone();
         let feats_slot = cfg.feats.clone();
         if cfg.sessions + cfg.cpu_decoders == 0 {
@@ -3822,7 +3831,7 @@ impl VideoLane {
                     };
                     let audio_buf = match &audio_free2 {
                         Some(rx) => {
-                            let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
+                            let Ok(r) = tokio::task::block_in_place(|| rx.take()) else {
                                 return;
                             };
                             Some(r)
@@ -3831,7 +3840,7 @@ impl VideoLane {
                     };
                     let mut feat_buf = Vec::with_capacity(feat_free2.len());
                     for rx in &feat_free2 {
-                        let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
+                        let Ok(r) = tokio::task::block_in_place(|| rx.take()) else {
                             return;
                         };
                         feat_buf.push(r);
@@ -3982,9 +3991,10 @@ impl VideoLane {
             done_rx,
             pending: BTreeMap::new(),
             n,
-            audio_free: audio_free_tx,
+            audio_free,
             audio_shape,
-            feat_free: feat_free_tx,
+            feat_free,
+            waiting,
             stats,
             index_stats,
             facts,
@@ -4023,8 +4033,8 @@ impl VideoLane {
                 break;
             }
             let (_, r) = cu.inflight.pop_front().unwrap();
-            if let Some(tx) = &self.audio_free {
-                let _ = tx.send(r);
+            if let Some(f) = &self.audio_free {
+                f.put(r);
             }
         }
         while let Some((ev, _, _)) = cu.feat_inflight.front() {
@@ -4032,14 +4042,15 @@ impl VideoLane {
                 break;
             }
             let (_, k, r) = cu.feat_inflight.pop_front().unwrap();
-            if let Some(tx) = self.feat_free.get(k) {
-                let _ = tx.send(r);
+            if let Some(f) = self.feat_free.get(k) {
+                f.put(r);
             }
         }
     }
 
     /// The next batch in step order (blocks until its clips are decoded; GPU work is not waited on).
     pub fn next_batch(&mut self) -> Result<VideoBatch> {
+        let _waiting = self.waiting.enter();
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
@@ -4254,21 +4265,21 @@ impl VideoLane {
             }
             (None, BatchOut::Host(region)) => {
                 // The host regions themselves are the batch: back to the lane once dropped.
-                let frames = HostTensor::new(
-                    region,
-                    0,
-                    self.frames_free.as_ref().map(|f| f.tx.clone()),
-                    fshape,
-                    DType::U8,
-                )?;
-                let audio = match (&b.audio, self.audio_shape) {
-                    (Some(region), Some((c, n))) => Some(BatchTensor::Host(HostTensor::new(
-                        region.clone(),
-                        0,
-                        self.audio_free.clone(),
-                        vec![self.cfg.batch as i64, c as i64, n as i64],
-                        DType::F32,
-                    )?)),
+                let free = self
+                    .frames_free
+                    .as_ref()
+                    .ok_or_else(|| Error::Other("video lane: no host frame regions".into()))?;
+                let frames = HostTensor::lane(region, 0, free, fshape, DType::U8)?;
+                let audio = match (&b.audio, self.audio_shape, &self.audio_free) {
+                    (Some(region), Some((c, n)), Some(free)) => {
+                        Some(BatchTensor::Host(HostTensor::lane(
+                            region.clone(),
+                            0,
+                            free,
+                            vec![self.cfg.batch as i64, c as i64, n as i64],
+                            DType::F32,
+                        )?))
+                    }
                     _ => None,
                 };
                 let fields = crate::device::field_tensors(&self.cfg.fields, &field_idx, None)?
@@ -4316,13 +4327,13 @@ impl VideoLane {
                         cu.ctx.ordinal() as i32,
                     ))
                 }
-                None => BatchTensor::Host(HostTensor::new(
-                    region.clone(),
-                    0,
-                    self.feat_free.get(k).cloned(),
-                    shape,
-                    f.dtype,
-                )?),
+                None => {
+                    let free = self
+                        .feat_free
+                        .get(k)
+                        .ok_or_else(|| Error::Other("tensor column regions".into()))?;
+                    BatchTensor::Host(HostTensor::lane(region.clone(), 0, free, shape, f.dtype)?)
+                }
             };
             feats.push((t, len));
         }
@@ -4417,7 +4428,12 @@ impl Drop for VideoLane {
         // Stop the decoders (they drain and exit) and any IO waiting for an output buffer, so the
         // lane's threads, decoders and device memory go with it.
         self.jobs.close();
-        if let Some(f) = &self.frames_free {
+        for f in self
+            .frames_free
+            .iter()
+            .chain(&self.audio_free)
+            .chain(&self.feat_free)
+        {
             f.close();
         }
         if let Some(cu) = &self.cuda {

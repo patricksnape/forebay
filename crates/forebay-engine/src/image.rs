@@ -31,7 +31,9 @@ use forebay_io::{
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostTensor};
+use crate::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use crate::pack::{Entry, parse_index};
 use crate::{Error, Result};
 
@@ -3179,7 +3181,9 @@ pub struct ImageLane {
     window_sched: Option<Scheduler>,
     done_rx: Receiver<Arc<Batch>>,
     /// Staging regions back to the IO stage (after their upload; on the CPU from the HostTensor).
-    free_tx: SyncSender<Arc<PinnedRegion>>,
+    free: HostFree,
+    /// The consumer in next_batch (the output buffers grow when it holds them all).
+    waiting: Waiting,
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
     /// Set by the IO stage when reading cannot succeed (every read of a batch failed, or a long run
@@ -4253,16 +4257,17 @@ impl ImageLane {
             sizes.n_staging,
             sizes.cpu_extra,
         );
-        let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(n_staging);
         let stats_init = (n_staging * staging_bytes) as u64;
+        let mut regions = Vec::with_capacity(n_staging);
         for _ in 0..n_staging {
             let r = PinnedRegion::new(ctx.as_ref(), staging_bytes)?;
             // SAFETY: the region holds staging_bytes >= the zero pixel; we own it exclusively here.
             unsafe { std::ptr::write_bytes(r.as_ptr(), 0, zero_px(cfg.pixels)) };
-            free_tx
-                .send(Arc::new(r))
-                .map_err(|e| Error::Other(e.to_string()))?;
+            regions.push(r);
         }
+        let waiting = Waiting::default();
+        let free = HostFree::of(regions, staging_bytes, ctx.as_ref(), &waiting);
+        let free_rx = free.clone();
 
         let (cpu_tx, job_rx) = sync_channel::<Job>(slots * 2);
         let (hw_route, hw_rx) = match cfg.jpeg {
@@ -4521,7 +4526,7 @@ impl ImageLane {
                         ));
                         return;
                     }
-                    let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
+                    let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.take()) else {
                         return;
                     };
                     let k = b.uses.len();
@@ -4832,7 +4837,7 @@ impl ImageLane {
                         ));
                         return;
                     }
-                    let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
+                    let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.take()) else {
                         return;
                     };
                     let k = rows.len();
@@ -5091,7 +5096,7 @@ impl ImageLane {
                     while good.len() >= batch {
                     let taken: Vec<_> = good.drain(..batch).collect();
                     let end_position = taken.last().unwrap().0 + 1;
-                    let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
+                    let Ok(staging) = tokio::task::block_in_place(|| free_rx.take()) else {
                         return;
                     };
                     let mut permits = Vec::with_capacity(batch);
@@ -5163,7 +5168,8 @@ impl ImageLane {
             None => None,
             Some((ctx, stream, kernel)) => {
                 let extra_pool = cfg.clips.as_ref().and_then(|c| c.extra.as_ref()).map(|x| {
-                    BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out)
+                    let bytes = x.bytes * cfg.batch;
+                    BufferPool::new(ctx.clone(), bytes, cfg.max_batches_out, &waiting)
                 });
                 let gpu = if cfg.gpu_decompress {
                     Some(GpuDecode {
@@ -5177,7 +5183,7 @@ impl ImageLane {
                 } else {
                     None
                 };
-                let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
+                let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out, &waiting);
                 // SAFETY: written by H2D before every kernel read.
                 let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
                 Some(LaneCuda {
@@ -5209,7 +5215,8 @@ impl ImageLane {
             io,
             sched,
             done_rx,
-            free_tx,
+            free,
+            waiting,
             pending: BTreeMap::new(),
             n,
             planner,
@@ -5308,7 +5315,7 @@ impl ImageLane {
                     ));
                 }
             }
-            let _ = self.free_tx.send(self.fit_staging(s));
+            self.free.put(self.fit_staging(s));
         }
     }
 
@@ -5363,6 +5370,7 @@ impl ImageLane {
     }
 
     pub fn next_batch(&mut self) -> Result<ImageBatch> {
+        let _waiting = self.waiting.enter();
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
@@ -5455,10 +5463,10 @@ impl ImageLane {
     }
 
     fn finish_host(&mut self, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
-        let images = HostTensor::new(
+        let images = HostTensor::lane(
             b.staging.clone(),
             CPU_OUT,
-            Some(self.free_tx.clone()),
+            &self.free,
             self.images_shape(h, w),
             px_dtype(self.cfg.pixels),
         )?;
@@ -6118,6 +6126,7 @@ impl LaneCuda {
 
 impl Drop for ImageLane {
     fn drop(&mut self) {
+        self.free.close();
         if let Some(cu) = &self.cuda {
             cu.pool.close();
         }

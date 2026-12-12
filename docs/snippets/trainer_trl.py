@@ -42,8 +42,6 @@ def pipeline() -> forebay.Pipeline:
         forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
         world_size=config.world_size, rank=config.process_index,
     )  # fmt: skip
-    # The Trainer holds an optimizer step's batches while it fetches the next step's.
-    held = forebay.tuning.Loader(max_batches_out=2 * config.gradient_accumulation_steps + 2)
     return (
         forebay.Pipeline(plan)
         .tokens(
@@ -53,7 +51,7 @@ def pipeline() -> forebay.Pipeline:
             documents=forebay.Documents(position_ids=True),
         )
         .map(model_keys)
-        .to_torch(config.device, tuning=forebay.Tuning(loader=held))
+        .to_torch(config.device)
     )
 
 

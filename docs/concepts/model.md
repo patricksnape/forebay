@@ -361,7 +361,7 @@ machinery:
 - `lookahead` is how many batches the planner runs ahead (default 4). Because the plan is a function,
   forebay already knows step `s + 4` and issues its reads early, merged by the read scheduler.
 - `max_batches_out` is how many finished batches the lanes hold out at once (default 4), which is the size
-  of the buffer pool.
+  of the buffer pool. A loop that keeps more batches grows the pool rather than stall.
 - `io_limit` is the number of concurrent IO requests (default 16).
 - `prefetch` is how many batches are gathered, and passed through `.map` stages, ahead on helper
   threads (default 2, or 0 when the pipeline has Python stages that hold the GIL; `.text` with a
@@ -391,8 +391,9 @@ This has four consequences:
 - Use the tensors on the current stream, as in any torch code. If you move them to another stream, order
   that stream against the current one yourself (`stream.wait_stream(torch.cuda.current_stream())`).
 - A batch's buffers go back to the lane's pool when its tensors are freed. Keeping batches alive, for
-  example in a list of tensors, ties the buffers up, and forebay warns once the loop has held all of them
-  for 30 s. Call `.clone()` on what you keep, or raise `max_batches_out`.
+  example in a list of tensors or for gradient accumulation, ties the buffers up: when the loop holds all of
+  them and asks for the next batch, the lane makes another buffer. Call `.clone()` on what you keep to keep
+  that memory out of the pool.
 - [`to_dlpack`][forebay.Pipeline.to_dlpack] and raw pointers give you the stream protocol directly
   ([Where batches go](../getting-started/outputs.md)).
 - If your loop consumes batches more slowly than forebay produces them, the lanes block on a free buffer

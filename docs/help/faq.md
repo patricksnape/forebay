@@ -71,20 +71,10 @@ or one `export()`. Convert each batch array once, for example with `x = torch.fr
 and then use `x`. After the handover the consumer owns the buffer, and forebay gets it back when the
 consumer drops it. For arrays you want to read twice, use `.to_torch()` or `.to_numpy()`.
 
-### The loop stops after a few steps, and 30 s later: `the training loop has held all N output batch buffers for 30 s`
+### The loop stops, and 30 s later: `forebay image lane: waited 30 s for step N`
 
-```text
-forebay: the training loop has held all 4 output batch buffers for 30 s; if it keeps batches (e.g. a list of tensors), clone what you keep or raise max_batches_out
-```
-
-The lane writes each batch into a pooled buffer and cannot reuse a buffer you still hold. A loop that
-appends `batch["image"]` to a list, a replay buffer or a logger keeps the pool's buffers. When it holds all
-of them, the lane has none to write into. Call `.clone()` on what you keep, or raise `max_batches_out` by
-the number of batches you keep ([Memory and caching](../concepts/memory.md#what-holding-batches-costs)).
-The output of a stage such as `.transform` or `.map` is not pooled, so keeping it does not stall.
-
-A different 30 s message, `forebay image lane: waited 30 s for step N: IO has dispatched steps < M ...`,
-means a read or decode is not finishing. The line also prints the state of the read arena and of the IO
+The message, `forebay image lane: waited 30 s for step N: IO has dispatched steps < M ...`, means a read or
+decode is not finishing. The line also prints the state of the read arena and of the IO
 scheduler. The usual cause is a slow or hung store, and `pipe.stats()["io"]` shows its retries and latency.
 The other common cause is a read arena too small for the batch. Its size is the `read_arena_mb` field of
 `forebay.tuning.IO`.

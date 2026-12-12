@@ -22,7 +22,9 @@ use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts, Transport};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
+use crate::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
@@ -1562,6 +1564,8 @@ pub struct TensorLane {
     /// The batch buffers (device pools with the lane's context and stream, or host regions on
     /// Device::Cpu: no CUDA context is ever created).
     outs: Outs,
+    /// The consumer in next_batch (the batch buffers grow when it holds them all).
+    waiting: Waiting,
     plan: Arc<Plan<PerSample>>,
     /// Window plan (cfg.plan_window): batches' rows come from it.
     window: Option<Arc<forebay_plan::WindowPlan>>,
@@ -1611,13 +1615,15 @@ impl TensorLane {
         });
         let sched = Scheduler::new(transport, arena, io_cfg);
         let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
+        let waiting = Waiting::default();
         let outs = match (&ctx, &stream) {
             (Some(ctx), Some(stream)) => Outs::Cuda {
                 pools: cfg
                     .tensors
                     .iter()
                     .map(|s| {
-                        BufferPool::new(ctx.clone(), s.bytes() * cfg.batch, cfg.max_batches_out)
+                        let bytes = s.bytes() * cfg.batch;
+                        BufferPool::new(ctx.clone(), bytes, cfg.max_batches_out, &waiting)
                     })
                     .collect(),
                 stream: stream.clone(),
@@ -1628,8 +1634,8 @@ impl TensorLane {
                 let free = cfg
                     .tensors
                     .iter()
-                    .map(|s| HostFree::new(n, s.bytes() * cfg.batch))
-                    .collect::<Result<Vec<_>>>()?;
+                    .map(|s| HostFree::new(n, s.bytes() * cfg.batch, &waiting))
+                    .collect();
                 Outs::Host(free)
             }
         };
@@ -2087,6 +2093,7 @@ impl TensorLane {
             io,
             sched,
             outs,
+            waiting,
             plan,
             done_rx,
             copier: copier_thread,
@@ -2112,6 +2119,7 @@ impl TensorLane {
     }
 
     pub fn next_batch(&mut self) -> Result<TensorBatch> {
+        let _waiting = self.waiting.enter();
         if let Outs::Cuda { ctx, .. } = &self.outs {
             ctx.bind_to_thread()?;
         }
@@ -2156,13 +2164,9 @@ impl TensorLane {
                             ctx.ordinal() as i32,
                         ))
                     }
-                    (Out::Host(r), Outs::Host(free), _) => BatchTensor::Host(HostTensor::new(
-                        r,
-                        0,
-                        Some(free[i].tx.clone()),
-                        shape,
-                        s.dtype,
-                    )?),
+                    (Out::Host(r), Outs::Host(free), _) => {
+                        BatchTensor::Host(HostTensor::lane(r, 0, &free[i], shape, s.dtype)?)
+                    }
                     _ => return Err(Error::Other("tensor batch: buffers and lane differ".into())),
                 };
                 Ok((s.name.clone(), t))

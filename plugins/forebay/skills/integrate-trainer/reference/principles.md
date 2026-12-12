@@ -43,9 +43,7 @@ not cover:
 weights the micro-batches unequally. Divide the summed loss by the number of counted targets in the whole
 optimizer step, over all micro-batches and ranks. The Transformers `Trainer` (and TRL's trainers) do this when the
 batch has a `labels` key: they count `labels != -100` into `num_items_in_batch`. A forebay batch has no `labels`, so
-a `.map` stage adds them (the tested `Trainer` example), or a `compute_loss` override must normalise itself. The
-`Trainer` holds an optimizer step's micro-batches while it fetches the next step's: give the pipeline
-`forebay.tuning.Loader(max_batches_out=2 * gradient_accumulation_steps + 2)`.
+a `.map` stage adds them (the tested `Trainer` example), or a `compute_loss` override must normalise itself.
 
 **Evaluation (perplexity).** Use `last=forebay.Last.PARTIAL` and `shuffle=forebay.Shuffle.NONE`. Sum the loss and
 the target count (or the mask's sum) over ranks before dividing. The guide's "Evaluation" section has a tested

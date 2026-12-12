@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,7 +31,9 @@ use forebay_plan::{
 };
 use futures::StreamExt;
 
-use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostTensor};
+use crate::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use crate::{Error, Result};
 
 /// Draws of the patch sampler (class, voxel, background retries).
@@ -1419,7 +1421,10 @@ pub struct PatchLane {
     pending: BTreeMap<u64, Arc<Staged>>,
     /// Staging whose upload is in flight, back to the IO task once its event completes.
     uploading: Vec<(CudaEvent, Arc<PinnedRegion>)>,
-    free_tx: SyncSender<Arc<PinnedRegion>>,
+    /// The staging regions (on the CPU the batches themselves, back when the consumer drops them).
+    free: HostFree,
+    /// The consumer in next_batch (the output buffers grow when it holds them all).
+    waiting: Waiting,
     fatal: Arc<Mutex<Option<String>>>,
     next: u64,
     n: u64,
@@ -1552,14 +1557,16 @@ impl PatchLane {
             _ => None,
         };
         let window_sched = rc.as_ref().map(|r| r.scheduler().clone());
+        let waiting = Waiting::default();
         let cuda = match ctx {
             Some(ctx) => {
                 let stream = ctx.new_stream()?;
                 // (With intensity the image batches are float32; the stored dtype goes through a scratch buffer.)
                 let out_slot = sizes.out_slot;
+                let mbo = cfg.max_batches_out;
                 let pools = (
-                    BufferPool::new(ctx.clone(), out_slot * b, cfg.max_batches_out),
-                    BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
+                    BufferPool::new(ctx.clone(), out_slot * b, mbo, &waiting),
+                    BufferPool::new(ctx.clone(), lab_slot * b, mbo, &waiting),
                 );
                 let intensity = match cfg.intensity {
                     Some(_) => {
@@ -1584,12 +1591,10 @@ impl PatchLane {
         };
         let ctx = cuda.as_ref().map(|c| c.ctx.clone());
         let (nstage, stage_bytes, gpu_cap) = (sizes.nstage, sizes.stage_bytes, sizes.gpu_cap);
-        let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(nstage);
-        for _ in 0..nstage {
-            free_tx
-                .send(Arc::new(PinnedRegion::new(ctx.as_ref(), stage_bytes)?))
-                .map_err(|e| Error::Other(e.to_string()))?;
-        }
+        let regions = (0..nstage)
+            .map(|_| PinnedRegion::new(ctx.as_ref(), stage_bytes))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let free = HostFree::of(regions, stage_bytes, ctx.as_ref(), &waiting);
         let gpu = if let (true, Some(PatchCuda { ctx, stream, .. })) = (cfg.gpu_decompress, &cuda) {
             Some(PatchGpu {
                 nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
@@ -1761,7 +1766,7 @@ impl PatchLane {
             let lead = cfg.lookahead.max(1) as u64 + 1;
             crate::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
-        let free_rx = Arc::new(Mutex::new(free_rx));
+        let free_io = free.clone();
         let io = rt.spawn(async move {
             let steps = futures::stream::iter(cfg2.start_step..).map(|step| {
                 let (m, cfg, sched, rc) = (m.clone(), cfg2.clone(), sched2.clone(), rc.clone());
@@ -1791,23 +1796,11 @@ impl PatchLane {
             let mut steps = steps.buffered(cfg2.lookahead.max(1));
             while let Some((step, slots, planned, got)) = steps.next().await {
                 let staging = {
-                    let (fr, stop) = (free_rx.clone(), stop2.clone());
+                    let fr = free_io.clone();
                     // (Regions come back when their upload + GPU work retires: a long wait here
                     // means the GPU side, not IO or the workers, holds the pipeline.)
                     let _span = crate::trace::span(c"patch.staging.wait");
-                    let got = tokio::task::block_in_place(move || {
-                        let fr = fr.lock().unwrap();
-                        loop {
-                            if stop.load(Relaxed) {
-                                return None;
-                            }
-                            match fr.recv_timeout(Duration::from_millis(20)) {
-                                Ok(s) => return Some(s),
-                                Err(RecvTimeoutError::Timeout) => {}
-                                Err(RecvTimeoutError::Disconnected) => return None,
-                            }
-                        }
-                    });
+                    let got = tokio::task::block_in_place(move || fr.take().ok());
                     match got {
                         Some(s) => s,
                         None => return,
@@ -1891,7 +1884,8 @@ impl PatchLane {
             done_rx,
             pending: BTreeMap::new(),
             uploading: Vec::new(),
-            free_tx,
+            free,
+            waiting,
             fatal,
             next: 0,
             dtype,
@@ -1939,7 +1933,7 @@ impl PatchLane {
                         ));
                     }
                 }
-                let _ = self.free_tx.try_send(s);
+                self.free.put(s);
             } else {
                 i += 1;
             }
@@ -1947,6 +1941,7 @@ impl PatchLane {
     }
 
     pub fn next_batch(&mut self) -> Result<PatchBatch> {
+        let _waiting = self.waiting.enter();
         if let Some(PatchCuda { ctx, .. }) = &self.cuda {
             ctx.bind_to_thread()?;
         }
@@ -2093,10 +2088,10 @@ impl PatchLane {
             None => {
                 // The staging itself: images, then labels (a view of the same region); it goes
                 // back to the IO task once both are dropped.
-                let stored = HostTensor::new(
+                let stored = HostTensor::lane(
                     bt.staging.clone(),
                     0,
-                    Some(self.free_tx.clone()),
+                    &self.free,
                     ishape.clone(),
                     self.dtype,
                 )?;
@@ -2391,6 +2386,7 @@ impl PatchLane {
 impl Drop for PatchLane {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        self.free.close();
         if let Some(PatchCuda { stream, pools, .. }) = &self.cuda {
             pools.0.close();
             pools.1.close();

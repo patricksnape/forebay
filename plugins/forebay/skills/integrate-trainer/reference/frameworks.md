@@ -801,10 +801,6 @@ with `shift_labels` and `use_cache=False`, and leaves the normalisation to the `
 callback that keeps the pipeline's position in each checkpoint, and `ignore_data_skip` or
 `get_resumed_dataloader`.
 
-The `Trainer` holds an optimizer step's micro-batches while it fetches the next step's, so the pipeline keeps
-more batches out than its default 4: `forebay.tuning.Loader(max_batches_out=)` of twice
-`gradient_accumulation_steps` plus 2.
-
 The script trains four optimizer steps of two micro-batches each, then trains the same batches in a plain loop
 with the explicit loss and checks that both give the same weights. It then resumes from the checkpoint at step 2
 and checks that the resumed run ends with the same weights again.
@@ -856,8 +852,6 @@ def pipeline() -> forebay.Pipeline:
         forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
         world_size=targs.world_size, rank=targs.process_index,
     )  # fmt: skip
-    # The Trainer holds an optimizer step's batches while it fetches the next step's.
-    held = forebay.tuning.Loader(max_batches_out=2 * targs.gradient_accumulation_steps + 2)
     return (
         forebay.Pipeline(plan)
         .tokens(
@@ -867,7 +861,7 @@ def pipeline() -> forebay.Pipeline:
             documents=forebay.Documents(position_ids=True),
         )
         .map(model_keys)
-        .to_torch(targs.device, tuning=forebay.Tuning(loader=held))
+        .to_torch(targs.device)
     )
 
 
@@ -1032,8 +1026,6 @@ def pipeline() -> forebay.Pipeline:
         forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
         world_size=config.world_size, rank=config.process_index,
     )  # fmt: skip
-    # The Trainer holds an optimizer step's batches while it fetches the next step's.
-    held = forebay.tuning.Loader(max_batches_out=2 * config.gradient_accumulation_steps + 2)
     return (
         forebay.Pipeline(plan)
         .tokens(
@@ -1043,7 +1035,7 @@ def pipeline() -> forebay.Pipeline:
             documents=forebay.Documents(position_ids=True),
         )
         .map(model_keys)
-        .to_torch(config.device, tuning=forebay.Tuning(loader=held))
+        .to_torch(config.device)
     )
 
 

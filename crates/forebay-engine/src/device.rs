@@ -14,7 +14,8 @@
 //! staging region the decode threads wrote it into, and the region goes back to the lane when the
 //! consumer drops the tensor (DLPack kDLCPU, or the Python buffer protocol).
 use std::ffi::c_void;
-use std::sync::mpsc::SyncSender;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -158,6 +159,35 @@ struct Free {
     released: Option<CudaEvent>,
 }
 
+/// A lane's consumer waiting in `next_batch`, shared by the lane's output buffers (device pools and
+/// host regions). An output whose every buffer is held by the consumer while it waits allocates one
+/// more: no buffer can come back before the consumer has its batch (a loop that keeps batches, such
+/// as a trainer holding an optimizer step's micro-batches while it fetches the next step's).
+#[derive(Clone, Default)]
+pub struct Waiting(Arc<AtomicUsize>);
+
+impl Waiting {
+    /// The consumer waits until the guard drops (held over a lane's `next_batch`).
+    pub fn enter(&self) -> WaitingGuard {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        WaitingGuard(self.0.clone())
+    }
+
+    fn now(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// See [`Waiting::enter`].
+#[must_use]
+pub struct WaitingGuard(Arc<AtomicUsize>);
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct PoolInner {
     ctx: Arc<CudaContext>,
     bytes: usize,
@@ -165,25 +195,29 @@ struct PoolInner {
     state: Mutex<(Vec<Free>, usize)>, // (free buffers, buffers alive)
     cv: Condvar,
     /// Buffers handed out as DeviceTensors and not yet dropped (held by the consumer).
-    out: std::sync::atomic::AtomicUsize,
+    out: AtomicUsize,
+    waiting: Waiting,
     /// Set when the lane is dropped: waiting gets fail, returned buffers are freed.
-    closed: std::sync::atomic::AtomicBool,
+    closed: AtomicBool,
 }
 
-/// Fixed-size device buffers, at most `cap` alive (the consumer holding `cap` batches stalls the lane).
+/// Fixed-size device buffers: up to `cap` are made as batches need them, then a batch waits for one
+/// the consumer released, unless the consumer holds them all and waits for its next batch
+/// ([`Waiting`]): the pool then grows by one, and keeps the buffers it grew by.
 #[derive(Clone)]
 pub struct BufferPool(Arc<PoolInner>);
 
 impl BufferPool {
-    pub fn new(ctx: Arc<CudaContext>, bytes: usize, cap: usize) -> Self {
+    pub fn new(ctx: Arc<CudaContext>, bytes: usize, cap: usize, waiting: &Waiting) -> Self {
         BufferPool(Arc::new(PoolInner {
             ctx,
             bytes,
             cap: cap.max(1),
             state: Mutex::new((Vec::new(), 0)),
             cv: Condvar::new(),
-            out: std::sync::atomic::AtomicUsize::new(0),
-            closed: std::sync::atomic::AtomicBool::new(false),
+            out: AtomicUsize::new(0),
+            waiting: waiting.clone(),
+            closed: AtomicBool::new(false),
         }))
     }
 
@@ -191,9 +225,7 @@ impl BufferPool {
     /// pool, and its device memory, alive after the lane was dropped), free the idle buffers now
     /// and the consumer's when it drops them.
     pub fn close(&self) {
-        self.0
-            .closed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.0.closed.store(true, Ordering::Relaxed);
         let mut g = self.0.state.lock().unwrap();
         for f in g.0.drain(..) {
             free_after(f.buf, f.released);
@@ -205,27 +237,9 @@ impl BufferPool {
     pub fn get(&self, stream: &Arc<CudaStream>) -> Result<CudaSlice<u8>> {
         let p = &self.0;
         let mut g = p.state.lock().unwrap();
-        let t0 = std::time::Instant::now();
-        let mut warned = false;
         let mut waiting = None;
         loop {
-            // Only when the consumer holds every buffer (not when they are in batches still being
-            // decoded: that is ordinary backpressure from a slow source).
-            if !warned
-                && t0.elapsed() > Duration::from_secs(30)
-                && p.out.load(std::sync::atomic::Ordering::Relaxed) >= p.cap
-            {
-                // The lane waits for a batch buffer to come back: normal while training steps are
-                // long, a deadlock if the consumer keeps references to every handed-out batch.
-                eprintln!(
-                    "forebay: the training loop has held all {} output batch buffers for 30 s; if it \
-                     keeps batches (e.g. a list of tensors), clone what you keep or raise \
-                     max_batches_out",
-                    p.cap
-                );
-                warned = true;
-            }
-            if p.closed.load(std::sync::atomic::Ordering::Relaxed) {
+            if p.closed.load(Ordering::Relaxed) {
                 return Err(Error::Other("lane closed".into()));
             }
             if !g.0.is_empty() {
@@ -245,7 +259,9 @@ impl BufferPool {
                 }
                 return Ok(f.buf);
             }
-            if g.1 < p.cap {
+            // Below the cap; or the consumer holds every buffer while it waits for a batch, so none
+            // can come back (the buffers in batches being made or not yet taken are not held).
+            if g.1 < p.cap || (p.waiting.now() && p.out.load(Ordering::SeqCst) >= g.1) {
                 g.1 += 1;
                 drop(g);
                 // SAFETY: the lane writes every byte of a batch it hands out before the ready event.
@@ -255,12 +271,12 @@ impl BufferPool {
             if waiting.is_none() {
                 waiting = Some(crate::trace::span(c"pool.wait"));
             }
-            g = p.cv.wait_timeout(g, Duration::from_millis(100)).unwrap().0;
+            g = p.cv.wait_timeout(g, Duration::from_millis(20)).unwrap().0;
         }
     }
 
     fn put(&self, buf: CudaSlice<u8>, released: Option<CudaEvent>) {
-        if self.0.closed.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.0.closed.load(Ordering::Relaxed) {
             free_after(buf, released);
             return;
         }
@@ -314,9 +330,7 @@ impl DeviceTensor {
         ready: Arc<CudaEvent>,
         device: i32,
     ) -> Self {
-        pool.0
-            .out
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        pool.0.out.fetch_add(1, Ordering::SeqCst);
         DeviceTensor {
             buf: Some(buf),
             ctx: pool.0.ctx.clone(),
@@ -514,7 +528,7 @@ impl Drop for DeviceTensor {
     fn drop(&mut self) {
         let Some(buf) = self.buf.take() else { return };
         if let Some(p) = &self.pool {
-            p.0.out.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            p.0.out.fetch_sub(1, Ordering::SeqCst);
         }
         let ctx = self.ctx.clone();
         if self.unordered {
@@ -579,64 +593,129 @@ pub struct HostTensor {
     pub dtype: DType,
 }
 
-/// A lane's free host output buffers (Device::Cpu): where the consumer's [`HostTensor`]s send
-/// them back (`tx`), where the lane takes them, and a stop flag so a lane being dropped does not
-/// leave a thread waiting for a buffer the consumer still holds.
+/// A lane's free host regions: its output buffers on the CPU (Device::Cpu), and staging regions
+/// that become the batch there. The consumer's [`HostTensor`]s send theirs back when they drop
+/// ([`HostTensor::lane`]); the lane takes them, and puts back the ones it used itself. Like a
+/// [`BufferPool`] it grows by one region when the consumer holds every region and waits for its
+/// next batch ([`Waiting`]). A stop flag keeps a lane being dropped from leaving a thread waiting
+/// for a region the consumer still holds.
 #[derive(Clone)]
-pub(crate) struct HostFree {
-    pub tx: SyncSender<Arc<PinnedRegion>>,
-    rx: Arc<Mutex<std::sync::mpsc::Receiver<Arc<PinnedRegion>>>>,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+pub(crate) struct HostFree(Arc<HostFreeInner>);
+
+struct HostFreeInner {
+    tx: Sender<Arc<PinnedRegion>>,
+    rx: Mutex<Receiver<Arc<PinnedRegion>>>,
+    stop: AtomicBool,
+    /// The size of a region it grows by, pinned in `ctx` (None: plain host memory).
+    bytes: usize,
+    ctx: Option<Arc<CudaContext>>,
+    /// Regions made (free, in the lane, or held by the consumer).
+    alive: AtomicUsize,
+    /// Regions held by the consumer's HostTensors.
+    out: AtomicUsize,
+    waiting: Waiting,
 }
 
 impl HostFree {
     /// `n` free host buffers of `bytes` each.
-    pub(crate) fn new(n: usize, bytes: usize) -> Result<Self> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<PinnedRegion>>(n);
-        for _ in 0..n {
-            tx.send(Arc::new(PinnedRegion::host(bytes)))
-                .map_err(|e| Error::Other(e.to_string()))?;
-        }
-        Ok(HostFree {
-            tx,
-            rx: Arc::new(Mutex::new(rx)),
-            stop: Default::default(),
-        })
+    pub(crate) fn new(n: usize, bytes: usize, waiting: &Waiting) -> Self {
+        let regions = (0..n).map(|_| PinnedRegion::host(bytes)).collect();
+        Self::of(regions, bytes, None, waiting)
     }
 
-    /// The next free buffer (blocks until the consumer released one; fails once `close`d).
+    /// The free `regions`; it grows by regions of `bytes`, pinned in `ctx` (None: plain host memory).
+    pub(crate) fn of(
+        regions: Vec<PinnedRegion>,
+        bytes: usize,
+        ctx: Option<&Arc<CudaContext>>,
+        waiting: &Waiting,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Arc<PinnedRegion>>();
+        let n = regions.len();
+        for r in regions {
+            let _ = tx.send(Arc::new(r)); // (the receiver is alive: never fails)
+        }
+        HostFree(Arc::new(HostFreeInner {
+            tx,
+            rx: Mutex::new(rx),
+            stop: AtomicBool::new(false),
+            bytes,
+            ctx: ctx.cloned(),
+            alive: AtomicUsize::new(n),
+            out: AtomicUsize::new(0),
+            waiting: waiting.clone(),
+        }))
+    }
+
+    /// The next free region: blocks until one is put back, unless the consumer holds them all and
+    /// waits for its next batch (then a new, zeroed one); fails once `close`d.
     pub(crate) fn take(&self) -> Result<Arc<PinnedRegion>> {
-        let rx = self.rx.lock().unwrap();
+        let p = &*self.0;
+        let rx = p.rx.lock().unwrap();
         loop {
-            if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(r) = rx.try_recv() {
+                return Ok(r);
+            }
+            if p.stop.load(Ordering::Relaxed) {
                 return Err(Error::Other("lane stopped".into()));
+            }
+            if p.waiting.now() && p.out.load(Ordering::SeqCst) >= p.alive.load(Ordering::SeqCst) {
+                p.alive.fetch_add(1, Ordering::SeqCst);
+                let r = PinnedRegion::new(p.ctx.as_ref(), p.bytes)?;
+                // SAFETY: the new region holds r.len() bytes and is ours alone.
+                unsafe { std::ptr::write_bytes(r.as_ptr(), 0, r.len()) };
+                return Ok(Arc::new(r));
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(r) => return Ok(r),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(_) => return Err(Error::Other("lane stopped".into())),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::Other("lane stopped".into()));
+                }
             }
         }
+    }
+
+    /// A region the lane is done with (one it never handed to the consumer).
+    pub(crate) fn put(&self, r: Arc<PinnedRegion>) {
+        let _ = self.0.tx.send(r);
     }
 
     /// The lane is going: waiting `take`s give up.
     pub(crate) fn close(&self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.0.stop.store(true, Ordering::Relaxed);
     }
 }
 
-/// The region behind one or more [`HostTensor`]s: back to the lane when the last one drops.
+/// The region behind one or more [`HostTensor`]s: back to where it came from when the last one drops.
 struct HostOwner {
     region: Option<Arc<PinnedRegion>>,
-    /// Where the region goes back to (None: freed on drop).
-    recycle: Option<SyncSender<Arc<PinnedRegion>>>,
+    back: Back,
+}
+
+/// Where a [`HostOwner`]'s region goes when it drops.
+enum Back {
+    /// Freed.
+    Free,
+    /// Offered to a recycling channel (freed when it is full or gone).
+    Channel(SyncSender<Arc<PinnedRegion>>),
+    /// Back to a lane's free regions.
+    Lane(HostFree),
 }
 
 impl Drop for HostOwner {
     fn drop(&mut self) {
-        if let (Some(r), Some(tx)) = (self.region.take(), self.recycle.take()) {
+        let Some(r) = self.region.take() else { return };
+        match std::mem::replace(&mut self.back, Back::Free) {
+            Back::Free => {}
             // (The lane is gone when the send fails: the region is freed with the value.)
-            let _ = tx.try_send(r);
+            Back::Channel(tx) => {
+                let _ = tx.try_send(r);
+            }
+            Back::Lane(free) => {
+                free.0.out.fetch_sub(1, Ordering::SeqCst);
+                free.put(r);
+            }
         }
     }
 }
@@ -651,9 +730,34 @@ impl HostTensor {
         shape: Vec<i64>,
         dtype: DType,
     ) -> Result<Self> {
+        let back = recycle.map_or(Back::Free, Back::Channel);
+        Self::owned(region, back, offset, shape, dtype)
+    }
+
+    /// A lane's batch in `region`, one of `free`'s (as [`HostTensor::new`]): the region goes back
+    /// to `free` on drop, and counts as held by the consumer until then.
+    pub(crate) fn lane(
+        region: Arc<PinnedRegion>,
+        offset: usize,
+        free: &HostFree,
+        shape: Vec<i64>,
+        dtype: DType,
+    ) -> Result<Self> {
+        // (On failure the owner drops at once: the region goes back and the count with it.)
+        free.0.out.fetch_add(1, Ordering::SeqCst);
+        Self::owned(region, Back::Lane(free.clone()), offset, shape, dtype)
+    }
+
+    fn owned(
+        region: Arc<PinnedRegion>,
+        back: Back,
+        offset: usize,
+        shape: Vec<i64>,
+        dtype: DType,
+    ) -> Result<Self> {
         let owner = Arc::new(HostOwner {
             region: Some(region),
-            recycle,
+            back,
         });
         Self::over(owner, offset, shape, dtype)
     }
@@ -1121,5 +1225,52 @@ impl FieldOut {
                 return Err(Error::Other("field: device values without a stream".into()));
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A consumer that keeps every batch: each `take` while it waits for its next batch is a new
+    /// region, and the regions it releases are taken again rather than more made.
+    #[test]
+    fn host_regions_grow_while_the_consumer_holds_them_all() {
+        let waiting = Waiting::default();
+        let free = HostFree::new(2, 64, &waiting);
+        let t = |free: &HostFree| {
+            let r = free.take().unwrap();
+            HostTensor::lane(r, 0, free, vec![64], DType::U8).unwrap()
+        };
+        let mut held = Vec::new();
+        {
+            let _w = waiting.enter();
+            for _ in 0..6 {
+                held.push(t(&free));
+            }
+        }
+        assert_eq!(free.0.alive.load(Ordering::SeqCst), 6);
+        assert_eq!(free.0.out.load(Ordering::SeqCst), 6);
+        held.truncate(2);
+        let _w = waiting.enter();
+        for _ in 0..4 {
+            held.push(t(&free));
+        }
+        assert_eq!(free.0.alive.load(Ordering::SeqCst), 6);
+    }
+
+    /// While the consumer is not waiting (it may still release a batch) a `take` waits.
+    #[test]
+    fn host_regions_wait_for_a_consumer_that_is_busy() {
+        let waiting = Waiting::default();
+        let free = HostFree::new(1, 64, &waiting);
+        let held = HostTensor::lane(free.take().unwrap(), 0, &free, vec![64], DType::U8).unwrap();
+        let f2 = free.clone();
+        let taker = std::thread::spawn(move || f2.take().map(|_| ()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!taker.is_finished());
+        drop(held);
+        taker.join().unwrap().unwrap();
+        assert_eq!(free.0.alive.load(Ordering::SeqCst), 1);
     }
 }
