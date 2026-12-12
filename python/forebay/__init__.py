@@ -4393,14 +4393,23 @@ class Pipeline:
             self._state["position"] = end_position
             yield step, batch
 
-    def _tensor_args(self) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool]]], _LaneKw]:
+    def _tensor_codecs(self, columns: Iterable[str]) -> dict[str, Codec]:
+        """How the dataset stores each column: `Codec.FBZC` for a compressed tensor, else `Codec.RAW`."""
+        from forebay.kinds import kinds as kinds_of
+
+        ks = kinds_of(self.plan.source)
+        return {c: Codec.FBZC if c in ks and ks[c].codec is Codec.FBZC else Codec.RAW for c in columns}
+
+    def _tensor_args(self) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool, str]]], _LaneKw]:
         """TensorLane / TensorPlanner arguments of this pipeline."""
         p = self.plan
         kw: _LaneKw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
                            shuffle=p.shuffle.value, device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
         kw.update(self._spec_kw())
-        return (p.source.uri, p.local_batch_size, [(n, d.value, s, r) for n, d, s, r in self._tensors]), kw
+        codecs = self._tensor_codecs(t[0] for t in self._tensors)
+        return (p.source.uri, p.local_batch_size,
+                [(n, d.value, s, r, codecs[n].value) for n, d, s, r in self._tensors]), kw
 
     def _audio_args(self) -> tuple[tuple[str, int], _LaneKw]:
         """AudioLane / AudioPlanner arguments of this pipeline."""
@@ -4464,7 +4473,12 @@ class Pipeline:
     def _feats_arg(self, vd: _Video) -> list[tuple[str, float | None, int, str, list[int]]]:
         """The video lane's tensor columns: (column, rate or None, rows per clip, dtype, row shape)."""
         out: list[tuple[str, float | None, int, str, list[int]]] = []
+        codecs = self._tensor_codecs(f[0] for f in vd.feats)
         for name, rate, seconds, dtype, shape in vd.feats:
+            if codecs[name] is not Codec.RAW:
+                raise ValueError(f"Pipeline.tensor after .video(): column {name!r} is stored compressed "
+                                 f"({codecs[name].value}); tensors attached to video clips must be stored raw "
+                                 "(forebay.writer.Tensor(codec=forebay.Codec.RAW))")
             if rate is None:  # (the whole item: its first dimension is its rows)
                 out.append((name, None, shape[0], dtype.value, list(shape[1:]) or [1]))
                 continue

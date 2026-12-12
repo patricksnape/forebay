@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spec = TensorSpec {
         name: col,
         dtype: DType::I32,
+        codec: Default::default(),
         shape: vec![items],
         ragged: false,
     };

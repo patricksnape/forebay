@@ -2,7 +2,7 @@
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
 use forebay_engine::{
     Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
-    ImageLane as Lane, Rank, Resize, Short, Source, SourceKind, Spacing, TensorConfig,
+    ImageLane as Lane, Rank, Resize, Short, Source, SourceKind, Spacing, TensorCodec, TensorConfig,
     TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
@@ -2551,7 +2551,7 @@ type NextTensors<'py> = (
 fn tensor_cfg(
     uri: &str,
     batch: usize,
-    tensors: Vec<(String, String, Vec<i64>, bool)>,
+    tensors: Vec<(String, String, Vec<i64>, bool, String)>,
     seed: u64,
     start_step: u64,
     dp_size: u64,
@@ -2580,15 +2580,25 @@ fn tensor_cfg(
 ) -> PyResult<forebay_engine::tensor::TensorConfig> {
     let specs = tensors
         .into_iter()
-        .map(|(name, dt, shape, ragged)| {
+        .map(|(name, dt, shape, ragged, codec)| {
             if ragged && shape.is_empty() {
                 return Err(PyValueError::new_err(format!(
                     "{name}: a ragged tensor needs a shape (max_len, ...)"
                 )));
             }
+            let codec = match codec.as_str() {
+                "raw" => TensorCodec::Raw,
+                "fbzc" => TensorCodec::Fbzc,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "{name}: a tensor column is stored raw or fbzc, not {other:?}"
+                    )));
+                }
+            };
             Ok(TensorSpec {
                 name,
                 dtype: parse_dtype(&dt)?,
+                codec,
                 shape,
                 ragged,
             })
@@ -2676,7 +2686,7 @@ impl TensorPlanner {
         py: Python<'_>,
         uri: &str,
         batch: usize,
-        tensors: Vec<(String, String, Vec<i64>, bool)>,
+        tensors: Vec<(String, String, Vec<i64>, bool, String)>,
         seed: u64,
         start_step: u64,
         dp_size: u64,
@@ -3389,7 +3399,7 @@ impl TensorLane {
         py: Python<'_>,
         uri: &str,
         batch: usize,
-        tensors: Vec<(String, String, Vec<i64>, bool)>,
+        tensors: Vec<(String, String, Vec<i64>, bool, String)>,
         seed: u64,
         start_step: u64,
         dp_size: u64,

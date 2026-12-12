@@ -50,17 +50,30 @@ class List:
 
 @dataclass(frozen=True)
 class Tensor:
-    """A column of arrays of `dtype` and `shape`, stored as their raw bytes (read with `Pipeline.tensor`).
+    """A column of arrays of `dtype` and `shape`, stored as raw bytes or compressed (read with `Pipeline.tensor`).
 
     A value is cast to `dtype` when NumPy casts it safely or within its kind (float64 to float32), else refused.
 
     Args:
         dtype: The element type ([`forebay.DType`][forebay.DType] or a NumPy dtype).
         shape: Each array's shape; `None` for a dimension that varies between rows (a ragged tensor).
+        codec: `forebay.Codec.RAW` stores the array's bytes. `forebay.Codec.FBZC` stores them as a chunked,
+            lossless zstd blob ([`encode_blob`][forebay.writer.encode_blob], with the byte-shuffle filter for
+            dtypes of more than one byte); the tensor lane decodes it on its CPU threads. Compression helps
+            when the data is compressible or the storage is remote.
+
+    Raises:
+        TypeError: `codec` is not a `forebay.Codec`.
+        ValueError: `codec` is neither `RAW` nor `FBZC`.
     """
 
     dtype: Any
     shape: tuple[int | None, ...] = ()
+    codec: Codec = Codec.RAW
+
+    def __post_init__(self) -> None:
+        """Check the codec."""
+        object.__setattr__(self, "codec", Codec.of_any(self.codec, "Tensor(codec=)", (Codec.RAW, Codec.FBZC)))
 
 
 @dataclass(frozen=True)
@@ -153,7 +166,10 @@ def _tensor_bytes(name: str, t: Tensor, v: Any) -> bytes:
     if a.ndim != len(t.shape) or any(s is not None and s != d for s, d in zip(t.shape, a.shape)):
         raise ValueError(f"writer: column {name!r} takes arrays of shape {t.shape} (Tensor; None varies), not "
                          f"{a.shape}")
-    return np.ascontiguousarray(a, dt).tobytes()
+    a = np.ascontiguousarray(a, dt)
+    if t.codec is Codec.FBZC:
+        return encode_blob(a, BlobFilter.SHUFFLE if dt.itemsize > 1 else BlobFilter.NONE)
+    return a.tobytes()
 
 
 def _image_bytes(name: str, t: Image, v: Any) -> bytes:
@@ -201,7 +217,7 @@ def _kind_of(t: Any) -> "Kind | None":
         dt = t.dtype if isinstance(t.dtype, DType) else DType(np.dtype(t.dtype).name)
         dims = [int(s) for s in t.shape if s is not None]
         fixed = tuple(dims) if len(dims) == len(t.shape) else None
-        return Kind(Codec.RAW, dtype=dt, shape=fixed)
+        return Kind(t.codec, dtype=dt, shape=fixed)
     if isinstance(t, Image):
         if t.codec is Codec.RAW:
             assert t.geometry is not None  # (checked in Image.__post_init__)

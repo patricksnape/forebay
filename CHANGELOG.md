@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.writer.Tensor(dtype, shape, codec=forebay.Codec.FBZC)` stores a tensor column as chunked lossless zstd
+  blobs (byte-shuffled for multi-byte dtypes). `Pipeline.tensor` reads it transparently, decoding on the tensor
+  lane's CPU threads; tensors attached to video must stay raw.
 - `Pipeline.raw_bytes(*columns)` delivers blob columns as `batch[column]`, a list of `bytes` per batch, for a
   `.map` that decodes data no lane reads. Alone, or beside image and tensor lanes, which deliver the same samples.
 - `forebay.index.from_loader(dataset, loader, schema)` writes an existing loader's samples (a map-style dataset or

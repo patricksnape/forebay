@@ -27,11 +27,23 @@ use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
 
+/// How a tensor column's items are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TensorCodec {
+    /// The item's bytes, read straight into place.
+    #[default]
+    Raw,
+    /// An FBZC blob (`forebay_codec`): read compressed, decoded on the lane's CPU threads.
+    Fbzc,
+}
+
 /// One tensor column: blob column name, element type and per-item shape.
 #[derive(Debug, Clone)]
 pub struct TensorSpec {
     pub name: String,
     pub dtype: DType,
+    /// How the column's items are stored (the manifest's lengths are the stored bytes).
+    pub codec: TensorCodec,
     /// Per-item shape; ragged: (max_len, *row) with items of up to max_len rows.
     pub shape: Vec<i64>,
     /// Items may hold fewer than shape[0] rows (whole rows): the rest of the slot is zero.
@@ -49,7 +61,16 @@ impl TensorSpec {
         self.shape.iter().skip(1).product::<i64>() as usize * self.dtype.size()
     }
 
-    /// Whether an item of `len` bytes fits this spec.
+    /// Whether a stored item of `len` bytes can be read: raw items must fit; a compressed item's decoded size is
+    /// known only from its blob.
+    pub fn stored_ok(&self, len: usize) -> bool {
+        match self.codec {
+            TensorCodec::Raw => self.fits(len),
+            TensorCodec::Fbzc => true,
+        }
+    }
+
+    /// Whether a decoded item of `len` bytes fits this spec.
     pub fn fits(&self, len: usize) -> bool {
         if self.ragged {
             len <= self.bytes() && len.is_multiple_of(self.row_bytes().max(1))
@@ -475,7 +496,7 @@ impl TensorPlanner {
                     .tensors
                     .iter()
                     .zip(row)
-                    .all(|(sp, l)| sp.fits(l.2 as usize));
+                    .all(|(sp, l)| sp.stored_ok(l.2 as usize));
                 st.step.push(s);
                 st.slot.push(i as u32);
                 st.position.push(pos0 + i as u64);
@@ -543,7 +564,7 @@ impl TensorPlanner {
                     .tensors
                     .iter()
                     .zip(row)
-                    .all(|(s, l)| s.fits(l.2 as usize));
+                    .all(|(s, l)| s.stored_ok(l.2 as usize));
                 let item_bytes: u64 = row.iter().map(|l| l.2 as u64).sum();
                 if ok {
                     reads += row.len() as u32;
@@ -591,6 +612,14 @@ enum Msg {
         col: usize,
         n: usize,
     },
+    /// A compressed item decoded: `data` holds its `n` bytes (in the slot already, or to copy there); the rest of
+    /// the slot is zeroed and `n` is its length.
+    Decoded {
+        step: u64,
+        slot: usize,
+        col: usize,
+        data: Decoded,
+    },
     /// The item's tensor `col` failed (or had the wrong size): zero its slot.
     Fail { step: u64, slot: usize, col: usize },
     /// A ragged item of `len` bytes (< the slot): zero the slot's rest; its chunks follow.
@@ -604,6 +633,51 @@ enum Msg {
     /// stage in step order, so the copier never blocks on the pool (a straggler item cannot leave
     /// the copier waiting for a buffer while older steps still need it).
     Begin { step: u64, outs: Vec<Out> },
+}
+
+/// A decoded compressed item.
+enum Decoded {
+    /// Decoded straight into its slot (host batches): this many bytes.
+    InSlot(usize),
+    /// Decoded into memory of its own, to copy into the slot.
+    Heap(Vec<u8>),
+}
+
+thread_local! {
+    /// A decoding thread's scratch for filtered blobs (grown, never shrunk).
+    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Decode a compressed item (`blob`, the stored bytes) of `spec`: into `slot` (the item's slot, a host batch) when
+/// given, else into memory of its own. None: the blob is corrupt or its decoded size does not fit the spec.
+fn decode_item(
+    spec: &TensorSpec,
+    blob: &[u8],
+    slot: Option<forebay_core::BufMut>,
+) -> Option<Decoded> {
+    if blob.is_empty() {
+        // (an absent value: no rows)
+        return spec.fits(0).then(|| Decoded::Heap(Vec::new()));
+    }
+    let total = forebay_codec::parse(blob).ok()?.total;
+    if !spec.fits(total) {
+        return None;
+    }
+    SCRATCH.with(|sc| {
+        let mut sc = sc.borrow_mut();
+        match slot {
+            Some(mut dst) => {
+                let mut part = dst.split_to(total);
+                forebay_codec::decode_into(blob, &mut part, &mut sc).ok()?;
+                Some(Decoded::InSlot(total))
+            }
+            None => {
+                let mut v = vec![0u8; total];
+                forebay_codec::decode_into(blob, &mut v, &mut sc).ok()?;
+                Some(Decoded::Heap(v))
+            }
+        }
+    })
 }
 
 /// Host batches (Device::Cpu): each pending step's slots, per tensor then per slot, made by the IO task before the
@@ -701,6 +775,8 @@ struct Pending {
     got: Vec<usize>,
     failed: Vec<bool>,
     fails: usize,
+    /// Decoded bytes per (slot, tensor) of the compressed columns (0 for the others and for failures).
+    lens: Vec<usize>,
 }
 
 struct Copier {
@@ -741,6 +817,7 @@ impl Copier {
                 got: vec![0; k],
                 failed: vec![false; k],
                 fails: 0,
+                lens: vec![0; k],
             },
         );
     }
@@ -855,6 +932,58 @@ impl Copier {
                 zero(cuda.as_deref(), dst, tb - len);
                 p.left -= tb - len;
                 p.got[slot * ncol + col] += tb - len;
+                (step, p.left == 0)
+            }
+            Msg::Decoded {
+                step,
+                slot,
+                col,
+                data,
+            } => {
+                let (tb, ncol) = (self.specs[col].bytes(), self.specs.len());
+                let cuda = self.cuda.clone();
+                let p = self.pending(step)?;
+                let k = slot * ncol + col;
+                if p.failed[k] {
+                    return Ok(None);
+                }
+                let dst = p.ptrs[col] + (slot * tb) as u64;
+                let n = match &data {
+                    Decoded::InSlot(n) => *n,
+                    Decoded::Heap(v) => v.len(),
+                };
+                if let Decoded::Heap(v) = &data
+                    && n > 0
+                {
+                    match cuda.as_deref() {
+                        Some((_, stream)) => {
+                            // SAFETY: the copy from pageable memory is staged before the call returns, so `v`
+                            // may be dropped after; [dst, dst + n) is this item's slot (n <= tb, checked by
+                            // the decode) in the batch tensor.
+                            let r = unsafe {
+                                sys::cuMemcpyHtoDAsync_v2(
+                                    dst,
+                                    v.as_ptr().cast(),
+                                    n,
+                                    stream.cu_stream(),
+                                )
+                            };
+                            if r != sys::CUresult::CUDA_SUCCESS {
+                                return Err(Error::Other(format!("H2D: {r:?}")));
+                            }
+                        }
+                        // SAFETY: host batch: this item's slot, which only this copier writes until hand-out.
+                        None => unsafe {
+                            std::ptr::copy_nonoverlapping(v.as_ptr(), dst as *mut u8, n)
+                        },
+                    }
+                }
+                if n < tb {
+                    zero(cuda.as_deref(), dst + n as u64, tb - n);
+                }
+                p.lens[k] = n;
+                p.got[k] = tb;
+                p.left -= tb;
                 (step, p.left == 0)
             }
             Msg::Fail { step, slot, col } => {
@@ -1128,6 +1257,31 @@ impl TensorLane {
                     for (slot, p) in parts.into_iter().enumerate() {
                         for (col, buf) in p.into_iter().enumerate() {
                             let sp = &specs3[col];
+                            if sp.codec == TensorCodec::Fbzc {
+                                let sp2 = sp.clone();
+                                let decoded = match buf {
+                                    Some(b) => tokio::task::spawn_blocking(move || {
+                                        decode_item(&sp2, &b, None)
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten(),
+                                    None => None,
+                                };
+                                let m = match decoded {
+                                    Some(data) => Msg::Decoded {
+                                        step: s,
+                                        slot,
+                                        col,
+                                        data,
+                                    },
+                                    None => Msg::Fail { step: s, slot, col },
+                                };
+                                if tx3.send(m).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
                             let m = match buf.filter(|b| sp.fits(b.len())) {
                                 Some(buf) => {
                                     if buf.len() < sp.bytes()
@@ -1178,7 +1332,7 @@ impl TensorLane {
                     let row = lc.row(p.item(rank.position(b, q)).unit);
                     sp.iter()
                         .zip(row.iter())
-                        .filter(|(s, x)| x.2 > 0 && s.fits(x.2 as usize))
+                        .filter(|(s, x)| x.2 > 0 && s.stored_ok(x.2 as usize))
                         .map(|(_, &(o, off, len))| {
                             Read::new(ob[o as usize].clone(), off..off + len as u64)
                         })
@@ -1289,12 +1443,53 @@ impl TensorLane {
                             .enumerate()
                             .map(|(col, s)| {
                                 let (o, off, len) = row[col];
-                                if !s.fits(len as usize) {
+                                if !s.stored_ok(len as usize) {
                                     return futures::stream::iter(vec![Msg::Fail {
                                         step,
                                         slot,
                                         col,
                                     }])
+                                    .boxed();
+                                }
+                                // A compressed item: read whole, decoded on a blocking thread (into its slot
+                                // of a host batch).
+                                if s.codec == TensorCodec::Fbzc {
+                                    let slot_buf = host_dsts
+                                        .lock()
+                                        .unwrap()
+                                        .get_mut(&step)
+                                        .and_then(|t| t[col][slot].take());
+                                    let read = Read::new(
+                                        objects[o as usize].clone(),
+                                        off..off + len as u64,
+                                    );
+                                    let (sched, spec) = (sched.clone(), s.clone());
+                                    return futures::stream::once(async move {
+                                        let blob = if len == 0 {
+                                            Ok(None)
+                                        } else {
+                                            sched.read(read).await.map(Some)
+                                        };
+                                        let decoded = match blob {
+                                            Ok(b) => tokio::task::spawn_blocking(move || {
+                                                let bytes: &[u8] = b.as_deref().unwrap_or(&[]);
+                                                decode_item(&spec, bytes, slot_buf)
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten(),
+                                            Err(_) => None,
+                                        };
+                                        match decoded {
+                                            Some(data) => Msg::Decoded {
+                                                step,
+                                                slot,
+                                                col,
+                                                data,
+                                            },
+                                            None => Msg::Fail { step, slot, col },
+                                        }
+                                    })
                                     .boxed();
                                 }
                                 // A short ragged item: zero the slot's rest first (empty: no reads).
@@ -1481,6 +1676,7 @@ impl TensorLane {
         let step = self.next;
         self.next += 1;
         let ready = ready.map(Arc::new);
+        let lens = p.lens.clone();
         let tensors = self
             .cfg
             .tensors
@@ -1547,9 +1743,16 @@ impl TensorLane {
                 true => {
                     let row =
                         (s.shape[1..].iter().product::<i64>() as usize * s.dtype.size()).max(1);
-                    rows.iter()
-                        .map(|&r| (self.locs.at(r, k).2 as usize / row) as i64)
-                        .collect()
+                    match s.codec {
+                        TensorCodec::Raw => rows
+                            .iter()
+                            .map(|&r| (self.locs.at(r, k).2 as usize / row) as i64)
+                            .collect(),
+                        // (the decoded sizes: the stored ones are compressed)
+                        TensorCodec::Fbzc => (0..rows.len())
+                            .map(|i| (lens[i * self.cfg.tensors.len() + k] / row) as i64)
+                            .collect(),
+                    }
                 }
                 false => Vec::new(),
             })
@@ -1690,5 +1893,94 @@ impl Drop for TensorLane {
         if let Outs::Cuda { stream, .. } = &self.outs {
             let _ = stream.synchronize();
         }
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+    use forebay_codec::Filter;
+
+    fn spec(shape: Vec<i64>, ragged: bool) -> TensorSpec {
+        TensorSpec {
+            name: "t".into(),
+            dtype: DType::F32,
+            codec: TensorCodec::Fbzc,
+            shape,
+            ragged,
+        }
+    }
+
+    fn blob(vals: &[f32]) -> Vec<u8> {
+        let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        forebay_codec::encode(&bytes, Filter::Shuffle { elem: 4 }, 64, 3).unwrap()
+    }
+
+    fn heap(d: Option<Decoded>) -> Option<Vec<u8>> {
+        match d? {
+            Decoded::Heap(v) => Some(v),
+            Decoded::InSlot(_) => None,
+        }
+    }
+
+    #[test]
+    fn stored_items_of_any_size_are_readable_for_fbzc_only() {
+        let s = spec(vec![8], false);
+        assert!(s.stored_ok(3));
+        let raw = TensorSpec {
+            codec: TensorCodec::Raw,
+            ..s
+        };
+        assert!(!raw.stored_ok(3) && raw.stored_ok(32));
+    }
+
+    #[test]
+    fn a_fixed_item_decodes_to_its_bytes() {
+        let vals: Vec<f32> = (0..8).map(|i| i as f32 * 0.5).collect();
+        let want: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let got = heap(decode_item(&spec(vec![8], false), &blob(&vals), None)).unwrap();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_wrong_decoded_size_is_refused() {
+        let b = blob(&[1.0; 7]);
+        assert!(decode_item(&spec(vec![8], false), &b, None).is_none());
+        // (ragged: 3 rows of 2 floats fit up to 4 rows, 7 floats are not whole rows)
+        assert!(decode_item(&spec(vec![4, 2], true), &b, None).is_none());
+        assert!(decode_item(&spec(vec![4, 2], true), &blob(&[1.0; 10]), None).is_none());
+        let ok = heap(decode_item(&spec(vec![4, 2], true), &blob(&[1.0; 6]), None)).unwrap();
+        assert_eq!(ok.len(), 24);
+    }
+
+    #[test]
+    fn an_empty_item_is_no_rows_for_a_ragged_column_only() {
+        assert_eq!(
+            heap(decode_item(&spec(vec![4, 2], true), &[], None)),
+            Some(vec![])
+        );
+        assert!(decode_item(&spec(vec![8], false), &[], None).is_none());
+    }
+
+    #[test]
+    fn a_corrupt_blob_is_refused() {
+        let mut b = blob(&[2.0; 8]);
+        assert!(decode_item(&spec(vec![8], false), b"not a blob at all, really", None).is_none());
+        let n = b.len();
+        for x in &mut b[n - 8..] {
+            *x ^= 0xff;
+        }
+        assert!(decode_item(&spec(vec![8], false), &b, None).is_none());
+        b.truncate(n / 2);
+        assert!(decode_item(&spec(vec![8], false), &b, None).is_none());
+    }
+
+    #[test]
+    fn a_host_slot_is_decoded_in_place() {
+        let arena = forebay_core::Arena::heap(1 << 12);
+        let slot = arena.alloc_blocking(64).unwrap();
+        let vals: Vec<f32> = (0..6).map(|i| i as f32).collect();
+        let d = decode_item(&spec(vec![4, 2], true), &blob(&vals), Some(slot));
+        assert!(matches!(d, Some(Decoded::InSlot(24))));
     }
 }

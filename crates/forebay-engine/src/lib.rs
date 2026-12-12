@@ -40,7 +40,7 @@ pub use image::{
     CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,
     Interp, JpegDecode, Resize, Source,
 };
-pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
+pub use tensor::{TensorBatch, TensorCodec, TensorConfig, TensorLane, TensorSpec};
 pub use tuning::{CacheStore, Tuning};
 pub use video::{
     AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
