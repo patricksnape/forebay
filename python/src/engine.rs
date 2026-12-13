@@ -2833,7 +2833,7 @@ fn footprint_dicts<'py>(
         .collect()
 }
 
-fn kwarg<'py, T: FromPyObjectOwned<'py>>(
+pub(crate) fn kwarg<'py, T: FromPyObjectOwned<'py>>(
     kw: Option<&Bound<'py, pyo3::types::PyDict>>,
     name: &str,
     default: T,
@@ -3215,6 +3215,42 @@ impl Blob {
     }
 }
 
+/// A row source's configuration from `RowSource`'s (and a decode lane's) keyword arguments.
+pub(crate) fn row_config(
+    uri: &str,
+    batch: usize,
+    columns: Vec<String>,
+    kw: Option<&Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<forebay_engine::rows::RowConfig> {
+    let mut c = forebay_engine::rows::RowConfig::new(uri, batch, columns);
+    c.read_blobs = kwarg(kw, "read_blobs", true)?;
+    c.tuning = tuning_kw(kw)?;
+    c.seed = kwarg(kw, "seed", 0u64)?;
+    c.rank = Rank {
+        size: kwarg(kw, "dp_size", 1u64)?.max(1),
+        rank: kwarg(kw, "dp_rank", 0u64)?,
+    };
+    c.shuffle = parse_shuffle(&kwarg(kw, "shuffle", "global".to_string())?, batch)?;
+    c.io_limit = kwarg(kw, "io_limit", 32usize)?;
+    c.arena_bytes = kwarg(kw, "arena_mb", 512usize)? << 20;
+    c.endpoint = kwarg(kw, "endpoint", None::<String>)?;
+    c.region = kwarg(kw, "region", "us-east-1".to_string())?;
+    c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
+    c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+    c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
+    c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
+    c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
+    c.plan_window = window_spec(
+        kwarg(kw, "window_reuse", 0u32)?,
+        kwarg(kw, "window_pool_mb", 256u64)?,
+        kwarg(kw, "window_block_mb", 16u64)?,
+        &kwarg(kw, "rule", "none".to_string())?,
+        &kwarg(kw, "rule_policy", "carry".to_string())?,
+        kwarg(kw, "groups", None::<Vec<u32>>)?,
+    )?;
+    Ok(c)
+}
+
 /// (row, position, epoch, copy, draw key) of one use.
 type RowUseT = (u64, u64, u32, u32, i64);
 
@@ -3251,32 +3287,7 @@ impl RowSource {
         columns: Option<Vec<String>>,
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let mut c = forebay_engine::rows::RowConfig::new(uri, batch, columns.unwrap_or_default());
-        c.read_blobs = kwarg(kw, "read_blobs", true)?;
-        c.tuning = tuning_kw(kw)?;
-        c.seed = kwarg(kw, "seed", 0u64)?;
-        c.rank = Rank {
-            size: kwarg(kw, "dp_size", 1u64)?.max(1),
-            rank: kwarg(kw, "dp_rank", 0u64)?,
-        };
-        c.shuffle = parse_shuffle(&kwarg(kw, "shuffle", "global".to_string())?, batch)?;
-        c.io_limit = kwarg(kw, "io_limit", 32usize)?;
-        c.arena_bytes = kwarg(kw, "arena_mb", 512usize)? << 20;
-        c.endpoint = kwarg(kw, "endpoint", None::<String>)?;
-        c.region = kwarg(kw, "region", "us-east-1".to_string())?;
-        c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
-        c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
-        c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
-        c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
-        c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
-        c.plan_window = window_spec(
-            kwarg(kw, "window_reuse", 0u32)?,
-            kwarg(kw, "window_pool_mb", 256u64)?,
-            kwarg(kw, "window_block_mb", 16u64)?,
-            &kwarg(kw, "rule", "none".to_string())?,
-            &kwarg(kw, "rule_policy", "carry".to_string())?,
-            kwarg(kw, "groups", None::<Vec<u32>>)?,
-        )?;
+        let c = row_config(uri, batch, columns.unwrap_or_default(), kw)?;
         let src = py
             .detach(|| forebay_engine::rows::RowSource::new(c))
             .map_err(err)?;

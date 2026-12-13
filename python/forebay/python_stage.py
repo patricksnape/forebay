@@ -214,6 +214,11 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     """
     spec = pipe._python
     assert spec is not None
+    from forebay._decode import Decoded, iter_decoded
+
+    if isinstance(spec.fn, Decoded):  # (a decode lane: the engine reads and decodes)
+        yield from iter_decoded(pipe, lanes)
+        return
     src = row_source(pipe)
     lanes.append(src)
     fields = None

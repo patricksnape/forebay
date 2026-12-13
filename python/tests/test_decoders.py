@@ -1,0 +1,215 @@
+"""Decode lanes (`Pipeline.lane(forebay.Decoder(...))`): the registry, the point-cloud and npy decoders, ragged and
+nullable outputs, whole-example failure, ranks, threads and resume."""
+from __future__ import annotations
+
+import io
+import os
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import forebay
+from forebay import writer
+from forebay._outputs import validate
+from forebay.keys import is_null_of, length_of, offsets_of
+
+gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+ROWS = 12
+
+
+def ply(points: np.ndarray, intensity: np.ndarray | None = None) -> bytes:
+    """A binary little-endian PLY file of float32 points (and intensities)."""
+    extra = "property float intensity\n" if intensity is not None else ""
+    head = (f"ply\nformat binary_little_endian 1.0\nelement vertex {len(points)}\nproperty float x\n"
+            f"property float y\nproperty float z\n{extra}end_header\n")
+    cols = [np.asarray(points, "<f4").reshape(-1, 3)]
+    if intensity is not None:
+        cols.append(np.asarray(intensity, "<f4").reshape(-1, 1))
+    return head.encode() + np.hstack(cols).tobytes()
+
+
+def cloud(r: int) -> np.ndarray:
+    """Row r's cloud: r % 4 points, point k of row r at (r, k, -r)."""
+    return np.array([[r, k, -r] for k in range(r % 4)], np.float32).reshape(-1, 3)
+
+
+def npy(a: np.ndarray) -> bytes:
+    b = io.BytesIO()
+    np.save(b, a)
+    return b.getvalue()
+
+
+@pytest.fixture(scope="module")
+def clouds(tmp_path_factory: pytest.TempPathFactory) -> str:
+    d = tmp_path_factory.mktemp("clouds") / "ds"
+    writer.write(str(d), {"cloud": writer.Blob(), "label": np.int64},
+                 [{"cloud": [ply(cloud(r), np.full(r % 4, r / 10)) for r in range(ROWS)],
+                   "label": list(range(ROWS))}])
+    return str(d)
+
+
+@pytest.fixture(scope="module")
+def corrupt(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """Rows 2 and 5 are not PLY files."""
+    d = tmp_path_factory.mktemp("corrupt") / "ds"
+    data = [b"not a cloud" if r in (2, 5) else ply(cloud(r)) for r in range(ROWS)]
+    writer.write(str(d), {"cloud": writer.Blob(), "label": np.int64}, [{"cloud": data, "label": list(range(ROWS))}])
+    return str(d)
+
+
+def _pipe(ds: str, batch: int = 4, last: forebay.Last = forebay.Last.PARTIAL, world: int = 1, rank: int = 0,
+          intensity: bool = True, tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch * world, seed=5, last=last, world_size=world,
+                        rank=rank)
+    dec = forebay.Decoder("pointcloud", column="cloud", options={"intensity": intensity})
+    return forebay.Pipeline(plan).lane(dec).fields("label").to_numpy(tuning=tuning)
+
+
+def _check_clouds(b: dict[str, Any]) -> None:
+    rows, off = np.asarray(b["row"]), np.asarray(b[offsets_of("points")])
+    assert off[0] == 0 and len(off) == len(rows) + 1
+    np.testing.assert_array_equal(np.asarray(b[length_of("points")]), np.diff(off))
+    for i, r in enumerate(rows):
+        np.testing.assert_array_equal(b["points"][off[i]:off[i + 1]], cloud(int(r)))
+        if "intensity" in b:
+            np.testing.assert_array_equal(b["intensity"][off[i]:off[i + 1]], np.full(r % 4, r / 10, np.float32))
+    np.testing.assert_array_equal(np.asarray(b["label"]), rows)
+
+
+def test_the_registry_lists_its_decoders_and_refuses_unknown_names_and_options() -> None:
+    names = forebay.Decoder.available()
+    assert {"npy", "pointcloud"} <= set(names)
+    with pytest.raises(ValueError, match=r'no decoder named "nope" in this build \(decoders: npy, pointcloud'):
+        forebay.Decoder("nope", column="c").outputs()
+    with pytest.raises(ValueError, match='unknown option "colour"'):
+        forebay.Decoder("pointcloud", column="c", options={"colour": True}).outputs()
+    with pytest.raises(ValueError, match="not a bool"):
+        forebay.Decoder("pointcloud", column="c", options={"intensity": 3}).outputs()
+    out = forebay.Decoder("pointcloud", column="c").outputs()
+    assert [(o.name, o.dtype, o.ragged, o.shape, o.nullable) for o in out] == [
+        ("points", forebay.DType.FLOAT32, True, (3,), False)]
+
+
+def test_clouds_arrive_ragged_by_row_and_match_their_declarations(clouds: str) -> None:
+    pipe = _pipe(clouds)
+    seen = []
+    for _, b in pipe.epoch(0):
+        assert validate(pipe._outputs(), b) == []
+        assert b["points"].dtype == np.float32 and b["points"].shape[1:] == (3,)
+        _check_clouds(b)
+        seen += np.asarray(b["row"]).tolist()
+    assert sorted(seen) == list(range(ROWS))
+    assert "lane('pointcloud', 'cloud')" in repr(pipe)
+
+
+def test_item_at_cuts_a_sample_by_its_offsets(clouds: str) -> None:
+    pipe = _pipe(clouds)
+    b = pipe.batch_at(1)
+    for slot, pos in enumerate(np.asarray(b["position"]).tolist()):
+        item = pipe.item_at(pos)
+        r = int(item["row"])
+        np.testing.assert_array_equal(item["points"], cloud(r))
+        np.testing.assert_array_equal(item[offsets_of("points")], [0, r % 4])
+        assert int(item[length_of("points")]) == r % 4
+
+
+def test_a_corrupt_cloud_is_replaced_whole_and_counted(corrupt: str) -> None:
+    pipe = _pipe(corrupt, batch=ROWS, intensity=False)
+    with pytest.warns(RuntimeWarning, match="failed to read or decode"):
+        _, b = next(iter(pipe.epoch(0)))
+    rows = np.asarray(b["row"]).tolist()
+    assert 2 not in rows and 5 not in rows and len(rows) == ROWS
+    assert b["failures"] == 2
+    _check_clouds(b)  # (each slot's points, label and row are one example)
+
+
+def test_a_step_whose_every_cloud_is_corrupt_fails(tmp_path: Path) -> None:
+    writer.write(str(tmp_path / "ds"), {"cloud": writer.Blob()}, [{"cloud": [b"x", b"y"]}])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
+    pipe = forebay.Pipeline(plan).lane(forebay.Decoder("pointcloud", column="cloud")).to_numpy()
+    with pytest.raises(RuntimeError, match="every example of step 0 failed"):
+        next(iter(pipe.epoch(0)))
+
+
+def test_threads_and_steps_in_flight_change_nothing(clouds: str) -> None:
+    def run(threads: int, inflight: int) -> list[dict[str, Any]]:
+        t = forebay.Tuning(python=forebay.tuning.Python(threads=threads, steps_in_flight=inflight, lookahead=1))
+        it = _pipe(clouds, last=forebay.Last.WRAP, tuning=t).steps()
+        try:
+            return [b for _, (s, b) in zip(range(7), it)]
+        finally:
+            it.close()
+
+    a, b = run(1, 1), run(6, 3)
+    for x, y in zip(a, b):
+        for k in x:
+            np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]), err_msg=k)
+
+
+def test_npy_arrays_decode_ragged_and_an_empty_row_is_null(tmp_path: Path) -> None:
+    arrays = [np.arange(r * 2, dtype=np.int64).reshape(r, 2) + 2**53 for r in range(5)]
+    data = [b"" if r == 3 else npy(a) for r, a in enumerate(arrays)]
+    writer.write(str(tmp_path / "ds"), {"emb": writer.Blob()}, [{"emb": data}])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
+    dec = forebay.Decoder("npy", column="emb", options={"dtype": "int64", "row": [2]})
+    pipe = forebay.Pipeline(plan).lane(dec).to_numpy()
+    b = pipe.batch_at(0)
+    assert validate(pipe._outputs(), b) == []
+    rows, off = np.asarray(b["row"]), np.asarray(b[offsets_of("emb")])
+    for i, r in enumerate(rows):
+        want = np.zeros((0, 2), np.int64) if r == 3 else arrays[r]
+        np.testing.assert_array_equal(b["emb"][off[i]:off[i + 1]], want)  # (exact past 2**53)
+    np.testing.assert_array_equal(b[is_null_of("emb")], rows == 3)
+    with pytest.raises(ValueError, match="not a NumPy dtype"):
+        forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
+
+
+def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
+    plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=0)
+    dec = forebay.Decoder("pointcloud", column="cloud")
+    with pytest.raises(ValueError, match="a pipeline has one of them"):
+        forebay.Pipeline(plan).lane(dec).python(lambda s: s)
+    with pytest.raises(ValueError, match="a pipeline has one of them"):
+        forebay.Pipeline(plan).python(lambda s: s).lane(dec)
+    with pytest.raises(ValueError, match="raw_bytes beside a decode lane"):
+        forebay.Pipeline(plan).lane(dec).raw_bytes("cloud")._finalized()
+    with pytest.raises(TypeError, match="a forebay.Decoder"):
+        forebay.Pipeline(plan).lane("pointcloud")  # type: ignore[arg-type]
+    # (fields first: the decode lane takes over the rows lane that fields alone run on)
+    b = forebay.Pipeline(plan).fields("label").lane(dec).to_numpy().batch_at(0)
+    np.testing.assert_array_equal(b["label"], b["row"])
+
+
+def test_two_ranks_split_each_step_and_resume_on_another_layout(clouds: str) -> None:
+    whole = [b for _, (s, b) in zip(range(3), _pipe(clouds, batch=4, last=forebay.Last.WRAP).steps())]
+    for rank in range(2):
+        got = [b for _, (s, b) in zip(range(3), _pipe(clouds, batch=2, world=2, rank=rank,
+                                                        last=forebay.Last.WRAP).steps())]
+        for w, g in zip(whole, got):
+            np.testing.assert_array_equal(np.asarray(g["row"]), np.asarray(w["row"])[2 * rank:2 * rank + 2])
+            _check_clouds(g)
+    first = _pipe(clouds, last=forebay.Last.WRAP)
+    it = first.steps()
+    next(it), next(it)
+    state = first.state_dict()
+    it.close()
+    again = _pipe(clouds, last=forebay.Last.WRAP)
+    again.load_state_dict(state)
+    it = again.steps()
+    step, b = next(it)
+    it.close()
+    assert step == 2
+    np.testing.assert_array_equal(np.asarray(b["row"]), np.asarray(whole[2]["row"]))
+
+
+@gpu
+def test_clouds_arrive_on_the_gpu(clouds: str) -> None:
+    plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=5)
+    pipe = forebay.Pipeline(plan).lane(forebay.Decoder("pointcloud", column="cloud")).to_torch("cuda:0")
+    b = pipe.batch_at(0)
+    assert b["points"].is_cuda and b[offsets_of("points")].is_cuda
+    host = {k: (v.cpu().numpy() if hasattr(v, "cpu") else v) for k, v in b.items()}
+    host["label"] = host["row"]
+    _check_clouds(host)

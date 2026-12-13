@@ -1129,6 +1129,17 @@ def _explain_python(pipe: Pipeline, st: _Stats) -> Report:
     threads = knobs(pipe)[0]
     n = st["samples"]
     waits = sum(st["waits"])
+    dec = pipe._decoder()
+    if dec is not None:  # (a decode lane: the engine reads and decodes; no Python per sample)
+        r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s by the {dec.name!r} decoder on "
+                      f"{threads} threads; the training loop waited {waits / wall:.0%} of the time for batches",
+                      f"verdict: {'loader-bound' if waits / wall > 0.2 else 'not loader-bound'}"]
+        if waits / wall > 0.2:
+            r.findings.append(Finding(
+                "More decode threads", f"the loop waits {waits / wall:.0%} of the time for the decoder",
+                f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))", gain=1.5))
+        r.loader_bound = waits / wall > 0.2
+        return r
     fn_busy = t.get("fn_s", 0.0) / (wall * max(threads, 1))
     r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s; the training loop waited "
                   f"{waits / wall:.0%} of the time for batches",

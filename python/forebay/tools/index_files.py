@@ -89,11 +89,13 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://`
             URL); relative file paths resolve against it, and all files must live in its store.
         rows: A list of dicts, a dict of lists, or a `.csv` / `.parquet` / `.jsonl` path.
-        files: The file columns, `{column: File()}`.
+        files: The file columns, `{column: File()}`. Empty for a table of values alone (a recommender's
+            interactions): its rows are planned and read with `Pipeline.fields`.
         scalars: The columns to keep as scalar columns. `None`: every column that is not a file column.
         out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
         endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
-        key: The row-key column. `None`: the first file column's paths, as `source`.
+        key: The row-key column. `None`: the first file column's paths, as `source` (with no file column, the
+            row numbers).
 
     Returns:
         An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
@@ -203,8 +205,13 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
     sc: dict[str, list[Any]] = {}
     keep = [c for c in cols if c not in files] if scalars is None else list(scalars) + [
         k for c, spec in files.items() if spec.path is not None for k in spec.path.columns_named() if k not in scalars]
-    first = next(iter(files))
-    sc["source"] = [r[0] if r else None for r in refs[first]] if key is None else [str(x) for x in cols[key]]
+    first = next(iter(files), None)
+    if key is not None:
+        sc["source"] = [str(x) for x in cols[key]]
+    elif first is not None:
+        sc["source"] = [r[0] if r else None for r in refs[first]]
+    else:  # (a table of values alone: its rows are their own keys)
+        sc["source"] = [str(i) for i in range(n)]
     for c in keep:
         if c != "source":
             sc[c] = cols[c]

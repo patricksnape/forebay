@@ -12,6 +12,8 @@ working example, and then covers the variations and the limits.
 - [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
 - [Bring your own loader](custom-loaders.md): data no lane reads, or a loader you already have: convert it once with
   `forebay.index.from_loader`, run it per sample with `.python`, or decode whole batches of `.raw_bytes` in a `.map`.
+- [Writing a lane for a new data type](extension-lanes.md): a decoder in Rust, registered in forebay's build, that
+  turns each row's bytes into fixed, ragged or nullable outputs, with the point-cloud lane as the worked example.
 - [Language models](language-models.md): how `Pipeline.tokens` reads tokenized corpora (Megatron, NumPy, datatrove)
   as shuffled, blended windows for pretraining.
 - [Annotations](annotations.md): attributes you sample over, kept beside the dataset, which feed `where=`, weights and rules.

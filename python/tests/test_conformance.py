@@ -1,7 +1,8 @@
 """One conformance suite for every executor, the fused ones included.
 
 Each executor (image on the CPU and the GPU, image with fields, image with tensors, raw and compressed tensors,
-fields, tokens, the Python stage, audio, video with its audio, 3-D patches) runs the same checks on a small dataset:
+fields, list fields alone and beside tensors, tokens, the Python stage, a decode lane (point clouds), audio, video
+with its audio, 3-D patches) runs the same checks on a small dataset:
 
 - slot alignment: every per-sample output has one entry per delivered sample, as its declaration says, and where the
   payload encodes its row (images, tensors, fields) slot i of every output is row `batch["row"][i]`;
@@ -85,6 +86,23 @@ class Data:
         return str(d)
 
     @staticmethod
+    def _lists(d: Path) -> str:
+        """Row i: a (2, 3) float32 tensor of i, a uid of 2**53 + i and a list of i % 3 values 2**60 + i."""
+        schema = {"t": writer.Tensor(DType.FLOAT32, (2, 3)), "uid": np.int64, "hist": writer.List(np.int64)}
+        writer.write(str(d), schema, [{"t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
+                                       "uid": [2**53 + i for i in range(ROWS)], "hist": [_hist_of(i) for i in range(ROWS)]}])
+        return str(d)
+
+    @staticmethod
+    def _clouds(d: Path) -> str:
+        """Row i: a PLY point cloud of i % 4 points (i, k, -i) and a uid of 2**53 + i."""
+        from test_decoders import cloud, ply
+
+        writer.write(str(d), {"cloud": writer.Blob(), "uid": np.int64},
+                     [{"cloud": [ply(cloud(i)) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
+        return str(d)
+
+    @staticmethod
     def _tokens(d: Path) -> str:
         from test_semantic_fixtures import _tokens_ds
 
@@ -154,6 +172,24 @@ def _tensor(b: dict[str, Any]) -> None:
         assert (t[i] == r).all(), (i, r)
 
 
+def _hist_of(i: int) -> list[int]:
+    return [2**60 + i] * (i % 3)
+
+
+def _hist(b: dict[str, Any]) -> None:
+    off = np.asarray(b[forebay.keys.offsets_of("hist")])
+    for i, r in enumerate(np.asarray(b["row"]).tolist()):
+        assert np.asarray(b["hist"])[off[i]:off[i + 1]].tolist() == _hist_of(r), (i, r)
+
+
+def _clouds(b: dict[str, Any]) -> None:
+    from test_decoders import cloud
+
+    off = np.asarray(b[forebay.keys.offsets_of("points")])
+    for i, r in enumerate(np.asarray(b["row"]).tolist()):
+        np.testing.assert_array_equal(np.asarray(b["points"])[off[i]:off[i + 1]], cloud(r))
+
+
 def _image(p: forebay.Plan) -> forebay.Pipeline:
     return forebay.Pipeline(p).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
 
@@ -167,6 +203,11 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
                    [_tensor, _uid], 4),
     "tensor-fbzc": ("fbzc", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3)), [_tensor], 4),
     "fields": ("tensors", lambda p: forebay.Pipeline(p).fields("uid"), [_uid], 4),
+    "fields-lists": ("lists", lambda p: forebay.Pipeline(p).fields("uid", "hist"), [_uid, _hist], 4),
+    "tensor+lists": ("lists", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3)).fields("hist"),
+                     [_tensor, _hist], 4),
+    "pointcloud": ("clouds", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("pointcloud", column="cloud"))
+                   .fields("uid"), [_clouds, _uid], 4),
     "python": ("images", lambda p: forebay.Pipeline(p).python(lambda s: {"r": np.int64(s["row"])}, columns=()),
                [lambda b: np.testing.assert_array_equal(np.asarray(b["r"]), np.asarray(b["row"]))], 4),
     "tokens": ("tokens", lambda p: forebay.Pipeline(p).tokens(16), [], 4),
@@ -178,7 +219,7 @@ MEDIA = {"audio", "video"}
 CASES = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
                       id=f"{name}-{dev}")
          for name in EXECUTORS for dev in ("cpu", "cuda")
-         if not (dev == "cuda" and name in ("fields", "python"))]
+         if not (dev == "cuda" and name in ("fields", "fields-lists", "python"))]
 
 
 def _pipe(data: Data, name: str, device: str, world: int = 1, rank: int = 0,

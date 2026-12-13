@@ -1880,11 +1880,13 @@ dependencies = [
  "forebay-image",
  "forebay-index",
  "forebay-io",
+ "forebay-lane",
  "forebay-manifest",
  "forebay-plan",
  "futures",
  "libc",
  "object_store 0.14.2",
+ "rayon",
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
@@ -1950,6 +1952,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-lane"
+version = "0.1.0-rc.3"
+
+[[package]]
 name = "forebay-manifest"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1967,6 +1973,13 @@ dependencies = [
  "arrow",
  "proptest",
  "pyo3",
+]
+
+[[package]]
+name = "forebay-pointcloud"
+version = "0.1.0-rc.3"
+dependencies = [
+ "forebay-lane",
 ]
 
 [[package]]
@@ -1988,8 +2001,10 @@ dependencies = [
  "forebay-image",
  "forebay-index",
  "forebay-io",
+ "forebay-lane",
  "forebay-manifest",
  "forebay-plan",
+ "forebay-pointcloud",
  "futures",
  "libc",
  "object_store 0.13.2",

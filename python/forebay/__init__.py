@@ -38,13 +38,14 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
-from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of
+from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of, offsets_of
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import ClipExtra, Clips, ClipUnits
+from forebay._decode import Decoder
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
 
@@ -167,7 +168,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
-           "PipelineStats", "VideoDecoder"]
+           "PipelineStats", "VideoDecoder", "Decoder"]
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
 _SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
@@ -221,7 +222,10 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
 
     attrs = pipe.unit_attributes() or pipe.attributes()
     out: dict[str, NDArray] = {}
+    lists = _list_fields(pipe)
     for n in pipe._fields:
+        if n in lists:
+            continue
         if n not in attrs:
             raise ValueError(f"fields: unknown attribute {n!r} (have {sorted(attrs.keys())})")
         kind = attrs.kinds[n]
@@ -240,6 +244,60 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
         if null is not None:
             out[is_null_of(n)] = np.ascontiguousarray(null, bool)
     return out
+
+
+def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
+    """{name: (values, offsets)} of the pipeline's fields that are list columns of the dataset's manifest.
+
+    Each is every row's list end to end (`values`, in the dtype the lists were written with, widened as
+    `_resolve_fields` widens) and `offsets`, one more than the rows, from 0: row `r`'s list is
+    `values[offsets[r]:offsets[r + 1]]`. A missing list is an empty one.
+
+    Raises:
+        ValueError: A list column's values have a dtype a batch cannot carry."""
+    if not pipe._fields:
+        return {}
+    cache: dict[str, tuple[NDArray, I64]] | None = pipe._state.get("_list_fields")
+    if cache is not None:
+        return cache
+    out: dict[str, tuple[NDArray, I64]] = {}
+    src = pipe.plan.source
+    try:  # (an attribute is never a list column: only the other names need the manifest's columns read)
+        attrs = pipe.unit_attributes() or pipe.attributes()
+        names = [n for n in pipe._fields if n not in attrs]
+    except (FileNotFoundError, KeyError, ValueError):
+        names = list(pipe._fields)
+    if names and isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST:
+        from forebay.annotations import _manifest_scalars
+
+        table = _manifest_scalars(src, text=False)
+        for n in names:
+            col = table.get(n)
+            if not (isinstance(col, np.ndarray) and col.dtype == object):
+                continue
+            parts = [np.asarray(x) for x in col]
+            if any(p.dtype.kind not in "biuf" for p in parts):
+                continue
+            held = [p.dtype for p in parts if p.size]
+            dt = np.result_type(*held) if held else np.dtype(np.int64)
+            name = _WIDER.get(dt.name, dt.name)
+            if name not in _FIELD_DTYPES:
+                raise ValueError(f"fields: {n!r} holds lists of {dt}, which a batch cannot carry")
+            values = np.concatenate([p.astype(name, copy=False) for p in parts]) if parts else np.empty(0, name)
+            offsets = np.zeros(len(parts) + 1, np.int64)
+            np.cumsum([len(p) for p in parts], out=offsets[1:])
+            out[n] = (np.ascontiguousarray(values, name), offsets)
+    pipe._state["_list_fields"] = out
+    return out
+
+
+def _gather_lists(values: NDArray, offsets: I64, rows: I64) -> tuple[NDArray, I64, I64]:
+    """The lists of `rows` end to end: `(values, offsets, lengths)`, offsets from 0, one more than the rows."""
+    lens = offsets[rows + 1] - offsets[rows]
+    out = np.zeros(len(rows) + 1, np.int64)
+    np.cumsum(lens, out=out[1:])
+    idx = np.repeat(offsets[rows] - out[:-1], lens) + np.arange(int(out[-1]), dtype=np.int64)
+    return values[idx], out, lens
 
 
 def _draws_of(draws: Draws, seed: int, units: Any, epochs: Any, positions: Any) -> I64:
@@ -1510,7 +1568,10 @@ class Pipeline:
                  for m in ms if m is not None]
         lanes += ["audio()"] * (self._audio is not None) + [f"tensor({t[0]!r})" for t in self._tensors]
         alone = not self._has_lane()  # (fields alone: the rows lane)
-        lanes += ["patches()"] * (self._patches is not None) + ["python()"] * (self._python is not None and not alone)
+        dec = self._decoder()
+        lanes += ["patches()"] * (self._patches is not None)
+        lanes += ([f"lane({dec.name!r}, {dec.column!r})"] if dec is not None else
+                  ["python()"] * (self._python is not None and not alone))
         lanes += [f"fields({', '.join(map(repr, self._fields))})"] * (alone and bool(self._fields))
         if self._tokens is not None:
             lanes.append(f"tokens({self._tokens.seq_len})")
@@ -1890,8 +1951,17 @@ class Pipeline:
             add(K.PatchKey)
         if self._tokens is not None:
             add(K.TokenKey)
-        if self._python is not None:
+        dec = self._decoder()
+        if dec is not None:
+            from forebay._decode import keys
+
+            for k, what in keys(dec.outputs()).items():
+                owned.setdefault(k, what)
+        elif self._python is not None:
             add(K.SampleKey)
+        for name, (_vals, _offs) in _list_fields(self).items():
+            owned.setdefault(K.offsets_of(name), f"the offsets of list field {name!r} (forebay.keys.offsets_of)")
+            owned.setdefault(K.length_of(name), f"the lengths of list field {name!r} (forebay.keys.length_of)")
         for name, _dt, _shape, ragged, _dec in self._tensors:
             if ragged:
                 owned.setdefault(K.length_of(name), f"the lengths of tensor {name!r} (forebay.keys.length_of)")
@@ -1911,7 +1981,7 @@ class Pipeline:
                 out.append((vd.column, "video column"))
             out.extend((feat[0], "tensor column") for feat in vd.feats)
         out.extend((t[0], "tensor column") for t in self._tensors)
-        if self._python is not None and self._python.columns is not None:
+        if self._python is not None and self._python.columns is not None and self._decoder() is None:
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
         out.extend((K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)") for f in self._fields)
@@ -1951,9 +2021,13 @@ class Pipeline:
         kinds = [k for k, on in (("image", self._image is not None or bool(self._more_images)),
                                  ("tensor", bool(self._tensors)), ("video", self._video is not None),
                                  ("audio", self._audio is not None), ("patches", self._patches is not None),
-                                 ("python", self._python is not None), ("tokens", self._tokens is not None),
+                                 ("decoder" if self._decoder() is not None else "python", self._python is not None),
+                                 ("tokens", self._tokens is not None),
                                  ("bytes", bool(self._bytes) and self._python is None)) if on]
         self._check_names()
+        if self._decoder() is not None and self._bytes:
+            raise ValueError("forebay: Pipeline.raw_bytes beside a decode lane (Pipeline.lane): read the column with "
+                             "a decoder, or the bytes alone")
         if self._tokens is not None:
             self._check_token_plan()
         if self._fields and kinds in (["patches"], ["tokens"]):
@@ -2206,6 +2280,9 @@ class Pipeline:
             A pipeline with the Python lane."""
         from forebay.python_stage import _Python
 
+        if self._decoder() is not None:
+            raise ValueError("forebay: Pipeline.python on a pipeline with a decode lane (Pipeline.lane): a pipeline "
+                             "has one of them")
         on_error = OnError.of(on_error, "Pipeline.python(on_error=)")
         blobs = Blobs.of(blobs, "Pipeline.python(blobs=)")
         return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), collate,
@@ -2304,6 +2381,51 @@ class Pipeline:
         return (self._image is not None or bool(self._more_images) or bool(self._tensors) or self._video is not None
                 or self._audio is not None or self._patches is not None or self._tokens is not None
                 or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
+
+    def _decoder(self) -> Decoder | None:
+        """The decoder of this pipeline's decode lane (`lane`), if it has one."""
+        from forebay._decode import Decoded
+
+        return self._python.fn.decoder if self._python is not None and isinstance(self._python.fn, Decoded) else None
+
+    def lane(self, decoder: Decoder) -> Pipeline:
+        """Decode a blob column with a decoder of this build, on the engine's threads. Unstable until forebay 0.1.
+
+        A decoder is Rust code that turns each row's bytes into the outputs it declares
+        ([`forebay.Decoder.outputs`][forebay.Decoder.outputs]): fixed-shape arrays, ragged ones (each sample its own
+        number of rows, delivered end to end beside `forebay.keys.offsets_of(name)` and
+        `forebay.keys.length_of(name)`), and null masks. Forebay plans the steps, reads the column, runs the decoder
+        on `forebay.tuning.Python(threads=)` threads, replaces a sample that fails to decode with another sample of
+        its batch (counted in `batch["failures"]`), and resumes and previews (`item_at`, `batch_at`) as for every
+        lane. `forebay.Decoder.available()` lists this build's decoders.
+
+        ```python
+        pipe = forebay.Pipeline(plan).lane(forebay.Decoder("pointcloud", column="cloud")).fields("label")
+        for step, batch in pipe.epoch(0):
+            points, offsets = batch["points"], batch[forebay.keys.offsets_of("points")]
+        ```
+
+        A decode lane runs alone or with `.fields(...)`.
+
+        Args:
+            decoder: The decoder and its column and options.
+
+        Returns:
+            A pipeline with the decode lane.
+
+        Raises:
+            ValueError: No decoder of this build has the name (the error lists those that exist), the decoder
+                refuses its options, or the pipeline already has a `.python` stage."""
+        from forebay._decode import Decoded
+        from forebay.python_stage import _Python
+
+        if not isinstance(decoder, Decoder):
+            raise TypeError(f"Pipeline.lane: a forebay.Decoder, not {type(decoder).__name__}")
+        decoder.outputs()  # (checks the name and the options now, before anything is read)
+        base = self._without_implicit_lane()
+        if base._python is not None and base._decoder() is None:
+            raise ValueError("forebay: Pipeline.lane on a pipeline with a .python stage: a pipeline has one of them")
+        return replace(base, _python=_Python(Decoded(decoder), (decoder.column,), on_error=OnError.REPLACE))
 
     def _bytes_sub(self) -> Self:
         """The one-lane pipeline of this pipeline's bytes columns (a lane of several)."""
@@ -2623,6 +2745,11 @@ class Pipeline:
         is float64. Categorical (string) values are
         `int64` codes assigned in sorted order, with -1 for a missing value. Look up a category by indexing
         `forebay.attributes(ds).names[name]` with its code.
+
+        A column of lists of numbers (a recommender's history of item IDs) is ragged: `batch[name]` holds the
+        samples' lists end to end, in the dtype they were written with, beside `batch[forebay.keys.offsets_of(name)]`
+        (`B + 1` int64 offsets from 0: sample `i` is `batch[name][offsets[i]:offsets[i + 1]]`) and
+        `batch[forebay.keys.length_of(name)]` (each list's length). A missing list is an empty one.
 
         Without another lane, the fields are the batch: `Pipeline(plan).fields("price", "label")` delivers the
         planned rows' values with their metadata (`row`, `position`, `epoch`, `draw`, `failures`), and reads no
@@ -3300,12 +3427,20 @@ class Pipeline:
         padding nor hide a failure."""
         fails: collections.deque[int] = self._state["_fails"]
         own = self._python is not None  # (the python stage counts its own: its output may not be a dict)
+        lists = _list_fields(self)
+        lib = self._lib
         for item in gen:
             if post is not None:
                 item = post(item)
             b = item[1]
             if not own and isinstance(b, dict):
                 fails.append(_count(b.get("failures")) + _count(b.get("skipped")))
+            if lists and isinstance(b, dict) and Meta.ROW in b:
+                # (a list field: the rows' lists end to end, by the delivered rows, after any replacement)
+                rows = np.asarray(b[Meta.ROW], np.int64)
+                for name, (values, offsets) in lists.items():
+                    v, o, n = _gather_lists(values, offsets, rows)
+                    b[name], b[offsets_of(name)], b[length_of(name)] = lib.device(v), lib.device(o), lib.device(n)
             yield item
 
     def _mapped(self, gen: _Gen) -> _Gen:
@@ -3774,9 +3909,21 @@ class Pipeline:
             out[name] = Output(sample, dt, Place.OUTPUT)
             if ragged:
                 out[K.length_of(name)] = Output(sample, place=Place.OUTPUT)
+        dec = self._decoder()
+        if dec is not None:
+            from forebay._decode import declarations
+
+            out.update(declarations(dec.outputs()))
+        lists = _list_fields(self)
+        for n, (vals, _) in lists.items():
+            out[n] = Output(Slicing.RAGGED, DType(vals.dtype.name), Place.OUTPUT, offsets=K.offsets_of(n))
+            out[K.offsets_of(n)] = Output(Slicing.OFFSETS, DType.INT64, Place.OUTPUT, of=n)
+            out[K.length_of(n)] = Output(sample, DType.INT64, Place.OUTPUT)
         if self._fields:
             values = _resolve_fields(self)
             for n in self._fields:
+                if n in lists:
+                    continue
                 mask = K.is_null_of(n)
                 nullable = mask in values
                 out[n] = Output(sample, DType(values[n].dtype.name), Place.OUTPUT,

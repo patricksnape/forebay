@@ -155,7 +155,10 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
         return ("strs", [None if x is None else list(x) for x in seq], nullable)
     if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):  # lists of numbers (tags)
         parts = [np.asarray(x) for x in seq]
-        values = np.concatenate(parts) if parts else np.empty(0, np.int32)
+        # (the dtype of the lists that hold values: an empty list, float64 to NumPy, widens no int64 list)
+        held = [p.dtype for p in parts if p.size]
+        dt = np.result_type(*held) if held else np.dtype(np.int32)
+        values = np.concatenate([p.astype(dt, copy=False) for p in parts]) if parts else np.empty(0, dt)
         if values.dtype.kind not in "iuf":
             values = values.astype(np.int32)
         offsets = np.concatenate([[0], np.cumsum([len(p) for p in parts])]).astype(np.int64)

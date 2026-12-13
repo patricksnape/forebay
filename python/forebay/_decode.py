@@ -1,0 +1,184 @@
+"""Decoders on the CPU: `forebay.Decoder` and the decode lane that runs one.
+
+A decoder is Rust code linked into forebay's build and registered by name (see the guide "Writing a lane for a new
+data type"). The engine plans the steps, reads each row's bytes of the decoder's column, runs the decoder on its
+threads, replaces a failed example with another of its batch, and delivers the outputs the decoder declares. The
+interface is unstable until forebay 0.1.
+"""
+from __future__ import annotations
+
+from collections.abc import Generator, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
+
+import numpy as np
+
+from forebay.keys import Meta, is_null_of, length_of, offsets_of
+from forebay.options import DType
+
+if TYPE_CHECKING:
+    from forebay import Pipeline, _Lane
+    from forebay._outputs import Output
+
+#: A decoder option's value.
+OptionValue: TypeAlias = bool | int | float | str | Sequence[int]
+
+
+class DecoderOutput(NamedTuple):
+    """One output a decoder declares.
+
+    Attributes:
+        name: Its batch key.
+        dtype: Its element type.
+        ragged: Whether each sample has its own number of rows. A ragged output arrives as its rows concatenated
+            over the batch, `(rows, *shape)`, beside `batch[forebay.keys.offsets_of(name)]` (`B + 1` int64 offsets
+            from 0) and `batch[forebay.keys.length_of(name)]` (`B` int64 row counts).
+        shape: The shape of one sample (fixed) or of one row (ragged).
+        nullable: Whether a sample can be null: the batch then carries `batch[forebay.keys.is_null_of(name)]`, a
+            bool mask, True at each null (whose values are zero, or no rows).
+    """
+
+    name: str
+    dtype: DType
+    ragged: bool
+    shape: tuple[int, ...]
+    nullable: bool
+
+
+@dataclass(frozen=True)
+class Decoder:
+    """A decoder of this build, for [`Pipeline.lane`][forebay.Pipeline.lane]. Unstable until forebay 0.1.
+
+    A decoder turns each row's bytes of one blob column into the outputs it declares, on the engine's threads. The
+    decoders are Rust code linked into forebay's build, listed by `forebay.Decoder.available()`; the guide
+    "Writing a lane for a new data type" shows how to add one.
+
+    Args:
+        name: The decoder's registered name, such as `"pointcloud"` or `"npy"`.
+        column: The blob column it decodes.
+        options: The decoder's options: settings that change what it delivers (bools, ints, floats, strings or
+            lists of ints).
+    """
+
+    name: str
+    column: str
+    options: Mapping[str, OptionValue] = field(default_factory=dict)
+
+    @staticmethod
+    def available() -> dict[str, str]:
+        """Return the decoders of this build: each registered name with a one-line description."""
+        from forebay import _forebay
+
+        return dict(_forebay.decoders())
+
+    def outputs(self) -> list[DecoderOutput]:
+        """Return the outputs this decoder declares for its column and options.
+
+        Raises:
+            ValueError: No decoder of this build has the name (the error lists those that exist), or the decoder
+                refuses the options."""
+        from forebay import _forebay
+
+        return [DecoderOutput(n, DType(dt), ragged, tuple(dims), nullable)
+                for n, dt, ragged, dims, nullable in _forebay.decoder_outputs(self.name, self.column,
+                                                                              dict(self.options))]
+
+
+@dataclass(frozen=True)
+class Decoded:
+    """The function of a pipeline whose lane is a decoder (`Pipeline.lane`): the engine decodes, so it is never called."""
+
+    decoder: Decoder
+
+    def __call__(self, sample: dict[str, Any]) -> dict[str, Any]:
+        """Raise: a decode lane runs in the engine.
+
+        Args:
+            sample: The sample."""
+        raise RuntimeError("forebay: a decode lane runs in the engine; it calls no Python per sample")
+
+
+def keys(outputs: Sequence[DecoderOutput]) -> dict[str, str]:
+    """Every batch key a decoder's outputs write, each with what writes it."""
+    owned: dict[str, str] = {}
+    for o in outputs:
+        owned[o.name] = f"the decoder output {o.name!r}"
+        if o.ragged:
+            owned[offsets_of(o.name)] = f"the offsets of decoder output {o.name!r} (forebay.keys.offsets_of)"
+            owned[length_of(o.name)] = f"the lengths of decoder output {o.name!r} (forebay.keys.length_of)"
+        if o.nullable:
+            owned[is_null_of(o.name)] = f"the null mask of decoder output {o.name!r} (forebay.keys.is_null_of)"
+    return owned
+
+
+def declarations(outputs: Sequence[DecoderOutput]) -> dict[str, Output]:
+    """The declarations (`forebay._outputs`) of a decoder's batch keys."""
+    from forebay._outputs import Output, Place, Slicing
+
+    out: dict[str, Output] = {}
+    dev = Place.OUTPUT
+    for o in outputs:
+        mask = is_null_of(o.name) if o.nullable else None
+        if o.ragged:
+            out[o.name] = Output(Slicing.RAGGED, o.dtype, dev, null_mask=mask, offsets=offsets_of(o.name))
+            out[offsets_of(o.name)] = Output(Slicing.OFFSETS, DType.INT64, dev, of=o.name)
+            out[length_of(o.name)] = Output(Slicing.SAMPLE, DType.INT64, dev)
+        else:
+            out[o.name] = Output(Slicing.SAMPLE, o.dtype, dev, null_mask=mask)
+        if mask is not None:
+            out[mask] = Output(Slicing.SAMPLE, DType.BOOL, dev, mask_of=o.name)
+    return out
+
+
+def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
+    """Run a pipeline whose lane is a decoder: the engine plans, reads and decodes each step.
+
+    Args:
+        pipe: A pipeline with a decode lane.
+        lanes: Receives the decode lane, so the caller can close it.
+
+    Yields:
+        `(step, batch)` in plan order.
+    """
+    from forebay import _forebay, _resolve_fields
+    from forebay.python_stage import knobs
+
+    spec = pipe._python
+    assert spec is not None and isinstance(spec.fn, Decoded)
+    dec = spec.fn.decoder
+    p = pipe.plan
+    threads, lookahead, steps_in_flight = knobs(pipe)
+    kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
+                              io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
+                              start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
+                              steps_in_flight=steps_in_flight)
+    kw.update(pipe._spec_kw())
+    lane = _forebay.DecodeLane(dec.name, dec.column, p.source.uri, p.local_batch_size, dict(dec.options), **kw)
+    lanes.append(lane)
+    fields = _resolve_fields(pipe) if pipe._fields else None
+    lib = pipe._lib
+    fails_out = pipe._state.get("_fails")
+
+    def array(col: _forebay.Column, shape: Sequence[int]) -> Any:
+        return lib.device(np.frombuffer(col, np.dtype(col.dtype)).reshape(shape))
+
+    while True:
+        step, rows, positions, epochs, draws, failures, outs = lane.next()
+        b: dict[str, Any] = {}
+        for key, col, shape, offsets, nulls in outs:
+            b[key] = array(col, shape)
+            if offsets is not None:
+                b[offsets_of(key)] = array(offsets[0], [len(rows) + 1])
+                b[length_of(key)] = array(offsets[1], [len(rows)])
+            if nulls is not None:
+                b[is_null_of(key)] = array(nulls, [len(rows)])
+        r = np.asarray(rows, np.int64)
+        if fields:
+            b.update({k: lib.device(v[r]) for k, v in fields.items()})
+        b.update({Meta.ROW.value: r, Meta.POSITION.value: np.asarray(positions, np.int64),
+                  Meta.EPOCH.value: np.asarray(epochs, np.int64), Meta.DRAW.value: np.asarray(draws, np.int64),
+                  Meta.FAILURES.value: int(failures), "_valid": len(rows)})
+        if fails_out is not None:
+            fails_out.append(int(failures))
+        pipe._state["step"] = step + 1
+        yield step, b

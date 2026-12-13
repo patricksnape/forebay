@@ -9,6 +9,19 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.lane(forebay.Decoder(name, column=, options=))` decodes a blob column with a decoder linked into
+  forebay's build, on the engine's threads, with planned reads, whole-example replacement of corrupt samples, resume,
+  `item_at` and `batch_at`. A decoder declares fixed, ragged and nullable outputs; a ragged output arrives as its rows
+  end to end beside `forebay.keys.offsets_of(name)` (`B + 1` offsets) and `forebay.keys.length_of(name)`.
+  `forebay.Decoder.available()` lists the build's decoders: `pointcloud` (binary little-endian PLY, ragged float32
+  points) and `npy` (NumPy arrays, the first axis ragged). Unstable until 0.1.
+- The guide "Writing a lane for a new data type" shows how to add a decoder: the `forebay-lane` crate's `CpuDecoder`
+  trait, with the `forebay-pointcloud` crate as the worked example. Unstable until 0.1.
+- `.fields(name)` delivers a column of lists of numbers (a recommender's item history) ragged: the samples' lists
+  end to end in their stored dtype, beside `forebay.keys.offsets_of(name)` and `forebay.keys.length_of(name)`, with
+  every lane.
+- `forebay.index.table(..., files={})` indexes a table of values alone, such as a recommender's interactions in a
+  Parquet file, for `.fields()`.
 - The "Coming from torch DataLoader" guide helps decide whether to switch: what a planned loader knows before each
   step (a traced batch with its byte ranges and merged requests), a first step and a stopping point for each kind of
   existing loader, the payback of a one-time conversion, and a route for fine-tuning language models. It measures a
@@ -436,6 +449,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A list column of integers with an empty or missing list in some rows is stored as integers: such a column was
+  stored as float64, which rounded values past 2**53.
 - `priming.primed_pipeline` reads a dataset written by `forebay.prime` from a lossless source as PNG. It opened the
   kept PNGs as FBZC, so every image failed and arrived as zeros.
 - An image lane decoding compressed (FBZC) images on the GPU raises at the next batch when nvCOMP reports a corrupt

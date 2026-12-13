@@ -9,7 +9,8 @@ removes or replaces one fails on the first batch. The members are strings, so `b
 
 Keys derived from a column's name come from functions: [`length_of`][forebay.keys.length_of] (`<column>_len`),
 [`is_pad_of`][forebay.keys.is_pad_of] (`<out>_is_pad`), [`is_null_of`][forebay.keys.is_null_of]
-(`<column>_is_null`) and [`camera_key`][forebay.keys.camera_key] (`<camera>.<key>`).
+(`<column>_is_null`), [`offsets_of`][forebay.keys.offsets_of] (`<column>_offsets`) and
+[`camera_key`][forebay.keys.camera_key] (`<camera>.<key>`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "is_null_of", "camera_key"]
+           "is_pad_of", "is_null_of", "offsets_of", "camera_key"]
 
 
 class Meta(StrEnum):
@@ -140,7 +141,9 @@ class SampleKey(StrEnum):
 
 
 def length_of(column: str) -> str:
-    """The key of a column's lengths: `<column>_len` (ragged tensors, tensors attached to video).
+    """The key of a column's lengths: `<column>_len`.
+
+    Ragged tensors, tensors attached to video, list fields and a decoder's ragged outputs carry one.
 
     Args:
         column: The column."""
@@ -164,6 +167,17 @@ def is_null_of(column: str) -> str:
     Args:
         column: The field's column."""
     return f"{column}_is_null"
+
+
+def offsets_of(column: str) -> str:
+    """The key of a ragged output's offsets: `<column>_offsets`.
+
+    A ragged output (a list field, a decoder's ragged output) holds every sample's rows end to end; its offsets
+    are `B + 1` int64 values from 0, so sample `i` is `batch[column][offsets[i]:offsets[i + 1]]`.
+
+    Args:
+        column: The ragged output's key."""
+    return f"{column}_offsets"
 
 
 def camera_key(camera: str, key: str) -> str:

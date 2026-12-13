@@ -5,6 +5,7 @@ mod augment;
 mod borrowed;
 mod cpu_stages;
 mod cuda;
+mod decode;
 mod encode;
 mod engine;
 mod host;
@@ -34,6 +35,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
     cuda::register(m)?;
     engine::register(m)?;
+    decode::register(m)?;
     tokens::register(m)?;
     token_writer::register(m)?;
     cpu_stages::register(m)?;

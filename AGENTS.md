@@ -100,7 +100,7 @@ forcing a port.
 | `python/forebay/` | the Python package (API, planner front end, priming, explain, tuning) |
 | `python/src/` | the PyO3 extension module `forebay._forebay` (its types: `python/forebay/_forebay.pyi`) |
 | `python/tests/` | the Python suite; GPU tests run with `FOREBAY_GPU_TESTS=1` |
-| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-engine`, `-cuda`, `-cpu`, `-image`, `-audio`, `-codec`, `-encode`, `-columns`, `-explain` |
+| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-engine`, `-cuda`, `-cpu`, `-image`, `-audio`, `-codec`, `-encode`, `-columns`, `-explain`; `forebay-lane` (the CPU decoder extension point) and `forebay-pointcloud` (a decoder built on it) |
 | `docs/` | the MkDocs site; `docs/snippets/*.py` are the code examples, run by the test suite |
 | `zoo/` | canonical loaders from other projects next to their forebay versions, each with a parity check and a benchmark |
 | `bench/` | benchmarks and experiments (`bench/train/multigpu.py`, `bench/modal/` for cloud GPU runs) |

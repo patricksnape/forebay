@@ -6,6 +6,8 @@
 pub mod audio;
 pub mod augment_exec;
 pub mod debug;
+#[doc(hidden)]
+pub mod decode;
 pub mod decoded_pool;
 pub mod device;
 #[doc(hidden)]

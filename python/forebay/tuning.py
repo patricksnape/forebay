@@ -230,10 +230,10 @@ class Stages:
 
 @dataclass(frozen=True)
 class Python:
-    """Tune the Python lane, `Pipeline.python(fn)`.
+    """Tune the Python lane, `Pipeline.python(fn)`, and a decode lane, `Pipeline.lane(decoder)`.
 
     Args:
-        threads: The threads that call `fn` (default 8).
+        threads: The threads that call `fn`, or that run the decoder (default 8).
         lookahead: The steps planned ahead (default 4).
         steps_in_flight: The steps whose reads run at once (default 2). With 1, each step's reads start after
             the previous step's finish.

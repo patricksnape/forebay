@@ -24,8 +24,13 @@ class Slicing(enum.Enum):
     SAMPLE = "sample"
     """The first axis indexes the samples: a sample's value is `value[slot]`."""
     OFFSETS = "offsets"
-    """Offsets into another output's samples flattened end to end, `span` elements each (`cu_seqlens`): a sample's
-    offsets are those within its own span, rebased to start at 0."""
+    """Offsets into another output's samples flattened end to end. With a `span`, every sample has `span` elements
+    and may hold several segments (`cu_seqlens`): a sample's offsets are those within its own span, rebased to
+    start at 0. Without one, there are `B + 1` offsets, one segment per sample (a `RAGGED` output's): a sample's
+    offsets are `[0, its rows]`."""
+    RAGGED = "ragged"
+    """Every sample's rows concatenated along the first axis, with `B + 1` offsets in the output `offsets` names:
+    a sample's value is `value[offsets[slot]:offsets[slot + 1]]`."""
     LONGEST = "longest"
     """The longest segment of an `OFFSETS` output (`max_seqlen`): a sample's is the longest of its own segments."""
     BATCH = "batch"
@@ -52,7 +57,8 @@ class Output:
         null_mask: The key of its null mask, for values with nulls (0 at each null).
         mask_of: For a null mask, the key whose nulls it marks.
         of: For `OFFSETS`, the output whose samples the offsets index; for `LONGEST`, the `OFFSETS` output.
-        span: For `OFFSETS`, the elements of one sample in the flattened axis."""
+        span: For `OFFSETS`, the elements of one sample in the flattened axis (`None`: one segment per sample).
+        offsets: For `RAGGED`, the key of its offsets."""
 
     slicing: Slicing
     dtype: DType | None = None
@@ -61,6 +67,7 @@ class Output:
     mask_of: str | None = None
     of: str | None = None
     span: int | None = None
+    offsets: str | None = None
 
 
 _INFERRED_SAMPLE = Output(Slicing.SAMPLE)
@@ -95,10 +102,17 @@ def sample_of(outputs: Mapping[str, Output], batch: Mapping[str, Any], slot: int
         o = output_of(outputs, k, v, n)
         if o.slicing is Slicing.SAMPLE:
             item[k] = v[slot]
+        elif o.slicing is Slicing.OFFSETS and o.span is None:
+            item[k] = v[slot:slot + 2] - v[slot]
         elif o.slicing is Slicing.OFFSETS:
-            assert o.span is not None
-            a, b = slot * o.span, (slot + 1) * o.span
+            span = o.span
+            assert span is not None
+            a, b = slot * span, (slot + 1) * span
             item[k] = v[(v >= a) & (v <= b)] - a  # (each sample starts a segment: a and b are offsets)
+        elif o.slicing is Slicing.RAGGED:
+            assert o.offsets is not None
+            off = _host(batch[o.offsets])
+            item[k] = v[int(off[slot]):int(off[slot + 1])]
         elif o.slicing is Slicing.LONGEST:
             longest.append((k, o))
     for k, o in longest:
@@ -129,7 +143,17 @@ def validate(outputs: Mapping[str, Output], batch: Mapping[str, Any]) -> list[st
             bad.append(f"{k}: dtype {_dtype_name(v)}, declared {o.dtype.value}")
         if o.slicing is Slicing.SAMPLE and len(v) != n:
             bad.append(f"{k}: {len(v)} samples in a batch of {n}")
-        if o.slicing is Slicing.OFFSETS:
+        if o.slicing is Slicing.RAGGED:
+            off = batch.get(o.offsets or "")
+            if off is None:
+                bad.append(f"{k}: ragged, its offsets {o.offsets!r} not delivered")
+            elif len(v) != int(_host(off)[-1]):
+                bad.append(f"{k}: {len(v)} rows, its offsets end at {int(_host(off)[-1])}")
+        if o.slicing is Slicing.OFFSETS and o.span is None:
+            cu = _host(v).astype(np.int64)
+            if len(cu) != n + 1 or cu[0] != 0 or (np.diff(cu) < 0).any():
+                bad.append(f"{k}: not {n + 1} offsets increasing from 0")
+        elif o.slicing is Slicing.OFFSETS:
             cu = _host(v).astype(np.int64)
             assert o.span is not None
             if n == 0:  # (an empty batch: a rank with no sample in a partial epoch's last step)
@@ -145,6 +169,10 @@ def validate(outputs: Mapping[str, Output], batch: Mapping[str, Any]) -> list[st
                 m = _host(mask)
                 if m.dtype != np.bool_ or len(m) != n:
                     bad.append(f"{o.null_mask}: not a bool mask of {n} samples")
+                elif o.slicing is Slicing.RAGGED:
+                    rows = np.diff(_host(batch[o.offsets or ""]).astype(np.int64))
+                    if rows[m].any():
+                        bad.append(f"{k}: rows at a null")
                 elif _host(v)[m].any():
                     bad.append(f"{k}: a value other than 0 at a null")
     for k, o in outputs.items():

@@ -64,7 +64,8 @@ __all__ = [
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
-    "inject_failures", "PatchPlanner", "RowSource", "Blob", "build_pack",
+    "inject_failures", "PatchPlanner", "RowSource", "Blob", "build_pack", "decoders", "decoder_outputs", "Column",
+    "DecodeLane",
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -2097,3 +2098,45 @@ def transcode_image(data: bytes, mask: bool, size: tuple[int, int] | None = ...,
 
 def decode_image(data: bytes, mask: bool) -> tuple[bytes, int, int, int, int]:
     """Decode an image: (samples, width, height, components, bytes per sample)."""
+
+
+def decoders() -> list[tuple[str, str]]:
+    """The decoders of this build: (name, one-line description) each."""
+    ...
+
+def decoder_outputs(
+    name: str, column: str, options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
+) -> list[tuple[str, str, bool, list[int], bool]]:
+    """The outputs decoder `name` declares: (name, dtype, ragged, dims or row shape, nullable) each."""
+    ...
+
+
+@final
+class Column:
+    """One output's values for a batch: a writable buffer (`numpy.frombuffer(column, column.dtype)`)."""
+
+    def __len__(self) -> int: ...
+    def __buffer__(self, flags: int, /) -> memoryview: ...
+    def __release_buffer__(self, buffer: memoryview, /) -> None: ...
+    @property
+    def dtype(self) -> str: ...
+
+
+@final
+class DecodeLane:
+    """A decoder of this build on forebay's plan, reads and threads (`Pipeline.lane`)."""
+
+    def __new__(
+        cls,
+        name: str,
+        column: str,
+        uri: str,
+        batch: int,
+        options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
+        **kw: Any,
+    ) -> Self: ...
+    #: (step, rows, positions, epochs, draws, failures, outputs); an output is (key, values, shape, (offsets,
+    #: lengths) for a ragged one, null mask for a nullable one).
+    def next(self) -> tuple[int, list[int], list[int], list[int], list[int], int,
+                            list[tuple[str, Column, list[int], tuple[Column, Column] | None, Column | None]]]: ...
+    def io_stats(self) -> str: ...
