@@ -153,6 +153,45 @@ documents:
     fix: a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the answer), or leave these documents out
 ```
 
+### Preference pairs
+
+`column=forebay.index.Preference(prompt, chosen, rejected)` reads preference pairs for DPO or ORPO: each record holds a
+prompt, a chosen response and a rejected response, as text or as lists of chat messages. `tokenize` tokenizes each
+pair once, with the ids TRL's `DPOTrainer` makes, and writes it as one row of a table:
+
+| Column | Holds |
+|---|---|
+| `chosen_ids`, `rejected_ids` | the prompt's ids followed by the response's, int64 |
+| `chosen_loss_mask`, `rejected_loss_mask` | uint8: 0 on the prompt's ids, 1 on the response's |
+
+A text response ends with the tokenizer's end-of-sequence token, which `tokenize` adds when it is missing. The
+response starts where the tokenized prompt stops being a prefix of the tokenized prompt and response, as in TRL.
+Chat messages are rendered with the tokenizer's chat template, the prompt with its generation prompt. Tokenizing
+needs `transformers`.
+
+A pair is one row, so it is one example: `.fields(*forebay.index.Preference.COLUMNS)` delivers both sides of a pair
+in the same slot of the same step, on one rank, and a failed read replaces the pair whole. Each column arrives as
+its samples' lists end to end, beside `forebay.keys.offsets_of(name)` (`B + 1` int64 offsets: the side's
+`cu_seqlens` for packed attention) and `forebay.keys.length_of(name)`. Batches hold `global_batch_size` pairs: a
+batch's size does not follow the pairs' lengths.
+
+The map below pads a batch into the inputs of TRL's `DPOTrainer`: `input_ids`, `attention_mask` and
+`completion_mask`, the chosen sequences first and the rejected ones after them, padded on the right.
+
+```python
+--8<-- "snippets/tokens_preference_map.py"
+```
+
+The example checks the result against TRL's `DataCollatorForPreference` on the same pairs:
+
+```python
+--8<-- "snippets/tokens_preference.py"
+```
+
+```text
+torch.Size([8, 7]) 16 completion tokens
+```
+
 ## Windows
 
 Each source is one stream of tokens. Window `j` of a source holds its tokens `[j * seq_len, j * seq_len +

@@ -5420,8 +5420,8 @@ impl ImageLane {
             Resize::Cpu => {
                 let failed: Vec<bool> = b.failed.lock().unwrap().clone();
                 let subs = self.substitutes(&b, &failed)?;
-                self.fill_failed(&b, h, w, subs.as_deref());
                 self.zero_missing_extras(&b);
+                self.fill_failed(&b, h, w, subs.as_deref());
                 subs
             }
             _ => None,
@@ -5435,33 +5435,67 @@ impl ImageLane {
         r
     }
 
-    /// Where the batch's failed slots take their example from ([`crate::example::resolve`]): None when no
-    /// slot failed. A clip's frames substitute frame by frame (a clip's example is not split per frame yet, so
-    /// a batch of clips whose every frame failed keeps them zeroed).
+    /// Where the batch's failed slots take their example from ([`crate::example::resolve`]), per image slot:
+    /// None when no slot failed. A clip is one example: a clip with a failed frame takes another clip, every
+    /// frame (and its extra), so `src[c * frames + f] = src_clip[c] * frames + f`.
     fn substitutes(&self, b: &Batch, failed: &[bool]) -> Result<Option<Vec<usize>>> {
         use crate::example::{Resolution, lost, resolve};
-        let clips = !b.units.is_empty();
-        let valid = match clips {
-            true => failed.len(),
-            false => self.planner.valid(b.step) as usize,
-        };
-        match resolve(failed, valid) {
+        let valid = self.planner.valid(b.step) as usize;
+        let t = self.clip_frames(b);
+        let per_example: Vec<bool> = failed.chunks(t).map(|f| f.iter().any(|&x| x)).collect();
+        match resolve(&per_example, valid) {
             Resolution::Intact => Ok(None),
-            Resolution::Substituted(src) => Ok(Some(src)),
-            Resolution::Lost if clips => Ok(None),
+            Resolution::Substituted(src) => Ok(Some(
+                (0..failed.len()).map(|i| src[i / t] * t + i % t).collect(),
+            )),
             Resolution::Lost => Err(lost("image lane", b.step)),
         }
     }
 
-    /// The substitutes that also move a slot's metadata, label and fields: every image's, not a clip
-    /// frame's (see `substitutes`).
-    fn example_subs<'a>(b: &Batch, subs: Option<&'a [usize]>) -> Option<&'a [usize]> {
-        subs.filter(|_| b.units.is_empty())
+    /// Each example's label, under the substitutes `ex`: an image's, or a clip's (its first frame's).
+    fn example_labels(&self, b: &Batch, ex: Option<&[usize]>) -> Vec<i64> {
+        let labels = crate::example::gather(&b.labels, ex);
+        match self.clip_frames(b) {
+            1 => labels,
+            t => labels.into_iter().step_by(t).collect(),
+        }
+    }
+
+    /// Image slots per example: a clip's frames, else 1.
+    fn clip_frames(&self, b: &Batch) -> usize {
+        match &self.cfg.clips {
+            Some(c) if c.frames > 0 && !b.units.is_empty() => c.frames as usize,
+            _ => 1,
+        }
+    }
+
+    /// The clip whose extra clip `c` delivers under `subs` (per image slot, see `substitutes`).
+    fn extra_src(&self, b: &Batch, subs: Option<&[usize]>, c: usize) -> usize {
+        let t = self.clip_frames(b);
+        subs.and_then(|s| s.get(c * t)).map_or(c, |&j| j / t)
     }
 
     /// Resize::Cpu batches: failed slots get their substitute's pixels (see `substitutes`), as the
     /// GPU path repeats the substitute's crop.
     fn fill_failed(&self, b: &Batch, h: i32, w: i32, subs: Option<&[usize]>) {
+        if let (Some(_), Some(x)) = (subs, self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref())) {
+            let n = b.extra_offs.lock().unwrap().len();
+            for c in 0..n {
+                let j = self.extra_src(b, subs, c);
+                if j != c {
+                    // SAFETY: clip rows of the extras block are disjoint `x.bytes` ranges inside the region
+                    // (sized for them); the decode threads are done with this batch.
+                    unsafe {
+                        let base = b.staging.as_ptr().add(self.aug.cpu_extra);
+                        std::ptr::copy_nonoverlapping(
+                            base.add(j * x.bytes),
+                            base.add(c * x.bytes),
+                            x.bytes,
+                        );
+                    }
+                }
+            }
+        }
         if let Some(subs) = subs {
             let slot = 3 * (h * w) as usize;
             for (s, &src) in subs.iter().enumerate().filter(|&(s, &j)| s != j) {
@@ -5529,11 +5563,18 @@ impl ImageLane {
         self.next += 1;
         let mut r = self.batch_of(&b, BatchTensor::Host(images), subs);
         r.extra = extra;
-        let rows = crate::example::gather(&b.rows, Self::example_subs(&b, subs));
-        for (name, f) in crate::device::field_tensors(&self.cfg.fields, &rows, None)? {
-            r.fields
-                .push((name, f.tensor(self.field_shape(rows.len()), None)?));
-        }
+        let rows = crate::example::gather(&b.rows, subs);
+        let shape = self.field_shape(rows.len());
+        r.fields.extend(crate::device::field_batch(
+            crate::device::field_tensors(
+                &self.cfg.fields,
+                &rows,
+                self.field_valid(r.valid),
+                &shape,
+                None,
+            )?,
+            None,
+        )?);
         Ok(r)
     }
 
@@ -5661,6 +5702,7 @@ impl ImageLane {
             cu.stream.wait(&ev)?;
         }
         // A failed slot repeats its substitute's crop (see `substitutes`).
+        b.failed.lock().unwrap().clone_from(&failed);
         let subs = self.substitutes(&b, &failed)?;
         if let Some(subs) = &subs {
             for (s, &src) in subs.iter().enumerate() {
@@ -5835,6 +5877,21 @@ impl ImageLane {
                         };
                     }
                 }
+                for c in 0..rows.len() {
+                    let j = self.extra_src(&b, subs.as_deref(), c);
+                    if j != c {
+                        // SAFETY: rows j and c of the [B, bytes] output, after their writes on the stream (a
+                        // substitute's row is never itself replaced).
+                        unsafe {
+                            cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
+                                dptr + (c * x.bytes) as u64,
+                                dptr + (j * x.bytes) as u64,
+                                x.bytes,
+                                cu.stream.cu_stream(),
+                            )
+                        };
+                    }
+                }
                 Some((dst, pool.clone(), rows.len(), x.bytes))
             }
             (Some(pool), Some(x)) => {
@@ -5845,7 +5902,8 @@ impl ImageLane {
                 };
                 let (src, _s) = cudarc::driver::DevicePtr::device_ptr(&cu.dstage, &cu.stream);
                 let offs = b.extra_offs.lock().unwrap().clone();
-                for (c, off) in offs.iter().enumerate() {
+                for c in 0..offs.len() {
+                    let off = &offs[self.extra_src(&b, subs.as_deref(), c)];
                     let d = dptr + (c * x.bytes) as u64;
                     // SAFETY: the clip's decoded extra is x.bytes inside the uploaded staging bytes;
                     // the destination is clip c's row of the [B, bytes] buffer.
@@ -5897,14 +5955,16 @@ impl ImageLane {
         subs: Option<&[usize]>,
     ) -> Result<(ImageBatch, Arc<CudaEvent>)> {
         // (a failed example's label and fields are its substitute's, as its pixels are)
-        let ex = Self::example_subs(&b, subs);
-        let labels = crate::example::gather(&b.labels, ex);
+        let ex = subs;
+        let labels = self.example_labels(&b, ex);
         let rows = crate::example::gather(&b.rows, ex);
         let n_labels = labels.len();
         let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
         let fields = crate::device::field_tensors(
             &self.cfg.fields,
             &rows,
+            self.field_valid(self.planner.valid(b.step)),
+            &self.field_shape(rows.len()),
             Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
         )?;
         let ready = Arc::new(cu.ctx.new_event(None)?);
@@ -5933,16 +5993,19 @@ impl ImageLane {
             DType::I64,
             ready.clone(),
         )));
-        for (name, f) in fields {
-            r.fields.push((
-                name,
-                f.tensor(
-                    self.field_shape(rows.len()),
-                    Some((&cu.ctx, &cu.stream, &ready)),
-                )?,
-            ));
-        }
+        r.fields.extend(crate::device::field_batch(
+            fields,
+            Some((&cu.ctx, &cu.stream, &ready)),
+        )?);
         Ok((r, ready))
+    }
+
+    /// The field values of a batch of `valid` real samples: its images, or its clips' frames.
+    fn field_valid(&self, valid: u64) -> usize {
+        match &self.cfg.clips {
+            Some(c) if c.frames > 0 => valid as usize * c.frames as usize,
+            _ => valid as usize,
+        }
     }
 
     /// A field's shape for `n` values: [n], or [clips, frames] (one value per frame).
@@ -5956,7 +6019,7 @@ impl ImageLane {
     /// The batch's metadata around its images.
     fn batch_of(&self, b: &Batch, images: BatchTensor, subs: Option<&[usize]>) -> ImageBatch {
         // A failed example delivers its substitute's: row, position, epoch, label, draw and crop.
-        let ex = Self::example_subs(b, subs);
+        let ex = subs;
         let rows = crate::example::gather(&b.rows, ex);
         let positions = crate::example::gather(&b.positions, ex);
         let draws = crate::example::gather(&b.draws, ex);
@@ -5998,7 +6061,7 @@ impl ImageLane {
         ImageBatch {
             step: b.step,
             images,
-            labels: crate::example::gather(&b.labels, ex),
+            labels: self.example_labels(b, ex),
             label_tensor: None,
             fields: Vec::new(),
             image_sizes: match (&self.cfg.crop, &self.cfg.item_sizes) {
@@ -6021,18 +6084,29 @@ impl ImageLane {
             units: if b.units.is_empty() {
                 rows.clone()
             } else {
-                b.units.clone()
+                crate::example::gather(&b.units, ex)
             },
             rows,
             extra: None,
             replaced: ex.map_or_else(Vec::new, |src| {
+                // (per example: a clip's pairs are clip slots)
+                let t = self.clip_frames(b);
                 src.iter()
+                    .step_by(t)
                     .enumerate()
-                    .filter(|&(s, &j)| s != j && (s as u64) < valid)
-                    .map(|(s, &j)| (s, j))
+                    .filter(|&(s, &j)| s != j / t && (s as u64) < valid)
+                    .map(|(s, &j)| (s, j / t))
                     .collect()
             }),
-            failures: b.fails.load(Relaxed),
+            failures: match self.clip_frames(b) {
+                1 => b.fails.load(Relaxed),
+                t => {
+                    // (a clip is one example, however many of its frames failed)
+                    let f = b.failed.lock().unwrap();
+                    let per: Vec<bool> = f.chunks(t).map(|c| c.iter().any(|&x| x)).collect();
+                    crate::example::failed_examples(&per, valid as usize)
+                }
+            },
             skipped: b.skipped,
             end_position: b.end_position,
         }

@@ -6,7 +6,9 @@ in parallel in Rust with any Hugging Face tokenizer, in file order, and written 
 and a loss mask beside each shard (`.loss`, one byte per id) counts only the response's ids. With
 `column=forebay.index.Chat(...)`, each document is a conversation rendered through the tokenizer's chat template,
 and the loss mask counts only the assistant turns' ids. The result is indexed with `forebay.index.tokens`, ready for
-`Pipeline.tokens`.
+`Pipeline.tokens`. With `column=forebay.index.Preference(...)`, each record is a preference pair (a prompt, a chosen
+and a rejected response, for DPO or ORPO), written as one row of a table: each side's ids and loss mask, read with
+`Pipeline.fields`.
 
 ```python
 import forebay
@@ -28,7 +30,7 @@ import os
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import IO, Any
+from typing import IO, Any, ClassVar
 
 import numpy as np
 
@@ -67,6 +69,96 @@ class Chat:
 
     column: str = "messages"
     template: str | None = None
+
+
+@dataclass(frozen=True)
+class Preference:
+    """`forebay.index.tokenize(column=)` spec: preference pairs, a prompt with a chosen and a rejected response.
+
+    Each record is one pair, and the dataset written holds one row per pair, so a pair is one example: both sides
+    are in the same slot of the same step, on one rank. The row's list columns `COLUMNS` hold each side's ids, the
+    prompt followed by the response, and its loss mask, 1 on the response's ids and 0 on the prompt's. Read them with
+    `forebay.Pipeline(plan).fields(*forebay.index.Preference.COLUMNS)`: each arrives end to end, beside its
+    offsets (`B + 1`, the side's `cu_seqlens`) and lengths.
+
+    The ids are those TRL's `DPOTrainer` makes. Text records: the response ends with the tokenizer's end-of-sequence
+    token (added when it does not), the prompt and the prompt with each response are tokenized as the tokenizer does
+    by default, and the response starts where the tokenized prompt stops being a prefix of both. Conversational
+    records (lists of `{"role": ..., "content": ...}` messages for the prompt and each response) are rendered with
+    the tokenizer's chat template, the prompt with its generation prompt.
+
+    The tokenizer is a transformers tokenizer, a hub id or directory it loads, or a `tokenizers.Tokenizer` (then the
+    end-of-sequence token is the tokenizer's `eos_token` if it has one). Tokenizing needs `transformers`.
+
+    Args:
+        prompt: The field holding each record's prompt.
+        chosen: The field holding the chosen response.
+        rejected: The field holding the rejected response.
+        eos_token: The end-of-sequence token text that ends each text response. `None`: the tokenizer's.
+    """
+
+    prompt: str = "prompt"
+    chosen: str = "chosen"
+    rejected: str = "rejected"
+    eos_token: str | None = None
+    #: The list columns of the dataset written: each side's ids (int64) and loss mask (uint8).
+    COLUMNS: ClassVar[tuple[str, str, str, str]] = ("chosen_ids", "chosen_loss_mask", "rejected_ids",
+                                                    "rejected_loss_mask")
+
+
+def _common_prefix(a: Sequence[int], b: Sequence[int]) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _preference_ids(tok: Any, eos: str | None, prompt: Any, chosen: Any,
+                    rejected: Any) -> tuple[list[int], list[int], int]:
+    """A pair's (prompt + chosen ids, prompt + rejected ids, prompt ids that both share)."""
+    if isinstance(prompt, list):
+        def ids(messages: list[Any], gen: bool = False) -> list[int]:
+            r = tok.apply_chat_template(messages, tokenize=True, return_dict=True, add_generation_prompt=gen)
+            return list(r["input_ids"])
+
+        p, pc, pr = ids(prompt, True), ids(prompt + chosen), ids(prompt + rejected)
+    else:
+        if eos:
+            chosen = chosen if chosen.endswith(eos) else chosen + eos
+            rejected = rejected if rejected.endswith(eos) else rejected + eos
+        p, pc, pr = (list(tok(text=t)["input_ids"]) for t in (prompt, prompt + chosen, prompt + rejected))
+    return pc, pr, min(_common_prefix(p, pc), _common_prefix(p, pr))
+
+
+def _tokenize_preference(dest: str, paths: Sequence[str], tokenizer: object, pref: Preference) -> Indexed:
+    """Write the preference pairs of `paths` as a table of each side's ids and loss mask, and index it."""
+    from forebay.tools.index_files import index_table
+
+    tok = _chat_tokenizer(tokenizer)
+    eos = pref.eos_token if pref.eos_token is not None else getattr(tok, "eos_token", None)
+    cols: dict[str, list[Any]] = {c: [] for c in Preference.COLUMNS}
+    fields = [pref.prompt, pref.chosen, pref.rejected]
+    for path in paths:
+        if path.endswith((".txt", ".txt.gz", ".md")):
+            raise ValueError(f"{path}: a text file holds no preference pairs")
+        for p, c, r in _rows(path, fields):
+            conv = isinstance(p, list)
+            for name, v in zip(fields, (p, c, r)):
+                if conv:
+                    _messages(path, name, v)
+                else:
+                    _text(path, name, v)
+            pc, pr, n = _preference_ids(tok, eos, p, c, r)
+            for side, ids in (("chosen", pc), ("rejected", pr)):
+                cols[f"{side}_ids"].append(np.asarray(ids, np.int64))
+                mask = np.ones(len(ids), np.uint8)
+                mask[:n] = 0
+                cols[f"{side}_loss_mask"].append(mask)
+    if not cols["chosen_ids"]:
+        raise ValueError("forebay.index.tokenize: no preference pairs")
+    return index_table(dest, cols, files={})
 
 
 #: A chat template that marks the assistant's output (`{% generation %}`).
@@ -229,7 +321,7 @@ def _tokenize_chat(dest: str, paths: Sequence[str], tokenizer: object, chat: Cha
     return w.w.close()
 
 
-def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, column: str | Chat = "text",
+def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, column: str | Chat | Preference = "text",
              prompt: str | None = None, eos: int | None = None, shard_mb: int = 1024,
              threads: int = 0) -> Indexed:
     """Tokenize text files into Megatron shards under `dataset_uri`, and index them.
@@ -239,9 +331,10 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
         files: A glob (`**` recursive), or a list of paths in document order.
         tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or directory,
             or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
-        column: The field of each record holding its text (its response, with `prompt`), or a
+        column: The field of each record holding its text (its response, with `prompt`), a
             [`forebay.index.Chat`][forebay.index.Chat] spec: a field of conversations, rendered through the chat
-            template, with a loss mask that counts the assistant turns' ids only.
+            template, with a loss mask that counts the assistant turns' ids only, or a
+            [`forebay.index.Preference`][forebay.index.Preference] spec: preference pairs, one table row each.
         prompt: The field holding each record's prompt, for supervised fine-tuning: the loss mask counts the
             response's ids only. `None`: pretraining text, every id counts.
         eos: The id appended to every document. `None`: none. Not with `Chat`: the template ends each turn.
@@ -253,7 +346,8 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
 
     Raises:
         ValueError: `dataset_uri` is not local, no files match, a file is of a kind it does not read, a record's
-            value is not text (not chat messages, with `Chat`), or `Chat` comes with `prompt` or `eos`."""
+            value is not text (not chat messages, with `Chat`), or `Chat` or `Preference` comes with `prompt` or
+            `eos`."""
     from forebay import _forebay
     from forebay.text import _tokenizer_json
     from forebay.tools.index_tokens import index_tokens
@@ -264,6 +358,11 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
     paths = sorted(glob.glob(files, recursive=True)) if isinstance(files, str) else [os.fspath(f) for f in files]
     if not paths:
         raise ValueError(f"forebay.index.tokenize: no files from {files!r}")
+    if isinstance(column, Preference):
+        if prompt is not None or eos is not None:
+            raise ValueError("forebay.index.tokenize: a Preference column takes no prompt= or eos=: give "
+                             "Preference(prompt=, eos_token=)")
+        return _tokenize_preference(dest, paths, tokenizer, column)
     if isinstance(column, Chat):
         if prompt is not None or eos is not None:
             raise ValueError("forebay.index.tokenize: a Chat column takes no prompt= or eos=: the chat template "

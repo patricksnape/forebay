@@ -75,7 +75,7 @@ class VideoKey(StrEnum):
     SHORT = "short"
     """Clips shorter than asked for (a count)."""
     REPLACED = "replaced"
-    """Clips replaced by another slot's, as (slot, source slot) pairs."""
+    """Failed clips replaced, whole, by another clip of the batch, as (slot, source slot) pairs."""
     UNIT = "unit"
     """Each clip's unit."""
     BUCKET = "bucket"

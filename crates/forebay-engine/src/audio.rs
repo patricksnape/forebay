@@ -102,6 +102,21 @@ pub struct AudioBudget {
     pub padded: bool,
 }
 
+impl AudioBudget {
+    /// The budget's cost rule (seconds; padded or packed; a clip longer than the budget is a batch of its own).
+    pub fn rule(&self) -> std::result::Result<forebay_plan::CostRule, String> {
+        use forebay_plan::{CostRule, Fill, Oversized, Quantity};
+        let fill = if self.padded {
+            Fill::Padded
+        } else {
+            Fill::Packed
+        };
+        CostRule::new(Quantity::Seconds, self.seconds, fill, Oversized::Alone)?
+            .with_bucket_limits(self.bucket_seconds.clone())?
+            .with_quadratic(self.quadratic)
+    }
+}
+
 /// A pooled row: its resampled planes [C, total] and total samples per channel.
 type Planes = (Vec<f32>, usize);
 
@@ -510,20 +525,25 @@ fn open_audio(
             ))
         }
     };
-    let budget = cfg.budget.as_ref().map(|b| {
-        let cost: Vec<f64> = durs
-            .iter()
-            .map(|&d| d.min(cfg.max_seconds) + b.quadratic.map_or(0.0, |q| d * d / q))
-            .collect();
-        Arc::new(forebay_plan::BatchBudget {
-            max_cost: b.seconds,
-            bucket_max_cost: Arc::new(b.bucket_seconds.clone()),
-            max_items: cfg.batch,
-            cost: Arc::new(cost),
-            flush_epochs: b.flush_epochs,
-            padded: b.padded,
-        })
-    });
+    let budget = match &cfg.budget {
+        Some(b) => {
+            let rule = b
+                .rule()
+                .map_err(|e| Error::Other(format!("audio budget: {e}")))?;
+            // (a clip longer than max_seconds is cut to it; the quadratic term counts its stored length)
+            let cost: Vec<f64> = durs
+                .iter()
+                .map(|&d| rule.cost_capped(d, cfg.max_seconds))
+                .collect();
+            Some(Arc::new(forebay_plan::BatchBudget {
+                rule,
+                max_items: cfg.batch,
+                cost: Arc::new(cost),
+                flush_epochs: b.flush_epochs,
+            }))
+        }
+        None => None,
+    };
     if durs.is_empty() {
         durs = vec![f64::NAN; n as usize];
     }
@@ -1543,6 +1563,12 @@ impl AudioLane {
         let shape = vec![rows as i64, ch as i64, t as i64];
         // (staging float offset, samples) of each (slot, channel) row of the [B, C, T] batch.
         let src = |slot: usize, c: usize| (b.offs[slot] + c * b.caps[slot], lengths[slot] as usize);
+        self.epochs.delivered(b.step);
+        let valid = if self.cfg.budget.is_some() {
+            b.real
+        } else {
+            self.epochs.valid(b.step)
+        };
         let (audio, fields) = match (&mut self.cuda, &self.host_out) {
             (Some(cu), _) => {
                 let out = cu.pool.get(&cu.stream)?;
@@ -1573,6 +1599,8 @@ impl AudioLane {
                 let fields = crate::device::field_tensors(
                     &self.cfg.fields,
                     &b.rows,
+                    valid as usize,
+                    &[rows as i64],
                     Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
                 )?;
                 let ready = Arc::new(cu.ctx.new_event(None)?);
@@ -1580,15 +1608,8 @@ impl AudioLane {
                 let done = cu.ctx.new_event(None)?;
                 done.record(&cu.stream)?;
                 cu.inflight.push_back((done, b.staging.clone()));
-                let fields = fields
-                    .into_iter()
-                    .map(|(n, f)| {
-                        Ok((
-                            n,
-                            f.tensor(vec![rows as i64], Some((&cu.ctx, &cu.stream, &ready)))?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let fields =
+                    crate::device::field_batch(fields, Some((&cu.ctx, &cu.stream, &ready)))?;
                 let audio = BatchTensor::Cuda(DeviceTensor::new(
                     out,
                     cu.pool.clone(),
@@ -1621,10 +1642,16 @@ impl AudioLane {
                     }
                 }
                 let _ = self.free_tx.send(b.staging.clone());
-                let fields = crate::device::field_tensors(&self.cfg.fields, &b.rows, None)?
-                    .into_iter()
-                    .map(|(n, f)| Ok((n, f.tensor(vec![rows as i64], None)?)))
-                    .collect::<Result<Vec<_>>>()?;
+                let fields = crate::device::field_batch(
+                    crate::device::field_tensors(
+                        &self.cfg.fields,
+                        &b.rows,
+                        valid as usize,
+                        &[rows as i64],
+                        None,
+                    )?,
+                    None,
+                )?;
                 let audio = BatchTensor::Host(HostTensor::lane(out, 0, free, shape, DType::F32)?);
                 (audio, fields)
             }
@@ -1638,14 +1665,7 @@ impl AudioLane {
             lengths,
             rows: b.rows.clone(),
             epochs: self.epochs.epochs(&b.positions),
-            valid: {
-                self.epochs.delivered(b.step);
-                if self.cfg.budget.is_some() {
-                    b.real
-                } else {
-                    self.epochs.valid(b.step)
-                }
-            },
+            valid,
             positions: b.positions.clone(),
             bucket: b.bucket,
             failures: b.fails.load(Relaxed),

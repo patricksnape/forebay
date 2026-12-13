@@ -257,9 +257,10 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
         ValueError: A list column's values have a dtype a batch cannot carry."""
     if not pipe._fields:
         return {}
-    cache: dict[str, tuple[NDArray, I64]] | None = pipe._state.get("_list_fields")
-    if cache is not None:
-        return cache
+    # (cached as (the names looked at, the lists): a lane's sub-pipeline shares the state and may deliver fewer)
+    cache: tuple[frozenset[str], dict[str, tuple[NDArray, I64]]] | None = pipe._state.get("_list_fields")
+    if cache is not None and cache[0] >= set(pipe._fields):
+        return {n: v for n, v in cache[1].items() if n in pipe._fields}
     out: dict[str, tuple[NDArray, I64]] = {}
     src = pipe.plan.source
     try:  # (an attribute is never a list column: only the other names need the manifest's columns read)
@@ -287,7 +288,7 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
             offsets = np.zeros(len(parts) + 1, np.int64)
             np.cumsum([len(p) for p in parts], out=offsets[1:])
             out[n] = (np.ascontiguousarray(values, name), offsets)
-    pipe._state["_list_fields"] = out
+    pipe._state["_list_fields"] = (frozenset(pipe._fields), out)
     return out
 
 
@@ -413,15 +414,42 @@ class _LaneSnapshot:
         return str(self._io)
 
 
-def _lane_fields(fields: Mapping[str, NDArray] | None) -> list[tuple[str, NDArray, str]] | None:
-    """Return `fields` (`_resolve_fields`'s) as a lane's `fields=` argument.
+def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldArg] | None:
+    """Return the pipeline's fields as a lane's `fields=` argument (None when there are none).
 
-    Each column's values as bytes and its dtype's name, which the lane gathers and uploads with every batch. None
-    when there are no fields."""
-    if not fields:
+    Each column's values as bytes and its dtype's name, which the lane gathers and places with every batch; a list
+    column adds its offsets and the keys of the batch's offsets and lengths. `by_unit`: the lane indexes fields by
+    the plan's units, so a list column holds each unit's row's list."""
+    if not pipe._fields:
         return None
-    return [(n, v.view(np.uint8), v.dtype.name) for n, v in fields.items()]
 
+    out: list[_forebay._FieldArg] = [(n, v.view(np.uint8), v.dtype.name, None)
+                                      for n, v in _resolve_fields(pipe).items()]
+    lists = _list_fields(pipe)
+    ua = pipe.unit_attributes() if by_unit and lists else None
+    for n, (values, offsets) in lists.items():
+        if ua is not None:
+            values, offsets, _ = _gather_lists(values, offsets, np.asarray(ua.row, np.int64))
+        out.append((n, values.view(np.uint8), values.dtype.name,
+                    (np.ascontiguousarray(offsets, np.int64).view(np.uint8), offsets_of(n), length_of(n))))
+    return out or None
+
+
+def _list_gather(pipe: Pipeline, by_unit: bool = False) -> _forebay.FieldGather | None:
+    """The native gather of the pipeline's list fields; None when it has none.
+
+    For a lane that assembles its batches in Python, or a join of lanes. `by_unit`: indexed by unit (see
+    `_lane_fields`)."""
+    args = [a for a in _lane_fields(pipe, by_unit=by_unit) or [] if a[3] is not None]
+    return _forebay.FieldGather(args) if args else None
+
+
+def _gathered(g: _forebay.FieldGather, rows: I64, valid: int | None = None) -> dict[str, NDArray]:
+    """{key: host array} of the fields `g` gathers for `rows`.
+
+    The rows from `valid` on (padding) hold empty lists."""
+    got = g.gather(rows, len(rows) if valid is None else int(valid))
+    return {k: np.frombuffer(b, np.dtype(dt)).reshape(shape) for k, b, dt, shape in got}
 
 
 def _nvcomp_path() -> str | None:
@@ -1223,11 +1251,23 @@ def _check_stage_keys(f: object, before: Mapping[str, object], out: object, owne
                                f"({owned[k]}): put its values under another key")
 
 
-def _narrow(b: dict[str, Any], n: int, local: int) -> dict[str, Any]:
-    """`b` with every per-item value (leading dimension `local`) cut to its first `n` items (views)."""
+def _narrow(b: dict[str, Any], n: int, local: int, ragged: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """`b` with every per-item value (leading dimension `local`) cut to its first `n` items (views).
+
+    `ragged`: {offsets key: values key} of list outputs whose padding items hold empty lists: the offsets are cut
+    to the first `n` items' (`n + 1`, or `n * k + 1` for `k` lists per item, as a clip's frames) and the values
+    kept whole."""
     out: dict[str, Any] = {}
+    ragged = ragged or {}
+    values = set(ragged.values())
     for k, v in b.items():
-        if isinstance(v, dict):
+        if k in ragged:
+            per = max(1, (v.shape[0] - 1) // local)  # (lists per item; offsets of fewer items are cut as items)
+            m = min(v.shape[0], n * per + 1)
+            out[k] = v.narrow(m) if isinstance(v, _NARROWABLE) else v[:m]
+        elif k in values:
+            out[k] = v
+        elif isinstance(v, dict):
             out[k] = _narrow(v, n, local)
         elif isinstance(v, (list, tuple)):
             out[k] = v[:n] if len(v) == local else v
@@ -3427,7 +3467,11 @@ class Pipeline:
         padding nor hide a failure."""
         fails: collections.deque[int] = self._state["_fails"]
         own = self._python is not None  # (the python stage counts its own: its output may not be a dict)
-        lists = _list_fields(self)
+        # (list fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders): gathered natively by
+        # its delivered rows here, on the consumer's side, overlapping the next batch's assembly; the native lanes
+        # and the joins deliver them already)
+        lists = _list_gather(self) if self._fields else None
+        probe = offsets_of(next(iter(_list_fields(self)))) if lists is not None else ""
         lib = self._lib
         for item in gen:
             if post is not None:
@@ -3435,12 +3479,9 @@ class Pipeline:
             b = item[1]
             if not own and isinstance(b, dict):
                 fails.append(_count(b.get("failures")) + _count(b.get("skipped")))
-            if lists and isinstance(b, dict) and Meta.ROW in b:
-                # (a list field: the rows' lists end to end, by the delivered rows, after any replacement)
-                rows = np.asarray(b[Meta.ROW], np.int64)
-                for name, (values, offsets) in lists.items():
-                    v, o, n = _gather_lists(values, offsets, rows)
-                    b[name], b[offsets_of(name)], b[length_of(name)] = lib.device(v), lib.device(o), lib.device(n)
+            if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
+                got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
+                b.update({k: lib.device(v) for k, v in got.items()})
             yield item
 
     def _mapped(self, gen: _Gen) -> _Gen:
@@ -4138,6 +4179,7 @@ class Pipeline:
         # .python function's batches hold what it and its collate return.)
         declared: set[str] | None = None if self._python is not None else (
             set(self._reserved()) | {k for k, _ in self._named()})
+        ragged = {offsets_of(n): n for n in _list_fields(self)}  # (list fields: padding items hold empty lists)
 
         def post(item: _Step) -> _Step:
             if errors:
@@ -4164,11 +4206,11 @@ class Pipeline:
             held = len(b["position"]) if "position" in b else local
             if valid is not None:  # (a lane that reports its real items: a budget's filler, a trimmed tail)
                 if valid < held:
-                    b = _narrow(b, valid, held)
+                    b = _narrow(b, valid, held, ragged)
             elif partial:
                 n = get().valid(step)
                 if n < local:
-                    b = _narrow(b, n, local)
+                    b = _narrow(b, n, local, ragged)
             return step, b
 
         return post
@@ -4403,11 +4445,13 @@ class Pipeline:
 
         Each image column, then the tensors (`"tensors"`). Execution and `plan_view` both use them, so a preview reads what the lanes read. Every lane plans the same
         rows, by the bytes of all their columns when a window or rule groups the reads; the first delivers the
-        fields."""
+        fields, except list fields, which the join gathers by its delivered rows."""
         p = self.plan
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
-        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _bytes=(), _fields=self._fields if i == 0 else (),
+        lists = _list_fields(self)
+        own = tuple(n for n in self._fields if n not in lists)
+        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _bytes=(), _fields=own if i == 0 else (),
                                    _maps=(), _window_lens=wl)) for i, m in enumerate(specs)]
         if self._tensors:
             subs.append(("tensors", replace(self, _image=None, _more_images=(), _fields=(), _maps=(),
@@ -4461,8 +4505,10 @@ class Pipeline:
                 if name == "bytes" else sub._iter_image(lanes, replaced=True) for name, sub in subs]
         # (every lane plans the same samples: one copy of their keys; the draw keys are equal by construction)
         shared = {"row", "position", "epoch", "draw", "label", "_valid"}
+        lists = _list_gather(self)  # (by the joined rows: after every lane's replacements)
+        lib = self._lib
         while True:
-            outs = _whole_examples([next(g) for g in gens])
+            outs, _ = _whole_examples([next(g) for g in gens])
             step = outs[0][0]
             rows0 = outs[0][1]["row"]
             merged: Batch = {}
@@ -4477,6 +4523,9 @@ class Pipeline:
                         merged[k] = v
                     elif k not in shared:
                         merged[camera_key(name, k)] = v
+            if lists is not None:
+                got = _gathered(lists, np.asarray(rows0, np.int64), merged.get("_valid"))
+                merged.update({k: lib.device(v) for k, v in got.items()})
             self._state["step"] = step + 1
             yield step, merged
 
@@ -4485,7 +4534,7 @@ class Pipeline:
         au = self._audio
         assert au is not None
         args, kw = self._audio_args()
-        lane_fields = _lane_fields(_resolve_fields(self) if self._fields else None)
+        lane_fields = _lane_fields(self)
         lane = _forebay.AudioLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         while True:
@@ -4507,8 +4556,7 @@ class Pipeline:
 
         lib = self._lib
         args, kw = self._tensor_args()
-        fields = _resolve_fields(self) if self._fields else None
-        lane_fields = _lane_fields(fields)
+        lane_fields = _lane_fields(self)
         lane = _forebay.TensorLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         while True:
@@ -4520,7 +4568,7 @@ class Pipeline:
                           "_valid": valid})
             if replaced:  # (for the join of several lanes: which examples this lane replaced)
                 batch["_replaced"] = swaps
-            if fields:
+            if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
                 if ragged:
@@ -4728,13 +4776,26 @@ class Pipeline:
         batch[column], batch[column + ".frame"] / [".crop"]; shared keys once."""
         assert self._video is not None
         specs = [self._video, *self._more_videos]
-        # (the first lane delivers the fields: the lanes plan the same units)
-        subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=self._fields if i == 0 else (),
+        # (the first lane delivers the fields: the lanes plan the same units; list fields are gathered by the
+        # joined batch's rows or units)
+        lists = _list_fields(self)
+        own_fields = tuple(n for n in self._fields if n not in lists)
+        subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=own_fields if i == 0 else (),
                                             _maps=()))) for i, m in enumerate(specs)]
         gens = [sub._iter_video(lanes) for _, sub in subs]
         own = ("video", "frame", "crop", "audio", "short")
+        per_unit = self.unit_attributes() is not None
+        gather = _list_gather(self, by_unit=per_unit)
+        lib = self._lib
         while True:
-            outs = [next(g) for g in gens]
+            outs = []
+            for g in gens:  # (a failed clip is replaced, whole, in every camera)
+                s_, b_ = next(g)
+                b_["_replaced"] = b_[VideoKey.REPLACED.value]
+                outs.append((s_, b_))
+            outs, swaps = _whole_examples(outs)
+            for _, b_ in outs:
+                b_[VideoKey.REPLACED.value] = swaps
             step = outs[0][0]
             units0 = outs[0][1]["unit"]
             merged: Batch = {}
@@ -4751,6 +4812,9 @@ class Pipeline:
                         merged[k] = merged.get(k, 0) + (v or 0)
                     elif k not in merged:
                         merged[k] = v
+            if gather is not None:
+                at = np.asarray(merged[VideoKey.UNIT.value] if per_unit else merged[Meta.ROW.value], np.int64)
+                merged.update({k: lib.device(v) for k, v in _gathered(gather, at, merged.get("_valid")).items()})
             self._state["step"] = step + 1
             yield step, merged
 
@@ -4759,9 +4823,8 @@ class Pipeline:
         vd, p = self._video, self.plan
         assert vd is not None
         args, kw = self._video_args()
-        fields = _resolve_fields(self) if self._fields else None
         per_unit = self.unit_attributes() is not None
-        lane_fields = _lane_fields(fields)
+        lane_fields = _lane_fields(self, by_unit=per_unit)
         lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit)
         lanes.append(lane)
         while True:
@@ -4795,7 +4858,7 @@ class Pipeline:
                     ft = ft.reshape(len(rows), shape[0])
                 batch[name] = ft
                 batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
-            if fields:
+            if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             self._state["step"] = step + 1
             self._state["position"] = end_position
@@ -5700,8 +5763,7 @@ class Pipeline:
             kw["interpolation"] = im.interpolation.value
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
-        fields = _resolve_fields(self) if self._fields else None
-        lane_fields = _lane_fields(fields)
+        lane_fields = _lane_fields(self)
         lane = _forebay.ImageLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
@@ -5724,6 +5786,9 @@ class Pipeline:
                 rows = rows.reshape(-1, t)
                 crops = lib.host(drawn.copy()).reshape(-1, t, 4)  # (a copy: writable for the array library)
                 units = units.reshape(-1, t)[:, 0]  # (one unit per clip)
+                # (one position, epoch and draw key per clip, as its label: the lane reports them per frame)
+                positions, epochs, draws = (np.ascontiguousarray(a.reshape(-1, t)[:, 0])
+                                            for a in (positions, epochs, draws))
             else:
                 crops, flips = self._item_crops(lane, img, rows, draws, lib, drawn, flip_b)
             xt: Array | None = None
@@ -5746,7 +5811,7 @@ class Pipeline:
                 "_valid": valid,
                 **({"_replaced": swaps} if replaced else {}),
             }
-            if fields:
+            if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
             if im.buckets:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
@@ -5758,8 +5823,10 @@ class Pipeline:
 
 
 
-def _whole_examples(outs: list[_Step]) -> list[_Step]:
+def _whole_examples(outs: list[_Step]) -> tuple[list[_Step], list[tuple[int, int]]]:
     """The lanes' batches of one step with every failed example replaced, whole, in every lane.
+
+    Also returns the replacements, as (slot, source slot) pairs.
 
     A lane replaces its own failed examples (`_replaced`: (slot, source slot) pairs); beside other lanes, a slot
     any lane replaced takes, in every lane, the example the engine's policy picks from the slots no lane replaced
@@ -5768,14 +5835,14 @@ def _whole_examples(outs: list[_Step]) -> list[_Step]:
     swaps = [b.pop("_replaced", None) if isinstance(b, dict) else None for _, b in outs]
     failed = sorted({s for sw in swaps if sw for s, _ in sw})
     if not failed:
-        return outs
+        return outs, []
     step, first = outs[0]
     assert isinstance(first, dict)
     n = len(first["row"])
     valid = first.get("_valid")
     src = _forebay.substitutes([i in set(failed) for i in range(n)], n if valid is None else int(valid), step)
     if src is None:
-        return outs
+        return outs, []
     idx = np.asarray(src, np.int64)
     joined: list[_Step] = []
     for (s, b), sw in zip(outs, swaps):
@@ -5790,7 +5857,7 @@ def _whole_examples(outs: list[_Step]) -> list[_Step]:
     b0 = joined[0][1]
     assert isinstance(b0, dict)
     b0[Meta.FAILURES.value] = _count(b0.get(Meta.FAILURES.value)) + len(failed)
-    return joined
+    return joined, [(i, int(j)) for i, j in enumerate(src) if i != j and i < (n if valid is None else int(valid))]
 
 
 class Epochs:

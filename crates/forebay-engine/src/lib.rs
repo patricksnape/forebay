@@ -36,8 +36,10 @@ pub(crate) mod video_pool;
 mod video_source;
 pub mod window_io;
 
+pub use device::gather_fields;
 pub use device::{
-    BatchTensor, DType, Device, DeviceTensor, FieldColumn, HostTensor, Imported, Memory, View,
+    BatchTensor, DType, Device, DeviceTensor, FieldColumn, FieldList, HostTensor, Imported, Memory,
+    View,
 };
 pub use exec_buf::quiesce;
 pub use forebay_core::Buf;

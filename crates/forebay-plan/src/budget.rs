@@ -4,7 +4,7 @@
 //!
 //! Every bucket is a first-in-first-out queue over the position stream, as with fixed-size buckets;
 //! a batch is emitted when the next item of a bucket would take its queue over the budget
-//! (`max_cost`, the sum of the items' costs) or the queue holds `max_items`. With `flush_epochs`,
+//! (the rule's limit: [`crate::cost`]) or the queue holds `max_items`. With `flush_epochs`,
 //! the queues left at an epoch's end are emitted as partial batches (kohya sd-scripts emits each
 //! bucket's last partial batch), oldest first, before the next epoch's first item; without it they
 //! wait for their bucket to fill, as fixed-size buckets do.
@@ -18,6 +18,7 @@
 //! exactly under the layout it was made with. The batches depend on `dp` and `max_items` (a
 //! rank's capacity), so step `s` under one layout is not step `s` under another.
 use crate::bucket::BucketCursor;
+use crate::cost::CostRule;
 use crate::items::Units;
 use crate::plan::{Item, Plan};
 use std::sync::Arc;
@@ -25,30 +26,16 @@ use std::sync::Arc;
 /// The budget of one batch.
 #[derive(Debug, Clone)]
 pub struct BatchBudget {
-    /// Most total cost per batch (seconds of audio, tokens, pixels, or 1 per item with a per-bucket
-    /// budget: Open-Sora's batch size per bucket).
-    pub max_cost: f64,
-    /// Per-bucket budget instead of `max_cost` (indexed by bucket); empty: `max_cost` everywhere.
-    pub bucket_max_cost: Arc<Vec<f64>>,
+    /// The cost rule: the limit (per bucket) and whether it bounds the padded batch (items x the largest cost,
+    /// Lhotse's TimeConstraint: num_cuts x longest_seen <= max_duration) or the sum of the costs. A unit costing
+    /// more than the limit is a batch of its own ([`crate::Oversized::Alone`]).
+    pub rule: CostRule,
     /// Most items per batch (the lanes' staging capacity).
     pub max_items: usize,
-    /// Cost of each unit (a unit costing more than the budget is a batch of its own).
+    /// Cost of each unit (the rule's [`CostRule::cost`] of its quantity).
     pub cost: Arc<Vec<f64>>,
     /// Emit the queues left at each epoch's end as partial batches.
     pub flush_epochs: bool,
-    /// The budget bounds the padded batch: items x the largest cost (Lhotse TimeConstraint:
-    /// num_cuts x longest_seen <= max_duration; batches are padded to their longest). Otherwise the
-    /// sum of the costs (packing without padding).
-    pub padded: bool,
-}
-
-impl BatchBudget {
-    fn limit(&self, bucket: u32) -> f64 {
-        self.bucket_max_cost
-            .get(bucket as usize)
-            .copied()
-            .unwrap_or(self.max_cost)
-    }
 }
 
 /// One budgeted batch: `positions` of one bucket, ascending; `partial` if flushed at an epoch's end.
@@ -80,16 +67,12 @@ impl<U: Units> Plan<U> {
             let (_, unit, _) = self.unit_at(p, &mut cache);
             let b = self.units().bucket(unit);
             let c = budget.cost.get(unit as usize).copied().unwrap_or(1.0);
-            let limit = budget.limit(b);
+            let limit = budget.rule.limit(b);
             let (have, longest, n) = cur.pending_cost(b, |q| {
                 let (_, u, _) = self.unit_at(q, &mut None);
                 budget.cost.get(u as usize).copied().unwrap_or(1.0)
             });
-            let with_p = if budget.padded {
-                (n + 1) as f64 * longest.max(c)
-            } else {
-                have + c
-            };
+            let with_p = budget.rule.batch_cost(n + 1, longest.max(c), have + c);
             if n > 0 && (with_p > limit || n >= budget.max_items) {
                 // p starts this bucket's next queue; the full one goes out.
                 let positions = cur.take_pending(b);
@@ -179,6 +162,7 @@ impl<U: Units> Plan<U> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cost::{Fill, Oversized, Quantity};
     use crate::items::{BySample, PerSample, Repeats};
     use crate::plan::Config;
     use crate::sampler::Sampler;
@@ -204,13 +188,13 @@ mod tests {
     }
 
     fn budget(n: u64, flush: bool) -> BatchBudget {
+        // (both fills exercised)
+        let fill = if flush { Fill::Padded } else { Fill::Packed };
         BatchBudget {
-            max_cost: 30.0,
-            bucket_max_cost: Arc::new(vec![]),
+            rule: CostRule::new(Quantity::Seconds, 30.0, fill, Oversized::Alone).unwrap(),
             max_items: 16,
             cost: Arc::new((0..n).map(|i| 1.0 + (i % 9) as f64).collect()),
             flush_epochs: flush,
-            padded: flush, // (both rules exercised)
         }
     }
 
@@ -231,7 +215,7 @@ mod tests {
                     .map(|&q| bg.cost[p.item(q).unit as usize])
                     .sum();
                 assert!(
-                    cost <= bg.max_cost || b.positions.len() == 1,
+                    cost <= bg.rule.limit || b.positions.len() == 1,
                     "over budget: {cost}"
                 );
                 assert!(b.positions.len() <= bg.max_items);

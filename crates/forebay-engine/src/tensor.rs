@@ -2385,23 +2385,24 @@ impl TensorLane {
                 let f = crate::device::field_tensors(
                     &self.cfg.fields,
                     &rows,
+                    valid as usize,
+                    &[rows.len() as i64],
                     Some((ctx, stream, &mut self.uploads)),
                 )?;
                 let ready = Arc::new(ctx.new_event(None)?);
                 ready.record(stream)?;
-                f.into_iter()
-                    .map(|(n, x)| {
-                        Ok((
-                            n,
-                            x.tensor(vec![rows.len() as i64], Some((ctx, stream, &ready)))?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?
+                crate::device::field_batch(f, Some((ctx, stream, &ready)))?
             }
-            _ => crate::device::field_tensors(&self.cfg.fields, &rows, None)?
-                .into_iter()
-                .map(|(n, x)| Ok((n, x.tensor(vec![rows.len() as i64], None)?)))
-                .collect::<Result<Vec<_>>>()?,
+            _ => crate::device::field_batch(
+                crate::device::field_tensors(
+                    &self.cfg.fields,
+                    &rows,
+                    valid as usize,
+                    &[rows.len() as i64],
+                    None,
+                )?,
+                None,
+            )?,
         };
         crate::release_delivered(self.window.as_deref(), step);
         Ok(TensorBatch {

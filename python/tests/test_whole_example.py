@@ -33,6 +33,22 @@ ROWS = 24
 BAD = (3, 4, 10, 17)
 
 
+def _hist(i: int) -> list[int]:
+    """Row i's list: i % 3 values 2**60 + 10 * i + k."""
+    return [2**60 + 10 * i + k for k in range(i % 3)]
+
+
+def _check_lists(b: dict[str, Any], rows: Any, key: str = "hist") -> None:
+    """Assert the list field holds each slot's row's list, end to end, with offsets from 0 and lengths."""
+    vals, offs = np.asarray(b[key]), np.asarray(b[forebay.keys.offsets_of(key)])
+    lens = np.asarray(b[forebay.keys.length_of(key)])
+    rows = np.asarray(rows).reshape(-1)
+    assert len(offs) == len(rows) + 1 and offs[0] == 0 and offs[-1] == len(vals)
+    for i, r in enumerate(rows.tolist()):
+        assert vals[offs[i]:offs[i + 1]].tolist() == _hist(r), f"slot {i}: list of another row than {r}"
+        assert lens.reshape(-1)[i] == len(_hist(r))
+
+
 def _host(v: Any) -> Any:
     if hasattr(v, "detach"):
         return v.detach().cpu().numpy()
@@ -41,8 +57,8 @@ def _host(v: Any) -> Any:
 
 @pytest.fixture(scope="module")
 def images(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """24 solid PNGs (row i is 10 * i grey), a label (i % 3), an int64 uid (2**53 + i) and a (2, 3) float32 tensor
-    of value i; the images of `BAD` are garbage."""
+    """24 solid PNGs (row i is 10 * i grey), a label (i % 3), an int64 uid (2**53 + i), a list `hist` (`_hist`)
+    and a (2, 3) float32 tensor of value i; the images of `BAD` are garbage."""
     d = tmp_path_factory.mktemp("images")
     paths = []
     for i in range(ROWS):
@@ -50,7 +66,8 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
         Image.fromarray(np.full((12 + i % 3, 16, 3), 10 * i, np.uint8)).save(p)
         paths.append(str(p))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [i % 3 for i in range(ROWS)],
-                                        "uid": [2**53 + i for i in range(ROWS)]},
+                                        "uid": [2**53 + i for i in range(ROWS)],
+                                        "hist": [_hist(i) for i in range(ROWS)]},
                         files={"image": forebay.index.File()})
     for i in BAD:
         n = os.path.getsize(paths[i])
@@ -62,7 +79,8 @@ def _image_pipe(ds: str, device: str, world: int = 1, rank: int = 0, batch: int 
                 tuning: forebay.Tuning | None = None, last: forebay.Last = forebay.Last.WRAP) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch * world, seed=4, world_size=world, rank=rank,
                         last=last)
-    p = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip()).fields("uid")
+    p = (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
+         .fields("uid", "hist"))
     return p.to_numpy(tuning=tuning) if device == "cpu" else p.to_torch("cuda:0", tuning=tuning)
 
 
@@ -86,6 +104,8 @@ def _check_examples(b: dict[str, Any]) -> int:
         assert (img[i] == 10 * r).all(), f"slot {i}: pixels of another row than {r}"
     np.testing.assert_array_equal(np.asarray(b["label"]), rows % 3)
     np.testing.assert_array_equal(np.asarray(b["uid"]), 2**53 + rows)
+    if "hist" in b:
+        _check_lists(b, rows)
     # (a replaced slot repeats its substitute: same position, epoch and draw key)
     pos, draw = np.asarray(b["position"]), np.asarray(b["draw"])
     for p in np.unique(pos):
@@ -299,3 +319,98 @@ def test_a_window_plan_rejects_an_arena_below_its_working_set(blocks: str, arena
         assert "8 steps" in r.stdout, r.stdout
     else:
         assert "refused:" in r.stdout and "read_arena_mb" in r.stdout and "at least 56" in r.stdout, r.stdout
+
+
+def test_a_clip_with_a_failed_frame_is_replaced_whole(images: str) -> None:
+    """A clip is one example: a clip that shows a failed frame takes another clip of its batch, every frame, with
+    its rows, unit, crops, position, draw key and fields."""
+    # Units of 4 rows; the units at 0 and 7 show a bad row (3; 10), the others none.
+    units = forebay.ClipUnits(first=[0, 5, 7, 11, 18, 20], rows=[4] * 6, box=[(0, 0, 16, 12)] * 6)
+    plan = forebay.Plan(forebay.Dataset(images), global_batch_size=3, seed=1)
+    pipe = (forebay.Pipeline(plan).image(clips=forebay.Clips(4, units)).transform(forebay.Resize((8, 8)))
+            .fields("uid", "hist").to_numpy())
+    got = _epoch(pipe)
+    assert len(got) == pipe.steps_per_epoch(0) == 2
+    failures = 0
+    for _, b in got:
+        rows = np.asarray(b["row"])
+        assert rows.shape == (3, 4)
+        for c in range(3):
+            assert not np.isin(rows[c], BAD).any(), f"a clip with a failed frame was delivered: {rows[c]}"
+            assert rows[c].tolist() == list(range(rows[c][0], rows[c][0] + 4))  # (one clip's frames)
+            assert units.first.index(int(rows[c][0])) == int(b["unit"][c])
+            for f in range(4):
+                assert (b["image"][c, f] == 10 * rows[c, f]).all()
+        np.testing.assert_array_equal(np.asarray(b["uid"]), 2**53 + rows)
+        np.testing.assert_array_equal(np.asarray(b["label"]), rows[:, 0] % 3)
+        _check_lists(b, rows)
+        # (one position, epoch and draw key per clip: a replaced clip repeats its substitute's)
+        assert b["position"].shape == b["draw"].shape == b["epoch"].shape == (3,)
+        for c in range(3):
+            same = b["unit"] == b["unit"][c]
+            assert (b["position"][same] == b["position"][c]).all() and (b["draw"][same] == b["draw"][c]).all()
+        failures += int(b["failures"])
+    assert failures == 2  # (two clips failed, each counted once)
+
+
+@pytest.fixture(scope="module")
+def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """6 one-second videos with audio (row i: a test pattern, a tone of 200 * (i + 1) Hz), a label i, an int64 uid
+    (2**53 + i) and a list `hist` (`_hist`); two video columns (cameras) of the same files."""
+    import shutil
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg")
+    d = tmp_path_factory.mktemp("videos")
+    paths = []
+    for i in range(6):
+        p = str(d / f"{i}.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        f"testsrc2=duration=1:size=64x48:rate=16,hue=h={60 * i}", "-f", "lavfi", "-i",
+                        f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=1", "-c:v", "libx264", "-g",
+                        "8", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", p], check=True)
+        paths.append(p)
+    forebay.index.table(str(d / "ds"), {"media": paths, "side": list(paths), "label": list(range(6)),
+                                        "uid": [2**53 + i for i in range(6)], "hist": [_hist(i) for i in range(6)]},
+                        files={"media": forebay.index.File(), "side": forebay.index.File()})
+    return str(d / "ds")
+
+
+def _video_steps(ds: str, device: str, fail: list[int], cameras: bool = False) -> list[tuple[int, dict[str, Any]]]:
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=3, seed=3)
+    p = forebay.Pipeline(plan).video(frames=2)
+    p = (p.video(frames=2, column="side") if cameras else p.audio(rate=8000, seconds=0.25))
+    p = p.fields("uid", "hist")
+    pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
+    forebay._forebay.inject_failures(decode_rows=fail)
+    try:
+        return _epoch(pipe)
+    finally:
+        forebay._forebay.inject_failures()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("cameras", [False, True])
+def test_a_failed_clip_is_replaced_with_its_whole_example(videos: str, device: str, cameras: bool) -> None:
+    """A video clip that fails to decode is replaced, whole, by another clip of its batch: every output of the slot
+    (frames, audio, label, row, unit, position, epoch, draw key, start, frame numbers, fields) is the substitute's,
+    exactly as a run without the failure delivers the substitute, and the failure counts once."""
+    clean = _video_steps(videos, device, [])
+    failed = _video_steps(videos, device, [1])
+    assert len(clean) == len(failed) == 2
+    total = 0
+    for (s0, a), (s1, b) in zip(clean, failed):
+        assert s0 == s1
+        src = list(range(3))
+        for slot, j in b["replaced"]:
+            src[slot] = j
+        assert (1 in a["row"].tolist()) == (src != list(range(3)))
+        assert 1 not in b["row"].tolist()
+        idx = np.asarray(src)
+        for k in ("video", "audio", "label", "row", "unit", "position", "epoch", "draw", "start", "frame", "uid",
+                  "media", "side"):
+            if k in a:
+                np.testing.assert_array_equal(np.asarray(b[k]), np.asarray(a[k])[idx], err_msg=k)
+        _check_lists(b, b["row"])
+        total += int(b["failures"])
+    assert total == 1

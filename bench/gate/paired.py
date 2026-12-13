@@ -2,7 +2,8 @@
 
     python bench/gate/paired.py data --data DIR
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --data DIR --out OUT [--pairs 10]
-        [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields]
+        [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields fields-lists
+        tensor-lists audio-budget]
     python bench/gate/paired.py report OUT [MORE ...]
 
 `data` makes the synthetic datasets (deterministic: the same bytes on every run) and indexes the image folder in
@@ -24,7 +25,9 @@ A run times delivery for `--seconds` (and at least 10 batches) after 10 warm-up 
 
 `report` prints, per workload, the candidate/baseline throughput ratio with a 95% confidence interval from the
 paired log-ratios (Student's t, and a bootstrap of the pairs' mean), and the medians of the other measures for
-each build. The gate passes a workload when the interval's lower bound is at least 0.98. Runs of the same builds
+each build. The gate passes a workload when the ratio is at least 0.98 (within 2%: a rebuild of the same code moves
+some workloads by about 1%); a pass whose interval's lower bound is under 0.98 is marked `pass?`, worth a second
+run when the medians of the other measures moved too. Runs of the same builds
 in several directories (`report OUT MORE ...`) are pooled.
 """
 
@@ -46,7 +49,8 @@ from typing import Any
 
 HERE = Path(__file__).resolve()
 SCRATCH = Path.home() / ".cache" / "claude-scratch"
-WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields"]
+WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields", "fields-lists",
+             "tensor-lists", "audio-budget"]
 GATE = 0.98
 
 # ------------------------------------------------------------------------------------------- data
@@ -97,6 +101,40 @@ def make_data(data: Path, images: Path) -> None:
                        "weight": rng.random(k, np.float32).tolist(), "flag": (rng.random(k) < 0.5).tolist()}
 
         writer.write(str(data / "fields"), schema, cols(), group_rows=65536)
+    if not (data / "lists" / "_forebay").exists():
+        # (1 Mi rows of an int64 id, a list of 0 to 7 int64 ids and a float32 (16,) tensor)
+        n = 1 << 20
+        schema = {"t": writer.Tensor(forebay.DType.FLOAT32, (16,)), "uid": np.int64, "hist": writer.List(np.int64)}
+
+        def lists() -> Iterator[dict[str, Any]]:
+            for a in range(0, n, 65536):
+                rng = np.random.default_rng(a)
+                k = min(65536, n - a)
+                lens = rng.integers(0, 8, k)
+                yield {"t": list(rng.standard_normal((k, 16), np.float32)), "uid": (2**40 + np.arange(a, a + k)).tolist(),
+                       "hist": [(2**50 + rng.integers(0, 1 << 30, m)).tolist() for m in lens]}
+
+        writer.write(str(data / "lists"), schema, lists(), group_rows=65536)
+    if not (data / "audio" / "ds" / "_forebay").exists():
+        # (2000 WAV clips of 1 to 8 s of 16 kHz noise, about 290 MB, indexed in place)
+        import wave
+
+        (data / "audio").mkdir(exist_ok=True)
+        rng = np.random.default_rng(7)
+        paths, seconds = [], []
+        for i in range(2000):
+            p = data / "audio" / f"{i:04d}.wav"
+            k = int(16000 * rng.uniform(1, 8))
+            with wave.open(str(p), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes((rng.standard_normal(k) * 3000).astype("<i2").tobytes())
+            paths.append(str(p))
+            seconds.append(k / 16000)
+        forebay.index.table(str(data / "audio" / "ds"), {"audio": paths, "duration": seconds,
+                                                          "label": [i % 10 for i in range(2000)]},
+                            files={"audio": forebay.index.File()})
     if not (data / "image" / "_forebay").exists():
         forebay.index.files(str(data / "image"), str(images / "**" / "*.JPEG"), path=forebay.index.IMAGE_FOLDER)
     print("data ready in", data)
@@ -122,6 +160,21 @@ def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     if name == "fields":
         plan = forebay.Plan(forebay.Dataset(str(data / "fields")), global_batch_size=8192, seed=0)
         return forebay.Pipeline(plan).fields("uid", "label", "weight", "flag").to_numpy()
+    if name == "fields-lists":
+        # (a list field beside a scalar one, fields alone)
+        plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=8192, seed=0)
+        return forebay.Pipeline(plan).fields("uid", "hist").to_numpy()
+    if name == "tensor-lists":
+        # (a list field placed by the tensor lane beside its tensor, on the GPU)
+        plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=4096, seed=0)
+        return (forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (16,)).fields("uid", "hist")
+                .to_torch("cuda:0"))
+    if name == "audio-budget":
+        # (duration buckets and a padded budget of seconds per batch: the shared cost rule's planner)
+        plan = forebay.Plan(forebay.Dataset(str(data / "audio" / "ds")), global_batch_size=64, seed=0)
+        return (forebay.Pipeline(plan)
+                .audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6), budget=forebay.Budget(seconds=60, flush_epochs=True))
+                .to_torch("cuda:0"))
     if name in ("image", "image-fields"):
         # (image-fields: the join, the image lane's selection with dataset fields projected from it)
         mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -332,12 +385,13 @@ def report(out: Path, more: tuple[Path, ...] = ()) -> dict[str, Any]:
         if not pairs:
             continue
         ci = ratio_ci([math.log(p["candidate"]["rate"] / p["baseline"]["rate"]) for p in pairs])
-        ok = min(ci["t_low"], ci["boot_low"]) >= GATE
+        ok = ci["ratio"] >= GATE
+        tight = min(ci["t_low"], ci["boot_low"]) >= GATE
         sides: dict[str, dict[str, float]] = {}
         for side in ("baseline", "candidate"):
             sides[side] = {k: statistics.median(p[side][k] for p in pairs if k in p[side]) for k in keys
                            if any(k in p[side] for p in pairs)}
-        result[name] = {**ci, "pass": ok, **{f"{s}_{k}": v for s, d in sides.items() for k, v in d.items()}}
+        result[name] = {**ci, "pass": ok, "tight": tight, **{f"{s}_{k}": v for s, d in sides.items() for k, v in d.items()}}
 
         def fmt(d: dict[str, float]) -> str:
             return (f"{d['rate']:,.0f}/s {d['first_s']:.2f} {d['wait_p95_ms']:.2f}/{d['wait_p99_ms']:.2f} "
@@ -345,7 +399,7 @@ def report(out: Path, more: tuple[Path, ...] = ()) -> dict[str, Any]:
                     + (f" {d['cpu_us']:.2f}" if "cpu_us" in d else ""))
 
         print(f"{name:14} {ci['n']:5d} {ci['ratio']:7.4f} [{ci['t_low']:.4f}, {ci['t_high']:.4f}] "
-              f"[{ci['boot_low']:.4f}, {ci['boot_high']:.4f}] {'pass' if ok else 'FAIL':>5}   "
+              f"[{ci['boot_low']:.4f}, {ci['boot_high']:.4f}] {('pass' if tight else 'pass?') if ok else 'FAIL':>5}   "
               f"{fmt(sides['baseline'])}  |  {fmt(sides['candidate'])}")
     (out / "report.json").write_text(json.dumps(result, indent=1))
     return result

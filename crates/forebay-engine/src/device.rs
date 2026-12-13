@@ -1105,9 +1105,14 @@ impl SmallUploads {
             self.free.push(r);
         }
         let n = bytes.len().max(8);
-        let region = match self.free.pop() {
-            Some(r) if r.len() >= n => r,
-            _ => PinnedRegion::alloc(ctx, n)?,
+        // The smallest free region that holds the bytes; else a new one, rounded up to a power of two so that
+        // uploads whose sizes vary from batch to batch (lists) reuse it.
+        let fit = (0..self.free.len())
+            .filter(|&i| self.free[i].len() >= n)
+            .min_by_key(|&i| self.free[i].len());
+        let region = match fit {
+            Some(i) => self.free.swap_remove(i),
+            None => PinnedRegion::alloc(ctx, n.next_power_of_two())?,
         };
         // SAFETY: the region is free (its last copy completed) or new, and at least n bytes.
         let host = unsafe { std::slice::from_raw_parts_mut(region.as_ptr(), n) };
@@ -1134,58 +1139,184 @@ impl SmallUploads {
 }
 
 /// A dataset column a lane delivers with every batch (`Pipeline.fields`): one value per row, or per unit when the
-/// plan's units carry their own values.
+/// plan's units carry their own values; or a list per row ([`FieldList`]).
 #[derive(Clone)]
 pub struct FieldColumn {
     pub name: String,
-    /// The values, little-endian, `dtype.size()` bytes each (the caller's memory, kept alive by the Arc).
+    /// The values, little-endian, `dtype.size()` bytes each (the caller's memory, kept alive by the Arc): one per
+    /// row, or every row's list end to end.
     pub values: Arc<dyn AsRef<[u8]> + Send + Sync>,
     pub dtype: DType,
+    /// Set for a list column: where each row's list lies in `values`.
+    pub list: Option<FieldList>,
+}
+
+/// A list column's layout: row `r`'s list is values `offsets[r]..offsets[r + 1]`. A batch delivers the lists of
+/// its items end to end (the column's name), their offsets from 0 (`B + 1`, `offsets_key`) and lengths
+/// (`length_key`).
+#[derive(Clone)]
+pub struct FieldList {
+    /// int64 little-endian, one more than the rows, from 0 (the caller's memory, kept alive by the Arc).
+    pub offsets: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    pub offsets_key: String,
+    pub length_key: String,
 }
 
 impl std::fmt::Debug for FieldColumn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "FieldColumn({}, {:?})", self.name, self.dtype)
+        write!(
+            f,
+            "FieldColumn({}, {:?}, list: {})",
+            self.name,
+            self.dtype,
+            self.list.is_some()
+        )
     }
 }
 
+/// One output of a batch's fields: its key, values and shape.
+pub(crate) struct FieldPart {
+    pub name: String,
+    pub out: FieldOut,
+    pub shape: Vec<i64>,
+}
+
 impl FieldColumn {
-    /// The values of items `idx`, packed.
+    /// The values of items `idx`, packed (an item past the column: zero).
     fn gather(&self, idx: &[u64]) -> Vec<u8> {
+        /// (a fixed value size: each copy is one load and store)
+        fn by<const K: usize>(v: &[u8], idx: &[u64], out: &mut [u8]) {
+            for (o, &i) in out.as_chunks_mut::<K>().0.iter_mut().zip(idx) {
+                let i = i as usize * K;
+                if let Some(s) = v.get(i..i + K) {
+                    o.copy_from_slice(s);
+                }
+            }
+        }
         let (v, k) = ((*self.values).as_ref(), self.dtype.size());
-        let mut out = Vec::with_capacity(idx.len() * k);
-        for &i in idx {
-            let i = i as usize * k;
-            out.extend_from_slice(v.get(i..i + k).unwrap_or(&[0; 8][..k]));
+        let mut out = vec![0u8; idx.len() * k];
+        match k {
+            1 => by::<1>(v, idx, &mut out),
+            2 => by::<2>(v, idx, &mut out),
+            4 => by::<4>(v, idx, &mut out),
+            _ => by::<8>(v, idx, &mut out),
         }
         out
+    }
+
+    /// The lists of items `idx` end to end, their offsets from 0 (`idx.len() + 1`) and lengths, the last two as
+    /// int64 little-endian bytes (an item past the column, or at or past `valid`: an empty list).
+    fn gather_lists(
+        &self,
+        list: &FieldList,
+        idx: &[u64],
+        valid: usize,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (v, k) = ((*self.values).as_ref(), self.dtype.size());
+        let offs = (*list.offsets).as_ref();
+        let at = |r: usize| -> Option<usize> {
+            offs.get(r * 8..r * 8 + 8)
+                .map(|b| i64::from_le_bytes(b.try_into().unwrap()) as usize)
+        };
+        let span = |i: u64| -> (usize, usize) {
+            let r = i as usize;
+            match (at(r), at(r + 1)) {
+                (Some(a), Some(b)) if a <= b && b * k <= v.len() => (a, b),
+                _ => (0, 0),
+            }
+        };
+        let pad = idx.len() - valid.min(idx.len());
+        let idx = &idx[..idx.len() - pad];
+        let total: usize = idx.iter().map(|&i| span(i)).map(|(a, b)| b - a).sum();
+        let mut values = Vec::with_capacity(total * k);
+        let mut offsets = Vec::with_capacity((idx.len() + 1) * 8);
+        let mut lengths = Vec::with_capacity(idx.len() * 8);
+        let mut end = 0i64;
+        offsets.extend_from_slice(&0i64.to_le_bytes());
+        for &i in idx {
+            let (a, b) = span(i);
+            values.extend_from_slice(&v[a * k..b * k]);
+            let n = (b - a) as i64;
+            end += n;
+            offsets.extend_from_slice(&end.to_le_bytes());
+            lengths.extend_from_slice(&n.to_le_bytes());
+        }
+        for _ in 0..pad {
+            offsets.extend_from_slice(&end.to_le_bytes());
+            lengths.extend_from_slice(&0i64.to_le_bytes());
+        }
+        (values, offsets, lengths)
     }
 }
 
 /// The batch's fields: the values of items `idx` of each column, uploaded on the lane's stream (`cuda`: the
-/// tensors are ready once `ready`, recorded after this call, completes) or as host tensors.
+/// tensors are ready once `ready`, recorded after this call, completes) or as host tensors. A column's values have
+/// `shape` (whose product is `idx.len()`); a list column gives its values, offsets and lengths (of `shape`), with
+/// the items from `valid` on (a partial batch's padding) as empty lists.
 pub(crate) fn field_tensors(
     cols: &[FieldColumn],
     idx: &[u64],
-    cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &mut SmallUploads)>,
-) -> Result<Vec<(String, FieldOut)>> {
+    valid: usize,
+    shape: &[i64],
+    mut cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &mut SmallUploads)>,
+) -> Result<Vec<FieldPart>> {
     let mut out = Vec::with_capacity(cols.len());
-    match cuda {
-        Some((ctx, stream, up)) => {
-            for c in cols {
-                out.push((
-                    c.name.clone(),
-                    FieldOut::Device(up.upload(ctx, stream, &c.gather(idx))?, c.dtype),
-                ));
-            }
-        }
-        None => {
-            for c in cols {
-                out.push((c.name.clone(), FieldOut::Host(c.gather(idx), c.dtype)));
+    let mut put = |name: &str, bytes: Vec<u8>, dtype: DType, shape: Vec<i64>| -> Result<()> {
+        let f = match cuda.as_mut() {
+            Some((ctx, stream, up)) => FieldOut::Device(up.upload(ctx, stream, &bytes)?, dtype),
+            None => FieldOut::Host(bytes, dtype),
+        };
+        out.push(FieldPart {
+            name: name.to_string(),
+            out: f,
+            shape,
+        });
+        Ok(())
+    };
+    for c in cols {
+        match &c.list {
+            None => put(&c.name, c.gather(idx), c.dtype, shape.to_vec())?,
+            Some(list) => {
+                let (values, offsets, lengths) = c.gather_lists(list, idx, valid);
+                let total = (values.len() / c.dtype.size()) as i64;
+                put(&c.name, values, c.dtype, vec![total])?;
+                put(
+                    &list.offsets_key,
+                    offsets,
+                    DType::I64,
+                    vec![idx.len() as i64 + 1],
+                )?;
+                put(&list.length_key, lengths, DType::I64, shape.to_vec())?;
             }
         }
     }
     Ok(out)
+}
+
+/// One output of [`gather_fields`]: its key, little-endian values, dtype and shape.
+pub type HostField = (String, Vec<u8>, DType, Vec<i64>);
+
+/// The fields of items `idx` in host memory, for lanes that assemble their batches in Python, as
+/// [`field_tensors`] lays them out (the items from `valid` on hold empty lists).
+pub fn gather_fields(cols: &[FieldColumn], idx: &[u64], valid: usize) -> Result<Vec<HostField>> {
+    field_tensors(cols, idx, valid, &[idx.len() as i64], None)?
+        .into_iter()
+        .map(|p| match p.out {
+            FieldOut::Host(bytes, dtype) => Ok((p.name, bytes, dtype, p.shape)),
+            FieldOut::Device(..) => Err(Error::Other("fields: device values".into())),
+        })
+        .collect()
+}
+
+/// The tensors of [`field_tensors`]' parts (device ones ready with `cuda`'s event).
+pub(crate) fn field_batch(
+    parts: Vec<FieldPart>,
+    cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &Arc<CudaEvent>)>,
+) -> Result<Vec<(String, BatchTensor)>> {
+    parts
+        .into_iter()
+        .map(|p| Ok((p.name, p.out.tensor(p.shape, cuda)?)))
+        .collect()
 }
 
 /// A field's batch values before they become a [`BatchTensor`] (device ones once the batch's ready event exists).
@@ -1231,6 +1362,42 @@ impl FieldOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list column gathers its items' lists end to end, with offsets from 0 and lengths; a row past the
+    /// column, and the items from `valid` on, hold empty lists.
+    #[test]
+    fn list_fields_gather_by_item() {
+        let values: Vec<u8> = [10i64, 11, 20, 30, 31, 32]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let offsets: Vec<u8> = [0i64, 2, 3, 3, 6]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let col = FieldColumn {
+            name: "h".into(),
+            values: Arc::new(values),
+            dtype: DType::I64,
+            list: Some(FieldList {
+                offsets: Arc::new(offsets),
+                offsets_key: "h_offsets".into(),
+                length_key: "h_len".into(),
+            }),
+        };
+        let i64s = |b: &[u8]| -> Vec<i64> {
+            b.chunks(8)
+                .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
+                .collect()
+        };
+        let got = gather_fields(std::slice::from_ref(&col), &[3, 0, 9, 1, 3], 4).unwrap();
+        let names: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+        assert_eq!(names, ["h", "h_offsets", "h_len"]);
+        assert_eq!(i64s(&got[0].1), [30, 31, 32, 10, 11, 20]);
+        assert_eq!(got[0].3, [6]);
+        assert_eq!(i64s(&got[1].1), [0, 3, 5, 5, 6, 6]);
+        assert_eq!(i64s(&got[2].1), [3, 2, 0, 1, 0]);
+    }
 
     /// A consumer that keeps every batch: each `take` while it waits for its next batch is a new
     /// region, and the regions it releases are taken again rather than more made.

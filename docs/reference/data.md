@@ -120,5 +120,7 @@
 
 ::: forebay.index.Chat
 
+::: forebay.index.Preference
+
 ::: forebay.tools.union.union
 

@@ -187,6 +187,16 @@ def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs
                 assert pipe.item_at(int(p))["position"] == p
 
 
+@pytest.mark.parametrize("budget", [forebay.Budget(seconds=0), forebay.Budget(seconds=1, quadratic=-1.0),
+                                    forebay.Budget(seconds=1, bucket_seconds=(1.0, 0.0))])
+def test_a_budget_that_cannot_be_planned_is_refused(wavs, budget):
+    """The budget's cost rule is checked when the pipeline opens: positive limits and quadratic term."""
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(wavs), global_batch_size=4, seed=1)).audio(
+        rate=8000, max_seconds=0.25, buckets=[0.18, 0.30], budget=budget).to_numpy()
+    with pytest.raises((RuntimeError, ValueError), match="must be a positive number"):
+        next(iter(pipe))
+
+
 def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
     """Ranks run the same steps; a rank whose share of the last step is past the epoch gets an empty batch."""
     rows, steps = [], []

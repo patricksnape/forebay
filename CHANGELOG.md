@@ -19,7 +19,13 @@ All notable changes to forebay are recorded here. The format follows
   trait, with the `forebay-pointcloud` crate as the worked example. Unstable until 0.1.
 - `.fields(name)` delivers a column of lists of numbers (a recommender's item history) ragged: the samples' lists
   end to end in their stored dtype, beside `forebay.keys.offsets_of(name)` and `forebay.keys.length_of(name)`, with
-  every lane.
+  every lane. The lanes gather them natively with the batch, on the output device, after any replacement; a
+  partial batch's padding samples hold empty lists.
+- `forebay.index.tokenize(column=forebay.index.Preference(prompt, chosen, rejected))` tokenizes preference pairs
+  for DPO or ORPO, as text or chat messages, with the ids TRL's `DPOTrainer` makes, into one table row per pair:
+  each side's ids and a loss mask that masks the prompt. `.fields(*forebay.index.Preference.COLUMNS)` delivers both
+  sides of a pair in the same slot. The language-models guide maps a batch to `DPOTrainer`'s inputs and checks it
+  against TRL's `DataCollatorForPreference`.
 - `forebay.index.table(..., files={})` indexes a table of values alone, such as a recommender's interactions in a
   Parquet file, for `.fields()`.
 - The "Coming from torch DataLoader" guide helps decide whether to switch: what a planned loader knows before each
@@ -218,7 +224,12 @@ All notable changes to forebay are recorded here. The format follows
   identity, and the tensor lane zeroed the failed column and delivered the row's other columns. Images with tensor
   columns replace an example that either lane lost in both. `batch["failures"]` counts each failed example once
   (a row whose two tensors failed counted twice), and `.python(on_error=forebay.OnError.REPLACE)` picks the
-  substitute the same way. Clips keep their per-frame replacement.
+  substitute the same way. A clip is one example: a video clip that fails to decode, or an image clip
+  (`.image(clips=)`) with a frame that fails, is replaced by another clip of the batch with its frames, audio,
+  features, extra, label, `.fields()` values, `row`, `unit`, `position`, `epoch`, `draw`, start and frame numbers.
+  Before, a video clip took another clip's frames, audio and features under the failed clip's label, fields and
+  identity, and an image clip replaced frame by frame. Several cameras replace a clip any camera lost in every
+  camera. `batch["replaced"]` of a video batch lists only real (not padding) slots.
 - A step whose every real example failed raises (`every example of step N failed`) instead of delivering zeros.
 - A saved state's plan fingerprint is versioned (`state["format"]`) and binds the image lane's bucket mapping and a
   `.python` stage's failure policy (`on_error=`) besides the fields it bound before. `load_state_dict` names the
@@ -449,6 +460,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A `forebay.Budget` whose seconds, bucket budgets or quadratic term are not positive numbers raises when the
+  pipeline opens. Such a budget was planned as given (a zero budget gave one clip per batch).
+- An image-clip batch (`.image(clips=)`) delivers one `label`, `position`, `epoch` and `draw` per clip. It delivered
+  the first clip's for every slot (the first `B` of its frames' values).
 - A list column of integers with an empty or missing list in some rows is stored as integers: such a column was
   stored as float64, which rounded values past 2**53.
 - `priming.primed_pipeline` reads a dataset written by `forebay.prime` from a lossless source as PNG. It opened the

@@ -821,7 +821,13 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             Some(Arc::new(DocPlan::new(DocConfig {
                 bounds: bounds(),
                 weights: cfg.weights.clone(),
-                capacity: cfg.seq + 1,
+                rule: forebay_plan::CostRule::new(
+                    forebay_plan::Quantity::Tokens,
+                    (cfg.seq + 1) as f64,
+                    forebay_plan::Fill::Packed,
+                    forebay_plan::Oversized::Cut,
+                )
+                .map_err(Error::Other)?,
                 chunk: cfg.chunk.max(1),
                 pool: cfg.pool.max(1),
                 block: cfg.block.max(n_src as u64),
@@ -910,7 +916,7 @@ pub fn cuts(cfg: &TokenLaneConfig) -> Result<Cuts> {
     };
     let o = open(cfg, &rt)?;
     let dp = o.docs_plan.as_ref().expect("a packing plan");
-    let cap = dp.config().capacity;
+    let cap = dp.config().rule.capacity();
     let sched = Scheduler::new(
         o.transport.clone(),
         forebay_core::Arena::heap(2 * CUT_READ as usize),
@@ -1008,7 +1014,7 @@ pub fn supervision(cfg: &TokenLaneConfig) -> Result<Vec<Supervision>> {
         // The stream's targets: intervals [first, end) of tokens, sorted.
         let intervals: Vec<(u64, u64)> = match &o.docs_plan {
             Some(dp) => {
-                let cap = dp.config().capacity;
+                let cap = dp.config().rule.capacity();
                 dp.config().bounds[s as usize]
                     .windows(2)
                     .map(|w| (w[0] + 1, w[0] + (w[1] - w[0]).min(cap)))

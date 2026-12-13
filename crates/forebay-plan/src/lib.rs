@@ -5,6 +5,7 @@
 pub mod augment;
 pub mod bucket;
 pub mod budget;
+pub mod cost;
 pub mod feistel;
 pub mod items;
 pub mod kernel;
@@ -25,6 +26,7 @@ pub mod window;
 
 pub use bucket::{BucketBatch, BucketCursor};
 pub use budget::{BatchBudget, BudgetBatch};
+pub use cost::{CostRule, Fill, Oversized, Quantity};
 pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
 pub use keys::{Draws, ItemKeys, Op, draw_key};
 pub use mesh::Mesh;

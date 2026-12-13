@@ -221,14 +221,16 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         return
     src = row_source(pipe)
     lanes.append(src)
+    table = isinstance(spec.fn, FieldsOf)
+    builtin = table or isinstance(spec.fn, BytesOf)
     fields = None
     if pipe._fields:
         from forebay import _resolve_fields
 
         fields = _resolve_fields(pipe)  # (typed as the built-in lanes deliver them)
-    # (the built-in stages, fields alone and raw_bytes: the fields go into the batch, gathered by its rows)
-    table = isinstance(spec.fn, FieldsOf)
-    builtin = table or isinstance(spec.fn, BytesOf)
+    # (the built-in stages, fields alone and raw_bytes: the scalar fields go into the batch, gathered by its rows
+    # with NumPy, which releases the GIL to the reader thread; a function's samples hold them. The list fields are
+    # gathered natively by the delivered rows, after this stage: `Pipeline._per_step`.)
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 

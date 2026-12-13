@@ -3,8 +3,9 @@
 //!
 //! Each source is a list of documents (consecutive token ranges of its stream). Documents are grouped into chunks
 //! of `chunk` consecutive documents (one read each); every epoch permutes the chunks, consecutive runs of `pool`
-//! permuted chunks form a pool, the documents of a pool are packed into bins of `capacity` tokens (best fit,
-//! longest first; a document longer than the capacity fills a bin of its own and is cut to it), and the pool's
+//! permuted chunks form a pool, the documents of a pool are packed into bins of the cost rule's capacity in tokens
+//! (best fit, longest first; a document longer than the capacity fills a bin of its own and is cut to it: a packed
+//! rule that cuts oversized samples, [`crate::cost`]), and the pool's
 //! bins are permuted. A sample is a bin. Sources are blended by weight as in [`crate::tokens`] ([`Blend`]), each
 //! source running through its own epochs.
 //!
@@ -13,6 +14,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use crate::cost::{CostRule, Fill, Oversized, Quantity};
 use crate::feistel::Feistel;
 use crate::tokens::Blend;
 
@@ -23,8 +25,9 @@ pub struct DocConfig {
     /// entries, increasing).
     pub bounds: Vec<Vec<u64>>,
     pub weights: Vec<f64>,
-    /// Tokens per sample (`seq + 1`).
-    pub capacity: u64,
+    /// The cost rule: tokens, packed, with oversized documents cut; its limit is the tokens per sample
+    /// (`seq + 1`).
+    pub rule: CostRule,
     /// Documents per chunk (one read).
     pub chunk: u64,
     /// Chunks per pool.
@@ -72,16 +75,22 @@ pub struct DocPlan {
 
 impl DocPlan {
     /// # Panics
-    /// No source, a source with no document, weights of another length, or a zero `capacity`, `chunk`, `pool` or
-    /// `block`.
+    /// No source, a source with no document, weights of another length, a rule that is not packed tokens cut to
+    /// a capacity of at least one, or a zero `chunk`, `pool` or `block`.
     pub fn new(cfg: DocConfig) -> Self {
         assert!(
             !cfg.bounds.is_empty() && cfg.weights.len() == cfg.bounds.len(),
             "a weight per source"
         );
         assert!(
-            cfg.capacity > 0 && cfg.chunk > 0 && cfg.pool > 0 && cfg.block > 0,
+            cfg.rule.capacity() > 0 && cfg.chunk > 0 && cfg.pool > 0 && cfg.block > 0,
             "positive sizes"
+        );
+        assert!(
+            cfg.rule.quantity == Quantity::Tokens
+                && cfg.rule.fill == Fill::Packed
+                && cfg.rule.oversized == Oversized::Cut,
+            "packing packs tokens and cuts oversized documents"
         );
         for (s, b) in cfg.bounds.iter().enumerate() {
             assert!(b.len() >= 2, "source {s} holds no document");
@@ -223,7 +232,7 @@ impl DocPlan {
                 let ch = if c.ordered { j } else { perm.apply(j) };
                 for d in ch * c.chunk..((ch + 1) * c.chunk).min(n) {
                     let len = bounds[d as usize + 1] - bounds[d as usize];
-                    docs.push((len.min(c.capacity), d));
+                    docs.push((c.rule.kept(len), d));
                 }
             }
             // Best fit, longest first: each document into the fullest bin it fits.
@@ -241,8 +250,8 @@ impl DocPlan {
                     }
                     None => {
                         bins.push(vec![d]);
-                        if c.capacity > len {
-                            free.insert((c.capacity - len, bins.len() - 1));
+                        if c.rule.capacity() > len {
+                            free.insert((c.rule.capacity() - len, bins.len() - 1));
                         }
                     }
                 }
@@ -294,7 +303,7 @@ mod tests {
                 })
                 .collect(),
             weights,
-            capacity: 100,
+            rule: CostRule::new(Quantity::Tokens, 100.0, Fill::Packed, Oversized::Cut).unwrap(),
             chunk: 8,
             pool: 4,
             block: 16,

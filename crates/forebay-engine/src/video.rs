@@ -4123,18 +4123,23 @@ impl VideoLane {
                 }
             }
         }
-        // Decode failures: fill the slot with a copy of the next decoded item (cyclically), frames on
-        // the lane stream (host: a copy) and audio in the pinned buffer before its upload.
+        // A failed clip is replaced, whole, by another example of the batch (crate::example): its frames on the
+        // lane stream (host: a copy), audio in the pinned buffer before its upload, features, and below its
+        // label, row, unit, position, start, frame numbers, crop and fields.
+        let valid = self.epochs.valid(b.step);
         let failed = b.failed.lock().unwrap().clone();
+        let failures = crate::example::failed_examples(&failed, valid as usize);
+        let subs = match crate::example::resolve(&failed, valid as usize) {
+            crate::example::Resolution::Intact => None,
+            crate::example::Resolution::Substituted(src) => Some(src),
+            crate::example::Resolution::Lost => {
+                return Err(crate::example::lost("video lane", b.step));
+            }
+        };
         let mut replaced = Vec::new();
-        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
-            let bsz = failed.len();
+        if let Some(subs) = &subs {
             let slot_bytes = frames as usize * 3 * (h * w) as usize;
-            for (s, _) in failed.iter().enumerate().filter(|(_, f)| **f) {
-                let src = (1..bsz)
-                    .map(|d| (s + d) % bsz)
-                    .find(|&k| !failed[k])
-                    .unwrap();
+            for (s, &src) in subs.iter().enumerate().filter(|&(s, &j)| s != j) {
                 let (to, from) = (
                     b.out_ptr + (s * slot_bytes) as u64,
                     b.out_ptr + (src * slot_bytes) as u64,
@@ -4175,9 +4180,30 @@ impl VideoLane {
                     let mut fl = b.feat_len.lock().unwrap();
                     fl[k][s] = fl[k][src];
                 }
-                replaced.push((s, src));
+                if (s as u64) < valid {
+                    replaced.push((s, src));
+                }
             }
         }
+        let subs = subs.as_deref();
+        let gather = |v: &Mutex<Vec<u64>>| crate::example::gather(&v.lock().unwrap(), subs);
+        let (rows, units, positions) = (gather(&b.rows), gather(&b.units), gather(&b.positions));
+        let labels = crate::example::gather(&b.labels.lock().unwrap(), subs);
+        let starts = crate::example::gather(&b.starts.lock().unwrap(), subs);
+        let crops = crate::example::gather(&b.crops.lock().unwrap(), subs);
+        let frame_index = {
+            // (frames per clip: [B * frames], row-major)
+            let fi = b.frame_index.lock().unwrap();
+            match subs {
+                Some(src) if fi.len() == src.len() * frames as usize => {
+                    let t = frames as usize;
+                    src.iter()
+                        .flat_map(|&j| fi[j * t..(j + 1) * t].iter().copied())
+                        .collect()
+                }
+                _ => fi.clone(),
+            }
+        };
         let out = b
             .out
             .lock()
@@ -4185,10 +4211,10 @@ impl VideoLane {
             .take()
             .ok_or_else(|| Error::Other("batch taken".into()))?;
         let fshape = vec![self.cfg.batch as i64, frames as i64, 3, h as i64, w as i64];
-        let field_idx: Vec<u64> = if self.cfg.fields_by_unit {
-            b.units.lock().unwrap().clone()
+        let field_idx: &[u64] = if self.cfg.fields_by_unit {
+            &units
         } else {
-            b.rows.lock().unwrap().clone()
+            &rows
         };
         let (frames, audio, label_tensor, fields) = match (&mut self.cuda, out) {
             (Some(cu), BatchOut::Cuda(out)) => {
@@ -4210,27 +4236,18 @@ impl VideoLane {
                     }
                     _ => None,
                 };
-                let labels: Vec<i64> = b.labels.lock().unwrap().clone();
                 let label_buf = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
                 let fields = crate::device::field_tensors(
                     &self.cfg.fields,
-                    &field_idx,
+                    field_idx,
+                    valid as usize,
+                    &[field_idx.len() as i64],
                     Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
                 )?;
                 let ready = Arc::new(cu.ctx.new_event(None)?);
                 ready.record(&cu.stream)?;
-                let fields = fields
-                    .into_iter()
-                    .map(|(n, f)| {
-                        Ok((
-                            n,
-                            f.tensor(
-                                vec![field_idx.len() as i64],
-                                Some((&cu.ctx, &cu.stream, &ready)),
-                            )?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let fields =
+                    crate::device::field_batch(fields, Some((&cu.ctx, &cu.stream, &ready)))?;
                 let ordinal = cu.ctx.ordinal() as i32;
                 let label_tensor = BatchTensor::Cuda(DeviceTensor::owned(
                     cu.ctx.clone(),
@@ -4282,10 +4299,16 @@ impl VideoLane {
                     }
                     _ => None,
                 };
-                let fields = crate::device::field_tensors(&self.cfg.fields, &field_idx, None)?
-                    .into_iter()
-                    .map(|(n, f)| Ok((n, f.tensor(vec![field_idx.len() as i64], None)?)))
-                    .collect::<Result<Vec<_>>>()?;
+                let fields = crate::device::field_batch(
+                    crate::device::field_tensors(
+                        &self.cfg.fields,
+                        field_idx,
+                        valid as usize,
+                        &[field_idx.len() as i64],
+                        None,
+                    )?,
+                    None,
+                )?;
                 (BatchTensor::Host(frames), audio, None, fields)
             }
             _ => {
@@ -4338,32 +4361,31 @@ impl VideoLane {
             feats.push((t, len));
         }
         let shape = b.shape;
-        let positions = b.positions.lock().unwrap().clone();
-        let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(b.step));
+        let epochs = self.epochs.epochs(&positions);
         self.epochs.delivered(b.step);
         Ok(VideoBatch {
             step: b.step,
             frames,
-            labels: b.labels.lock().unwrap().clone(),
+            labels,
             label_tensor,
             fields,
-            rows: b.rows.lock().unwrap().clone(),
-            units: b.units.lock().unwrap().clone(),
+            rows,
+            units,
             positions,
             epochs,
             valid,
-            starts: b.starts.lock().unwrap().clone(),
+            starts,
             skipped: b.skipped.load(Relaxed),
             replaced,
             end_position: b.end_position.load(Relaxed),
             audio,
             feats,
-            failures: b.fails.load(Relaxed),
+            failures,
             bucket: b.bucket,
             shape,
             short: b.short.load(Relaxed),
-            frame_index: b.frame_index.lock().unwrap().clone(),
-            crops: b.crops.lock().unwrap().clone(),
+            frame_index,
+            crops,
         })
     }
 

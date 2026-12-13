@@ -865,28 +865,111 @@ impl AsRef<[u8]> for FieldValues {
     }
 }
 
-/// `Pipeline.fields` columns: (name, a C-contiguous uint8 view of the values, the values' dtype name).
-fn field_columns(
-    fields: Vec<(String, Bound<'_, PyAny>, String)>,
-) -> PyResult<Vec<forebay_engine::FieldColumn>> {
+/// A lane's `fields=` argument: per column (name, a C-contiguous uint8 view of the values, the values' dtype
+/// name, and for a list column (a C-contiguous int64 array of offsets, the offsets' key, the lengths' key)).
+pub(crate) type FieldArgs<'py> = Vec<(
+    String,
+    Bound<'py, PyAny>,
+    String,
+    Option<(Bound<'py, PyAny>, String, String)>,
+)>;
+
+/// A C-contiguous buffer of `values` (a field's).
+fn field_buffer(name: &str, values: &Bound<'_, PyAny>) -> PyResult<FieldValues> {
+    let buf = pyo3::buffer::PyBuffer::<u8>::get(values)?;
+    if !buf.is_c_contiguous() {
+        return Err(PyValueError::new_err(format!(
+            "fields: {name}: values must be C-contiguous"
+        )));
+    }
+    Ok(FieldValues { buf })
+}
+
+/// `Pipeline.fields` columns of a lane's `fields=` argument ([`FieldArgs`]).
+fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_engine::FieldColumn>> {
     fields
         .into_iter()
-        .map(|(name, values, dtype)| {
-            let buf = pyo3::buffer::PyBuffer::<u8>::get(&values)?;
-            if !buf.is_c_contiguous() {
-                return Err(PyValueError::new_err(format!(
-                    "fields: {name}: values must be C-contiguous"
-                )));
-            }
+        .map(|(name, values, dtype, list)| {
+            let values = field_buffer(&name, &values)?;
             let dtype = DType::parse(&dtype)
                 .map_err(|e| PyValueError::new_err(format!("fields: {name}: {e}")))?;
+            let list = match list {
+                None => None,
+                Some((offsets, offsets_key, length_key)) => {
+                    let offsets = field_buffer(&name, &offsets)?;
+                    let n = offsets.as_ref().len();
+                    let rows = n / 8;
+                    let ok = n.is_multiple_of(8) && rows >= 1 && {
+                        let o = |r: usize| {
+                            i64::from_le_bytes(offsets.as_ref()[r * 8..r * 8 + 8].try_into().unwrap())
+                        };
+                        o(0) == 0
+                            && (1..rows).all(|r| o(r) >= o(r - 1))
+                            && o(rows - 1) as usize * dtype.size() == values.as_ref().len()
+                    };
+                    if !ok {
+                        return Err(PyValueError::new_err(format!(
+                            "fields: {name}: list offsets must be int64, from 0, non-decreasing, ending at the \
+                             values' length"
+                        )));
+                    }
+                    Some(forebay_engine::FieldList {
+                        offsets: std::sync::Arc::new(offsets),
+                        offsets_key,
+                        length_key,
+                    })
+                }
+            };
             Ok(forebay_engine::FieldColumn {
                 name,
-                values: std::sync::Arc::new(FieldValues { buf }),
+                values: std::sync::Arc::new(values),
                 dtype,
+                list,
             })
         })
         .collect()
+}
+
+/// One gathered field output: key, little-endian values, numpy dtype name, shape.
+type GatheredField<'py> = (String, Bound<'py, PyByteArray>, &'static str, Vec<i64>);
+
+/// The `Pipeline.fields` gather of lanes that assemble their batches in Python (fields alone, raw bytes, the
+/// Python stage, decoders): the engine lanes' gather, run on the caller's thread.
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct FieldGather {
+    cols: Vec<forebay_engine::FieldColumn>,
+}
+
+#[pymethods]
+impl FieldGather {
+    #[new]
+    fn new(fields: FieldArgs<'_>) -> PyResult<Self> {
+        Ok(FieldGather {
+            cols: field_columns(fields)?,
+        })
+    }
+
+    /// The fields of `rows` (int64): per output (key, little-endian values, numpy dtype name, shape); the rows
+    /// from `valid` on (a partial batch's padding) hold empty lists.
+    fn gather<'py>(
+        &self,
+        py: Python<'py>,
+        rows: &Bound<'py, PyAny>,
+        valid: usize,
+    ) -> PyResult<Vec<GatheredField<'py>>> {
+        let rows = crate::borrowed::Borrowed::<i64>::get(rows, "FieldGather.gather: rows")?;
+        let idx: Vec<u64> = rows.slice().iter().map(|&r| r.max(0) as u64).collect();
+        // (without the GIL, as NumPy's gathers: the Python stage's reader thread runs meanwhile)
+        let got = py
+            .detach(|| forebay_engine::gather_fields(&self.cols, &idx, valid))
+            .map_err(err)?;
+        Ok(got
+            .into_iter()
+            .map(|(name, bytes, dtype, shape)| {
+                (name, PyByteArray::new(py, &bytes), dtype.name(), shape)
+            })
+            .collect())
+    }
 }
 
 /// Run `f` on a lane under its lock, with the GIL released while waiting for the lock. `next` holds the lock for a
@@ -1252,7 +1335,7 @@ impl ImageLane {
         short_edge: Option<(Vec<u32>, u32, u32)>,
         item_sizes: Option<Vec<(u32, u32)>>,
         interpolation: &str,
-        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        fields: Option<FieldArgs<'_>>,
         pixels: Option<(u32, String)>,
         jpeg2000: &str,
         nvjpeg2k_lib: Option<std::path::PathBuf>,
@@ -2361,7 +2444,7 @@ impl VideoLane {
         gpu_pool_mb: usize,
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
-        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        fields: Option<FieldArgs<'_>>,
         fields_by_unit: bool,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
@@ -3460,7 +3543,7 @@ impl TensorLane {
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
-        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        fields: Option<FieldArgs<'_>>,
         threads: usize,
         nvcomp_lib: Option<String>,
     ) -> PyResult<Self> {
@@ -3884,7 +3967,7 @@ impl AudioLane {
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
-        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        fields: Option<FieldArgs<'_>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -4252,6 +4335,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PatchPlanner>()?;
     m.add_class::<RowSource>()?;
     m.add_class::<Blob>()?;
+    m.add_class::<FieldGather>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }

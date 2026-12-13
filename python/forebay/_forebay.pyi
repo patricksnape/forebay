@@ -22,6 +22,9 @@ _Arr: TypeAlias = tuple[bytes, str, list[int]]
 _Ints: TypeAlias = NDArray | Sequence[int]
 _PackedBoxes: TypeAlias = tuple[bytearray, bytearray, list[int]]  # (float32 [m, 4], int64 [m], boxes per image)
 _Floats: TypeAlias = NDArray | Sequence[float]
+#: A lane's `fields=` column: (name, values as uint8, dtype name, and for a list column (int64 offsets, offsets
+#: key, lengths key)).
+_FieldArg: TypeAlias = tuple[str, NDArray, str, tuple[NDArray, str, str] | None]
 #: forebay.Tuning.as_kw(): field -> value (None: the default). Must be a dict.
 _TuningKw: TypeAlias = dict[str, int | None]
 #: A planner's table: column name -> one list per column (element type by column).
@@ -64,7 +67,7 @@ __all__ = [
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
-    "inject_failures", "PatchPlanner", "RowSource", "Blob", "build_pack", "decoders", "decoder_outputs", "Column",
+    "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "build_pack", "decoders", "decoder_outputs", "Column",
     "DecodeLane",
 ]
 
@@ -1167,7 +1170,7 @@ class ImageLane:
         short_edge: tuple[Sequence[int], int, int] | None = ...,
         item_sizes: Sequence[tuple[int, int]] | None = ...,
         interpolation: str = ...,
-        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        fields: Sequence[_FieldArg] | None = ...,
         pixels: tuple[int, str] | None = ...,
         jpeg2000: str = ...,
         nvjpeg2k_lib: str | None = ...,
@@ -1396,7 +1399,7 @@ class VideoLane:
         gpu_pool_mb: int = ...,
         unit_clamp: Sequence[tuple[float, float]] | None = ...,
         blob: str = ...,
-        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        fields: Sequence[_FieldArg] | None = ...,
         fields_by_unit: bool = ...,
     ) -> Self: ...
     @property
@@ -1610,7 +1613,7 @@ class TensorLane:
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
-        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        fields: Sequence[_FieldArg] | None = ...,
         threads: int = ...,
         nvcomp_lib: str | None = ...,
     ) -> Self: ...
@@ -1711,7 +1714,7 @@ class AudioLane:
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
         budget: _BudgetArgs | None = ...,
-        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        fields: Sequence[_FieldArg] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1839,6 +1842,16 @@ class Blob:
     def __release_buffer__(self, buffer: memoryview, /) -> None: ...
     def __len__(self) -> int: ...
     def __bytes__(self) -> bytes: ...
+
+@final
+class FieldGather:
+    """The `Pipeline.fields` gather of lanes that assemble their batches in Python: the engine lanes' gather."""
+
+    def __new__(cls, fields: Sequence[_FieldArg]) -> FieldGather: ...
+    def gather(self, rows: NDArray, valid: int) -> list[tuple[str, bytearray, str, list[int]]]:
+        """The fields of `rows` (int64): per output (key, little-endian values, numpy dtype name, shape).
+
+        The rows from `valid` on hold empty lists."""
 
 @final
 class RowSource:

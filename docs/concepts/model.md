@@ -301,8 +301,9 @@ keeps going and counts what it could not read.
 
 - A sample whose bytes cannot be read or decoded is replaced, whole, by another sample of the same batch: the next
   one that succeeded, wrapping around. Every output of the slot comes from the substitute (pixels or tensors,
-  label, fields, `row`, `position`, `epoch` and `draw`), so slot i of every output is one sample. It is counted
-  once in `batch["failures"]`. A step whose every sample failed raises instead.
+  label, fields, `row`, `position`, `epoch` and `draw`), so slot i of every output is one sample. A clip is one
+  sample: a video clip that fails, or an image clip with a frame that fails, takes another clip with its frames,
+  audio and features. It is counted once in `batch["failures"]`. A step whose every sample failed raises instead.
 - An item the plan cannot read at all is skipped, and the batch is filled from the items after it. It is
   counted in `batch["skipped"]`. This is the one case where `position` falls behind `step * local_batch_size`.
 
