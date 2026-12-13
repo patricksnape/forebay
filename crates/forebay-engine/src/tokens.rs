@@ -22,6 +22,7 @@ use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use crate::group::{Group, GroupPlan};
 use crate::rows::Locs;
 use crate::{Error, Result};
 
@@ -540,6 +541,65 @@ impl Item {
     }
 }
 
+/// The token plan's groups: each rank's positions of a step, with the window or packed bin at each. The lane's
+/// worker plans its steps from them, and the previews read the same.
+#[derive(Clone)]
+pub struct TokenGroups {
+    plan: Arc<TokenPlan>,
+    docs_plan: Option<Arc<DocPlan>>,
+    steps: Steps,
+    /// This rank's slots per step.
+    local: u64,
+    rank: crate::Rank,
+}
+
+impl TokenGroups {
+    /// The sample at stream position `p`.
+    pub fn item(&self, p: u64) -> Item {
+        let q = self.steps.sample(p);
+        match &self.docs_plan {
+            Some(dp) => Item::Bin(dp.sample(q)),
+            None => Item::Window(self.plan.window(q)),
+        }
+    }
+
+    /// This rank's positions of step `t`.
+    pub fn positions(&self, t: u64) -> std::ops::Range<u64> {
+        let first = t * self.local * self.rank.size + self.rank.rank * self.local;
+        first..first + self.local
+    }
+
+    /// Real samples of this rank in step `t` ([`Steps::valid`]).
+    pub fn valid(&self, t: u64) -> u64 {
+        self.steps.valid(t, self.rank.size, self.rank.rank)
+    }
+}
+
+impl TokenGroups {
+    /// The group of step `t` (the cursor's group, without advancing a cursor).
+    pub fn group(&self, t: u64) -> Group<Vec<(u64, Item)>> {
+        Group {
+            step: t,
+            rank: self.rank.rank,
+            slots: self.local as usize,
+            valid_prefix: self.valid(t) as usize,
+            selection: self.positions(t).map(|p| (p, self.item(p))).collect(),
+        }
+    }
+}
+
+impl GroupPlan for TokenGroups {
+    type Cursor = u64;
+    /// Each slot's stream position and sample.
+    type Selection = Vec<(u64, Item)>;
+
+    fn next_group(&self, cursor: &mut u64) -> Result<Group<Self::Selection>> {
+        let g = self.group(*cursor);
+        *cursor += 1;
+        Ok(g)
+    }
+}
+
 impl Opened {
     /// The sample at stream position `p`.
     pub fn item(&self, p: u64) -> Item {
@@ -547,6 +607,17 @@ impl Opened {
         match &self.docs_plan {
             Some(dp) => Item::Bin(dp.sample(q)),
             None => Item::Window(self.plan.window(q)),
+        }
+    }
+
+    /// The groups of rank `rank`, `local` samples per step.
+    pub fn groups(&self, local: u64, rank: crate::Rank) -> TokenGroups {
+        TokenGroups {
+            plan: self.plan.clone(),
+            docs_plan: self.docs_plan.clone(),
+            steps: self.steps,
+            local,
+            rank,
         }
     }
 
@@ -1015,6 +1086,8 @@ pub struct TokenPlanner {
     pub batch: u64,
     pub rank: crate::Rank,
     pub token_bytes: u64,
+    /// Each step's samples: the groups the lane's worker plans.
+    pub groups: TokenGroups,
 }
 
 impl TokenPlanner {
@@ -1027,8 +1100,10 @@ impl TokenPlanner {
             loss_mask: false,
             ..cfg.clone()
         };
+        let opened = open(cfg, &rt)?;
         Ok(TokenPlanner {
-            opened: open(cfg, &rt)?,
+            groups: opened.groups(cfg.batch as u64, cfg.rank),
+            opened,
             batch: cfg.batch as u64,
             rank: cfg.rank,
             token_bytes: cfg.token_bytes as u64,
@@ -1055,13 +1130,12 @@ impl TokenPlanner {
 
     /// Real samples of this rank in step `t` ([`Steps::valid`]).
     pub fn valid(&self, t: u64) -> u64 {
-        self.opened.steps.valid(t, self.rank.size, self.rank.rank)
+        self.groups.valid(t)
     }
 
     /// This rank's positions of step `t`.
     pub fn positions(&self, t: u64) -> std::ops::Range<u64> {
-        let first = t * self.global_batch() + self.rank.rank * self.batch;
-        first..first + self.batch
+        self.groups.positions(t)
     }
 }
 
@@ -1090,6 +1164,8 @@ struct Held {
 impl TokenLane {
     pub fn new(cfg: TokenLaneConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(4)?;
+        let opened = open(&cfg, &rt)?;
+        let groups = opened.groups(cfg.batch as u64, cfg.rank);
         let Opened {
             plan,
             transport,
@@ -1099,8 +1175,8 @@ impl TokenLane {
             doc_starts,
             loss_locs,
             docs_plan,
-            steps,
-        } = open(&cfg, &rt)?;
+            steps: _,
+        } = opened;
         let ctx = match cfg.device {
             Device::Cpu => None,
             Device::Cuda(d) => {
@@ -1153,7 +1229,7 @@ impl TokenLane {
         let stop = Arc::new(AtomicBool::new(false));
         let held = Arc::new(Held::default());
         let w = Worker {
-            steps,
+            groups,
             held: held.clone(),
             cfg: cfg.clone(),
             plan: plan.clone(),
@@ -1375,7 +1451,8 @@ impl<'a> Shaped<'a> {
 }
 
 struct Worker {
-    steps: Steps,
+    /// Each step's samples.
+    groups: TokenGroups,
     held: Arc<Held>,
     docs_plan: Option<Arc<DocPlan>>,
     doc_starts: Arc<Vec<Vec<u64>>>,
@@ -1404,7 +1481,7 @@ struct Keep {
 /// The chunks a worker holds.
 type Chunks = HashMap<ChunkKey, (Arc<Chunk>, Keep)>;
 
-/// The reads of one chunk, in a [`Group`]: its ids' spans, and (with a loss mask) its mask's spans.
+/// The reads of one chunk, in a [`ChunkGroup`]: its ids' spans, and (with a loss mask) its mask's spans.
 struct ChunkReads {
     first: u64,
     /// The chunk's bytes.
@@ -1468,7 +1545,7 @@ impl ChunkReads {
 
 /// The chunks one step is first to need, read by one task: their reads go out together, and the step waits for
 /// the task. Each chunk comes with how long it is kept.
-struct Group {
+struct ChunkGroup {
     keys: Vec<(ChunkKey, Keep)>,
     task: tokio::task::JoinHandle<Result<Vec<Arc<Chunk>>>>,
 }
@@ -1479,34 +1556,13 @@ struct Planned {
     items: Vec<(u64, Item)>,
     /// Its real samples, a prefix of `items` (the rest is a Partial epoch's padding: never read).
     valid: usize,
-    group: Option<Group>,
+    group: Option<ChunkGroup>,
 }
 
 /// The most steps a worker plans ahead of the one it assembles.
 const MAX_AHEAD: usize = 4096;
 
 impl Worker {
-    /// Step `t`'s items for this rank: `(position, item)`.
-    fn step_items(&self, t: u64) -> Vec<(u64, Item)> {
-        let b = self.cfg.batch as u64;
-        let first = t * b * self.cfg.rank.size + self.cfg.rank.rank * b;
-        (first..first + b)
-            .map(|p| {
-                let q = self.steps.sample(p);
-                let it = match &self.docs_plan {
-                    Some(dp) => Item::Bin(dp.sample(q)),
-                    None => Item::Window(self.plan.window(q)),
-                };
-                (p, it)
-            })
-            .collect()
-    }
-
-    /// Real samples of this rank in step `t` ([`Steps::valid`]).
-    fn valid(&self, t: u64) -> usize {
-        self.steps.valid(t, self.cfg.rank.size, self.cfg.rank.rank) as usize
-    }
-
     /// The chunks an item reads (sorted).
     fn item_chunks(&self, it: &Item) -> Vec<u64> {
         match (it, &self.docs_plan) {
@@ -1543,7 +1599,7 @@ impl Worker {
     /// Read the chunks `wanted` (source, epoch, chunk; with how long each is kept) in one task: each chunk's token
     /// range, span by span across shards. The task starts all the reads, and each chunk is complete when its own
     /// reads are.
-    fn read_group(&self, wanted: Vec<(ChunkKey, Keep)>) -> Group {
+    fn read_group(&self, wanted: Vec<(ChunkKey, Keep)>) -> ChunkGroup {
         let tb = self.cfg.token_bytes as u64;
         let chunks: Vec<ChunkReads> = wanted
             .iter()
@@ -1607,7 +1663,7 @@ impl Worker {
                 .into_iter()
                 .collect()
         });
-        Group { keys: wanted, task }
+        ChunkGroup { keys: wanted, task }
     }
 
     async fn run(self) {
@@ -1631,8 +1687,14 @@ impl Worker {
                 if !more {
                     break;
                 }
-                let items = self.step_items(next_plan);
-                let valid = self.valid(next_plan);
+                let g = match self.groups.next_group(&mut next_plan) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        let _ = self.tx.send(Err(e));
+                        return;
+                    }
+                };
+                let (items, valid) = (g.selection, g.valid_prefix);
                 let mut wanted: Vec<(ChunkKey, Keep)> = Vec::new();
                 for (_, it) in &items[..valid] {
                     for c in self.item_chunks(it) {
@@ -1644,12 +1706,11 @@ impl Worker {
                 }
                 let group = (!wanted.is_empty()).then(|| self.read_group(wanted));
                 ahead.push_back(Planned {
-                    step: next_plan,
+                    step: g.step,
                     items,
                     valid,
                     group,
                 });
-                next_plan += 1;
             }
             let Planned {
                 step: t,
@@ -2054,6 +2115,36 @@ mod tests {
                 vec![(0, 2), (0, 3), (2, 2), (2, 3)]
             };
             assert_eq!(got, want, "rank {rank}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_planners_groups_are_what_the_lane_delivers() {
+        // Two sources, shuffled, a Partial tail on two ranks: the preview planner's groups (positions, windows,
+        // epochs, real prefix) are the delivered batches', step by step.
+        let (dir, sources) = dataset("groups", &[(0, 300), (1, 170)]);
+        for rank in 0..2u64 {
+            let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 3, 8, sources.clone());
+            cfg.last = Last::Partial;
+            cfg.rank = crate::Rank { size: 2, rank };
+            let planner = TokenPlanner::new(&cfg).unwrap();
+            let mut lane = TokenLane::new(cfg).unwrap();
+            let mut cursor = 0;
+            for _ in 0..24 {
+                let g = planner.groups.next_group(&mut cursor).unwrap();
+                let b = lane.next_batch().unwrap();
+                assert_eq!((g.step, g.rank, g.slots), (b.step, rank, 3));
+                assert_eq!(g.valid_prefix, b.valid);
+                let o = &planner.opened;
+                let places: Vec<u64> = g.selection.iter().map(|(_, it)| o.place(it).0).collect();
+                let positions: Vec<u64> = g.selection.iter().map(|(p, _)| *p).collect();
+                let epochs: Vec<u64> = g.selection.iter().map(|(_, it)| it.epoch()).collect();
+                assert_eq!(positions, b.positions);
+                assert_eq!(places, b.windows);
+                assert_eq!(epochs, b.epochs);
+            }
+            assert_eq!(cursor, 24);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

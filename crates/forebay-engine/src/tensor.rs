@@ -25,6 +25,7 @@ use futures::StreamExt;
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use crate::group::{Group, GroupPlan, RowGroups, RowSelection};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
@@ -321,6 +322,22 @@ fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSamp
     )
 }
 
+/// The lane's groups: each step's rows, from the plan or the window plan.
+fn row_groups(
+    cfg: &TensorConfig,
+    plan: &Arc<Plan<PerSample>>,
+    window: Option<&Arc<forebay_plan::WindowPlan>>,
+) -> RowGroups {
+    RowGroups::new(
+        plan.clone(),
+        window.cloned(),
+        cfg.batch as u64,
+        cfg.rank,
+        cfg.seed,
+        cfg.draws,
+    )
+}
+
 /// Per planned item, in step order.
 #[derive(Debug, Clone, Default)]
 pub struct TensorSampleTable {
@@ -407,6 +424,8 @@ pub struct TensorPlanner {
     locs: Locs,
     labels: Option<forebay_manifest::IntColumn>,
     plan: Arc<Plan<PerSample>>,
+    /// Each step's rows: the groups the lane's IO task takes.
+    groups: RowGroups,
 }
 
 impl TensorPlanner {
@@ -461,7 +480,9 @@ impl TensorPlanner {
         repeats_of(&cfg, locs.len() as u64)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, locs.len() as u64);
         let window = tensor_window(&cfg, &locs)?;
+        let groups = row_groups(&cfg, &plan, window.as_ref());
         Ok(TensorPlanner {
+            groups,
             window,
             cfg,
             locs,
@@ -492,15 +513,18 @@ impl TensorPlanner {
         let cfg = &self.cfg;
         let io = IoConfig::default();
         let s0 = start.unwrap_or(cfg.start_step);
-        let g = cfg.batch as u64 * cfg.rank.size;
         let (mut st, mut tt) = (TensorSampleTable::default(), TensorStepTable::default());
         let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
         for s in s0..s0 + steps {
-            let b = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
-            let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
+            let grp = self.groups.group(s);
+            let b = grp
+                .selection
+                .window
+                .as_ref()
+                .expect("a window plan's groups keep its batch");
             let mut bytes = 0u64;
-            for (i, x) in b.uses.iter().enumerate() {
-                let row = &self.locs.row(x.unit);
+            for (i, x) in grp.selection.uses.iter().enumerate() {
+                let row = &self.locs.row(x.row);
                 let item: u64 = row.iter().map(|l| l.2 as u64).sum();
                 let ok = cfg
                     .tensors
@@ -509,11 +533,11 @@ impl TensorPlanner {
                     .all(|(sp, l)| sp.stored_ok(l.2 as usize));
                 st.step.push(s);
                 st.slot.push(i as u32);
-                st.position.push(pos0 + i as u64);
-                st.epoch.push(b.epoch);
-                st.row.push(x.unit);
+                st.position.push(x.position);
+                st.epoch.push(x.epoch);
+                st.row.push(x.row);
                 st.label
-                    .push(self.labels.as_ref().map_or(-1, |l| l.get(x.unit)));
+                    .push(self.labels.as_ref().map_or(-1, |l| l.get(x.row)));
                 st.bytes.push(item);
                 st.ok.push(ok);
                 bytes += item;
@@ -536,8 +560,9 @@ impl TensorPlanner {
                 }
             }
             tt.step.push(s);
-            tt.samples.push(b.uses.len() as u32);
-            tt.reads.push((b.uses.len() * cfg.tensors.len()) as u32);
+            tt.samples.push(grp.selection.uses.len() as u32);
+            tt.reads
+                .push((grp.selection.uses.len() * cfg.tensors.len()) as u32);
             tt.bytes.push(bytes);
             tt.gets.push(gets);
             tt.fetched.push(fetched);
@@ -557,9 +582,9 @@ impl TensorPlanner {
         if let (Some(wp), None) = (&self.window, shuffle) {
             return self.window_tables(wp, start, steps);
         }
-        let plan = match shuffle {
-            Some(sh) => tensor_plan(cfg, sh, self.len()),
-            None => self.plan.clone(),
+        let groups = match shuffle {
+            Some(sh) => row_groups(cfg, &tensor_plan(cfg, sh, self.len()), None),
+            None => self.groups.clone(),
         };
         let part = cfg.tuning.io(IoConfig::default()).part_size as u64;
         let b = cfg.batch as u64;
@@ -567,9 +592,8 @@ impl TensorPlanner {
         let (mut st, mut tt) = (TensorSampleTable::default(), TensorStepTable::default());
         for step in s0..s0 + steps {
             let (mut reads, mut bytes, mut gets) = (0u32, 0u64, 0f64);
-            for slot in 0..b {
-                let it = plan.item(cfg.rank.position(b, step * b + slot));
-                let row = &self.locs.row(it.unit);
+            for (slot, it) in groups.group(step).selection.uses.iter().enumerate() {
+                let row = &self.locs.row(it.row);
                 let ok = cfg
                     .tensors
                     .iter()
@@ -588,9 +612,9 @@ impl TensorPlanner {
                 st.slot.push(slot as u32);
                 st.position.push(it.position);
                 st.epoch.push(it.epoch);
-                st.row.push(it.unit);
+                st.row.push(it.row);
                 st.label
-                    .push(self.labels.as_ref().map_or(-1, |l| l.get(it.unit)));
+                    .push(self.labels.as_ref().map_or(-1, |l| l.get(it.row)));
                 st.bytes.push(item_bytes);
                 st.ok.push(ok);
             }
@@ -650,7 +674,37 @@ enum Msg {
     /// Output buffers of `step` (one per tensor), sent before any of its chunks. Taken by the IO
     /// stage in step order, so the copier never blocks on the pool (a straggler item cannot leave
     /// the copier waiting for a buffer while older steps still need it).
-    Begin { step: u64, outs: Vec<Out> },
+    Begin {
+        step: u64,
+        outs: Vec<Out>,
+        delivered: Delivered,
+    },
+}
+
+/// What a step's batch reports besides its tensors, from the step's group: its rows, their stream positions and
+/// epochs, and its real items (a prefix).
+struct Delivered {
+    rows: Vec<u64>,
+    positions: Vec<u64>,
+    epochs: Vec<u32>,
+    valid: u64,
+}
+
+impl Delivered {
+    fn of(
+        g: &Group<RowSelection>,
+        window: Option<&forebay_plan::WindowPlan>,
+        plan: &Plan<PerSample>,
+        global_batch: u64,
+    ) -> Self {
+        let positions = g.selection.positions();
+        Delivered {
+            rows: g.selection.rows(),
+            epochs: crate::epochs_of(window, |p| plan.epoch_of(p), global_batch, &positions),
+            positions,
+            valid: g.valid_prefix as u64,
+        }
+    }
 }
 
 /// A decoded compressed item.
@@ -853,6 +907,7 @@ struct Pending {
     fails: usize,
     /// Decoded bytes per (slot, tensor) of the compressed columns (0 for the others and for failures).
     lens: Vec<usize>,
+    delivered: Delivered,
 }
 
 struct Copier {
@@ -1217,7 +1272,7 @@ impl Copier {
 }
 
 impl Copier {
-    fn begin(&mut self, step: u64, outs: Vec<Out>) {
+    fn begin(&mut self, step: u64, outs: Vec<Out>, delivered: Delivered) {
         let ptrs = outs
             .iter()
             .map(|o| match (o, self.cuda.as_deref()) {
@@ -1241,6 +1296,7 @@ impl Copier {
                 failed: vec![false; k],
                 fails: 0,
                 lens: vec![0; k],
+                delivered,
             },
         );
     }
@@ -1272,8 +1328,12 @@ impl Copier {
     fn handle(&mut self, m: Msg) -> Result<Option<(u64, Pending)>> {
         let _span = crate::trace::span(c"tensor.h2d");
         let (step, done) = match m {
-            Msg::Begin { step, outs } => {
-                self.begin(step, outs);
+            Msg::Begin {
+                step,
+                outs,
+                delivered,
+            } => {
+                self.begin(step, outs, delivered);
                 return Ok(None);
             }
             Msg::Chunk {
@@ -1566,8 +1626,7 @@ pub struct TensorLane {
     outs: Outs,
     /// The consumer in next_batch (the batch buffers grow when it holds them all).
     waiting: Waiting,
-    plan: Arc<Plan<PerSample>>,
-    /// Window plan (cfg.plan_window): batches' rows come from it.
+    /// Window plan (cfg.plan_window): delivered steps release its batches.
     window: Option<Arc<forebay_plan::WindowPlan>>,
     done_rx: Receiver<(u64, Pending, Option<CudaEvent>)>,
     /// The H2D copier thread (joined on drop: it owns copies in flight from the pinned arena).
@@ -1694,8 +1753,11 @@ impl TensorLane {
             window: window_chunks,
             ordered: false,
         };
-        let (sched2, plan2) = (sched.clone(), plan.clone());
+        let sched2 = sched.clone();
         let (outs2, chunk_tx2) = (outs.clone(), chunk_tx.clone());
+        // Each step's rows, taken by the IO task as it starts the step, and reported with the step's batch.
+        let groups = Arc::new(row_groups(&cfg, &plan, window.as_ref()));
+        let global_batch = b * cfg.rank.size;
         let (host_dsts2, specs2) = (host_dsts.clone(), specs.clone());
         let rank = cfg.rank;
         let device_reads = Arc::new(DeviceReads::default());
@@ -1704,6 +1766,7 @@ impl TensorLane {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
             let slots3 = decode_slots.clone();
+            let (groups3, plan3) = (groups.clone(), plan.clone());
             let disk = crate::plan_cache::for_dataset(
                 &cfg.tuning,
                 &cfg.uri,
@@ -1722,17 +1785,32 @@ impl TensorLane {
                 });
                 let mut reader =
                     crate::window_io::WindowReader::new(sched3, wp.clone(), reads, disk);
-                for s in start.. {
-                    let bt = wp.rank_batch(s, rank.size, rank.rank);
-                    let Some(parts) = reader.batch(&bt).await else {
+                let mut cursor = start;
+                loop {
+                    let Ok(g) = groups3.next_group(&mut cursor) else {
                         return;
                     };
+                    let s = g.step;
+                    let bt = g
+                        .selection
+                        .window
+                        .as_ref()
+                        .expect("a window plan's groups keep its batch");
+                    let Some(parts) = reader.batch(bt).await else {
+                        return;
+                    };
+                    let delivered = Delivered::of(&g, Some(&wp), &plan3, global_batch);
                     let o = outs3.clone();
                     let outs = tokio::task::spawn_blocking(move || o.get()).await;
                     let Ok(Ok(outs)) = outs else {
                         return;
                     };
-                    if tx3.send(Msg::Begin { step: s, outs }).await.is_err() {
+                    let begin = Msg::Begin {
+                        step: s,
+                        outs,
+                        delivered,
+                    };
+                    if tx3.send(begin).await.is_err() {
                         return;
                     }
                     // The step's compressed items decode concurrently (at most `threads` at once),
@@ -1836,9 +1914,10 @@ impl TensorLane {
                 Default::default();
             let (gds2, dev_dsts2) = (gds.clone(), dev_dsts.clone());
             let device_reads = device_reads2.clone();
+            let (groups2, plan2) = (groups.clone(), plan.clone());
             rt.spawn(async move {
-                let msgs = futures::stream::iter(start * b..)
-                    .then(move |q| {
+                let msgs = futures::stream::iter(start..)
+                    .then(move |step| {
                         // A step's buffers before its first item (in step order; waits for the consumer
                         // to release one, which never needs the copier).
                         let (o, tx, dsts, specs0) = (
@@ -1848,67 +1927,75 @@ impl TensorLane {
                             specs2.clone(),
                         );
                         let (gds, dev_dsts) = (gds2.clone(), dev_dsts2.clone());
+                        let (groups, plan) = (groups2.clone(), plan2.clone());
                         async move {
-                            if q % b == 0 {
-                                // On a blocking thread, awaited: the IO task keeps polling the
-                                // reads already in flight (older steps) while this waits.
-                                let outs = tokio::task::spawn_blocking(move || o.get())
-                                    .await
-                                    .map_err(|e| Error::Other(e.to_string()))
-                                    .and_then(|r| r);
-                                match outs {
-                                    Ok(outs) => {
-                                        // Host batches: this step's slots, before any item is read.
-                                        if let Some(slots) = host_slots(&outs, &specs0, b as usize)
-                                        {
-                                            dsts.lock().unwrap().insert(q / b, slots);
-                                        }
-                                        if let Some((ctx, stream, _)) = &gds {
-                                            let _ = ctx.bind_to_thread();
-                                            let ptrs = outs
-                                                .iter()
-                                                .map(|o| match o {
-                                                    Out::Cuda(o) => o.device_ptr(stream).0,
-                                                    Out::Host(r) => r.as_ptr() as u64,
-                                                })
-                                                .collect();
-                                            if let Ok(ev) = ctx.new_event(Some(
-                                                cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
-                                            )) && ev.record(stream).is_ok()
-                                            {
-                                                let mut d = dev_dsts.lock().unwrap();
-                                                // (earlier steps' items took theirs when they were planned)
-                                                d.retain(|&s, _| s + 1 >= q / b);
-                                                d.insert(q / b, Arc::new((ptrs, ev)));
-                                            }
-                                        }
-                                        let _ = tx.send(Msg::Begin { step: q / b, outs }).await;
-                                    }
-                                    Err(_) => return None,
+                            // On a blocking thread, awaited: the IO task keeps polling the
+                            // reads already in flight (older steps) while this waits.
+                            let outs = tokio::task::spawn_blocking(move || o.get())
+                                .await
+                                .map_err(|e| Error::Other(e.to_string()))
+                                .and_then(|r| r)
+                                .ok()?;
+                            // Host batches: this step's slots, before any item is read.
+                            if let Some(slots) = host_slots(&outs, &specs0, b as usize) {
+                                dsts.lock().unwrap().insert(step, slots);
+                            }
+                            if let Some((ctx, stream, _)) = &gds {
+                                let _ = ctx.bind_to_thread();
+                                let ptrs = outs
+                                    .iter()
+                                    .map(|o| match o {
+                                        Out::Cuda(o) => o.device_ptr(stream).0,
+                                        Out::Host(r) => r.as_ptr() as u64,
+                                    })
+                                    .collect();
+                                if let Ok(ev) = ctx.new_event(Some(
+                                    cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                                )) && ev.record(stream).is_ok()
+                                {
+                                    let mut d = dev_dsts.lock().unwrap();
+                                    // (earlier steps' items took theirs when they were planned)
+                                    d.retain(|&s, _| s + 1 >= step);
+                                    d.insert(step, Arc::new((ptrs, ev)));
                                 }
                             }
-                            Some(q)
+                            let g = groups.group(step);
+                            let delivered = Delivered::of(&g, None, &plan, global_batch);
+                            let _ = tx
+                                .send(Msg::Begin {
+                                    step,
+                                    outs,
+                                    delivered,
+                                })
+                                .await;
+                            Some(g)
                         }
                     })
-                    .take_while(|q| futures::future::ready(q.is_some()))
-                    .map(move |q| {
-                        let q = q.unwrap();
+                    .take_while(|g| futures::future::ready(g.is_some()))
+                    .flat_map(|g| {
+                        let g = g.expect("taken while some");
+                        let step = g.step;
+                        futures::stream::iter(
+                            g.selection
+                                .uses
+                                .into_iter()
+                                .enumerate()
+                                .map(move |(slot, u)| (step, slot, u.row)),
+                        )
+                    })
+                    .map(move |(step, slot, unit)| {
                         // (past the planned positions: a read's next use is one after them)
                         if let Some(dc) = &disk {
-                            dc.advance(q + 1);
+                            dc.advance(step * b + slot as u64 + 1);
                         }
-                        let p = rank.position(b, q);
-                        let (sched, plan, locs, objects, specs, opts) = (
+                        let (sched, locs, objects, specs, opts) = (
                             sched2.clone(),
-                            plan2.clone(),
                             locs.clone(),
                             objects.clone(),
                             specs.clone(),
                             opts.clone(),
                         );
-                        let it = plan.item(p);
-                        let (step, slot) = (q / b, (q % b) as usize);
-                        let row = &locs.row(it.unit);
+                        let row = &locs.row(unit);
                         let dev = dev_dsts.lock().unwrap().get(&step).cloned();
                         let (gds, disk) = (gds.clone(), disk.clone());
                         let device_reads = device_reads.clone();
@@ -1987,7 +2074,13 @@ impl TensorLane {
                                         if dc.holds(&read.object, read.range.clone()) =>
                                     {
                                         let dst = dev.0[col] + (slot * s.bytes()) as u64;
-                                        Some((ctx.clone(), scratch.clone(), dev.clone(), dc.clone(), dst))
+                                        Some((
+                                            ctx.clone(),
+                                            scratch.clone(),
+                                            dev.clone(),
+                                            dc.clone(),
+                                            dst,
+                                        ))
                                     }
                                     _ => None,
                                 };
@@ -2094,7 +2187,6 @@ impl TensorLane {
             sched,
             outs,
             waiting,
-            plan,
             done_rx,
             copier: copier_thread,
             pending: BTreeMap::new(),
@@ -2172,30 +2264,13 @@ impl TensorLane {
                 Ok((s.name.clone(), t))
             })
             .collect::<Result<Vec<_>>>()?;
-        let (rows, positions): (Vec<u64>, Vec<u64>) = match &self.window {
-            Some(wp) => {
-                let b = wp.rank_batch(step, self.cfg.rank.size, self.cfg.rank.rank);
-                let g = self.cfg.batch as u64 * self.cfg.rank.size;
-                let pos0 = step * g + self.cfg.rank.rank * self.cfg.batch as u64;
-                (
-                    b.uses.iter().map(|x| x.unit).collect(),
-                    (pos0..pos0 + b.uses.len() as u64).collect(),
-                )
-            }
-            None => {
-                let items: Vec<_> = (0..self.cfg.batch as u64)
-                    .map(|i| {
-                        let local = self.cfg.batch as u64;
-                        self.plan
-                            .item(self.cfg.rank.position(local, step * local + i))
-                    })
-                    .collect();
-                (
-                    items.iter().map(|i| i.unit).collect(),
-                    items.iter().map(|i| i.position).collect(),
-                )
-            }
-        };
+        // (the rows the IO task read for the step: its group's)
+        let Delivered {
+            rows,
+            positions,
+            epochs,
+            valid,
+        } = p.delivered;
         let ragged_lens = self
             .cfg
             .tensors
@@ -2242,18 +2317,6 @@ impl TensorLane {
                 .map(|(n, x)| Ok((n, x.tensor(vec![rows.len() as i64], None)?)))
                 .collect::<Result<Vec<_>>>()?,
         };
-        let epochs = crate::epochs_of(
-            self.window.as_deref(),
-            |p| self.plan.epoch_of(p),
-            self.cfg.batch as u64 * self.cfg.rank.size,
-            &positions,
-        );
-        let valid = crate::valid_items(
-            self.window.as_deref(),
-            |s, d, r| self.plan.valid(s, d, r),
-            self.cfg.rank,
-            step,
-        );
         crate::release_delivered(self.window.as_deref(), step);
         Ok(TensorBatch {
             step,

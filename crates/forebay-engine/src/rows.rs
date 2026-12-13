@@ -184,6 +184,8 @@ pub struct RowSource {
     /// A window plan, and its reads (none when the blobs are not read).
     window: Option<(Arc<WindowPlan>, Option<Arc<crate::window_io::RangeCache>>)>,
     disk: Option<crate::plan_cache::LaneCache>,
+    /// Each step's uses (the plan, or the window plan's batches).
+    groups: crate::group::RowGroups,
 }
 
 /// The transport for a dataset URI and its local manifest directory (fetched for s3://).
@@ -426,7 +428,16 @@ impl RowSource {
             let plan = crate::plan_cache::PlanNextUse::new(at, steps);
             crate::plan_cache::attach(&sched, dc, plan, 2, steps);
         }
+        let groups = crate::group::RowGroups::new(
+            plan.clone(),
+            window.as_ref().map(|(w, _)| w.clone()),
+            cfg.batch as u64,
+            cfg.rank,
+            cfg.seed,
+            cfg.draws,
+        );
         Ok(RowSource {
+            groups,
             cfg,
             rt,
             sched,
@@ -484,46 +495,16 @@ impl RowSource {
 
     /// This rank's uses of step `s`.
     pub fn step(&self, s: u64) -> Vec<RowUse> {
-        let (cfg, local) = (&self.cfg, self.cfg.batch as u64);
         // (past the planned step: a read's next use is one after it)
         if let Some(dc) = &self.disk {
             dc.advance(s + 1);
         }
-        match &self.window {
-            Some((wp, _)) => {
-                let bt = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
-                let pos0 = s * local * cfg.rank.size + cfg.rank.rank * local;
-                bt.uses
-                    .iter()
-                    .enumerate()
-                    .map(|(i, u)| RowUse {
-                        row: u.unit,
-                        position: pos0 + i as u64,
-                        epoch: bt.epoch,
-                        copy: u.copy,
-                        draw: forebay_plan::draw_key(
-                            cfg.draws,
-                            cfg.seed,
-                            u.unit,
-                            bt.epoch,
-                            pos0 + i as u64,
-                        ),
-                    })
-                    .collect()
-            }
-            None => (0..local)
-                .map(|i| {
-                    let it = self.plan.item(cfg.rank.position(local, s * local + i));
-                    RowUse {
-                        row: it.unit,
-                        position: it.position,
-                        epoch: it.epoch,
-                        copy: it.copy,
-                        draw: it.draw,
-                    }
-                })
-                .collect(),
-        }
+        self.groups.group(s).selection.uses
+    }
+
+    /// This rank's group of step `s`, for previews: unlike `step`, it leaves the disk cache as it is.
+    pub fn group(&self, s: u64) -> crate::group::Group<crate::group::RowSelection> {
+        self.groups.group(s)
     }
 
     /// Bytes of `columns` (indices into columns(); None: all) of `rows` (blocking; one coalesced

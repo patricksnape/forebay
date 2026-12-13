@@ -3299,13 +3299,31 @@ impl RowSource {
         py.detach(|| self.src.epochs_of(&positions))
     }
 
-    /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, draw key).
+    /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, draw key). The
+    /// steps are read next: a remote dataset's disk cache advances past them.
     fn steps(&self, py: Python<'_>, start: u64, count: u64) -> Vec<Vec<RowUseT>> {
         py.detach(|| {
             (start..start + count)
                 .map(|s| {
                     self.src
                         .step(s)
+                        .into_iter()
+                        .map(|u| (u.row, u.position, u.epoch, u.copy, u.draw as i64))
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    /// The same uses as `steps`, for a preview: the disk cache is left as it is.
+    fn preview_steps(&self, py: Python<'_>, start: u64, count: u64) -> Vec<Vec<RowUseT>> {
+        py.detach(|| {
+            (start..start + count)
+                .map(|s| {
+                    self.src
+                        .group(s)
+                        .selection
+                        .uses
                         .into_iter()
                         .map(|u| (u.row, u.position, u.epoch, u.copy, u.draw as i64))
                         .collect()

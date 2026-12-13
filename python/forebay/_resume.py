@@ -1,13 +1,16 @@
 """Resume points: what `Pipeline.state_dict()` returns, and the plan fingerprint that checks a resume.
 
 A plan is a function of its fields and its dataset's rows; resuming is only sound on the same function. The
-fingerprint hashes every field that determines the item stream (not `world_size` or `rank`: a run may resume on another number
-of GPUs), the dataset's identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed
-or re-primed one with other rows does not) and the values of the attributes the plan samples by (those `where`
-names, and those its weights, batch rule and units read: the same rows with other labels do not resume). A
-pipeline adds the settings of its own that choose what a step's samples hold: a token pipeline's window length,
-document boundaries, packing, FIM and loss mask; an audio lane's duration buckets, budget and clip length; a video
-lane's buckets."""
+fingerprint is a versioned digest (`FORMAT`) of every field that determines the item stream (not `world_size` or
+`rank`: a run may resume on another number of GPUs), the dataset's identity (its rows, by key, not its location: a
+moved dataset resumes, a re-indexed or re-primed one with other rows does not) and the values of the attributes the
+plan samples by (those `where` names, and those its weights, batch rule and units read: the same rows with other
+labels do not resume). A pipeline adds the settings of its own that choose what a step's samples hold: a token
+pipeline's window length, document boundaries, packing, FIM and loss mask; the image, audio and video lanes' bucket
+mappings; an audio lane's budget and clip length; a `.python` stage's failure policy. Runtime tuning
+(`forebay.Tuning`) is in none of them: it never changes the data, so a state resumes under any tuning.
+
+Each field belongs to one of the parts of a plan named in `PARTS`, which a refused resume reports."""
 from __future__ import annotations
 
 import ast
@@ -23,17 +26,48 @@ if TYPE_CHECKING:
     from forebay import Plan
 
 
+#: The version of the fingerprint's digest: a state saved under another version is refused.
+FORMAT = 2
+
+
+class Part(enum.Enum):
+    """The parts of a plan that a fingerprint binds, as a refused resume names them."""
+
+    DATASET = "the dataset's rows"
+    SAMPLING = "the sampling rules"
+    BUCKETS = "the bucket mapping"
+    COSTS = "the batch costs"
+    LIMITS = "the batch limits"
+    TAIL = "the epoch tail policy"
+    FAILURES = "the failure policy"
+
+
+#: The part each fingerprint field belongs to (a field not listed is a sampling rule).
+PARTS: dict[str, Part] = {
+    "format": Part.SAMPLING, "dataset": Part.DATASET, "sampled_by": Part.DATASET,
+    "global_batch_size": Part.LIMITS, "audio_max_seconds": Part.LIMITS, "last": Part.TAIL,
+    "image_buckets": Part.BUCKETS, "audio_buckets": Part.BUCKETS, "video_buckets": Part.BUCKETS,
+    "audio_budget": Part.COSTS, "failures": Part.FAILURES,
+}
+
+
+def part_of(field: str) -> Part:
+    """The part of a plan fingerprint field `field` belongs to."""
+    return PARTS.get(field, Part.SAMPLING)
+
+
 class ResumeState(TypedDict):
     """The exact resume point of a pipeline (`Pipeline.state_dict()`), as a plain dict.
 
     Plain values, so `torch.save` / `torch.load(weights_only=True)` and the frameworks that checkpoint data
     loaders keep it as is. Keys: `step` (the next step), `position` (where this rank's item stream stands;
-    absent before the first batch), `ranks` and `rank` (the data-parallel layout it was saved under), `plan`
-    (the plan's fingerprint), `plan_fields` (a short form of each field, to name what changed when the
-    fingerprint differs) and `data` (for a forebay manifest: the manifest version's rows and locations, as the
-    iterator that saved the state read them)."""
+    absent before the first batch), `ranks` and `rank` (the data-parallel layout it was saved under), `format`
+    (the version of the plan fingerprint), `plan` (the plan's fingerprint), `plan_fields` (a short form of each
+    field, to name what changed when the fingerprint differs) and `data` (for a forebay manifest: the manifest
+    version's rows and locations, as the iterator that saved the state read them)."""
 
     step: int
+    format: NotRequired[int]
     position: NotRequired[int]
     ranks: NotRequired[int]
     rank: NotRequired[int]
@@ -208,7 +242,7 @@ def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str
 
     Raises:
         TypeError: The plan holds a Python function (a curriculum `Order`)."""
-    fields: dict[str, str] = {"dataset": _dataset_identity(plan)}
+    fields: dict[str, str] = {"format": str(FORMAT), "dataset": _dataset_identity(plan)}
     sampled = _sampling_identity(plan)
     if sampled is not None:
         fields["sampled_by"] = sampled

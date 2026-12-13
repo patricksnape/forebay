@@ -198,6 +198,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A saved state's plan fingerprint is versioned (`state["format"]`) and binds the image lane's bucket mapping and a
+  `.python` stage's failure policy (`on_error=`) besides the fields it bound before. `load_state_dict` names the
+  parts of the plan that differ (the dataset's rows, the sampling rules, the bucket mapping, the batch costs and
+  limits, the epoch tail policy, the failure policy) and refuses a fingerprint of another format version. States
+  saved by an earlier forebay carry no format: resume them at their step by passing the state without its `plan`
+  key. Runtime tuning stays out of the fingerprint.
 - An integer or bool column with missing values stays exact: `forebay.writer.Writer`, `forebay.index.from_loader`,
   `forebay.index.table` (lists, pandas nullable columns and NumPy masked arrays), Lance and Parquet indexing,
   `union` and priming store it as a nullable Arrow column in its dtype, where it was float64 with NaN (adjacent
@@ -421,6 +427,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `plan_view()` of a `.python` or `.fields()` pipeline leaves a remote dataset's disk cache as it is: it plans the
+  steps without advancing the cache's next uses past them.
 - `load_state_dict` refuses a `forebay.Budget` audio state saved past step 0 on another world size, naming both:
   a budget's batches depend on the world size, so resuming two ranks' state on one repeated their clips. A plan
   fingerprint covers an audio lane's buckets, budget and clip length and a video lane's buckets, and a saved bucket

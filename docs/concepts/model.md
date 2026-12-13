@@ -63,13 +63,17 @@ position in this rank's item stream, and the data-parallel layout that the posit
 ```
 
 ```text
-{'step': 3, 'position': 192, 'ranks': 1, 'rank': 0, 'plan': 'bdd2441dfda2d9f9'}
+{'step': 3, 'position': 192, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': 'a2a82aca1fa6b53c', 'data': 'e1ca0345c37250d3'}
 resumed run == uninterrupted run: True
 steps(start_step=3):             True
 ```
 
-The state names the *next* step, and carries a fingerprint of the plan: `load_state_dict` raises `ValueError`,
-naming the fields that differ, if the pipeline's plan is not the one the state was saved from. For a forebay
+The state names the *next* step, and carries a fingerprint of the plan with its format version (`format`):
+`load_state_dict` raises `ValueError` if the pipeline's plan is not the one the state was saved from. The message
+names the parts that differ (the dataset's rows, the sampling rules, the bucket mapping, the batch costs and
+limits, the epoch tail policy or a `.python` stage's failure policy) and their fields. A fingerprint of another
+format version raises `ValueError` too. Runtime tuning is not part of the plan, so a state resumes under any
+[`forebay.Tuning`][forebay.Tuning]. For a forebay
 manifest it also names the data the iterator read: the version it opened, even when the dataset was indexed
 again while it ran. Resuming after another index changed the rows' data, the same file names with new contents
 included, raises `ValueError` too. A copy of the dataset, or a version that only added annotations, resumes. Two

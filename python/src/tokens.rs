@@ -400,7 +400,8 @@ impl TokenPlanner {
     /// epoch: the source's epoch, token: the first token in the source's stream, chunk, row).
     fn windows<'py>(&self, py: Python<'py>, positions: Vec<u64>) -> PyResult<Bound<'py, PyDict>> {
         let o = &self.planner.opened;
-        let its: Vec<_> = py.detach(|| positions.iter().map(|&p| o.item(p)).collect());
+        let g = &self.planner.groups;
+        let its: Vec<_> = py.detach(|| positions.iter().map(|&p| g.item(p)).collect());
         let places: Vec<(u64, u64)> = its.iter().map(|it| o.place(it)).collect();
         let d = PyDict::new(py);
         d.set_item(
@@ -454,9 +455,9 @@ impl TokenPlanner {
             for t in start..start + steps {
                 let mut reads = 0u64;
                 let mut bytes = 0u64;
-                let valid = pl.valid(t) as usize;
-                for (slot, p) in pl.positions(t).enumerate() {
-                    let it = o.item(p);
+                let g = pl.groups.group(t);
+                let valid = g.valid_prefix;
+                for (slot, (p, it)) in g.selection.into_iter().enumerate() {
                     let (s, e) = (it.source(), it.epoch());
                     let cs = o.chunks(&it);
                     for &c in &cs {
@@ -486,7 +487,7 @@ impl TokenPlanner {
                 }
                 for (c, v) in b
                     .iter_mut()
-                    .zip([t, pl.valid(t), reads, bytes, reads, bytes])
+                    .zip([t, valid as u64, reads, bytes, reads, bytes])
                 {
                     c.push(v);
                 }

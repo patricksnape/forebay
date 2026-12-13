@@ -405,7 +405,7 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     assert spec is not None
     src = row_source(pipe)
     s0 = pipe._start_step if start is None else start
-    per = src.steps(s0, steps)
+    per = src.preview_steps(s0, steps)
     sm: dict[str, list[int]] = {k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes")}
     st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
     for i, uses in enumerate(per):

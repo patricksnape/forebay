@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from torch.distributed.device_mesh import DeviceMesh
 
     from forebay._forebay import CpuPool
+    from forebay._outputs import Output
     from forebay.annotations import Attributes
     from forebay.resources import Resources
     from forebay.token_budget import TokenBudget
@@ -3425,18 +3426,27 @@ class Pipeline:
         if key not in cache:
             from forebay import _resume
 
-            tk, au, vd = self._tokens, self._audio, self._video
+            tk, au, vd, im = self._tokens, self._audio, self._video, self._image
             own: dict[str, Any] = {}
             # (a token pipeline's settings choose each sample's tokens: its window, boundaries, packing, FIM, mask)
             if tk is not None:
                 own["tokens"] = {
                     "column": tk.column, "seq_len": tk.seq_len, "documents": tk.documents, "fim": tk.fim,
                     "loss_mask": tk.loss_mask, "packing": tk.packing, "document_order": tk.document_order}
-            # (an audio or video lane's buckets and budget choose which clips share a batch)
+            # (a lane's buckets, an audio budget and its clip limit choose which samples share a batch)
+            if im is not None and (im.buckets is not None or im.bucket_of is not None):
+                bucket_of = im.bucket_of if isinstance(im.bucket_of, (str, np.ndarray)) or im.bucket_of is None \
+                    else np.asarray(im.bucket_of, np.int64)
+                own["image_buckets"] = {"buckets": im.buckets, "bucket_of": bucket_of}
             if au is not None and (au.buckets is not None or au.budget is not None):
-                own["audio"] = {"buckets": au.buckets, "budget": au.budget, "max_seconds": au.max_seconds}
+                own["audio_buckets"] = au.buckets
+                own["audio_budget"] = au.budget
+                own["audio_max_seconds"] = au.max_seconds
             if vd is not None and (vd.buckets is not None or vd.sample_buckets is not None):
-                own["video"] = {"buckets": vd.buckets, "sample_buckets": vd.sample_buckets}
+                own["video_buckets"] = {"buckets": vd.buckets, "sample_buckets": vd.sample_buckets}
+            # (a .python stage that replaces failing samples delivers other samples than one that raises)
+            if self._python is not None:
+                own["failures"] = self._python.on_error
             cache[key] = (self.plan, _resume.fingerprint(self.plan, own or None))  # (the plan kept alive: ids stay unique)
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
@@ -3471,13 +3481,16 @@ class Pipeline:
 
         Returns:
             A [`ResumeState`][forebay.ResumeState] containing the next step, the rank layout and,
-            when available, the stream position. The plan fingerprint and its
+            when available, the stream position. The plan fingerprint, its format version and its
             fields are omitted for an order supplied as a Python function."""
+        from forebay import _resume
+
         d: ResumeState = {"step": self._state.get("step", self._start_step)}
         if "position" in self._state:
             d["position"] = self._state["position"]
         d["ranks"], d["rank"] = int(self.plan.world_size), int(self.plan.rank)
         if not (self.plan.order is not None and callable(self.plan.order.source)):
+            d["format"] = _resume.FORMAT
             d["plan"], d["plan_fields"] = self._plan_fingerprint()
         data = self._state["_data"] if "_data" in self._state else self._data_identity()
         if data is not None:
@@ -3498,24 +3511,36 @@ class Pipeline:
         except under an audio [`Budget`][forebay.Budget], whose batches depend on the world size: its state resumes
         only on the world size it was saved on. The plan must be the one the state was saved from, with the
         same fields and the same dataset rows, wherever the dataset is now stored, and a token pipeline the same
-        `tokens()` settings but `dtype`. A state that carries a `plan` fingerprint is checked against this pipeline's.
+        `tokens()` settings but `dtype`. A state that carries a `plan` fingerprint is checked against this pipeline's:
+        the dataset's rows, the sampling rules, the bucket mappings, batch costs and limits, the epoch tail policy and
+        a `.python` stage's failure policy must match, and the error names the parts that differ. A fingerprint of
+        another format version is refused. Runtime tuning (`forebay.Tuning`) never changes the data, so a state
+        resumes under any tuning.
 
         Args:
             state: A dictionary from `state_dict()`.
 
         Raises:
-            ValueError: The state is from a different plan (the message names the fields that differ), the
-                dataset's rows changed since it was saved (indexed again), or a `Budget` plan's state was saved on
-                another world size."""
+            ValueError: The state is from a different plan (the message names the parts and fields that differ),
+                its fingerprint is of another format version, the dataset's rows changed since it was saved (indexed
+                again), or a `Budget` plan's state was saved on another world size."""
         if "plan" in state and not (self.plan.order is not None and callable(self.plan.order.source)):
+            from forebay import _resume
+
+            if state.get("format") != _resume.FORMAT:
+                raise ValueError(f"forebay: this state's plan fingerprint is of format {state.get('format', 1)}, and "
+                                 f"this forebay checks format {_resume.FORMAT}, so it cannot tell whether the plan is "
+                                 "the same; pass the state without its 'plan' key to resume at the step regardless")
             fp, fields = self._plan_fingerprint()
             if state["plan"] != fp:
                 old = state.get("plan_fields") or {}
-                diff = [f"{k}: {old.get(k, '-')} -> {fields.get(k, '-')}" for k in sorted({*fields, *old})
-                        if old.get(k) != fields.get(k)]
-                raise ValueError("forebay: this state was saved from a different plan, so resuming here would train "
-                                 "on another sequence of samples; build the same plan (" + "; ".join(diff or ["fields"])
-                                 + "), or pass the state without its 'plan' key to resume at the step regardless")
+                changed = [k for k in sorted({*fields, *old}) if old.get(k) != fields.get(k)]
+                parts = list(dict.fromkeys(_resume.part_of(k).value for k in changed))
+                diff = [f"{k}: {old.get(k, '-')} -> {fields.get(k, '-')}" for k in changed]
+                raise ValueError("forebay: this state was saved from a different plan (" + ", ".join(parts or ["its "
+                                 "fields"]) + " changed), so resuming here would train on another sequence of samples; "
+                                 "build the same plan (" + "; ".join(diff or ["fields"]) + "), or pass the state "
+                                 "without its 'plan' key to resume at the step regardless")
         if "data" in state:
             now = self._data_identity()
             if now is not None and now != state["data"]:
@@ -3706,24 +3731,59 @@ class Pipeline:
         return item
 
     def _sample_of(self, batch: Batch, slot: int) -> dict[str, Any]:
-        """One sample's entries of a batch, each key cut by what it holds.
+        """One sample's entries of a batch, each key cut by its declaration (`_outputs`).
 
-        A per-sample key (one entry per sample) gives the sample's entry. A token batch's `cu_seqlens`, offsets in
-        the flattened `(B * seq_len)` inputs, gives the offsets within the sample's window, from 0, and
-        `max_seqlen` the longest of those segments. Batch-wide counts (`failures`, `skipped`) are left out."""
-        from forebay.keys import TokenKey
+        A per-sample key gives the sample's entry. A token batch's `cu_seqlens`, offsets in the flattened
+        `(B * seq_len)` inputs, gives the offsets within the sample's window, from 0, and `max_seqlen` the longest of
+        those segments. Batch-wide counts (`failures`, `skipped`) are left out."""
+        from forebay._outputs import sample_of
 
-        n = len(batch["position"])
-        item = {k: v[slot] for k, v in batch.items()
-                if not isinstance(v, (str, bytes, int, float)) and hasattr(v, "__len__") and len(v) == n}
-        cu = batch.get(TokenKey.CU_SEQLENS.value)
-        if cu is not None and self._tokens is not None:
-            seq = self._tokens.seq_len
-            a, b = slot * seq, (slot + 1) * seq
-            own = cu[(cu >= a) & (cu <= b)] - a  # (each window starts a segment: a and b are offsets)
-            item[TokenKey.CU_SEQLENS.value] = own
-            item[TokenKey.MAX_SEQLEN.value] = int((own[1:] - own[:-1]).max()) if len(own) > 1 else 0
-        return item
+        return sample_of(self._outputs(), batch, slot)
+
+    def _outputs(self) -> dict[str, Output]:
+        """The declarations of this pipeline's batch keys (`forebay._outputs.Output`, by key).
+
+        The metadata every batch carries, the token lane's keys, each tensor and its lengths, and each field with
+        its null mask when the column has nulls. Other lanes' keys are undeclared: a sample takes a key whose length
+        is the batch's."""
+        from forebay import keys as K
+        from forebay._outputs import Output, Place, Slicing
+
+        sample, host = Slicing.SAMPLE, Place.HOST
+        out: dict[str, Output] = {k.value: Output(sample, DType.INT64, host)
+                                  for k in (K.Meta.ROW, K.Meta.POSITION, K.Meta.EPOCH, K.Meta.DRAW)}
+        out[K.Meta.FAILURES.value] = out[K.Meta.SKIPPED.value] = Output(Slicing.BATCH)
+        tk = self._tokens
+        if tk is not None:
+            T, dev = K.TokenKey, Place.OUTPUT
+            out[T.TOKENS.value] = Output(sample, tk.dtype, dev)
+            for k in (T.SOURCE, T.WINDOW, T.SOURCE_EPOCH):
+                out[k.value] = Output(sample, DType.INT64, host)
+            if tk.loss_mask:
+                out[T.LOSS_MASK.value] = Output(sample, place=dev)
+            docs = tk.documents
+            if docs is not None and docs.segment_ids:
+                out[T.SEGMENT_IDS.value] = Output(sample, DType.INT32, dev)
+            if docs is not None and docs.position_ids:
+                out[T.POSITION_IDS.value] = Output(sample, DType.INT32, dev)
+            if docs is not None and docs.cu_seqlens:
+                out[T.CU_SEQLENS.value] = Output(Slicing.OFFSETS, DType.INT32, dev, of=T.TOKENS.value,
+                                                 span=tk.seq_len)
+                out[T.MAX_SEQLEN.value] = Output(Slicing.LONGEST, of=T.CU_SEQLENS.value)
+        for name, dt, _shape, ragged, _dec in self._tensors:
+            out[name] = Output(sample, dt, Place.OUTPUT)
+            if ragged:
+                out[K.length_of(name)] = Output(sample, place=Place.OUTPUT)
+        if self._fields:
+            values = _resolve_fields(self)
+            for n in self._fields:
+                mask = K.is_null_of(n)
+                nullable = mask in values
+                out[n] = Output(sample, DType(values[n].dtype.name), Place.OUTPUT,
+                                null_mask=mask if nullable else None)
+                if nullable:
+                    out[mask] = Output(sample, DType.BOOL, Place.OUTPUT, mask_of=n)
+        return out
 
     def _find(self, position: int, start_step: int, start_position: int | None) -> tuple[int, Batch, Any]:
         """The step and batch holding `position` in a run resumed at (`start_step`, `start_position`), and its slots.

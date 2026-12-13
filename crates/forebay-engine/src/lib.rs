@@ -11,6 +11,8 @@ pub mod device;
 mod exec_buf;
 pub mod footprint;
 pub mod geometric_exec;
+#[doc(hidden)]
+pub mod group;
 pub mod image;
 pub mod kernel_exec;
 pub mod offsets;
