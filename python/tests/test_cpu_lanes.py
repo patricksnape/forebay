@@ -318,9 +318,10 @@ def test_tensor_lane_on_cpu(tds, window):
         _check_tensors(b)
 
 
-def test_tensor_lane_on_cpu_failed_reads_zero_their_slots(tmp_path):
+def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
     """Items read straight into reused host batch slots: an item whose file is cut short (failing after some of its
-    parts landed) or missing comes back all zero and counted, and every other slot holds exactly its row."""
+    parts landed) or missing is replaced, whole, by another row of its batch and counted, and every slot holds
+    exactly the row it names."""
     paths = []
     for i in range(16):
         p = tmp_path / f"t{i:02d}.bin"
@@ -337,11 +338,10 @@ def test_tensor_lane_on_cpu_failed_reads_zero_their_slots(tmp_path):
     for _ in range(8):  # (each batch checked and released, so its slots are refilled by later batches)
         _, b = next(it)
         rows = np.asarray(b["row"])
-        bad = np.isin(rows, [3, 5])
-        assert b["failures"] == bad.sum()
-        for t, row, f in zip(b["t"], rows, bad):
-            assert (t == (0 if f else row + 1)).all(), row
-        failed += bad.sum()
+        assert not np.isin(rows, [3, 5]).any()
+        for t, row in zip(b["t"], rows):
+            assert (t == row + 1).all(), row
+        failed += b["failures"]
         del b
     it.close()
     assert failed == 4  # (two epochs of 16 rows)

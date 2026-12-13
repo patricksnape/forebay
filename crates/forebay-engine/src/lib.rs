@@ -8,6 +8,8 @@ pub mod augment_exec;
 pub mod debug;
 pub mod decoded_pool;
 pub mod device;
+#[doc(hidden)]
+pub mod example;
 mod exec_buf;
 pub mod footprint;
 pub mod geometric_exec;

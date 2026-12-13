@@ -354,13 +354,16 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             outs = [r for r, _ in results]
             delivered = list(uses)
             if fails:
-                good = [i for i in range(len(outs)) if i not in set(fails)]
-                if not good:
+                if len(fails) == len(outs):
                     raise RuntimeError(f"forebay python stage: every sample of step {s} failed: "
                                        f"{results[fails[0]][1]!r}") from results[fails[0]][1]
-                for k, i in enumerate(fails):  # replaced by another sample of the batch, counted
-                    outs[i] = outs[good[k % len(good)]]
-                    delivered[i] = uses[good[k % len(good)]]  # (its identity: the sample the slot holds)
+                from forebay import _forebay
+
+                # (replaced, whole, by another sample of the batch under the engine's policy, and counted)
+                subs = _forebay.substitutes([r[1] is not None for r in results], len(outs), s) or []
+                for i in fails:
+                    outs[i] = outs[subs[i]]
+                    delivered[i] = uses[subs[i]]  # (its identity: the sample the slot holds)
             if empty:
                 fails, delivered = [], []  # (the padding use gave the structure; nothing of it is delivered)
             if fails_out is not None:

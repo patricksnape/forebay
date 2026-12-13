@@ -1733,10 +1733,10 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
         store = (PrimeStore.OUTPUT if any(k.codec is Codec.RAW and k.role is Role.IMAGE for k in ks.values())
                  else PrimeStore.COMPACT)
     if codec is None:
-        # The primed dataset's own image codec (prime_for measures it: JPEG or FBZC), not plan_prime's default:
-        # opening a JPEG prime as FBZC failed every item.
+        # The primed dataset's own image codec (prime_for measures JPEG or FBZC; forebay.prime keeps a lossless
+        # source's PNG), not plan_prime's default, which would open it as another codec and fail every item.
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
-        got = {ks[c].codec for c in cols if c in ks and ks[c].codec in (Codec.JPEG, Codec.FBZC)}
+        got = {ks[c].codec for c in cols if c in ks and ks[c].codec in (Codec.JPEG, Codec.FBZC, Codec.PNG)}
         if len(got) == 1:
             codec = got.pop()
     _, lane, _ = plan_prime(pipe, codec, store)

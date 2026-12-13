@@ -50,7 +50,8 @@ def test_a_replaced_sample_is_named_by_what_it_holds(nine):
                                              on_error=forebay.OnError.REPLACE)
     with pytest.warns(RuntimeWarning, match="failed"):
         _, b = next(iter(p.to_numpy().epoch(0)))
-    assert b["x"].tolist() == b["row"].tolist() == [0, 0, 2, 3] and b["failures"] == 1
+    # (the failed slot holds the next sample that succeeded, the engine lanes' policy)
+    assert b["x"].tolist() == b["row"].tolist() == [0, 2, 2, 3] and b["failures"] == 1
 
 
 def test_python_batches_become_torch_tensors_on_the_cpu(nine):

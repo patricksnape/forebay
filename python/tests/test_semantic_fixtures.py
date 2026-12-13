@@ -280,8 +280,8 @@ GOLDEN: dict[str, str] = {
     "image-drop": "3cd69cb8e92bd558",
     "image-partial": "3b0ea68f568aa1d4",
     "tokens-global-packed-partial-rank1": "78b76d2ee29df2b4",
-    "tensor-raw-global-wrap-failures": "2732933a6f5dc112",
-    "tensor-fbzc-global-wrap-failures": "b939910f464cbb89",
+    "tensor-raw-global-wrap-failures": "d4f7708ef418d11b",
+    "tensor-fbzc-global-wrap-failures": "d4f7708ef418d11b",
 }
 
 
@@ -378,16 +378,19 @@ def test_the_digest_does_not_depend_on_threads_or_lookahead(data: Data, case: st
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-def test_failed_items_are_counted_and_zeroed(data: Data) -> None:
+def test_a_failed_example_is_replaced_whole_and_counted(data: Data) -> None:
     _, got = _record(make(data, "tensor-raw-global-wrap-failures"), epochs=1)
     failures = 0
     for _, b in got:
-        bad = 1 + np.asarray(b["row"]) % 5 > 3  # (rows of 4 and 5 rows do not fit the declared 3)
-        assert int(b["failures"]) == int(bad.sum())
-        # (the failed column is zeroed; the row's other columns are delivered)
-        assert not np.asarray(b["rag"])[bad].any()
-        for row, fixed in zip(np.asarray(b["row"]), np.asarray(b["fixed"])):
-            np.testing.assert_array_equal(fixed, _ramp(int(row)))
+        rows = np.asarray(b["row"])
+        # (rows of 4 and 5 rows do not fit the declared 3: each is replaced, whole, by another row of its batch)
+        assert not (1 + rows % 5 > 3).any(), rows
+        for i, row in enumerate(rows):
+            np.testing.assert_array_equal(np.asarray(b["fixed"])[i], _ramp(int(row)))
+            np.testing.assert_array_equal(np.asarray(b["rag"])[i][:1 + row % 5], _ragged(int(row)))
+            assert int(np.asarray(b["rag_len"])[i]) == 1 + row % 5
+        # (a replaced slot repeats its substitute's position)
+        assert len(np.unique(b["position"])) == len(rows) - int(b["failures"])
         failures += int(b["failures"])
     assert failures >= sum(1 + i % 5 > 3 for i in range(TENSOR_ROWS))  # (the wrapped tail uses some rows twice)
 

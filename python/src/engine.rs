@@ -902,7 +902,8 @@ pub(crate) fn locked<L: Send, R: Send>(
 
 /// (step, images, labels, positions, (rows, failures, skipped, end position, crops as f32 x, y, w, h per image
 /// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items, labels on the GPU
-/// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise)); labels, positions,
+/// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
+/// replaced as (slot, source slot) pairs); labels, positions,
 /// rows, units, epochs and sizes as int64 buffers.
 type NextBatch<'py> = (
     u64,
@@ -924,6 +925,7 @@ type NextBatch<'py> = (
     ),
     Vec<(String, LaneTensor)>,
     Bound<'py, PyByteArray>,
+    Vec<(usize, usize)>,
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
 #[derive(IntoPyObject)]
@@ -1524,6 +1526,7 @@ impl ImageLane {
                 .map(|(n, t)| (n, LaneTensor::from(t)))
                 .collect::<Vec<_>>(),
             i64_buffer(py, b.image_sizes.iter().flatten().copied()),
+            b.replaced,
         ))
     }
 }
@@ -2523,9 +2526,8 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
     DType::parse(s).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// (step, [(name, tensor)], rows, positions, failures).
-/// (step, [(name, tensor)], rows, positions, failures, epochs, real items): rows, positions and epochs as int64
-/// buffers.
+/// (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], ragged lengths, failed
+/// examples replaced as (slot, source slot) pairs): rows, positions, epochs and lengths as int64 buffers.
 type NextTensors<'py> = (
     u64,
     Vec<(String, LaneTensor)>,
@@ -2536,6 +2538,7 @@ type NextTensors<'py> = (
     u64,
     Vec<(String, LaneTensor)>,
     Vec<Bound<'py, PyByteArray>>,
+    Vec<(usize, usize)>,
 );
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
@@ -3532,6 +3535,7 @@ impl TensorLane {
                 .iter()
                 .map(|l| i64_buffer(py, l.iter().copied()))
                 .collect::<Vec<_>>(),
+            b.replaced,
         ))
     }
 }
@@ -4180,8 +4184,23 @@ fn draw_keys<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
+/// Where each slot of a group takes its example from when the slots in `failed` failed: `None` when nothing is
+/// replaced, else the source slot of every slot (see the engine's whole-example policy). Raises when every
+/// example of the valid prefix failed.
+#[pyfunction]
+#[pyo3(signature = (failed, valid, step))]
+fn substitutes(failed: Vec<bool>, valid: usize, step: u64) -> PyResult<Option<Vec<usize>>> {
+    use forebay_engine::example::{Resolution, lost, resolve};
+    match resolve(&failed, valid) {
+        Resolution::Intact => Ok(None),
+        Resolution::Substituted(src) => Ok(Some(src)),
+        Resolution::Lost => Err(err(lost("pipeline", step))),
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(draw_keys, m)?)?;
+    m.add_function(wrap_pyfunction!(substitutes, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
     m.add_function(wrap_pyfunction!(size_columns, m)?)?;
     m.add_function(wrap_pyfunction!(image_info, m)?)?;

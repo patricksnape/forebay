@@ -2,7 +2,7 @@
 
     python bench/gate/paired.py data --data DIR
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --data DIR --out OUT [--pairs 10]
-        [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image]
+        [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields]
     python bench/gate/paired.py report OUT [MORE ...]
 
 `data` makes the synthetic datasets (deterministic: the same bytes on every run) and indexes the image folder in
@@ -46,7 +46,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve()
 SCRATCH = Path.home() / ".cache" / "claude-scratch"
-WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image"]
+WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields"]
 GATE = 0.98
 
 # ------------------------------------------------------------------------------------------- data
@@ -122,12 +122,13 @@ def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     if name == "fields":
         plan = forebay.Plan(forebay.Dataset(str(data / "fields")), global_batch_size=8192, seed=0)
         return forebay.Pipeline(plan).fields("uid", "label", "weight", "flag").to_numpy()
-    if name == "image":
+    if name in ("image", "image-fields"):
+        # (image-fields: the join, the image lane's selection with dataset fields projected from it)
         mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
         plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
-        return (forebay.Pipeline(plan).image()
-                .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std))
-                .to_torch("cuda:0"))
+        p = (forebay.Pipeline(plan).image()
+             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std)))
+        return (p.fields("class", "width", "height") if name == "image-fields" else p).to_torch("cuda:0")
     raise ValueError(name)
 
 

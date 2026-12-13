@@ -88,7 +88,8 @@ class IO:
             (twice their bytes, 32 to 256 MiB, for local item reads), and the other lanes and remote reads use
             256 MiB (the Python stage 512 MiB); window plans use at least `StorageWindow.memory_mb`. On a GPU the tensor
             lane's arena is pinned. Lower it when host memory is short; raise it when many large items are in
-            flight.
+            flight. A window plan needs at least `4 x (pool_mb + block_mb) + 2 x block_mb`: a smaller value raises
+            when the pipeline starts.
         cache_mb: A local cache of a remote dataset's reads, in MiB (default 0, off). A later epoch or run reads
             the cached items from the cache instead of the store. A full cache drops the items the plan reads
             furthest ahead, and does not keep an item read later than all of those, so a cache smaller than the

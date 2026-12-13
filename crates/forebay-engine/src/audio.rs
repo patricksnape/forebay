@@ -1102,6 +1102,9 @@ fn check_pool(need: usize, have: usize) -> Result<()> {
 
 impl AudioLane {
     pub fn new(cfg: AudioConfig) -> Result<Self> {
+        if let Some(w) = &cfg.plan_window {
+            crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
+        }
         if cfg.batch == 0 || cfg.rate == 0 || !(1..=2).contains(&cfg.channels) {
             return Err(Error::Other(
                 "audio: batch > 0, rate > 0, channels 1 or 2".into(),

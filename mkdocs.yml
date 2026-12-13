@@ -158,6 +158,7 @@ nav:
   - Development:
       - Building from source: development/building.md
       - Releasing: development/release.md
+      - The GPU contract: development/gpu-contract.md
   - API reference:
       - reference/index.md
       - Pipeline: reference/pipeline.md

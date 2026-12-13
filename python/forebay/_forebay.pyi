@@ -57,7 +57,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "encode_frames", "encode_pcm", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "image_size", "size_columns", "image_info", "CpuPixelNormalize", "transcode_image", "encode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "encode_frames", "encode_pcm", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "substitutes", "image_size", "size_columns", "image_info", "CpuPixelNormalize", "transcode_image", "encode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner", "TokenShardWriter",
@@ -1075,12 +1075,13 @@ class DeviceView:
 #: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
 #: crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when not drawn), extra, units,
 #: epochs, valid items, labels on the GPU (None on the CPU)), [(field, tensor)], short-edge (height, width) per item
-#: (empty otherwise)); labels, positions, rows, units, epochs and sizes as int64 buffers.
+#: (empty otherwise), failed examples replaced as (slot, source slot) pairs); labels, positions, rows, units, epochs
+#: and sizes as int64 buffers.
 _NextBatch: TypeAlias = tuple[
     int, GpuTensor | HostTensor, bytearray, bytearray,
     tuple[bytearray, int, int, int, bytes, bytes, GpuTensor | HostTensor | None, bytearray, bytearray, int,
           GpuTensor | None],
-    list[tuple[str, GpuTensor | HostTensor]], bytearray,
+    list[tuple[str, GpuTensor | HostTensor]], bytearray, list[tuple[int, int]],
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
 #: (slot, source slot) replacements, end position, bucket, short, frame index, crop rects, units, feature windows and
@@ -1092,9 +1093,10 @@ _NextClips: TypeAlias = tuple[
     list[tuple[str, GpuTensor | HostTensor]],
 ]
 #: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], per
-#: tensor column its items' rows (ragged columns; empty otherwise)); rows, positions, epochs and lengths as int64 buffers.
+#: tensor column its items' rows (ragged columns; empty otherwise), failed examples replaced as (slot, source slot)
+#: pairs); rows, positions, epochs and lengths as int64 buffers.
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
-                                int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray]]
+                                int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray], list[tuple[int, int]]]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
 #: [(field, tensor)]); lengths, rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
@@ -2063,6 +2065,11 @@ def sql_query(query: str, tables: Sequence[tuple[str, bytes]], parquet: Sequence
 
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
     """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""
+
+def substitutes(failed: list[bool], valid: int, step: int) -> list[int] | None:
+    """Where each slot of a group takes its example from when the slots in `failed` failed.
+
+    None when nothing is replaced. Raises `RuntimeError` when every example of the valid prefix failed."""
 
 def draw_keys(draws: str, seed: int, units: Any, epochs: Any, positions: Any) -> bytes:
     """Each sample's draw key under `draws` (per-use, per-epoch, per-row) from the plan seed, its unit, epoch and position.

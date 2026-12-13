@@ -4042,13 +4042,15 @@ class Pipeline:
         st["failures"] = before + new
         f, n = st["failures"], st["samples"]
         if not before and self._max_failures != 0:
-            warnings.warn(f"forebay: {new} sample(s) of step {item[0]} failed to read or decode and were filled with "
-                          "other samples (batch['failures'] and batch['skipped'] count them); pipe.explain() shows "
+            warnings.warn(f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed sample is "
+                          "replaced, whole (every output of its slot), by another sample of its batch, and an "
+                          "unreadable one is skipped for the samples after it (batch['failures'] and "
+                          "batch['skipped'] count them); pipe.explain() shows "
                           "the lanes' counters, and to_torch(max_failures=0) raises instead. Warned once per loop.",
                           RuntimeWarning, skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),))
         if self._max_failures is not None and f > self._max_failures:
             raise RuntimeError(f"forebay: {f} failed samples in {n} delivered exceeds max_failures="
-                               f"{self._max_failures} (failed slots were filled with other samples; "
+                               f"{self._max_failures} (each failed sample was replaced by another sample of its batch; "
                                f"pipe.stats() / pipe.explain() show the lanes' counters)")
         if self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
             raise RuntimeError(f"forebay: failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
@@ -4308,12 +4310,12 @@ class Pipeline:
         if self._bytes and (self.plan.window is not None or self.plan.rule is not None):
             raise ValueError("Pipeline.raw_bytes beside other lanes takes no window plan or rule (the lanes would group "
                              "their reads apart)")
-        gens = [sub._iter_tensors(lanes) if name == "tensors" else iter_python(sub, lanes) if name == "bytes"
-                else sub._iter_image(lanes) for name, sub in subs]
+        gens = [sub._iter_tensors(lanes, replaced=True) if name == "tensors" else iter_python(sub, lanes)
+                if name == "bytes" else sub._iter_image(lanes, replaced=True) for name, sub in subs]
         # (every lane plans the same samples: one copy of their keys; the draw keys are equal by construction)
         shared = {"row", "position", "epoch", "draw", "label", "_valid"}
         while True:
-            outs = [next(g) for g in gens]
+            outs = _whole_examples([next(g) for g in gens])
             step = outs[0][0]
             rows0 = outs[0][1]["row"]
             merged: Batch = {}
@@ -4353,7 +4355,7 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def _iter_tensors(self, lanes: list[_Lane]) -> _Gen:
+    def _iter_tensors(self, lanes: list[_Lane], replaced: bool = False) -> _Gen:
         import numpy as np
 
         lib = self._lib
@@ -4363,12 +4365,14 @@ class Pipeline:
         lane = _forebay.TensorLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         while True:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs = lane.next()
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, swaps = lane.next()
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update({Meta.ROW.value: rows, Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                           Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.FAILURES.value: failures,
                           "_valid": valid})
+            if replaced:  # (for the join of several lanes: which examples this lane replaced)
+                batch["_replaced"] = swaps
             if fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
@@ -5523,7 +5527,7 @@ class Pipeline:
         self._state["ceiling"] = res
         return res
 
-    def _iter_image(self, lanes: list[_Lane]) -> _Gen:
+    def _iter_image(self, lanes: list[_Lane], replaced: bool = False) -> _Gen:
         lib = self._lib
         if self._image is None:
             raise ValueError("call .image(...) first")
@@ -5556,7 +5560,7 @@ class Pipeline:
         x = im.clips.extra if im.clips is not None else None
         while True:
             step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
-                                           epoch_b, valid, label_t), field_ts, size_b = lane.next()
+                                           epoch_b, valid, label_t), field_ts, size_b, swaps = lane.next()
             img = lib.wrap(images)
             labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -5593,6 +5597,7 @@ class Pipeline:
                 Meta.EPOCH.value: epochs,  # (one per position, as `position`)
                 Meta.DRAW.value: draws,
                 "_valid": valid,
+                **({"_replaced": swaps} if replaced else {}),
             }
             if fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
@@ -5604,6 +5609,41 @@ class Pipeline:
             self._state["position"] = end_position
             yield step, batch
 
+
+
+def _whole_examples(outs: list[_Step]) -> list[_Step]:
+    """The lanes' batches of one step with every failed example replaced, whole, in every lane.
+
+    A lane replaces its own failed examples (`_replaced`: (slot, source slot) pairs); beside other lanes, a slot
+    any lane replaced takes, in every lane, the example the engine's policy picks from the slots no lane replaced
+    (`_forebay.substitutes`), so slot i of every output is one example. Each failed example counts once in
+    `failures`."""
+    swaps = [b.pop("_replaced", None) if isinstance(b, dict) else None for _, b in outs]
+    failed = sorted({s for sw in swaps if sw for s, _ in sw})
+    if not failed:
+        return outs
+    step, first = outs[0]
+    assert isinstance(first, dict)
+    n = len(first["row"])
+    valid = first.get("_valid")
+    src = _forebay.substitutes([i in set(failed) for i in range(n)], n if valid is None else int(valid), step)
+    if src is None:
+        return outs
+    idx = np.asarray(src, np.int64)
+    joined: list[_Step] = []
+    for (s, b), sw in zip(outs, swaps):
+        assert isinstance(b, dict)
+        nb: Batch = {}
+        for k, v in b.items():
+            shape = getattr(v, "shape", None)
+            nb[k] = v[idx] if shape is not None and len(shape) and shape[0] == n else v
+        if sw is not None:  # (a lane that reports its replacements counted them: the join counts them once)
+            nb[Meta.FAILURES.value] = 0
+        joined.append((s, nb))
+    b0 = joined[0][1]
+    assert isinstance(b0, dict)
+    b0[Meta.FAILURES.value] = _count(b0.get(Meta.FAILURES.value)) + len(failed)
+    return joined
 
 
 class Epochs:

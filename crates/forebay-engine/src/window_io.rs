@@ -51,6 +51,27 @@ pub fn arena_bytes(spec: &WindowSpec, min: usize) -> usize {
     min.max((4 * (spec.pool_bytes + spec.block_bytes) + 2 * spec.block_bytes) as usize)
 }
 
+/// Refuse a tuned read arena too small for the window plan: the oldest window must stay resident while the next
+/// ones are read, so an arena below [`arena_bytes`] cannot hold even the group being made and would stall (or
+/// fail every read of a block larger than the arena). Checked when a lane opens, before anything is read.
+pub fn check_arena(spec: &WindowSpec, tuned: Option<usize>) -> Result<()> {
+    let need = arena_bytes(spec, 0);
+    match tuned {
+        Some(b) if b < need => Err(Error::Other(format!(
+            "io.read_arena_mb={:.1} cannot hold this window plan's working set: the window a batch is made from \
+             stays resident while the next windows are read, which needs {:.1} MiB (4 x (pool_mb + block_mb) + \
+             2 x block_mb of StorageWindow(pool_mb={}, block_mb={})); raise forebay.tuning.IO(read_arena_mb=) to \
+             at least {}, leave it unset, or make the StorageWindow smaller",
+            b as f64 / (1 << 20) as f64,
+            need as f64 / (1 << 20) as f64,
+            spec.pool_bytes >> 20,
+            spec.block_bytes >> 20,
+            need.div_ceil(1 << 20),
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// A window plan over units stored in order with these byte lengths: blocks are runs of adjacent
 /// units up to `spec.block_bytes`. `default_groups` gives the rule's groups when the spec has none.
 pub fn build_plan(

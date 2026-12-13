@@ -229,3 +229,4 @@ def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
     primed = priming.primed_pipeline(pipe, out)
     _, b = next(iter(primed.to_torch("cuda:0")))
     assert tuple(b["image"].shape[:2]) == (8, 3)
+    assert int(b["failures"]) == 0  # (the prime keeps the source's PNG, and the lane reads it as PNG)

@@ -855,6 +855,9 @@ pub struct ImageBatch {
     pub extra: Option<BatchTensor>,
     /// Items that failed to decode (their slot repeats another item of the batch).
     pub failures: usize,
+    /// Failed examples replaced, whole, by another of the batch, as (slot, source slot) pairs (images; a clip's
+    /// frames are not listed).
+    pub replaced: Vec<(usize, usize)>,
     /// Unreadable items skipped before / within this batch (filled from the following items: later
     /// steps shift).
     pub skipped: usize,
@@ -4181,6 +4184,9 @@ impl ImageLane {
     }
 
     pub fn new(cfg: ImageConfig) -> Result<Self> {
+        if let (Some(w), None) = (&cfg.window, &cfg.clips) {
+            crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
+        }
         if cfg.device == Device::Cpu {
             // (The GPU-only options, named: the CPU lane never creates a CUDA context.)
             let gpu_only = [
@@ -5291,11 +5297,13 @@ impl ImageLane {
         );
     }
 
-    /// Staging buffers whose upload has completed go back to the decode side.
-    fn retire(&mut self) {
+    /// Staging buffers whose upload has completed go back to the decode side; the error of an nvCOMP status that
+    /// reported a corrupt chunk in one of them.
+    fn retire(&mut self) -> Option<String> {
         let Some(cu) = self.cuda.as_mut() else {
-            return; // (CPU: regions come back from the consumer's HostTensors)
+            return None; // (CPU: regions come back from the consumer's HostTensors)
         };
+        let mut corrupt = None;
         let mut done = Vec::new();
         while let Some((ev, _, _)) = cu.inflight.front() {
             if !ev.is_complete() {
@@ -5310,13 +5318,14 @@ impl ImageLane {
                 let st =
                     unsafe { std::slice::from_raw_parts(s.as_ptr().add(off) as *const i32, n) };
                 if let Some((i, v)) = st.iter().enumerate().find(|(_, v)| **v != 0) {
-                    self.fatal.lock().unwrap().get_or_insert(format!(
+                    corrupt.get_or_insert(format!(
                         "nvCOMP zstd: chunk {i} of {n} failed (status {v}): corrupt FBZC blob?"
                     ));
                 }
             }
             self.free.put(self.fit_staging(s));
         }
+        corrupt
     }
 
     /// A recycled staging region, replaced by a larger one when batches have needed more (1.25 x
@@ -5377,7 +5386,11 @@ impl ImageLane {
         let wait = crate::trace::span(c"image.wait");
         let (t_wait, mut warned) = (std::time::Instant::now(), false);
         let b = loop {
-            self.retire();
+            // (a delivered batch whose GPU decompression reported a corrupt chunk fails the loop at the next
+            // batch: its validation finishes after its delivery, see docs/development/gpu-contract.md)
+            if let Some(e) = self.retire() {
+                return Err(Error::Read(e));
+            }
             if let Some(b) = self.pending.remove(&self.next) {
                 break b;
             }
@@ -5402,27 +5415,56 @@ impl ImageLane {
         drop(wait);
         let _up = crate::trace::span(c"image.upload").arg("step", b.step);
         let (h, w) = (b.out.0 as i32, b.out.1 as i32);
-        if self.cfg.resize == Resize::Cpu {
-            self.fill_failed(&b, h, w);
-            self.zero_missing_extras(&b);
-        }
+        // Resize::Cpu: the decode threads marked the failed slots; the GPU path finds them at upload.
+        let subs = match self.cfg.resize {
+            Resize::Cpu => {
+                let failed: Vec<bool> = b.failed.lock().unwrap().clone();
+                let subs = self.substitutes(&b, &failed)?;
+                self.fill_failed(&b, h, w, subs.as_deref());
+                self.zero_missing_extras(&b);
+                subs
+            }
+            _ => None,
+        };
         // CPU: the staging region itself is the batch.
         let Some(mut cu) = self.cuda.take() else {
-            return self.finish_host(b, h, w);
+            return self.finish_host(b, h, w, subs.as_deref());
         };
-        let r = self.upload(&mut cu, b, h, w);
+        let r = self.upload(&mut cu, b, h, w, subs);
         self.cuda = Some(cu);
         r
     }
 
-    /// Resize::Cpu batches: failed slots get another slot's pixels (the next good one), as the GPU
-    /// path repeats another item's crop.
-    fn fill_failed(&self, b: &Batch, h: i32, w: i32) {
-        let failed: Vec<bool> = b.failed.lock().unwrap().clone();
-        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
-            let (slot, k) = (3 * (h * w) as usize, failed.len());
-            for s in (0..k).filter(|&s| failed[s]) {
-                let src = (1..k).map(|d| (s + d) % k).find(|&j| !failed[j]).unwrap();
+    /// Where the batch's failed slots take their example from ([`crate::example::resolve`]): None when no
+    /// slot failed. A clip's frames substitute frame by frame (a clip's example is not split per frame yet, so
+    /// a batch of clips whose every frame failed keeps them zeroed).
+    fn substitutes(&self, b: &Batch, failed: &[bool]) -> Result<Option<Vec<usize>>> {
+        use crate::example::{Resolution, lost, resolve};
+        let clips = !b.units.is_empty();
+        let valid = match clips {
+            true => failed.len(),
+            false => self.planner.valid(b.step) as usize,
+        };
+        match resolve(failed, valid) {
+            Resolution::Intact => Ok(None),
+            Resolution::Substituted(src) => Ok(Some(src)),
+            Resolution::Lost if clips => Ok(None),
+            Resolution::Lost => Err(lost("image lane", b.step)),
+        }
+    }
+
+    /// The substitutes that also move a slot's metadata, label and fields: every image's, not a clip
+    /// frame's (see `substitutes`).
+    fn example_subs<'a>(b: &Batch, subs: Option<&'a [usize]>) -> Option<&'a [usize]> {
+        subs.filter(|_| b.units.is_empty())
+    }
+
+    /// Resize::Cpu batches: failed slots get their substitute's pixels (see `substitutes`), as the
+    /// GPU path repeats the substitute's crop.
+    fn fill_failed(&self, b: &Batch, h: i32, w: i32, subs: Option<&[usize]>) {
+        if let Some(subs) = subs {
+            let slot = 3 * (h * w) as usize;
+            for (s, &src) in subs.iter().enumerate().filter(|&(s, &j)| s != j) {
                 // SAFETY: slots are disjoint `slot`-byte ranges inside [CPU_OUT, CPU_OUT + k slot)
                 // of the region; the decode threads are done with this batch.
                 unsafe {
@@ -5462,7 +5504,13 @@ impl ImageLane {
         vec![self.slots as i64, c, h as i64, w as i64]
     }
 
-    fn finish_host(&mut self, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
+    fn finish_host(
+        &mut self,
+        b: Arc<Batch>,
+        h: i32,
+        w: i32,
+        subs: Option<&[usize]>,
+    ) -> Result<ImageBatch> {
         let images = HostTensor::lane(
             b.staging.clone(),
             CPU_OUT,
@@ -5479,17 +5527,25 @@ impl ImageLane {
             None => None,
         };
         self.next += 1;
-        let mut r = self.batch_of(&b, BatchTensor::Host(images));
+        let mut r = self.batch_of(&b, BatchTensor::Host(images), subs);
         r.extra = extra;
-        for (name, f) in crate::device::field_tensors(&self.cfg.fields, &b.rows, None)? {
+        let rows = crate::example::gather(&b.rows, Self::example_subs(&b, subs));
+        for (name, f) in crate::device::field_tensors(&self.cfg.fields, &rows, None)? {
             r.fields
-                .push((name, f.tensor(self.field_shape(b.rows.len()), None)?));
+                .push((name, f.tensor(self.field_shape(rows.len()), None)?));
         }
         Ok(r)
     }
 
     /// Upload the batch to the GPU and lay it out there (crop kernel, GPU decodes, extras).
-    fn upload(&mut self, cu: &mut LaneCuda, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
+    fn upload(
+        &mut self,
+        cu: &mut LaneCuda,
+        b: Arc<Batch>,
+        h: i32,
+        w: i32,
+        subs: Option<Vec<usize>>,
+    ) -> Result<ImageBatch> {
         let mut out = cu.pool.get(&cu.stream)?;
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
@@ -5517,7 +5573,7 @@ impl ImageLane {
                 }
                 _ => None,
             };
-            let (mut r, ready) = self.finish(cu, b, out, h, w)?;
+            let (mut r, ready) = self.finish(cu, b, out, h, w, subs.as_deref())?;
             if let Some((dst, pool, n, bytes)) = extra {
                 r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                     dst,
@@ -5604,10 +5660,10 @@ impl ImageLane {
         for ev in b.jpeg_events.lock().unwrap().drain(..) {
             cu.stream.wait(&ev)?;
         }
-        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
-            let n = failed.len();
-            for s in (0..n).filter(|&s| failed[s]) {
-                let src = (1..n).map(|d| (s + d) % n).find(|&k| !failed[k]).unwrap();
+        // A failed slot repeats its substitute's crop (see `substitutes`).
+        let subs = self.substitutes(&b, &failed)?;
+        if let Some(subs) = &subs {
+            for (s, &src) in subs.iter().enumerate() {
                 descs[s] = descs[src];
             }
         }
@@ -5814,7 +5870,7 @@ impl ImageLane {
             }
             _ => None,
         };
-        let (mut r, ready) = self.finish(cu, b, out, h, w)?;
+        let (mut r, ready) = self.finish(cu, b, out, h, w, subs.as_deref())?;
         if let Some((dst, pool, n, bytes)) = extra {
             r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                 dst,
@@ -5838,12 +5894,17 @@ impl ImageLane {
         out: CudaSlice<u8>,
         h: i32,
         w: i32,
+        subs: Option<&[usize]>,
     ) -> Result<(ImageBatch, Arc<CudaEvent>)> {
-        let n_labels = b.labels.len();
-        let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &b.labels)?;
+        // (a failed example's label and fields are its substitute's, as its pixels are)
+        let ex = Self::example_subs(&b, subs);
+        let labels = crate::example::gather(&b.labels, ex);
+        let rows = crate::example::gather(&b.rows, ex);
+        let n_labels = labels.len();
+        let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
         let fields = crate::device::field_tensors(
             &self.cfg.fields,
-            &b.rows,
+            &rows,
             Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
         )?;
         let ready = Arc::new(cu.ctx.new_event(None)?);
@@ -5862,7 +5923,7 @@ impl ImageLane {
             ready.clone(),
             cu.ctx.ordinal() as i32,
         );
-        let mut r = self.batch_of(&b, BatchTensor::Cuda(images));
+        let mut r = self.batch_of(&b, BatchTensor::Cuda(images), subs);
         r.label_tensor = Some(BatchTensor::Cuda(DeviceTensor::owned(
             cu.ctx.clone(),
             labels,
@@ -5876,7 +5937,7 @@ impl ImageLane {
             r.fields.push((
                 name,
                 f.tensor(
-                    self.field_shape(b.rows.len()),
+                    self.field_shape(rows.len()),
                     Some((&cu.ctx, &cu.stream, &ready)),
                 )?,
             ));
@@ -5893,17 +5954,25 @@ impl ImageLane {
     }
 
     /// The batch's metadata around its images.
-    fn batch_of(&self, b: &Batch, images: BatchTensor) -> ImageBatch {
+    fn batch_of(&self, b: &Batch, images: BatchTensor, subs: Option<&[usize]>) -> ImageBatch {
+        // A failed example delivers its substitute's: row, position, epoch, label, draw and crop.
+        let ex = Self::example_subs(b, subs);
+        let rows = crate::example::gather(&b.rows, ex);
+        let positions = crate::example::gather(&b.positions, ex);
+        let draws = crate::example::gather(&b.draws, ex);
+        let loaded: Vec<u64> = b.sizes.iter().map(|s| s.load(Relaxed)).collect();
+        let loaded = crate::example::gather(&loaded, ex);
+        self.planner.delivered(b.step);
+        let valid = self.planner.valid(b.step);
         // Items: the crop and flip each image drew, replayed from its size and draw key (the decode threads drew the
         // same: the draws depend only on them) for the batch's output size, so the batch carries them.
         // Each item's size is the one its decode read from the header (the manifest's when it was not read).
         let idx = &self.planner.model.idx;
         let shape = images.shape();
-        let sizes: Vec<Option<(u32, u32)>> = b
-            .rows
+        let sizes: Vec<Option<(u32, u32)>> = rows
             .iter()
-            .zip(&b.sizes)
-            .map(|(&r, s)| match s.load(Relaxed) {
+            .zip(&loaded)
+            .map(|(&r, &s)| match s {
                 0 => idx.size(r),
                 v => Some(((v >> 32) as u32, v as u32)),
             })
@@ -5912,7 +5981,7 @@ impl ImageLane {
             if b.units.is_empty() && shape.len() >= 2 && sizes.iter().any(Option::is_some) {
                 let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
                 let known: Vec<(u32, u32)> = sizes.iter().map(|s| s.unwrap_or((0, 0))).collect();
-                self.item_crops(out, &known, &b.draws)
+                self.item_crops(out, &known, &draws)
                     .into_iter()
                     .zip(&sizes)
                     .map(|(c, s)| {
@@ -5924,19 +5993,18 @@ impl ImageLane {
                     })
                     .unzip()
             } else {
-                (b.crops.clone(), Vec::new())
+                (crate::example::gather(&b.crops, ex), Vec::new())
             };
         ImageBatch {
             step: b.step,
             images,
-            labels: b.labels.clone(),
+            labels: crate::example::gather(&b.labels, ex),
             label_tensor: None,
             fields: Vec::new(),
             image_sizes: match (&self.cfg.crop, &self.cfg.item_sizes) {
-                (CropMode::ShortEdge(se), Some(sz)) if b.units.is_empty() => b
-                    .rows
+                (CropMode::ShortEdge(se), Some(sz)) if b.units.is_empty() => rows
                     .iter()
-                    .zip(&b.draws)
+                    .zip(&draws)
                     .map(|(&r, &d)| {
                         let (w, h) = sz.get(r as usize).copied().unwrap_or((0, 0));
                         let (nw, nh) = se.item_size(self.aug.seed, d, w, h);
@@ -5945,21 +6013,25 @@ impl ImageLane {
                     .collect(),
                 _ => Vec::new(),
             },
-            positions: b.positions.clone(),
-            rows: b.rows.clone(),
+            epochs: self.planner.epochs_of(&positions),
+            positions,
             crops,
             flips,
-            epochs: self.planner.epochs_of(&b.positions),
-            valid: {
-                self.planner.delivered(b.step);
-                self.planner.valid(b.step)
-            },
+            valid,
             units: if b.units.is_empty() {
-                b.rows.clone()
+                rows.clone()
             } else {
                 b.units.clone()
             },
+            rows,
             extra: None,
+            replaced: ex.map_or_else(Vec::new, |src| {
+                src.iter()
+                    .enumerate()
+                    .filter(|&(s, &j)| s != j && (s as u64) < valid)
+                    .map(|(s, &j)| (s, j))
+                    .collect()
+            }),
             failures: b.fails.load(Relaxed),
             skipped: b.skipped,
             end_position: b.end_position,

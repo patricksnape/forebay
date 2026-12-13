@@ -198,6 +198,15 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A failed example is replaced whole. When an image does not decode, or any tensor column of a row is corrupt, too
+  large for its column or unreadable, every output of the slot comes from another example of the batch (the next
+  one that succeeded, wrapping around): the pixels or tensors, the label, the `.fields()` values, `row`, `position`,
+  `epoch` and `draw`. Before, the image lane copied another slot's pixels under the failed row's label, fields and
+  identity, and the tensor lane zeroed the failed column and delivered the row's other columns. Images with tensor
+  columns replace an example that either lane lost in both. `batch["failures"]` counts each failed example once
+  (a row whose two tensors failed counted twice), and `.python(on_error=forebay.OnError.REPLACE)` picks the
+  substitute the same way. Clips keep their per-frame replacement.
+- A step whose every real example failed raises (`every example of step N failed`) instead of delivering zeros.
 - A saved state's plan fingerprint is versioned (`state["format"]`) and binds the image lane's bucket mapping and a
   `.python` stage's failure policy (`on_error=`) besides the fields it bound before. `load_state_dict` names the
   parts of the plan that differ (the dataset's rows, the sampling rules, the bucket mapping, the batch costs and
@@ -427,6 +436,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `priming.primed_pipeline` reads a dataset written by `forebay.prime` from a lossless source as PNG. It opened the
+  kept PNGs as FBZC, so every image failed and arrived as zeros.
+- An image lane decoding compressed (FBZC) images on the GPU raises at the next batch when nvCOMP reports a corrupt
+  chunk. The status was checked, but its error only surfaced when the loop had waited 5 ms for a batch.
+- A window plan with a `forebay.tuning.IO(read_arena_mb=)` too small for its windows raises when the pipeline opens,
+  naming the size it needs, instead of stalling or failing every read.
 - `plan_view()` of a `.python` or `.fields()` pipeline leaves a remote dataset's disk cache as it is: it plans the
   steps without advancing the cache's next uses past them.
 - `load_state_dict` refuses a `forebay.Budget` audio state saved past step 0 on another world size, naming both:

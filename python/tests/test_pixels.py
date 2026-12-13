@@ -164,9 +164,9 @@ def test_a_colour_image_does_not_become_grey(tmp_path):
     root = _dataset(tmp_path, [RNG.integers(0, 256, (8, 8, 3), dtype=np.uint8) for _ in range(2)], "png", _png)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=2)
     pipe = forebay.Pipeline(plan).image(pixels=forebay.Pixels(channels=1)).transform(forebay.Resize((8, 8)))
-    with pytest.warns(RuntimeWarning, match="failed to read or decode"):
-        _, b = next(iter(pipe.to_numpy()))
-    assert int(b["failures"]) >= 1
+    # (every image of the step fails, so none can replace them: the step fails)
+    with pytest.raises(RuntimeError, match="every example of step 0 failed"):
+        next(iter(pipe.to_numpy()))
 
 
 def _jp2(path, a):

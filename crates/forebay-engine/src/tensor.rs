@@ -12,8 +12,8 @@
 //! when the consumer drops it).
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
@@ -169,6 +169,8 @@ pub struct TensorBatch {
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub failures: usize,
+    /// Failed examples replaced, whole, by another of the batch, as (slot, source slot) pairs.
+    pub replaced: Vec<(usize, usize)>,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
@@ -908,6 +910,8 @@ struct Pending {
     /// Decoded bytes per (slot, tensor) of the compressed columns (0 for the others and for failures).
     lens: Vec<usize>,
     delivered: Delivered,
+    /// Failed examples of the valid prefix and their substitutes, (slot, source slot) (see `Copier::settle`).
+    replaced: Vec<(usize, usize)>,
 }
 
 struct Copier {
@@ -926,7 +930,12 @@ struct Copier {
     gpu: Option<GpuDecode>,
     /// Compressed items waiting for the next decompression call.
     queued: Vec<Queued>,
+    /// Why the copier stopped (a group that lost every example, a failed copy): the consumer's error.
+    fault: Fault,
 }
+
+/// The copier's error, for the consumer that finds it stopped.
+type Fault = Arc<Mutex<Option<String>>>;
 
 /// A compressed item queued for GPU decompression: its blob and parsed header.
 struct Queued {
@@ -1272,6 +1281,11 @@ impl Copier {
 }
 
 impl Copier {
+    /// Record why the copier stops (the first reason wins).
+    fn stop(&self, e: Error) {
+        self.fault.lock().unwrap().get_or_insert(e.to_string());
+    }
+
     fn begin(&mut self, step: u64, outs: Vec<Out>, delivered: Delivered) {
         let ptrs = outs
             .iter()
@@ -1297,6 +1311,7 @@ impl Copier {
                 fails: 0,
                 lens: vec![0; k],
                 delivered,
+                replaced: Vec::new(),
             },
         );
     }
@@ -1522,10 +1537,70 @@ impl Copier {
         }
         Ok(if done {
             self.host_dsts.lock().unwrap().remove(&step);
-            self.steps.remove(&step).map(|p| (step, p))
+            match self.steps.remove(&step) {
+                Some(mut p) => {
+                    self.settle(step, &mut p)?;
+                    Some((step, p))
+                }
+                None => None,
+            }
         } else {
             None
         })
+    }
+
+    /// A complete step whose examples failed: each failed example (a row any of whose tensors failed) is
+    /// replaced, whole, by its substitute ([`crate::example::resolve`]): every tensor's slot, its decoded length
+    /// and its row, position and epoch. The copies run on the lane stream after the substitute's own writes (or
+    /// on this thread for host batches); a failed example counts once.
+    fn settle(&mut self, step: u64, p: &mut Pending) -> Result<()> {
+        use crate::example::{Resolution, failed_examples, gather, lost, resolve};
+        if p.fails == 0 {
+            return Ok(());
+        }
+        let ncol = self.specs.len();
+        let failed: Vec<bool> = (0..self.batch)
+            .map(|i| p.failed[i * ncol..(i + 1) * ncol].iter().any(|&f| f))
+            .collect();
+        let valid = p.delivered.valid as usize;
+        p.fails = failed_examples(&failed, valid);
+        let src = match resolve(&failed, valid) {
+            Resolution::Intact => return Ok(()),
+            Resolution::Lost => return Err(lost("tensor lane", step)),
+            Resolution::Substituted(src) => src,
+        };
+        let cuda = self.cuda.clone();
+        for (s, &j) in src.iter().enumerate().filter(|&(s, &j)| s != j) {
+            for col in 0..ncol {
+                let tb = self.specs[col].bytes();
+                let (to, from) = (p.ptrs[col] + (s * tb) as u64, p.ptrs[col] + (j * tb) as u64);
+                match cuda.as_deref() {
+                    // SAFETY: two distinct slots of the batch tensor, on the lane stream after every write to them.
+                    Some((_, stream)) => unsafe {
+                        let r = sys::cuMemcpyDtoDAsync_v2(to, from, tb, stream.cu_stream());
+                        if r != sys::CUresult::CUDA_SUCCESS {
+                            return Err(Error::Other(format!("D2D: {r:?}")));
+                        }
+                    },
+                    // SAFETY: two distinct slots of the host batch, which only this copier writes until hand-out.
+                    None => unsafe {
+                        std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, tb)
+                    },
+                }
+                p.lens[s * ncol + col] = p.lens[j * ncol + col];
+            }
+        }
+        p.replaced = src
+            .iter()
+            .enumerate()
+            .filter(|&(s, &j)| s != j && s < valid)
+            .map(|(s, &j)| (s, j))
+            .collect();
+        let d = &mut p.delivered;
+        d.rows = gather(&d.rows, Some(&src));
+        d.positions = gather(&d.positions, Some(&src));
+        d.epochs = gather(&d.epochs, Some(&src));
+        Ok(())
     }
 }
 
@@ -1629,6 +1704,8 @@ pub struct TensorLane {
     /// Window plan (cfg.plan_window): delivered steps release its batches.
     window: Option<Arc<forebay_plan::WindowPlan>>,
     done_rx: Receiver<(u64, Pending, Option<CudaEvent>)>,
+    /// Why the copier stopped, if it did.
+    fault: Fault,
     /// The H2D copier thread (joined on drop: it owns copies in flight from the pinned arena).
     copier: Option<std::thread::JoinHandle<()>>,
     pending: BTreeMap<u64, (Pending, Option<CudaEvent>)>,
@@ -1642,6 +1719,9 @@ pub struct TensorLane {
 
 impl TensorLane {
     pub fn new(cfg: TensorConfig) -> Result<Self> {
+        if let Some(w) = &cfg.plan_window {
+            crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
+        }
         let rt = cfg.tuning.runtime(4)?;
         let ctx = match cfg.device {
             Device::Cpu => None,
@@ -1725,6 +1805,7 @@ impl TensorLane {
         let (done_tx, done_rx) =
             sync_channel::<(u64, Pending, Option<CudaEvent>)>(cfg.max_batches_out.max(1));
         let copier_thread;
+        let fault = Fault::default();
         {
             let mut c = Copier {
                 cuda: ctx.clone().zip(stream.clone()).map(Arc::new),
@@ -1736,6 +1817,7 @@ impl TensorLane {
                 host_dsts: host_dsts.clone(),
                 gpu: gpu_decode,
                 queued: Vec::new(),
+                fault: fault.clone(),
             };
             copier_thread = Some(
                 std::thread::Builder::new()
@@ -2188,6 +2270,7 @@ impl TensorLane {
             outs,
             waiting,
             done_rx,
+            fault,
             copier: copier_thread,
             pending: BTreeMap::new(),
             n,
@@ -2226,7 +2309,10 @@ impl TensorLane {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("lane stopped".into()));
+                    return Err(match self.fault.lock().unwrap().clone() {
+                        Some(e) => Error::Other(e),
+                        None => Error::Other("lane stopped".into()),
+                    });
                 }
             }
         };
@@ -2328,6 +2414,7 @@ impl TensorLane {
             epochs,
             valid,
             failures: p.fails,
+            replaced: p.replaced,
         })
     }
 }
@@ -2365,7 +2452,10 @@ fn copier(
                                 break;
                             }
                         }
-                        Err(_) => break,
+                        Err(e) => {
+                            c.stop(e);
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -2386,12 +2476,18 @@ fn copier(
         let mut finished: Vec<(u64, Pending)> = Vec::new();
         match c.handle(m) {
             Ok(x) => finished.extend(x),
-            Err(_) => break,
+            Err(e) => {
+                c.stop(e);
+                break;
+            }
         }
         if c.queued.len() >= flush_at {
             match c.flush() {
                 Ok(steps) => finished.extend(steps),
-                Err(_) => break,
+                Err(e) => {
+                    c.stop(e);
+                    break;
+                }
             }
         }
         if !emit(c, &done, finished) {

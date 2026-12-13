@@ -182,6 +182,10 @@ def test_compressible_data_is_stored_smaller(tmp_path: Path) -> None:
     assert sizes[Codec.FBZC] * 4 < sizes[Codec.RAW]
 
 
+#: The rows a batch of the corrupt dataset's 8 rows delivers: 1, 3, 4, 6 and 7 fail.
+REPLACED = [0, 2, 2, 5, 5, 5, 0, 0]
+
+
 def _corrupt_dataset(tmp_path: Path, shape: tuple[int, ...]) -> tuple[str, list[np.ndarray]]:
     n = int(np.prod(shape))
     good = [np.arange(n, dtype=np.float32).reshape(shape) * 0.5 + i + 1 for i in range(8)]
@@ -210,11 +214,10 @@ def test_corrupt_and_wrong_size_blobs_are_failures(tmp_path: Path, shape: tuple[
     _, b = next(iter(pipe))
     bad = (1, 3, 4, 6, 7)
     assert b["failures"] == len(bad)
-    for row in range(8):
-        if row in bad:
-            assert not np.asarray(b["t"][row]).any(), row
-        else:
-            assert np.array_equal(b["t"][row], good[row]), row
+    # (each failed row is replaced, whole, by the next row of the batch that decoded, wrapping around)
+    assert b["row"].tolist() == REPLACED
+    for slot, row in enumerate(REPLACED):
+        assert np.array_equal(b["t"][slot], good[row]), slot
 
 
 @gpu
@@ -229,10 +232,9 @@ def test_corrupt_and_wrong_size_blobs_are_failures_on_the_gpu(tmp_path: Path, sh
     _, b = next(iter(gpu_))
     assert b["failures"] == a["failures"] == 5
     assert torch.equal(a["t"], b["t"])
-    for row in (1, 3, 4, 6, 7):
-        assert not b["t"][row].any(), row
-    for row in (0, 2, 5):
-        assert np.array_equal(b["t"][row].cpu().numpy(), good[row]), row
+    assert b["row"].tolist() == a["row"].tolist() == REPLACED
+    for slot, row in enumerate(REPLACED):
+        assert np.array_equal(b["t"][slot].cpu().numpy(), good[row]), slot
     # a lane that met corrupt blobs keeps decoding the next batch
     _, c = next(iter(forebay.Pipeline(plan).tensor("t", DType.FLOAT32, shape, decompress=Decompress.GPU)
                      .to_torch("cuda", max_failures=10)))
