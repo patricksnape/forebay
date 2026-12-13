@@ -206,10 +206,11 @@ class Pools:
     """Size the host memory pools that keep decoded data for reuse.
 
     Args:
-        decoded_pool_mb: The host decoded pool of the audio and patch lanes, in MiB (default 0, off). It keeps a
-            row's decoded audio, or a volume's decompressed chunks when patches are decompressed on the CPU, so
-            that later uses skip decoding. When it is full it drops the value the plan uses furthest ahead. The
-            output never depends on the pool. `plan_view()` models its hits in the `pool_hit` column.
+        decoded_pool_mb: The host decoded pool of the audio, patch and window lanes, in MiB (default 0, off). It
+            keeps a row's decoded audio, a volume's decompressed chunks when patches are decompressed on the CPU, or
+            an array's decoded chunks (`Pipeline.windows`), so that later uses skip reading and decoding. When it is
+            full it drops the value the plan uses furthest ahead. The output never depends on the pool. `plan_view()`
+            models the audio and patch lanes' hits in the `pool_hit` column.
     """
 
     decoded_pool_mb: int | None = None
@@ -230,10 +231,10 @@ class Stages:
 
 @dataclass(frozen=True)
 class Python:
-    """Tune the Python lane, `Pipeline.python(fn)`, and a decode lane, `Pipeline.lane(decoder)`.
+    """Tune the Python lane (`Pipeline.python`), a decode lane (`Pipeline.lane`) and a window lane (`Pipeline.windows`).
 
     Args:
-        threads: The threads that call `fn`, or that run the decoder (default 8).
+        threads: The threads that call `fn`, or that run the decoder or cut the windows (default 8).
         lookahead: The steps planned ahead (default 4).
         steps_in_flight: The steps whose reads run at once (default 2). With 1, each step's reads start after
             the previous step's finish.
@@ -511,7 +512,7 @@ class TuneReport:
 def _lanes(pipe: "Pipeline") -> set[str]:
     k: set[str] = set()
     if pipe._python is not None:
-        return {"python"}
+        return {"python", "windows"} if pipe._engine_kind() == "windows" else {"python"}
     if pipe._tensors:
         k.add("tensor")
     if pipe._image is not None:

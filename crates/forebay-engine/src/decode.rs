@@ -16,10 +16,12 @@ use crate::rows::{RowConfig, RowSource, RowUse};
 use crate::{Error, Result};
 
 mod npy;
+mod tiles;
 pub use npy::NPY;
+pub use tiles::IMAGE_TILES;
 
 /// The decoders built into the engine.
-pub const BUILT_IN: &[Registration] = &[NPY];
+pub const BUILT_IN: &[Registration] = &[NPY, IMAGE_TILES];
 
 /// The registration named `name` in `registry`, or an error that lists the names there are.
 pub fn find<'a>(registry: &'a [Registration], name: &str) -> Result<&'a Registration> {

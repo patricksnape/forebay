@@ -8,6 +8,8 @@ working example, and then covers the variations and the limits.
 - [Video](video.md): how `Pipeline.video` decodes on NVDEC or the CPU, samples clips, crops them and builds multi-view batches.
 - [Clips](clips.md): reading video stored as JPEG frames as clips, with `forebay.Clips`.
 - [Tensor columns](tensors.md) covers fixed-size vectors, padded sequences and tensors attached to video clips.
+- [Chunked arrays](arrays.md): windows of a Zarr v3 array (climate, imaging), indexed in place, each chunk read once
+  per step and kept decoded for later steps.
 - [Audio](audio.md): how `Pipeline.audio` resamples and forms fixed or budgeted batches.
 - [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
 - [Bring your own loader](custom-loaders.md): data no lane reads, or a loader you already have: convert it once with

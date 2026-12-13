@@ -1805,6 +1805,7 @@ dependencies = [
 name = "forebay-codec"
 version = "0.1.0-rc.3"
 dependencies = [
+ "lz4_flex",
  "thiserror 2.0.21",
  "zstd",
 ]

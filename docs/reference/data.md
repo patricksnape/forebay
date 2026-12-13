@@ -122,5 +122,9 @@
 
 ::: forebay.index.Preference
 
+::: forebay.index.zarr
+
+::: forebay.Window
+
 ::: forebay.tools.union.union
 

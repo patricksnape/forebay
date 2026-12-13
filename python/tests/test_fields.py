@@ -421,3 +421,16 @@ def test_union_refuses_a_lossy_common_type(tmp_path: Path) -> None:
     union(str(tmp_path / "v"), [part("c", np.int64, -5), part("d", np.uint64, 2**62)], names=["c", "d"])
     b = _deliver(forebay.Dataset(str(tmp_path / "v")), ("v",))
     assert b["v"].dtype == np.int64 and b["v"].tolist() == [-5, 2**62]
+
+
+def test_a_list_column_whose_lists_are_all_empty_is_delivered(tmp_path):
+    """A list column with no values in any row (no image in any conversation, say) is a list column of numbers, not of
+    strings: `.fields` delivers it, empty, with its offsets."""
+    from forebay.tools.index_files import index_table
+
+    cols = {"none": [np.zeros(0, np.int64)] * 3, "some": [np.arange(i, dtype=np.int64) for i in range(3)]}
+    ix = index_table(str(tmp_path / "ds"), cols, files={})
+    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=3, seed=0)).fields("none", "some")
+    b = next(iter(pipe.to_numpy(None).epoch(0)))[1]
+    assert b["none"].size == 0 and b[forebay.keys.offsets_of("none")].tolist() == [0, 0, 0, 0]
+    assert int(b[forebay.keys.offsets_of("some")][-1]) == 3

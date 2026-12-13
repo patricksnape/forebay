@@ -316,7 +316,8 @@ def _scalar(v: Any) -> Any:
     if not present or all(isinstance(x, str) for x in present):
         return vals
     if all(isinstance(x, (list, tuple, np.ndarray)) for x in present):
-        if all(isinstance(y, str) for x in present for y in x):  # lists of strings (several captions per row)
+        # (lists of strings: several captions per row; lists that are all empty hold numbers)
+        if any(len(x) for x in present) and all(isinstance(y, str) for x in present for y in x):
             return [None if x is None else [str(y) for y in x] for x in vals]
         # lists of numbers (boxes, keyframes, histories), all of the dtype of those that hold values (an empty list
         # or a missing one, float64 to NumPy, widens no int64 list)

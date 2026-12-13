@@ -97,6 +97,18 @@ class Decoded:
             sample: The sample."""
         raise RuntimeError("forebay: a decode lane runs in the engine; it calls no Python per sample")
 
+    def label(self) -> str:
+        """How the pipeline's repr names the lane."""
+        return f"lane({self.decoder.name!r}, {self.decoder.column!r})"
+
+    def keys(self) -> dict[str, str]:
+        """Every batch key the decoder's outputs write, with what writes it."""
+        return keys(self.decoder.outputs())
+
+    def declarations(self) -> dict[str, Output]:
+        """The declarations (`forebay._outputs`) of the decoder's batch keys."""
+        return declarations(self.decoder.outputs())
+
 
 def keys(outputs: Sequence[DecoderOutput]) -> dict[str, str]:
     """Every batch key a decoder's outputs write, each with what writes it."""

@@ -17,6 +17,7 @@ mod table;
 mod text;
 mod token_writer;
 mod tokens;
+mod zarr;
 
 /// Native extension module, imported as `forebay._forebay`.
 #[pymodule(gil_used = false)]
@@ -36,6 +37,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cuda::register(m)?;
     engine::register(m)?;
     decode::register(m)?;
+    zarr::register(m)?;
     tokens::register(m)?;
     token_writer::register(m)?;
     cpu_stages::register(m)?;

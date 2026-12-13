@@ -27,12 +27,13 @@ A ragged output holds every sample's rows end to end. Beside it, `batch[forebay.
 `batch[forebay.keys.length_of("points")]` has each sample's row count. A sample with no points has two equal
 offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows and offsets the same way.
 
-`forebay.Decoder.available()` lists the decoders of the build. The build has two:
+`forebay.Decoder.available()` lists the decoders of the build. The build has three:
 
 | Name | Decodes | Outputs | Options |
 |---|---|---|---|
 | `pointcloud` | binary little-endian PLY files | `points`: float32 `(N, 3)` per sample, ragged | `intensity=True` adds `intensity`: float32 `(N,)` |
 | `npy` | NumPy `.npy` arrays | the column's name: the array, its first axis ragged; null where a row has no bytes | `dtype=` (required), `row=` (the shape after the first axis) |
+| `image_tiles` | the images `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | the column's name: uint8 `(frames, 3, tile, tile)` per sample, ragged | `tile=` (default 512) |
 
 A decode lane runs alone or with `.fields(...)`. An unknown name or option fails when the pipeline is built, and the
 error lists the names or options there are.

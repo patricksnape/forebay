@@ -69,6 +69,7 @@ __all__ = [
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
     "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "build_pack", "decoders", "decoder_outputs", "Column",
     "DecodeLane",
+    "WindowLane",
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -2165,4 +2166,22 @@ class DecodeLane:
     #: lengths) for a ragged one, null mask for a nullable one).
     def next(self) -> tuple[int, list[int], list[int], list[int], list[int], int,
                             list[tuple[str, Column, list[int], tuple[Column, Column] | None, Column | None]]]: ...
+    def io_stats(self) -> str: ...
+
+
+@final
+class WindowLane:
+    """Windows of a chunked array on forebay's plan, reads and threads (`Pipeline.windows`)."""
+
+    def __new__(
+        cls,
+        uri: str,
+        batch: int,
+        array: tuple[list[int], list[int], int, bool, list[str], bytes, str, str, str, list[int]],
+        window: tuple[list[int], list[int], list[int], list[int]],
+        **kw: Any,
+    ) -> Self: ...
+    #: (step, rows, positions, epochs, draws, failures, windows): the windows as one buffer, C order.
+    def next(self) -> tuple[int, list[int], list[int], list[int], list[int], int, Column]: ...
+    def counters(self) -> dict[str, int]: ...
     def io_stats(self) -> str: ...

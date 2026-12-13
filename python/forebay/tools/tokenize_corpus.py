@@ -62,13 +62,37 @@ class Chat:
     Rendering needs `transformers`. The tokenizer is a transformers fast tokenizer, a hub id or directory it loads,
     or a `tokenizers.Tokenizer` (with `template=`).
 
+    With `images=`, each record also holds a list of images, one per image placeholder of its messages (content
+    entries `{"type": "image"}`, as the Hugging Face processors take), and the tokenizer is the vision-language
+    model's processor (a transformers `AutoProcessor`, or its hub id or directory). Each placeholder becomes the
+    ids the processor gives an image of that size, never supervised. The dataset written holds one row per
+    conversation, so a conversation and its images are one example: its list columns `COLUMNS` (read with
+    `Pipeline.fields`) and its images in the blob column `IMAGES`, which
+    `forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)` turns into the processor's pixels, uint8, on
+    the engine's threads. The processor must resize to a longest edge and split into square tiles, as Idefics3's
+    does (SmolVLM, Idefics3).
+
     Args:
         column: The field holding each record's messages.
         template: A Jinja chat template to render with. `None`: the tokenizer's own.
+        images: The field holding each record's images: paths (relative to the record's file), bytes or
+            `{"bytes": ..., "path": ...}` dicts. `None`: text conversations, written as token shards for
+            `Pipeline.tokens`.
+        max_length: With `images`, the most ids a conversation keeps: it is cut there, or at the start of an image
+            the cut would split, which is dropped with its pixels. `None`: whole conversations.
     """
 
     column: str = "messages"
     template: str | None = None
+    images: str | None = None
+    max_length: int | None = None
+    #: With `images`: the list columns of the dataset written. `input_ids` (int64) and `loss_mask` (uint8, 1 on the
+    #: assistant turns' ids); per kept image, `image_starts` (its first id's position in `input_ids`),
+    #: `image_tiles` (its frames among the decoder's pixels) and `image_index` (its place in the record's images).
+    COLUMNS: ClassVar[tuple[str, str, str, str, str]] = ("input_ids", "loss_mask", "image_starts", "image_tiles",
+                                                         "image_index")
+    #: With `images`: the blob column holding each conversation's images, for the `image_tiles` decoder.
+    IMAGES: ClassVar[str] = "images"
 
 
 @dataclass(frozen=True)
@@ -247,14 +271,12 @@ def _overlaps(offsets: Sequence[tuple[int, int]], spans: Sequence[tuple[int, int
     return out
 
 
-class _ChatWriter:
-    """Renders conversations through a chat template and writes them with their assistant masks."""
+class _ChatRenderer:
+    """Renders conversations through a chat template into ids and assistant masks."""
 
-    def __init__(self, tokenizer: object, chat: Chat, dest: str, shard_mb: int) -> None:
-        from forebay.tools._megatron import ShardWriter
-
-        self.tok = _chat_tokenizer(tokenizer)
-        self.template = chat.template if chat.template is not None else getattr(self.tok, "chat_template", None)
+    def __init__(self, tok: Any, template: str | None) -> None:
+        self.tok = tok
+        self.template = template if template is not None else getattr(tok, "chat_template", None)
         if not self.template:
             raise ValueError("forebay.index.tokenize: the tokenizer has no chat template: give "
                              "forebay.index.Chat(template=)")
@@ -263,8 +285,6 @@ class _ChatWriter:
             raise ValueError("forebay.index.tokenize: masking by prefixes needs a fast tokenizer (its offsets)")
         #: The special tokens, which end a turn when the template writes whitespace after them.
         self.ends = tuple(t for t in getattr(self.tok, "all_special_tokens", []) if t.strip()) or ("\0",)
-        dtype = np.uint16 if len(self.tok) <= 1 << 16 else np.int32
-        self.w = ShardWriter(dest, np.dtype(dtype), loss=True, shard_bytes=max(shard_mb << 20, 1))
 
     def _render(self, messages: list[Any], generation_prompt: bool = False) -> str:
         text = self.tok.apply_chat_template(messages, chat_template=self.template, tokenize=False,
@@ -289,17 +309,31 @@ class _ChatWriter:
             spans.append((len(before), end))
         return spans
 
-    def write(self, path: str, conversations: list[list[Any]]) -> None:
+    def docs(self, path: str, conversations: list[list[Any]]) -> Iterator[tuple[list[int], list[int]]]:
+        """Each conversation's ids and assistant mask."""
         if self.generation:
             r = self.tok.apply_chat_template(conversations, chat_template=self.template, tokenize=True,
                                              return_dict=True, return_assistant_tokens_mask=True)
-            docs = zip(r["input_ids"], r["assistant_masks"])
+            yield from zip(r["input_ids"], r["assistant_masks"])
         else:
             texts = [self._render(c) for c in conversations]
             spans = [self._spans(path, c, t) for c, t in zip(conversations, texts)]
             e = self.tok(texts, add_special_tokens=False, return_offsets_mapping=True)
-            docs = zip(e["input_ids"], (_overlaps(o, s) for o, s in zip(e["offset_mapping"], spans)))
-        for ids, mask in docs:
+            yield from zip(e["input_ids"], (_overlaps(o, s) for o, s in zip(e["offset_mapping"], spans)))
+
+
+class _ChatWriter:
+    """Renders conversations through a chat template and writes them with their assistant masks."""
+
+    def __init__(self, tokenizer: object, chat: Chat, dest: str, shard_mb: int) -> None:
+        from forebay.tools._megatron import ShardWriter
+
+        self.r = _ChatRenderer(_chat_tokenizer(tokenizer), chat.template)
+        dtype = np.uint16 if len(self.r.tok) <= 1 << 16 else np.int32
+        self.w = ShardWriter(dest, np.dtype(dtype), loss=True, shard_bytes=max(shard_mb << 20, 1))
+
+    def write(self, path: str, conversations: list[list[Any]]) -> None:
+        for ids, mask in self.r.docs(path, conversations):
             if len(ids):
                 self.w.write(np.asarray(ids, np.int64), np.asarray(mask, np.uint8))
 
@@ -367,6 +401,13 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
         if prompt is not None or eos is not None:
             raise ValueError("forebay.index.tokenize: a Chat column takes no prompt= or eos=: the chat template "
                              "marks the turns and ends them")
+        if column.images is not None:
+            from forebay.tools.tokenize_vision import tokenize_vision
+
+            return tokenize_vision(dest, paths, tokenizer, column)
+        if column.max_length is not None:
+            raise ValueError("forebay.index.Chat(max_length=) cuts conversations with images; Pipeline.tokens("
+                             "seq_len=) cuts text conversations")
         shards = _tokenize_chat(dest, paths, tokenizer, column, shard_mb)
         if not shards:
             raise ValueError(f"forebay.index.tokenize: no conversations in {files!r}")

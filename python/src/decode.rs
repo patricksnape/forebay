@@ -14,6 +14,7 @@ use crate::engine::{err, kwarg, row_config};
 /// Every decoder of this build, by name.
 const REGISTRY: &[Registration] = &[
     forebay_engine::decode::NPY,
+    forebay_engine::decode::IMAGE_TILES,
     forebay_pointcloud::REGISTRATION,
 ];
 // --8<-- [end:registry]
@@ -81,7 +82,7 @@ fn decoder_outputs(
 /// One output's values for a batch (a buffer: `numpy.frombuffer(column, dtype)` views them without a copy).
 #[pyclass(module = "forebay._forebay")]
 pub struct Column {
-    values: Values,
+    pub(crate) values: Values,
 }
 
 #[pymethods]

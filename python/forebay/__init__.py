@@ -46,6 +46,7 @@ from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import ClipExtra, Clips, ClipUnits
 from forebay._decode import Decoder
+from forebay.windows import Window
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
 
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
     import torch
     from torch.distributed.device_mesh import DeviceMesh
 
+    from forebay._decode import Decoded
     from forebay._forebay import CpuPool
     from forebay._outputs import Output
     from forebay.annotations import Attributes
@@ -66,6 +68,7 @@ if TYPE_CHECKING:
     from forebay.spec import UnitAttributes
     from forebay.tools.plan_metrics import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
+    from forebay.windows import Windowed
 
 #: A device as to_torch takes it: a CUDA index, "cuda" / "cuda:N" / "cpu" or a torch.device.
 _DeviceArg: TypeAlias = "int | str | torch.device"
@@ -168,7 +171,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
-           "PipelineStats", "VideoDecoder", "Decoder"]
+           "PipelineStats", "VideoDecoder", "Decoder", "Window"]
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
 _SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
@@ -1609,10 +1612,9 @@ class Pipeline:
                  for m in ms if m is not None]
         lanes += ["audio()"] * (self._audio is not None) + [f"tensor({t[0]!r})" for t in self._tensors]
         alone = not self._has_lane()  # (fields alone: the rows lane)
-        dec = self._decoder()
+        eng = self._engine()
         lanes += ["patches()"] * (self._patches is not None)
-        lanes += ([f"lane({dec.name!r}, {dec.column!r})"] if dec is not None else
-                  ["python()"] * (self._python is not None and not alone))
+        lanes += ([eng.label()] if eng is not None else ["python()"] * (self._python is not None and not alone))
         lanes += [f"fields({', '.join(map(repr, self._fields))})"] * (alone and bool(self._fields))
         if self._tokens is not None:
             lanes.append(f"tokens({self._tokens.seq_len})")
@@ -1992,11 +1994,9 @@ class Pipeline:
             add(K.PatchKey)
         if self._tokens is not None:
             add(K.TokenKey)
-        dec = self._decoder()
-        if dec is not None:
-            from forebay._decode import keys
-
-            for k, what in keys(dec.outputs()).items():
+        eng = self._engine()
+        if eng is not None:
+            for k, what in eng.keys().items():
                 owned.setdefault(k, what)
         elif self._python is not None:
             add(K.SampleKey)
@@ -2022,7 +2022,7 @@ class Pipeline:
                 out.append((vd.column, "video column"))
             out.extend((feat[0], "tensor column") for feat in vd.feats)
         out.extend((t[0], "tensor column") for t in self._tensors)
-        if self._python is not None and self._python.columns is not None and self._decoder() is None:
+        if self._python is not None and self._python.columns is not None and self._engine() is None:
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
         out.extend((K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)") for f in self._fields)
@@ -2062,13 +2062,13 @@ class Pipeline:
         kinds = [k for k, on in (("image", self._image is not None or bool(self._more_images)),
                                  ("tensor", bool(self._tensors)), ("video", self._video is not None),
                                  ("audio", self._audio is not None), ("patches", self._patches is not None),
-                                 ("decoder" if self._decoder() is not None else "python", self._python is not None),
+                                 (self._engine_kind(), self._python is not None),
                                  ("tokens", self._tokens is not None),
                                  ("bytes", bool(self._bytes) and self._python is None)) if on]
         self._check_names()
-        if self._decoder() is not None and self._bytes:
-            raise ValueError("forebay: Pipeline.raw_bytes beside a decode lane (Pipeline.lane): read the column with "
-                             "a decoder, or the bytes alone")
+        if self._engine() is not None and self._bytes:
+            raise ValueError("forebay: Pipeline.raw_bytes beside a decode or window lane (Pipeline.lane, "
+                             "Pipeline.windows): read the column with a decoder, or the bytes alone")
         if self._tokens is not None:
             self._check_token_plan()
         if self._fields and kinds in (["patches"], ["tokens"]):
@@ -2321,9 +2321,9 @@ class Pipeline:
             A pipeline with the Python lane."""
         from forebay.python_stage import _Python
 
-        if self._decoder() is not None:
-            raise ValueError("forebay: Pipeline.python on a pipeline with a decode lane (Pipeline.lane): a pipeline "
-                             "has one of them")
+        if self._engine() is not None:
+            raise ValueError("forebay: Pipeline.python on a pipeline with a decode or window lane (Pipeline.lane, "
+                             "Pipeline.windows): a pipeline has one of them")
         on_error = OnError.of(on_error, "Pipeline.python(on_error=)")
         blobs = Blobs.of(blobs, "Pipeline.python(blobs=)")
         return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), collate,
@@ -2429,6 +2429,63 @@ class Pipeline:
 
         return self._python.fn.decoder if self._python is not None and isinstance(self._python.fn, Decoded) else None
 
+    def _engine(self) -> Decoded | Windowed | None:
+        """The engine-run lane on the rows lane's plan (a decode lane or a window lane), if the pipeline has one."""
+        from forebay._decode import Decoded
+        from forebay.windows import Windowed
+
+        fn = self._python.fn if self._python is not None else None
+        return fn if isinstance(fn, (Decoded, Windowed)) else None
+
+    def _engine_kind(self) -> str:
+        """The name `_check_lanes` gives the pipeline's rows-lane function: decoder, windows or python."""
+        from forebay.windows import Windowed
+
+        eng = self._engine()
+        return "python" if eng is None else "windows" if isinstance(eng, Windowed) else "decoder"
+
+    def windows(self) -> Pipeline:
+        """Read windows of the chunked array a `forebay.index.zarr` dataset indexes. Unstable until forebay 0.1.
+
+        Each sample is one window ([`forebay.Window`][forebay.Window]): `batch[name]`, where `name` is the array's
+        name, holds the batch's windows, `(B, *window)` in the array's data type, on the output device. Forebay
+        plans the steps over the dataset's rows (shuffled, sharded and resumed as any rows), reads each chunk a step
+        needs once however many of its windows overlap it, decodes it (Zstandard or Blosc) on
+        `forebay.tuning.Python(threads=)` threads and cuts every window from the decoded chunks. With
+        `forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=))` decoded chunks are kept for later steps,
+        dropping the one the plan needs furthest ahead when the pool is full: a chunk in the pool is neither read
+        nor decoded again. A chunk the store does not hold is the array's fill value; a chunk that cannot be read
+        or decoded fails the windows that overlap it, each replaced whole by another sample of its batch.
+
+        ```python
+        indexed = forebay.index.zarr("data/t2m-windows", "data/era5.zarr", "t2m",
+                                     forebay.Window(dims={"time": 24, "lat": 64, "lon": 64}))
+        pipe = forebay.Pipeline(forebay.Plan(indexed.dataset, global_batch_size=16, seed=0)).windows()
+        for step, batch in pipe.to_torch("cuda").epoch(0):
+            x = batch["t2m"]                                     # (16, 24, 64, 64) float32
+        ```
+
+        A window lane runs alone or with `.fields(...)` (each window's origin is a field named after its
+        dimension). `pipe.explain()` lists its counters: windows and their bytes, the chunks they overlap,
+        the chunks read and decoded, and the pool's hits.
+
+        Returns:
+            A pipeline with the window lane.
+
+        Raises:
+            ValueError: The dataset is not an index of `forebay.index.zarr`, or the pipeline has a `.python` stage
+                or a decode lane."""
+        from forebay.python_stage import _Python
+        from forebay.windows import Windowed, sidecar
+
+        base = self._without_implicit_lane()
+        if base._python is not None and base._engine_kind() != "windows":
+            raise ValueError("forebay: Pipeline.windows on a pipeline with a .python stage or a decode lane: a "
+                             "pipeline has one of them")
+        side = sidecar(base)
+        fn = Windowed(str(side["name"]), DType(side["dtype"]), tuple(int(n) for n in side["size"]))
+        return replace(base, _python=_Python(fn, (), on_error=OnError.REPLACE))
+
     def lane(self, decoder: Decoder) -> Pipeline:
         """Decode a blob column with a decoder of this build, on the engine's threads. Unstable until forebay 0.1.
 
@@ -2465,7 +2522,8 @@ class Pipeline:
         decoder.outputs()  # (checks the name and the options now, before anything is read)
         base = self._without_implicit_lane()
         if base._python is not None and base._decoder() is None:
-            raise ValueError("forebay: Pipeline.lane on a pipeline with a .python stage: a pipeline has one of them")
+            raise ValueError("forebay: Pipeline.lane on a pipeline with a .python stage or a window lane: a pipeline "
+                             "has one of them")
         return replace(base, _python=_Python(Decoded(decoder), (decoder.column,), on_error=OnError.REPLACE))
 
     def _bytes_sub(self) -> Self:
@@ -3964,11 +4022,9 @@ class Pipeline:
             out[name] = Output(sample, dt, Place.OUTPUT)
             if ragged:
                 out[K.length_of(name)] = Output(sample, place=Place.OUTPUT)
-        dec = self._decoder()
-        if dec is not None:
-            from forebay._decode import declarations
-
-            out.update(declarations(dec.outputs()))
+        eng = self._engine()
+        if eng is not None:
+            out.update(eng.declarations())
         lists = _list_fields(self)
         for n, (vals, _) in lists.items():
             out[n] = Output(Slicing.RAGGED, DType(vals.dtype.name), Place.OUTPUT, offsets=K.offsets_of(n))

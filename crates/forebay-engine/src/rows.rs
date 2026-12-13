@@ -509,6 +509,13 @@ impl RowSource {
 
     /// Bytes of `columns` (indices into columns(); None: all) of `rows` (blocking; one coalesced
     /// read_many). On a window plan, `window` = (epoch, window) is made resident first.
+    /// Read byte ranges of objects of the dataset's store with the source's IO (coalesced, `io_limit` in flight), for
+    /// a lane whose reads are not its rows' blobs (the chunks of a chunked array).
+    pub fn read_ranges(&self, reqs: Vec<Read>) -> Vec<std::result::Result<Buf, forebay_io::Error>> {
+        let sched = self.sched.clone();
+        self.rt.block_on(async move { sched.read_many(reqs).await })
+    }
+
     pub fn read(
         &self,
         rows: &[u64],

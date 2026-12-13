@@ -17,6 +17,7 @@ fb.index.tfrecord("data/ds", "data/*.tfrecord", features={"image": fb.index.Byte
                                                            "label": fb.index.Int("label")})
 fb.index.lines("data/caps", "data/*.jsonl", fields=["caption"])     # JSONL or text, one row per line
 fb.index.tokens("data/web", "data/web/*.bin")                       # tokenized corpora (Megatron, .npy, datatrove)
+fb.index.zarr("data/w", "data/era5.zarr", "t2m", fb.Window(dims={"time": 24}))  # windows of a Zarr v3 array
 ```
 
 Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `index_records`, `index_tokens`).
@@ -36,5 +37,6 @@ from forebay.tools.index_tokens import TokenFormat
 from forebay.tools.index_tokens import index_tokens as tokens
 from forebay.tools.from_loader import from_loader
 from forebay.tools.tokenize_corpus import Chat, Preference, tokenize
+from forebay.windows import index_zarr as zarr
 
-__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "tokens", "tokenize", "Chat", "Preference", "from_loader", "TokenFormat", "Bytes", "Str", "Int", "Float", "FloatList"]
+__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "tokens", "tokenize", "Chat", "Preference", "from_loader", "TokenFormat", "Bytes", "Str", "Int", "Float", "FloatList", "zarr"]

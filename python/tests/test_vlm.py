@@ -1,0 +1,209 @@
+"""Conversations with images: forebay.index.tokenize(column=forebay.index.Chat(images=...)) and the image_tiles
+decoder against SmolVLM's processor, TRL's collator and the model's loss. Skipped without transformers, trl, torch
+and the processor (from the Hugging Face hub or its cache)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import forebay
+
+MODEL = "HuggingFaceTB/SmolVLM-256M-Instruct"
+SIZES = {"cat.jpg": (640, 480), "dog.jpg": (300, 500), "sign.jpg": (512, 512)}
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "docs" / "snippets"))
+
+
+@pytest.fixture(scope="module")
+def processor() -> Any:
+    pytest.importorskip("torch")
+    pytest.importorskip("trl")
+    transformers = pytest.importorskip("transformers")
+    try:
+        return transformers.AutoProcessor.from_pretrained(MODEL)
+    except OSError as e:  # (no network and not in the cache)
+        pytest.skip(f"{MODEL}: {e}")
+
+
+def _turn(role: str, text: str, images: int = 0) -> dict[str, Any]:
+    return {"role": role, "content": [{"type": "image"}] * images + [{"type": "text", "text": text}]}
+
+
+RECORDS = [
+    {"messages": [_turn("user", "Hello!"), _turn("assistant", "Hi there.")], "images": []},
+    {"messages": [_turn("user", "What is this?", 1), _turn("assistant", "A cat.")], "images": ["cat.jpg"]},
+    {"messages": [_turn("user", "Compare them.", 2), _turn("assistant", "A dog, then a sign.")],
+     "images": ["dog.jpg", "sign.jpg"]},
+    {"messages": [_turn("user", "Describe it.", 1), _turn("assistant", "A sign. " * 80)], "images": ["sign.jpg"]},
+]
+
+
+def _data(tmp_path: Path, records: list[dict[str, Any]]) -> str:
+    from PIL import Image
+
+    rng = np.random.default_rng(0)
+    for name, (w, h) in SIZES.items():
+        y, x = np.mgrid[0:h, 0:w]
+        rgb = np.stack([x * 255 // w, y * 255 // h, (x + y) % 256], -1) + rng.integers(0, 32, (h, w, 3))
+        Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8)).save(tmp_path / name, quality=90)
+    src = tmp_path / "chat.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return str(src)
+
+
+def _batch(ds: str, n: int) -> Any:
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=n, seed=0)
+    pipe = (forebay.Pipeline(plan).lane(forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES))
+            .fields(*forebay.index.Chat.COLUMNS).to_torch("cpu"))
+    return next(iter(pipe.epoch(0)))[1]
+
+
+def _reference(processor: Any, tmp_path: Path, rows: list[int], records: list[dict[str, Any]],
+               max_length: int | None = None) -> Any:
+    from PIL import Image
+    from trl.trainer.sft_trainer import DataCollatorForVisionLanguageModeling
+
+    examples = [{"messages": records[r]["messages"],
+                 "images": [Image.open(tmp_path / p) for p in records[r]["images"]]} for r in rows]
+    side = processor.tokenizer.truncation_side
+    processor.tokenizer.truncation_side = "right"  # (forebay keeps a conversation's start; SmolVLM's cuts it)
+    try:
+        return DataCollatorForVisionLanguageModeling(processor, max_length=max_length)(examples)
+    finally:
+        processor.tokenizer.truncation_side = side
+
+
+@pytest.mark.parametrize(("chosen", "cut"), [((0, 1, 2), False), ((0, 1, 3), True)], ids=["whole", "truncated-turn"])
+def test_ids_labels_and_pixels_match_the_processor(tmp_path: Path, processor: Any, chosen: tuple[int, ...],
+                                                   cut: bool) -> None:
+    """0, 1 and 2 images, and a long assistant turn after an image cut in its text 20 ids before its end: TRL's
+    collator's batch (which refuses a cut through an image)."""
+    import torch
+    from PIL import Image
+    from vlm_chat_map import vlm_inputs
+
+    records = [RECORDS[i] for i in chosen]
+    src = _data(tmp_path, records)
+    max_length = None
+    if cut:
+        last = records[-1]
+        full = processor(text=[processor.apply_chat_template(last["messages"])],
+                         images=[[Image.open(tmp_path / p) for p in last["images"]]], add_special_tokens=False)
+        max_length = len(full["input_ids"][0]) - 20
+    forebay.index.tokenize(str(tmp_path / "ds"), src, processor,
+                           column=forebay.index.Chat(images="images", max_length=max_length))
+    batch = _batch(str(tmp_path / "ds"), len(records))
+    rows = batch["row"].tolist()
+    got = vlm_inputs(batch, pad_id=processor.tokenizer.pad_token_id)
+    ref = _reference(processor, tmp_path, rows, records, max_length)
+    if max_length is not None:  # (the long turn is cut, in its text: its image is kept)
+        assert int(got["attention_mask"].sum(1).max()) == max_length
+    for key in ("input_ids", "attention_mask", "labels", "pixel_attention_mask"):
+        assert torch.equal(got[key], ref[key]), key
+    d = (got["pixel_values"] - ref["pixel_values"]).abs() * 127.5  # (in 8-bit levels)
+    assert float(d.mean()) < 0.5 and float(d.max()) <= 16, (float(d.mean()), float(d.max()))
+    # The image index: each image's first id is the processor's first token around it, its frames add up.
+    ids, starts = batch["input_ids"], batch["image_starts"]
+    offs, img_offs = batch[forebay.keys.offsets_of("input_ids")], batch[forebay.keys.offsets_of("image_starts")]
+    fake = processor.tokenizer.convert_tokens_to_ids("<fake_token_around_image>")
+    for i in range(len(rows)):
+        for s in starts[img_offs[i]:img_offs[i + 1]].tolist():
+            assert int(ids[offs[i] + s]) == fake
+    tiles = batch["image_tiles"]
+    frame_offs = batch[forebay.keys.offsets_of("images")]
+    t_offs = batch[forebay.keys.offsets_of("image_tiles")]
+    for i in range(len(rows)):
+        assert int(tiles[t_offs[i]:t_offs[i + 1]].sum()) == int(frame_offs[i + 1] - frame_offs[i])
+
+
+def test_loss_mask_counts_the_assistant_turn_only(tmp_path: Path, processor: Any) -> None:
+    """The mask is 1 exactly on the ids the assistant message adds (its text and end of utterance)."""
+    src = _data(tmp_path, RECORDS[1:2])
+    forebay.index.tokenize(str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images"))
+    batch = _batch(str(tmp_path / "ds"), 1)
+    from PIL import Image
+
+    msgs, img = RECORDS[1]["messages"], [Image.open(tmp_path / "cat.jpg")]
+
+    def n(m: list[Any], gen: bool) -> int:
+        text = processor.apply_chat_template(m, add_generation_prompt=gen)
+        return len(processor(text=[text], images=[img], add_special_tokens=False)["input_ids"][0])
+
+    begin, end = n(msgs[:1], True), n(msgs, False) - 1  # (the newline after <end_of_utterance> does not count)
+    mask = batch["loss_mask"].numpy()
+    expect = np.zeros(len(mask), np.uint8)
+    expect[begin:end] = 1
+    assert np.array_equal(mask, expect)
+
+
+def test_a_cut_through_an_image_drops_the_image(tmp_path: Path, processor: Any) -> None:
+    """With max_length inside the second image's ids, the conversation ends before that image, which is gone with its
+    pixels; the first image survives whole."""
+    from PIL import Image
+
+    src = _data(tmp_path, RECORDS[2:3])
+    full = processor(text=[processor.apply_chat_template(RECORDS[2]["messages"])],
+                     images=[[Image.open(tmp_path / p) for p in RECORDS[2]["images"]]], add_special_tokens=False)
+    ids = list(full["input_ids"][0])
+    fake = processor.tokenizer.convert_tokens_to_ids("<fake_token_around_image>")
+    # (two images in a row: the first's closing token, then the second's opening one)
+    second = next(i + 1 for i in range(len(ids) - 1) if ids[i] == ids[i + 1] == fake)
+    forebay.index.tokenize(str(tmp_path / "ds"), src, processor,
+                           column=forebay.index.Chat(images="images", max_length=second + 10))
+    batch = _batch(str(tmp_path / "ds"), 1)
+    assert batch["input_ids"].tolist() == ids[:second]
+    assert batch["image_index"].tolist() == [0]
+    frames = int(batch["image_tiles"][0])
+    ref = np.asarray(full["pixel_values"][0][:frames])
+    got = (batch["images"].numpy().astype(np.float32) / 255 - 0.5) / 0.5
+    assert got.shape == ref.shape and float(np.abs(got - ref).mean()) * 127.5 < 0.5
+
+
+@pytest.mark.filterwarnings("ignore:forebay. 1 sample")
+def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, processor: Any) -> None:
+    """A failed image fails its example: the slot holds another conversation of the batch, ids and pixels alike."""
+    src = _data(tmp_path, RECORDS[:3])
+    forebay.index.tokenize(str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images"))
+    clean = _batch(str(tmp_path / "ds"), 3)
+    blob = tmp_path / "ds" / "images.bin"
+    raw = bytearray(blob.read_bytes())
+    at = raw.index(b"\xff\xd8\xff", raw.index(b"FBTL", 4))  # (the first JPEG of the second container on)
+    raw[at:at + 600] = bytes(600)
+    blob.write_bytes(bytes(raw))
+    batch = _batch(str(tmp_path / "ds"), 3)
+    assert batch["failures"] == 1
+    rows = batch["row"].tolist()
+    assert len(set(rows)) == 2
+    by_row = {int(r): i for i, r in enumerate(clean["row"].tolist())}
+    for key in ("input_ids", "images"):
+        o, co = batch[forebay.keys.offsets_of(key)], clean[forebay.keys.offsets_of(key)]
+        for i, r in enumerate(rows):
+            j = by_row[r]
+            assert np.array_equal(batch[key][o[i]:o[i + 1]].numpy(), clean[key][co[j]:co[j + 1]].numpy())
+
+
+def test_the_model_loss_matches_trl_collator(tmp_path: Path, processor: Any) -> None:
+    """SmolVLM's loss on forebay's batch is the loss on TRL's collator's batch of the same conversations."""
+    import torch
+    import transformers
+    from vlm_chat_map import vlm_inputs
+
+    device = "cpu"  # (the suite's workers share one GPU: the model's activations would crowd them out)
+    try:
+        model = transformers.AutoModelForImageTextToText.from_pretrained(MODEL, torch_dtype=torch.float32)
+    except OSError as e:
+        pytest.skip(f"{MODEL}: {e}")
+    model = model.to(device).eval()
+    src = _data(tmp_path, RECORDS[:2])
+    forebay.index.tokenize(str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images"))
+    batch = _batch(str(tmp_path / "ds"), 2)
+    got = vlm_inputs(batch, pad_id=processor.tokenizer.pad_token_id)
+    ref = _reference(processor, tmp_path, batch["row"].tolist(), RECORDS)
+    with torch.no_grad():
+        losses = [float(model(**{k: v.to(device) for k, v in b.items()}).loss) for b in (got, dict(ref))]
+    assert abs(losses[0] - losses[1]) < 1e-2 * max(1.0, abs(losses[1])), losses

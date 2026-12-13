@@ -81,7 +81,7 @@ def _check_clouds(b: dict[str, Any]) -> None:
 def test_the_registry_lists_its_decoders_and_refuses_unknown_names_and_options() -> None:
     names = forebay.Decoder.available()
     assert {"npy", "pointcloud"} <= set(names)
-    with pytest.raises(ValueError, match=r'no decoder named "nope" in this build \(decoders: npy, pointcloud'):
+    with pytest.raises(ValueError, match=r'no decoder named "nope" in this build \(decoders: npy, image_tiles, pointcloud'):
         forebay.Decoder("nope", column="c").outputs()
     with pytest.raises(ValueError, match='unknown option "colour"'):
         forebay.Decoder("pointcloud", column="c", options={"colour": True}).outputs()
@@ -173,7 +173,7 @@ def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
         forebay.Pipeline(plan).lane(dec).python(lambda s: s)
     with pytest.raises(ValueError, match="a pipeline has one of them"):
         forebay.Pipeline(plan).python(lambda s: s).lane(dec)
-    with pytest.raises(ValueError, match="raw_bytes beside a decode lane"):
+    with pytest.raises(ValueError, match="raw_bytes beside a decode or window lane"):
         forebay.Pipeline(plan).lane(dec).raw_bytes("cloud")._finalized()
     with pytest.raises(TypeError, match="a forebay.Decoder"):
         forebay.Pipeline(plan).lane("pointcloud")  # type: ignore[arg-type]

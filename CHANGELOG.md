@@ -32,6 +32,22 @@ All notable changes to forebay are recorded here. The format follows
   each side's ids and a loss mask that masks the prompt. `.fields(*forebay.index.Preference.COLUMNS)` delivers both
   sides of a pair in the same slot. The language-models guide maps a batch to `DPOTrainer`'s inputs and checks it
   against TRL's `DataCollatorForPreference`.
+- `forebay.index.tokenize(column=forebay.index.Chat(images="images"))` tokenizes conversations with images for a
+  vision-language model, with its processor: each image placeholder becomes the ids the processor gives an image of
+  that size, and each conversation is one table row with its ids, an assistant-only loss mask, each image's first id
+  and frame count, and the images. `Chat(max_length=)` cuts a conversation at its end and never through an image (an
+  image the cut would split is left out with its pixels). The `image_tiles` decoder
+  (`forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)`) makes the processor's resized and tiled pixels
+  on the engine's threads, for Idefics3-family processors (SmolVLM, Idefics3); a corrupt image replaces its whole
+  conversation. The language-models guide checks a batch against TRL's `DataCollatorForVisionLanguageModeling`.
+- `forebay.index.zarr(dataset, store, array, forebay.Window(dims=, stride=))` indexes a local Zarr v3 array in place
+  as windows over named dimensions, one dataset row per window with its origin as fields, and records the chunk
+  grid, codecs and each chunk's size. `Pipeline.windows()` reads them on the engine's threads: each step reads a
+  chunk once however many of its windows overlap it, decodes Zstandard and Blosc (LZ4, LZ4HC, Zstandard; byte or no
+  shuffle) chunks, and cuts the windows; `forebay.tuning.Pools(decoded_pool_mb=)` keeps decoded chunks for later
+  steps. Other codecs and sharded arrays are refused at index time. A corrupt chunk replaces its windows whole.
+  `pipe.explain()` reports chunks overlapped, read and reused per window. The guide "Chunked arrays" compares it with
+  xarray and dask (`bench/zarr/windows.py`). Unstable until 0.1.
 - `forebay.index.table(..., files={})` indexes a table of values alone, such as a recommender's interactions in a
   Parquet file, for `.fields()`.
 - The "Coming from torch DataLoader" guide helps decide whether to switch: what a planned loader knows before each
@@ -471,6 +487,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A list column whose lists were all empty (a table of conversations none of which has an image, say) was stored as
+  a column of strings and missing from `.fields`; it is a list column of numbers, delivered empty with its offsets.
 - An image lane that resizes on the CPU replaced a failed sample of a 16-bit, float or multi-band image column with
   the wrong number of bytes of its substitute.
 - A `forebay.Budget` whose seconds, bucket budgets or quadratic term are not positive numbers raises when the

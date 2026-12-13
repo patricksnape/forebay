@@ -28,6 +28,8 @@
 //! 24  width u32, height u32 (rgb8; else 0)
 //! 32  chunks x u32 compressed sizes, then the zstd frames back to back
 //! ```
+pub mod blosc;
+
 use std::ops::Range;
 
 pub const MAGIC: &[u8; 4] = b"FBZC";

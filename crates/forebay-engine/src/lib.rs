@@ -31,6 +31,8 @@ pub mod trace;
 pub mod tuning;
 pub mod video;
 mod video_cpu;
+#[doc(hidden)]
+pub mod zarr;
 pub use video_cpu::{decode_avif_planes_only, decode_avif_rgb};
 pub(crate) mod video_pool;
 mod video_source;

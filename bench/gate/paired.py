@@ -3,7 +3,7 @@
     python bench/gate/paired.py data --data DIR
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --data DIR --out OUT [--pairs 10]
         [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields fields-lists
-        tensor-lists audio-budget image-tensor]
+        tensor-lists audio-budget image-tensor vlm zarr]
     python bench/gate/paired.py report OUT [MORE ...]
 
 `data` makes the synthetic datasets (deterministic: the same bytes on every run) and indexes the image folder in
@@ -51,6 +51,9 @@ HERE = Path(__file__).resolve()
 SCRATCH = Path.home() / ".cache" / "claude-scratch"
 WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields", "fields-lists",
              "tensor-lists", "audio-budget", "image-tensor"]
+#: Workloads of paths newer than some baselines (run them by name with --workloads): conversations with images through
+#: the image_tiles decoder (needs transformers and SmolVLM's processor), and Zarr windows (needs zarr).
+NEW = ["vlm", "zarr"]
 GATE = 0.98
 
 # ------------------------------------------------------------------------------------------- data
@@ -148,7 +151,45 @@ def make_data(data: Path, images: Path) -> None:
             ts.append(str(t))
         forebay.index.table(str(data / "image-tensor" / "ds"), {"image": jpegs, "t": ts},
                             files={"image": forebay.index.File(), "t": forebay.index.File()})
+    _make_new(data, images)
     print("data ready in", data)
+
+
+def _make_new(data: Path, images: Path) -> None:
+    """The NEW workloads' data, each when its libraries are installed."""
+    import importlib.util
+    import json
+
+    import forebay
+    import numpy as np
+
+    if importlib.util.find_spec("zarr") and not (data / "zarr" / "windows" / "_forebay").exists():
+        # (one float32 array of 730 x 181 x 360 in chunks of 24 x 91 x 90, Zstandard; overlapping 24 x 64 x 64 windows)
+        import zarr
+
+        store = data / "zarr" / "store.zarr"
+        root = zarr.open_group(str(store), mode="w", zarr_format=3)
+        a = root.create_array("t2m", shape=(730, 181, 360), chunks=(24, 91, 90), dtype="float32",
+                              dimension_names=("time", "lat", "lon"))
+        rng = np.random.default_rng(0)
+        for t0 in range(0, 730, 24):
+            k = min(24, 730 - t0)
+            a[t0:t0 + k] = (288 + rng.normal(0, 0.5, (k, 181, 360))).astype(np.float32)
+        forebay.index.zarr(str(data / "zarr" / "windows"), str(store), "t2m",
+                           forebay.Window({"time": 24, "lat": 64, "lon": 64}, {"time": 12, "lat": 32, "lon": 32}))
+    if importlib.util.find_spec("transformers") and not (data / "vlm" / "ds" / "_forebay").exists():
+        # (512 conversations with 0, 1 or 2 of the image folder's images, SmolVLM's processor)
+        jpegs = sorted(str(p) for p in images.glob("**/*.JPEG"))
+        (data / "vlm").mkdir(parents=True, exist_ok=True)
+        with open(data / "vlm" / "chat.jsonl", "w") as f:
+            for i in range(512):
+                k = i % 3
+                content = [{"type": "image"}] * k + [{"type": "text", "text": "Describe the images."}]
+                f.write(json.dumps({"messages": [{"role": "user", "content": content},
+                                                 {"role": "assistant", "content": [{"type": "text", "text": "Two."}]}],
+                                    "images": [jpegs[(2 * i + j) % len(jpegs)] for j in range(k)]}) + "\n")
+        forebay.index.tokenize(str(data / "vlm" / "ds"), str(data / "vlm" / "chat.jsonl"),
+                               "HuggingFaceTB/SmolVLM-256M-Instruct", column=forebay.index.Chat(images="images"))
 
 
 # ------------------------------------------------------------------------------------------- one run
@@ -192,6 +233,16 @@ def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
         return (forebay.Pipeline(plan).image()
                 .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
                 .tensor("t", forebay.DType.FLOAT32, (16,)).to_torch("cuda:0"))
+    if name == "zarr":
+        # (overlapping windows of a Zarr v3 array, the decoded pool at 256 MiB)
+        plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "windows")), global_batch_size=32, seed=0)
+        return forebay.Pipeline(plan).windows().to_numpy(
+            tuning=forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256)))
+    if name == "vlm":
+        # (conversations with images: the image_tiles decoder beside the list fields, on the GPU)
+        plan = forebay.Plan(forebay.Dataset(str(data / "vlm" / "ds")), global_batch_size=8, seed=0)
+        return (forebay.Pipeline(plan).lane(forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES))
+                .fields(*forebay.index.Chat.COLUMNS).to_torch("cuda:0"))
     if name in ("image", "image-fields"):
         # (image-fields: the join, the image lane's selection with dataset fields projected from it)
         mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -434,7 +485,7 @@ def main() -> None:
     d = sub.add_parser("data")
     paths(d)
     o = sub.add_parser("one")
-    o.add_argument("workload", choices=WORKLOADS)
+    o.add_argument("workload", choices=WORKLOADS + NEW)
     paths(o)
     r = sub.add_parser("run")
     paths(r)
@@ -442,7 +493,7 @@ def main() -> None:
     r.add_argument("--candidate", required=True)
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--pairs", type=int, default=10)
-    r.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=WORKLOADS)
+    r.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=WORKLOADS + NEW)
     rp = sub.add_parser("report")
     rp.add_argument("out", type=Path)
     rp.add_argument("more", type=Path, nargs="*", help="more run directories of the same builds, pooled")

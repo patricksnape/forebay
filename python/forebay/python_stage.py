@@ -215,9 +215,13 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     spec = pipe._python
     assert spec is not None
     from forebay._decode import Decoded, iter_decoded
+    from forebay.windows import Windowed, iter_windows
 
     if isinstance(spec.fn, Decoded):  # (a decode lane: the engine reads and decodes)
         yield from iter_decoded(pipe, lanes)
+        return
+    if isinstance(spec.fn, Windowed):  # (a window lane: the engine reads and cuts)
+        yield from iter_windows(pipe, lanes)
         return
     src = row_source(pipe)
     lanes.append(src)

@@ -114,6 +114,7 @@ nav:
       - Clips: guides/clips.md
       - Audio: guides/audio.md
       - Tensor columns: guides/tensors.md
+      - Chunked arrays: guides/arrays.md
       - Text: guides/text.md
       - Language models: guides/language-models.md
       - Annotations: guides/annotations.md

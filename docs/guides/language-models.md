@@ -192,6 +192,61 @@ The example checks the result against TRL's `DataCollatorForPreference` on the s
 torch.Size([8, 7]) 16 completion tokens
 ```
 
+### Conversations with images
+
+`column=forebay.index.Chat(images="images")` reads conversations for a vision-language model: each record holds its
+messages, with an `{"type": "image"}` content entry where each image goes, and its list of images (paths relative to
+the record's file, bytes, or `{"bytes": ..., "path": ...}` dicts). The tokenizer is the model's processor, a
+transformers `AutoProcessor` or its hub id. `tokenize` renders and masks each conversation as `Chat` does, puts in
+place of each image placeholder the ids the processor gives an image of that size, and writes the conversation as one
+row of a table:
+
+| Column | Holds |
+|---|---|
+| `input_ids` | the conversation's ids, the images' ids included, int64 |
+| `loss_mask` | uint8: 1 on the assistant turns' ids, 0 elsewhere (image ids never count) |
+| `image_starts` | per image, the position of its first id in `input_ids` |
+| `image_tiles` | per image, its frames among the decoded pixels |
+| `image_index` | per image, its place in the record's list of images |
+| `images` (`forebay.index.Chat.IMAGES`) | the images' bytes, with the sizes the processor resizes each to |
+
+`Chat(max_length=)` cuts a long conversation at its end. A cut never splits an image: when it would, the
+conversation ends before that image, and the image is left out of the row with its pixels (`image_index` says which
+images a row kept).
+
+`forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)` makes the processor's pixels on the engine's
+threads: it decodes each image, resizes it with a Lanczos filter as the processor does, and writes its tiles and the
+whole image resized to one tile, as uint8, channels first. The output is ragged over frames: `(frames, 3, 512, 512)`
+beside `forebay.keys.offsets_of("images")`, a sample's frames being its images' frames in order. The decoder handles
+processors that resize to a longest edge and split images into square tiles, as Idefics3's does (SmolVLM, Idefics3);
+`tokenize` refuses other processors.
+
+A conversation is one row, so it is one example: its ids, masks and images are in the same slot of the same step, and
+an image that fails to decode replaces the whole conversation with another of its batch. `.fields(*forebay.index.Chat.COLUMNS)`
+delivers the list columns end to end beside their offsets, so `offsets_of("input_ids")` is the batch's
+`cu_seqlens`, `offsets_of("image_starts")` maps each image to its conversation, and `image_tiles` maps it to its
+frames.
+
+The map below pads a batch into the inputs of SmolVLM: `input_ids`, `attention_mask` and `labels` padded on the
+right, and `pixel_values` normalised to [-1, 1] with `pixel_attention_mask`, each sample's frames followed by zero
+frames.
+
+```python
+--8<-- "snippets/vlm_chat_map.py"
+```
+
+The example checks the result against TRL's `DataCollatorForVisionLanguageModeling` on the same records: the ids,
+attention mask, labels and pixel mask are equal, and the pixels differ by at most a few levels of 255 where the two
+Lanczos filters round differently (at most 6 levels, 0.12 on average, for the example's images).
+
+```python
+--8<-- "snippets/vlm_chat.py"
+```
+
+```text
+(3, 2010) (3, 30, 3, 512, 512)
+```
+
 ## Windows
 
 Each source is one stream of tokens. Window `j` of a source holds its tokens `[j * seq_len, j * seq_len +

@@ -74,6 +74,10 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
+::: forebay.Pipeline.windows
+    options:
+      heading_level: 3
+
 ## Add attributes and transforms
 
 ::: forebay.Pipeline.fields

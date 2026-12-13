@@ -94,7 +94,7 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
         return []
     lanes = _lanes(pipe)
     want = {"image": {"image"}, "video": {"video"}, "tensor": {"tensor"}, "python": {"python"},
-            "pools": {"audio", "patches"}}
+            "pools": {"audio", "patches", "windows"}}
     out: list[Issue] = []
     for name, needs in want.items():
         sec = getattr(t, name)
