@@ -127,6 +127,8 @@ pub struct TensorConfig {
     pub nvcomp_lib: Option<PathBuf>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
+    /// What a failed example becomes (see [`crate::example`]).
+    pub failures: crate::example::Policy,
 }
 
 impl TensorConfig {
@@ -134,6 +136,7 @@ impl TensorConfig {
         TensorConfig {
             draws: Default::default(),
             fields: Vec::new(),
+            failures: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -171,6 +174,8 @@ pub struct TensorBatch {
     pub failures: usize,
     /// Failed examples replaced, whole, by another of the batch, as (slot, source slot) pairs.
     pub replaced: Vec<(usize, usize)>,
+    /// Failed examples delivered zeroed, with their planned identity (slots; see [`crate::example`]).
+    pub zeroed: Vec<usize>,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
@@ -912,6 +917,10 @@ struct Pending {
     delivered: Delivered,
     /// Failed examples of the valid prefix and their substitutes, (slot, source slot) (see `Copier::settle`).
     replaced: Vec<(usize, usize)>,
+    /// Failed examples zeroed (slots; see `Copier::settle`).
+    zeroed: Vec<usize>,
+    /// The error of a step that lost every example (`FailedStep::Raise`), raised when the consumer reaches it.
+    lost: Option<Error>,
 }
 
 struct Copier {
@@ -920,6 +929,8 @@ struct Copier {
     cuda: Option<Arc<(Arc<CudaContext>, Arc<CudaStream>)>>,
     specs: Vec<TensorSpec>,
     batch: usize,
+    /// What a failed example becomes.
+    policy: crate::example::Policy,
     inflight: VecDeque<(CudaEvent, Buf)>,
     /// Retired copies' events, recorded again for later chunks (creating and destroying an event per chunk takes
     /// a driver lock).
@@ -1312,6 +1323,8 @@ impl Copier {
                 lens: vec![0; k],
                 delivered,
                 replaced: Vec::new(),
+                zeroed: Vec::new(),
+                lost: None,
             },
         );
     }
@@ -1550,11 +1563,12 @@ impl Copier {
     }
 
     /// A complete step whose examples failed: each failed example (a row any of whose tensors failed) is
-    /// replaced, whole, by its substitute ([`crate::example::resolve`]): every tensor's slot, its decoded length
-    /// and its row, position and epoch. The copies run on the lane stream after the substitute's own writes (or
-    /// on this thread for host batches); a failed example counts once.
+    /// replaced, whole, by its substitute ([`crate::example::settle`]): every tensor's slot, its decoded length
+    /// and its row, position and epoch; or, zeroed, every tensor's slot is zeros and its length 0. The copies run
+    /// on the lane stream after the substitute's own writes (or on this thread for host batches); a failed example
+    /// counts once.
     fn settle(&mut self, step: u64, p: &mut Pending) -> Result<()> {
-        use crate::example::{Resolution, failed_examples, gather, lost, resolve};
+        use crate::example::{Resolution, failed_examples, gather, settle};
         if p.fails == 0 {
             return Ok(());
         }
@@ -1564,12 +1578,33 @@ impl Copier {
             .collect();
         let valid = p.delivered.valid as usize;
         p.fails = failed_examples(&failed, valid);
-        let src = match resolve(&failed, valid) {
-            Resolution::Intact => return Ok(()),
-            Resolution::Lost => return Err(lost("tensor lane", step)),
+        let cuda = self.cuda.clone();
+        let settled = match settle(&failed, valid, self.policy, "tensor lane", step) {
+            Ok(r) => r,
+            Err(e) => {
+                // (raised at the consumer's step: earlier steps still in flight are delivered first)
+                p.lost = Some(e);
+                return Ok(());
+            }
+        };
+        let src = match settled {
+            Resolution::Intact | Resolution::Lost => return Ok(()),
+            Resolution::Zeroed => {
+                // (a failed tensor's slot is zero already: its row's other tensors are zeroed too)
+                for s in (0..self.batch).filter(|&s| failed[s]) {
+                    for col in 0..ncol {
+                        let tb = self.specs[col].bytes();
+                        if !p.failed[s * ncol + col] {
+                            zero(cuda.as_deref(), p.ptrs[col] + (s * tb) as u64, tb);
+                        }
+                        p.lens[s * ncol + col] = 0;
+                    }
+                    p.zeroed.push(s);
+                }
+                return Ok(());
+            }
             Resolution::Substituted(src) => src,
         };
-        let cuda = self.cuda.clone();
         for (s, &j) in src.iter().enumerate().filter(|&(s, &j)| s != j) {
             for col in 0..ncol {
                 let tb = self.specs[col].bytes();
@@ -1811,6 +1846,7 @@ impl TensorLane {
                 cuda: ctx.clone().zip(stream.clone()).map(Arc::new),
                 specs: cfg.tensors.clone(),
                 batch: cfg.batch,
+                policy: cfg.failures,
                 inflight: VecDeque::new(),
                 spare: Vec::new(),
                 steps: BTreeMap::new(),
@@ -2317,6 +2353,9 @@ impl TensorLane {
             }
         };
         drop(wait);
+        if let Some(e) = p.lost {
+            return Err(e);
+        }
         let step = self.next;
         self.next += 1;
         let ready = ready.map(Arc::new);
@@ -2357,7 +2396,7 @@ impl TensorLane {
             epochs,
             valid,
         } = p.delivered;
-        let ragged_lens = self
+        let mut ragged_lens: Vec<Vec<i64>> = self
             .cfg
             .tensors
             .iter()
@@ -2380,6 +2419,11 @@ impl TensorLane {
                 false => Vec::new(),
             })
             .collect();
+        for l in ragged_lens.iter_mut().filter(|l| !l.is_empty()) {
+            for &s in &p.zeroed {
+                l[s] = 0; // (a zeroed example's rows are empty)
+            }
+        }
         let fields = match &self.outs {
             Outs::Cuda { stream, ctx, .. } if !self.cfg.fields.is_empty() => {
                 let f = crate::device::field_tensors(
@@ -2416,6 +2460,7 @@ impl TensorLane {
             valid,
             failures: p.fails,
             replaced: p.replaced,
+            zeroed: p.zeroed,
         })
     }
 }

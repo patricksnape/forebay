@@ -49,6 +49,8 @@ with its wire name parses it, as in `forebay.Jpeg("gpu")`.
 
 ::: forebay.options.OnError
 
+::: forebay.options.FailedStep
+
 ::: forebay.options.Blobs
 
 ::: forebay.options.DType

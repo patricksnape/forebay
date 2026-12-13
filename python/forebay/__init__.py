@@ -40,7 +40,7 @@ from forebay import _forebay
 from forebay import options as _options
 from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of, offsets_of
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
-                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, Reads,
+                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, FailedStep, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
@@ -166,7 +166,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals", "TimeWindows", "Clips", "ClipUnits",
            "ClipExtra", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
-           "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode",
+           "VideoDecode", "Fit", "VideoCrop", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
            "PipelineStats", "VideoDecoder", "Decoder"]
 
@@ -1590,6 +1590,7 @@ class Pipeline:
     _map_overlap: bool = True
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
+    _failed_step: FailedStep = FailedStep.RAISE
     #: Run-time state: iteration progress (step, position, stats) and caches derived from this
     #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder method
     #: derives (dataclasses.replace) starts with its own: it neither resumes at the parent's progress
@@ -2360,7 +2361,7 @@ class Pipeline:
         pa = self._patches
         assert pa is not None
         args, kw = self._patch_args()
-        lane = _forebay.PatchLane(*args, **kw)
+        lane = _forebay.PatchLane(*args, **kw, failed_step=self._failed_step.value)
         lanes.append(lane)
         while True:
             (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
@@ -2623,7 +2624,7 @@ class Pipeline:
 
     def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
                  max_failures: int | None = None, max_failure_rate: float | None = None,
-                 tuning: Tuning | None = None) -> Pipeline:
+                 failed_step: FailedStep | None = None, tuning: Tuning | None = None) -> Pipeline:
         """Deliver batches as PyTorch tensors on the selected device or devices.
 
         On CUDA, Forebay makes the consumer stream wait until the batch is ready. On the
@@ -2638,6 +2639,10 @@ class Pipeline:
                 raises if the total exceeds this value.
             max_failure_rate: Maximum fraction of failed or skipped samples, checked after
                 at least 1,000 samples have been delivered.
+            failed_step: What a step whose every real sample failed does:
+                [`forebay.FailedStep.RAISE`][forebay.FailedStep] (the default) raises, and `DELIVER`
+                delivers it with each failed sample's payload zeroed and its planned identity. Omit to
+                keep the current setting.
             tuning: [`Tuning`][forebay.Tuning] settings for threads, prefetch and I/O. Omit
                 to keep the current settings. Use [`tune`][forebay.tune] to measure settings
                 for this pipeline on the current machine.
@@ -2648,6 +2653,8 @@ class Pipeline:
         knobs: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}  # (replace's kwargs)
         fail: dict[str, Any] = dict(_max_failures=self._max_failures if max_failures is None else max_failures,
                     _max_failure_rate=self._max_failure_rate if max_failure_rate is None else max_failure_rate,
+                    _failed_step=self._failed_step if failed_step is None
+                    else FailedStep.of(failed_step, "to_torch(failed_step=)"),
                     _tuning=tuning)
         if isinstance(device, (list, tuple)):
             idx = [_device_index(x) for x in device]
@@ -2658,7 +2665,7 @@ class Pipeline:
         return replace(self, _device=_device_index(device), _library="torch", **knobs, **fail)._finalized()
 
     def to_jax(self, device: int = 0, max_failures: int | None = None, max_failure_rate: float | None = None,
-               tuning: Tuning | None = None) -> Pipeline:
+               failed_step: FailedStep | None = None, tuning: Tuning | None = None) -> Pipeline:
         """Deliver batches as JAX arrays on a GPU.
 
         Each array is a `jax.Array` on `jax.devices("gpu")[device]`, handed over through DLPack without a copy.
@@ -2672,15 +2679,18 @@ class Pipeline:
             max_failures: Maximum cumulative number of failed or skipped samples, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             max_failure_rate: Maximum fraction of failed or skipped samples, as in `to_torch`.
+            failed_step: What a step whose every real sample failed does, as in `to_torch`.
             tuning: [`Tuning`][forebay.Tuning] settings. Omit to keep the pipeline's current settings.
 
         Returns:
             A pipeline that delivers JAX arrays."""
-        p = self.to_torch(device, max_failures=max_failures, max_failure_rate=max_failure_rate, tuning=tuning)
+        p = self.to_torch(device, max_failures=max_failures, max_failure_rate=max_failure_rate,
+                          failed_step=failed_step, tuning=tuning)
         return replace(p, _library="jax")._finalized()
 
     def to_dlpack(self, device: int | None = 0, max_failures: int | None = None,
-                  max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
+                  max_failure_rate: float | None = None, failed_step: FailedStep | None = None,
+                  tuning: Tuning | None = None) -> Pipeline:
         """Deliver batches as Forebay's own tensors, for any library that accepts DLPack or a raw pointer.
 
         On CUDA device `device`, each batch array is a `forebay._forebay.GpuTensor`, `label` and the dataset fields
@@ -2713,16 +2723,18 @@ class Pipeline:
             device: CUDA device index, or `None` to run on the CPU.
             max_failures: Maximum cumulative number of failed or skipped samples, as in `to_torch`.
             max_failure_rate: Maximum fraction of failed or skipped samples, as in `to_torch`.
+            failed_step: What a step whose every real sample failed does, as in `to_torch`.
             tuning: [`Tuning`][forebay.Tuning] settings. Omit to keep the pipeline's current settings.
 
         Returns:
             A pipeline that delivers Forebay tensors."""
         p = self.to_torch("cpu" if device is None else device, max_failures=max_failures,
-                          max_failure_rate=max_failure_rate, tuning=tuning)
+                          max_failure_rate=max_failure_rate, failed_step=failed_step, tuning=tuning)
         return replace(p, _library="dlpack")._finalized()
 
     def to_numpy(self, device: int | None = None, max_failures: int | None = None,
-                 max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
+                 max_failure_rate: float | None = None, failed_step: FailedStep | None = None,
+                 tuning: Tuning | None = None) -> Pipeline:
         """Deliver batches as NumPy arrays in host memory.
 
         With `device=None`, Forebay decodes and processes data on the CPU. Built-in
@@ -2738,6 +2750,8 @@ class Pipeline:
             max_failures: Maximum total number of failed or skipped samples.
             max_failure_rate: Maximum fraction of failed or skipped samples, checked after
                 at least 1,000 samples have been delivered.
+            failed_step: What a step whose every real sample failed does, as in
+                [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Runtime settings. Omit to keep the pipeline's current settings.
 
         Returns:
@@ -2747,7 +2761,7 @@ class Pipeline:
             RuntimeError: A CPU pipeline requests a CUDA-only feature such as NVDEC or a custom Triton kernel.
             TypeError: An output array uses bfloat16, which this NumPy output does not support."""
         return replace(self.to_dlpack(device, max_failures=max_failures, max_failure_rate=max_failure_rate,
-                                      tuning=tuning), _library="numpy")
+                                      failed_step=failed_step, tuning=tuning), _library="numpy")
 
     @property
     def _lib(self) -> Library:
@@ -4501,14 +4515,14 @@ class Pipeline:
         if self._bytes and (self.plan.window is not None or self.plan.rule is not None):
             raise ValueError("Pipeline.raw_bytes beside other lanes takes no window plan or rule (the lanes would group "
                              "their reads apart)")
-        gens = [sub._iter_tensors(lanes, replaced=True) if name == "tensors" else iter_python(sub, lanes)
-                if name == "bytes" else sub._iter_image(lanes, replaced=True) for name, sub in subs]
+        gens = [sub._iter_tensors(lanes, joined=True) if name == "tensors" else iter_python(sub, lanes)
+                if name == "bytes" else sub._iter_image(lanes, joined=True) for name, sub in subs]
         # (every lane plans the same samples: one copy of their keys; the draw keys are equal by construction)
         shared = {"row", "position", "epoch", "draw", "label", "_valid"}
         lists = _list_gather(self)  # (by the joined rows: after every lane's replacements)
         lib = self._lib
         while True:
-            outs, _ = _whole_examples([next(g) for g in gens])
+            outs, _ = _whole_examples([next(g) for g in gens], self._failed_step, lib)
             step = outs[0][0]
             rows0 = outs[0][1]["row"]
             merged: Batch = {}
@@ -4535,7 +4549,7 @@ class Pipeline:
         assert au is not None
         args, kw = self._audio_args()
         lane_fields = _lane_fields(self)
-        lane = _forebay.AudioLane(*args, **kw, fields=lane_fields)
+        lane = _forebay.AudioLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value)
         lanes.append(lane)
         while True:
             step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts = lane.next()
@@ -4551,28 +4565,34 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def _iter_tensors(self, lanes: list[_Lane], replaced: bool = False) -> _Gen:
+    def _iter_tensors(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
+        """The tensor lane's batches.
+
+        `joined`: beside other lanes, each failed example is zeroed and reported (`_zeroed`, with the `_payload`
+        keys) for `_whole_examples`."""
         import numpy as np
 
         lib = self._lib
         args, kw = self._tensor_args()
         lane_fields = _lane_fields(self)
-        lane = _forebay.TensorLane(*args, **kw, fields=lane_fields)
+        lane = _forebay.TensorLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
+                                   report_failures=joined)
         lanes.append(lane)
         while True:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, swaps = lane.next()
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = lane.next()
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update({Meta.ROW.value: rows, Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                           Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.FAILURES.value: failures,
                           "_valid": valid})
-            if replaced:  # (for the join of several lanes: which examples this lane replaced)
-                batch["_replaced"] = swaps
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
                 if ragged:
                     batch[length_of(name)] = lib.host(np.frombuffer(len_b, np.int64))
+            if joined:  # (for the join of several lanes: this lane's failed examples, zeroed)
+                batch["_zeroed"] = zeroed
+                batch["_payload"] = tuple(k for t in self._tensors for k in (t[0], length_of(t[0])) if k in batch)
             self._state["step"] = step + 1
             yield step, batch
 
@@ -4782,18 +4802,14 @@ class Pipeline:
         own_fields = tuple(n for n in self._fields if n not in lists)
         subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=own_fields if i == 0 else (),
                                             _maps=()))) for i, m in enumerate(specs)]
-        gens = [sub._iter_video(lanes) for _, sub in subs]
+        gens = [sub._iter_video(lanes, joined=True) for _, sub in subs]
         own = ("video", "frame", "crop", "audio", "short")
         per_unit = self.unit_attributes() is not None
         gather = _list_gather(self, by_unit=per_unit)
         lib = self._lib
         while True:
-            outs = []
-            for g in gens:  # (a failed clip is replaced, whole, in every camera)
-                s_, b_ = next(g)
-                b_["_replaced"] = b_[VideoKey.REPLACED.value]
-                outs.append((s_, b_))
-            outs, swaps = _whole_examples(outs)
+            # (a failed clip is replaced, whole, in every camera)
+            outs, swaps = _whole_examples([next(g) for g in gens], self._failed_step, lib)
             for _, b_ in outs:
                 b_[VideoKey.REPLACED.value] = swaps
             step = outs[0][0]
@@ -4818,18 +4834,23 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, merged
 
-    def _iter_video(self, lanes: list[_Lane]) -> _Gen:
+    def _iter_video(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
+        """The video lane's batches.
+
+        `joined`: beside other cameras, each failed clip is zeroed and reported (`_zeroed`, with the `_payload`
+        keys) for `_whole_examples`."""
         lib = self._lib
         vd, p = self._video, self.plan
         assert vd is not None
         args, kw = self._video_args()
         per_unit = self.unit_attributes() is not None
         lane_fields = _lane_fields(self, by_unit=per_unit)
-        lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit)
+        lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit,
+                                  failed_step=self._failed_step.value, report_failures=joined)
         lanes.append(lane)
         while True:
             step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = lane.next()
-            (failures, skipped, replaced, end_position, bucket, short, frame_b, crop_b, unit_b, feats, epoch_b,
+            (failures, skipped, (replaced, zeroed), end_position, bucket, short, frame_b, crop_b, unit_b, feats, epoch_b,
              valid) = meta
             rows = np.frombuffer(row_b, np.int64)
             units = np.frombuffer(unit_b, np.int64)
@@ -4860,6 +4881,11 @@ class Pipeline:
                 batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
+            if joined:  # (for the join of several cameras: this lane's failed clips, zeroed)
+                batch["_zeroed"] = zeroed
+                batch["_payload"] = tuple(k for k in (VideoKey.VIDEO.value, VideoKey.AUDIO.value,
+                                                      *(k for f in vd.feats for k in (f[0], length_of(f[0]))))
+                                          if k in batch)
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -5737,7 +5763,11 @@ class Pipeline:
         self._state["ceiling"] = res
         return res
 
-    def _iter_image(self, lanes: list[_Lane], replaced: bool = False) -> _Gen:
+    def _iter_image(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
+        """The image lane's batches.
+
+        `joined`: beside other lanes, each failed example is zeroed and reported (`_zeroed`, with the `_payload`
+        keys) for `_whole_examples`."""
         lib = self._lib
         if self._image is None:
             raise ValueError("call .image(...) first")
@@ -5764,12 +5794,13 @@ class Pipeline:
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane_fields = _lane_fields(self)
-        lane = _forebay.ImageLane(*args, **kw, fields=lane_fields)
+        lane = _forebay.ImageLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
+                                  report_failures=joined)
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
         while True:
             step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
-                                           epoch_b, valid, label_t), field_ts, size_b, swaps = lane.next()
+                                           epoch_b, valid, label_t), field_ts, size_b, (_, zeroed) = lane.next()
             img = lib.wrap(images)
             labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -5809,7 +5840,9 @@ class Pipeline:
                 Meta.EPOCH.value: epochs,  # (one per position, as `position`)
                 Meta.DRAW.value: draws,
                 "_valid": valid,
-                **({"_replaced": swaps} if replaced else {}),
+                # (for the join of several lanes: this lane's failed examples, zeroed)
+                **({"_zeroed": zeroed, "_payload": (im.column, *((x.blob,) if x is not None and extra is not None
+                                                                   else ()))} if joined else {}),
             }
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
@@ -5823,41 +5856,53 @@ class Pipeline:
 
 
 
-def _whole_examples(outs: list[_Step]) -> tuple[list[_Step], list[tuple[int, int]]]:
-    """The lanes' batches of one step with every failed example replaced, whole, in every lane.
+def _whole_examples(outs: list[_Step], failed_step: FailedStep,
+                    lib: Library) -> tuple[list[_Step], list[tuple[int, int]]]:
+    """The lanes' batches of one step with every failed example resolved, whole, in every lane.
 
     Also returns the replacements, as (slot, source slot) pairs.
 
-    A lane replaces its own failed examples (`_replaced`: (slot, source slot) pairs); beside other lanes, a slot
-    any lane replaced takes, in every lane, the example the engine's policy picks from the slots no lane replaced
-    (`_forebay.substitutes`), so slot i of every output is one example. Each failed example counts once in
-    `failures`."""
-    swaps = [b.pop("_replaced", None) if isinstance(b, dict) else None for _, b in outs]
-    failed = sorted({s for sw in swaps if sw for s, _ in sw})
+    Beside other lanes, a lane zeroes its failed examples and reports them (`_zeroed`: slots, and `_payload`: the
+    keys of its payload). A slot any lane failed takes, in every lane, the example the engine's policy picks from
+    the slots no lane failed (`_forebay.substitutes`), so slot i of every output is one example. A step with no
+    such slot follows `failed_step`: it raises, or every lane's payload of the failed slots is zeroed and the slots
+    keep their planned identity. Each failed example counts once in `failures`."""
+    zeroed = [b.pop("_zeroed", None) if isinstance(b, dict) else None for _, b in outs]
+    payload = [b.pop("_payload", ()) if isinstance(b, dict) else () for _, b in outs]
+    failed = sorted({s for z in zeroed if z for s in z})
     if not failed:
         return outs, []
     step, first = outs[0]
     assert isinstance(first, dict)
     n = len(first["row"])
-    valid = first.get("_valid")
-    src = _forebay.substitutes([i in set(failed) for i in range(n)], n if valid is None else int(valid), step)
-    if src is None:
-        return outs, []
-    idx = np.asarray(src, np.int64)
+    valid = n if first.get("_valid") is None else int(first["_valid"])
+    src, zero = _forebay.substitutes([i in set(failed) for i in range(n)], valid, step, failed_step.value)
+    idx = None if src is None else np.asarray(src, np.int64)
     joined: list[_Step] = []
-    for (s, b), sw in zip(outs, swaps):
+    for (s, b), z, keys in zip(outs, zeroed, payload):
         assert isinstance(b, dict)
         nb: Batch = {}
         for k, v in b.items():
             shape = getattr(v, "shape", None)
-            nb[k] = v[idx] if shape is not None and len(shape) and shape[0] == n else v
-        if sw is not None:  # (a lane that reports its replacements counted them: the join counts them once)
+            per_slot = shape is not None and len(shape) and shape[0] == n
+            if idx is not None and per_slot:
+                v = v[idx]
+            elif zero and per_slot and k in keys:
+                if isinstance(v, np.ndarray):  # (host metadata, as ragged lengths, whatever the library)
+                    v = v.copy()
+                    v[zero] = 0
+                else:
+                    v = lib.zero_slots(v, zero)
+            nb[k] = v
+        if z is not None:  # (a lane that reports its failures counted them: the join counts them once)
             nb[Meta.FAILURES.value] = 0
         joined.append((s, nb))
     b0 = joined[0][1]
     assert isinstance(b0, dict)
-    b0[Meta.FAILURES.value] = _count(b0.get(Meta.FAILURES.value)) + len(failed)
-    return joined, [(i, int(j)) for i, j in enumerate(src) if i != j and i < (n if valid is None else int(valid))]
+    b0[Meta.FAILURES.value] = _count(b0.get(Meta.FAILURES.value)) + sum(1 for i in failed if i < valid)
+    if src is None:
+        return joined, []
+    return joined, [(i, int(j)) for i, j in enumerate(src) if i != j and i < valid]
 
 
 class Epochs:

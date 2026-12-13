@@ -59,12 +59,15 @@ does not decode, a tensor that is corrupt or too large for its column), the whol
 example of the same batch: every output of the slot (pixels, tensors, label, fields, row, position, epoch and draw
 key) comes from the substitute. The substitute is the next slot of the batch's real examples, in planned order and
 wrapping around, whose example succeeded; it keeps its own draw key. A step whose real examples all failed raises an
-error. The step keeps its number, so every rank delivers the same steps, and `batch["failures"]` counts each failed
-example once. Replacement copies run on the lane's stream after the substitute's own writes; they never add a host
-synchronisation.
+error, or with `to_torch(failed_step=forebay.FailedStep.DELIVER)` is delivered with each failed example zeroed: its
+payload is zeros (ragged outputs empty) and its slot keeps its planned identity. The step keeps its number, so every
+rank delivers the same steps, and `batch["failures"]` counts each failed example once. Replacement copies and zeroing
+run on the lane's stream after the slots' own writes; they never add a host synchronisation. A lane reports a lost
+step when the consumer reaches it, after the steps before it.
 
-Beside other lanes (images with tensor columns), a slot that any lane replaced takes, in every lane, the example the
-same policy picks from the slots no lane replaced.
+Beside other lanes (images with tensor columns, several cameras), each lane zeroes its failed examples and reports
+them; a slot that any lane failed takes, in every lane, the example the same policy picks from the slots no lane
+failed, and a step with no such slot follows `failed_step`.
 
 ## Reservation
 

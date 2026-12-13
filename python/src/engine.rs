@@ -1,5 +1,6 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack; host
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
+use forebay_engine::example::{FailedStep, Policy};
 use forebay_engine::{
     Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
     ImageLane as Lane, Rank, Resize, Short, Source, SourceKind, Spacing, TensorCodec, TensorConfig,
@@ -986,8 +987,11 @@ pub(crate) fn locked<L: Send, R: Send>(
 /// (step, images, labels, positions, (rows, failures, skipped, end position, crops as f32 x, y, w, h per image
 /// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items, labels on the GPU
 /// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
-/// replaced as (slot, source slot) pairs); labels, positions,
-/// rows, units, epochs and sizes as int64 buffers.
+/// ([`Settled`])); labels, positions, rows, units, epochs and sizes as int64 buffers.
+/// A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered zeroed with their
+/// planned identity (see `forebay_engine::example`).
+type Settled = (Vec<(usize, usize)>, Vec<usize>);
+
 type NextBatch<'py> = (
     u64,
     LaneTensor,
@@ -1008,7 +1012,7 @@ type NextBatch<'py> = (
     ),
     Vec<(String, LaneTensor)>,
     Bound<'py, PyByteArray>,
-    Vec<(usize, usize)>,
+    Settled,
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
 #[derive(IntoPyObject)]
@@ -1274,7 +1278,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1342,6 +1346,8 @@ impl ImageLane {
         tiff: &str,
         nvtiff_lib: Option<std::path::PathBuf>,
         pool_sizes: Option<Vec<(u32, u32)>>,
+        failed_step: &str,
+        report_failures: bool,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -1394,6 +1400,7 @@ impl ImageLane {
         )?;
         cfg.pixels = parse_pixels(pixels)?;
         cfg.fields = field_columns(fields.unwrap_or_default())?;
+        cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         if let (Some(w), Some(l)) = (cfg.window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
@@ -1609,7 +1616,7 @@ impl ImageLane {
                 .map(|(n, t)| (n, LaneTensor::from(t)))
                 .collect::<Vec<_>>(),
             i64_buffer(py, b.image_sizes.iter().flatten().copied()),
-            b.replaced,
+            (b.replaced, b.zeroed),
         ))
     }
 }
@@ -1629,13 +1636,13 @@ type NextClips<'py> = (
     Vec<(String, LaneTensor)>,
 );
 
-/// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short,
+/// (decode failures, items skipped, ((slot, source slot) replacements, zeroed slots), end position, bucket, short,
 /// frame index [B * T] (int64), crop rects (float32 x4), plan unit per clip (int64), feature windows and their rows
 /// per clip (int64), epochs (int64), real clips in the batch).
 type ClipMeta<'py> = (
     usize,
     usize,
-    Vec<(usize, usize)>,
+    Settled,
     u64,
     u32,
     usize,
@@ -2383,7 +2390,8 @@ impl VideoLane {
         source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false, failed_step="raise",
+        report_failures=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2446,6 +2454,8 @@ impl VideoLane {
         blob: &str,
         fields: Option<FieldArgs<'_>>,
         fields_by_unit: bool,
+        failed_step: &str,
+        report_failures: bool,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -2511,6 +2521,7 @@ impl VideoLane {
         )?;
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.fields_by_unit = fields_by_unit;
+        cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
@@ -2557,7 +2568,7 @@ impl VideoLane {
             (
                 b.failures,
                 b.skipped,
-                b.replaced,
+                (b.replaced, b.zeroed),
                 b.end_position,
                 b.bucket,
                 b.short,
@@ -2610,7 +2621,7 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
 }
 
 /// (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], ragged lengths, failed
-/// examples replaced as (slot, source slot) pairs): rows, positions, epochs and lengths as int64 buffers.
+/// examples ([`Settled`])): rows, positions, epochs and lengths as int64 buffers.
 type NextTensors<'py> = (
     u64,
     Vec<(String, LaneTensor)>,
@@ -2621,7 +2632,7 @@ type NextTensors<'py> = (
     u64,
     Vec<(String, LaneTensor)>,
     Vec<Bound<'py, PyByteArray>>,
-    Vec<(usize, usize)>,
+    Settled,
 );
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
@@ -2982,6 +2993,8 @@ fn patch_cfg(
 ) -> PyResult<forebay_engine::patch::PatchConfig> {
     let mut c = forebay_engine::patch::PatchConfig::new(uri, batch, [size.0, size.1, size.2]);
     c.tuning = tuning_kw(kw)?;
+    c.failed_step =
+        FailedStep::parse(&kwarg(kw, "failed_step", "raise".to_string())?).map_err(err)?;
     c.samples = kwarg(kw, "samples", 1u32)?;
     c.pos = kwarg(kw, "pos", 1.0)?;
     c.neg = kwarg(kw, "neg", 1.0)?;
@@ -3509,7 +3522,7 @@ impl TensorLane {
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None, fields=None,
-        threads=0, nvcomp_lib=None))]
+        threads=0, nvcomp_lib=None, failed_step="raise", report_failures=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3546,6 +3559,8 @@ impl TensorLane {
         fields: Option<FieldArgs<'_>>,
         threads: usize,
         nvcomp_lib: Option<String>,
+        failed_step: &str,
+        report_failures: bool,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -3586,6 +3601,7 @@ impl TensorLane {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.threads = threads;
         cfg.nvcomp_lib = nvcomp_lib.map(Into::into);
+        cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
         if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
@@ -3629,7 +3645,7 @@ impl TensorLane {
                 .iter()
                 .map(|l| i64_buffer(py, l.iter().copied()))
                 .collect::<Vec<_>>(),
-            b.replaced,
+            (b.replaced, b.zeroed),
         ))
     }
 }
@@ -3930,7 +3946,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None, failed_step="raise"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3968,6 +3984,7 @@ impl AudioLane {
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
         fields: Option<FieldArgs<'_>>,
+        failed_step: &str,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -4020,6 +4037,7 @@ impl AudioLane {
         );
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.decoded_pool_bytes = decoded_pool_mb << 20;
+        cfg.failed_step = FailedStep::parse(failed_step).map_err(err)?;
         let lane = py
             .detach(|| forebay_engine::audio::AudioLane::new(cfg))
             .map_err(err)?;
@@ -4278,18 +4296,27 @@ fn draw_keys<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
-/// Where each slot of a group takes its example from when the slots in `failed` failed: `None` when nothing is
-/// replaced, else the source slot of every slot (see the engine's whole-example policy). Raises when every
-/// example of the valid prefix failed.
+/// How a group's failures resolve (see the engine's whole-example policy, `forebay_engine::example::settle`), as
+/// (src, zeroed): `src` is `None` when nothing is replaced, else the source slot of every slot; `zeroed` lists the
+/// failed slots delivered zeroed (`failed_step="deliver"` when every example of the valid prefix failed). Raises
+/// when every example of the valid prefix failed under `failed_step="raise"`.
 #[pyfunction]
-#[pyo3(signature = (failed, valid, step))]
-fn substitutes(failed: Vec<bool>, valid: usize, step: u64) -> PyResult<Option<Vec<usize>>> {
-    use forebay_engine::example::{Resolution, lost, resolve};
-    match resolve(&failed, valid) {
-        Resolution::Intact => Ok(None),
-        Resolution::Substituted(src) => Ok(Some(src)),
-        Resolution::Lost => Err(err(lost("pipeline", step))),
-    }
+#[pyo3(signature = (failed, valid, step, failed_step="raise"))]
+fn substitutes(
+    failed: Vec<bool>,
+    valid: usize,
+    step: u64,
+    failed_step: &str,
+) -> PyResult<(Option<Vec<usize>>, Vec<usize>)> {
+    use forebay_engine::example::{Resolution, settle};
+    let policy = Policy::parse(failed_step, false).map_err(err)?;
+    Ok(
+        match settle(&failed, valid, policy, "pipeline", step).map_err(err)? {
+            Resolution::Intact | Resolution::Lost => (None, Vec::new()),
+            Resolution::Substituted(src) => (Some(src), Vec::new()),
+            Resolution::Zeroed => (None, (0..failed.len()).filter(|&i| failed[i]).collect()),
+        },
+    )
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

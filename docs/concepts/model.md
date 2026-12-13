@@ -303,7 +303,10 @@ keeps going and counts what it could not read.
   one that succeeded, wrapping around. Every output of the slot comes from the substitute (pixels or tensors,
   label, fields, `row`, `position`, `epoch` and `draw`), so slot i of every output is one sample. A clip is one
   sample: a video clip that fails, or an image clip with a frame that fails, takes another clip with its frames,
-  audio and features. It is counted once in `batch["failures"]`. A step whose every sample failed raises instead.
+  audio and features. It is counted once in `batch["failures"]`. A step whose every sample failed has nothing to
+  copy: by default it raises (see [A step whose every sample failed](#a-step-whose-every-sample-failed)).
+- An audio clip or a 3-D patch that fails is not replaced: its row is zeros with length 0 (patches: the pad value),
+  and it is counted in `batch["failures"]`.
 - An item the plan cannot read at all is skipped, and the batch is filled from the items after it. It is
   counted in `batch["skipped"]`. This is the one case where `position` falls behind `step * local_batch_size`.
 
@@ -326,7 +329,7 @@ raised: forebay: 3 failed samples in 128 delivered exceeds max_failures=2
 The limits are checked as batches arrive, so the error surfaces in your training loop. Three caveats:
 
 - **No limit is set by default.** A dataset that is entirely broken therefore trains on repeated copies of
-  the few samples that loaded, without an error. Only a step in which every read fails raises. Set
+  the few samples that loaded, without an error. Only a step in which every sample fails raises. Set
   `max_failures` or `max_failure_rate` for real runs, and check
   [`pipe.explain()`][forebay.Pipeline.explain], which reports the lanes' failure counters.
 - A multi-lane batch (two image columns, or several cameras) needs every item to be readable in every
@@ -334,6 +337,28 @@ The limits are checked as batches arrive, so the error surfaces in your training
 - [`forebay.OnError`][forebay.OnError] applies only to [`Pipeline.python`][forebay.Pipeline.python].
   `RAISE` (the default) raises your function's exception. `REPLACE` counts it as a failure and fills the
   slot like any other failure.
+
+### A step whose every sample failed
+
+`to_torch(failed_step=)` (and the same argument of `to_jax`, `to_dlpack` and `to_numpy`) chooses what such a step
+does:
+
+- [`forebay.FailedStep.RAISE`][forebay.FailedStep], the default, raises a `RuntimeError` at that step. The message
+  names the step and `failed_step=`.
+- `forebay.FailedStep.DELIVER` delivers the step. Every output keeps its declared shape. Each failed sample's payload
+  is zeros: pixels, frames, tensors and audio are zeros, ragged and list outputs are empty (their lengths are 0), and
+  patches hold the pad value. Its slot keeps the identity of the sample the plan put there: `row`, `position`,
+  `epoch`, `draw`, `label` and the dataset fields. `batch["failures"]` counts each failed sample once, so
+  `max_failures` and `max_failure_rate` still apply.
+
+Either way the step keeps its number, so every rank delivers the same steps, and `state_dict()` and checkpoints
+work as for any other step. The setting does not change which samples a step holds, so it is not part of the
+plan's fingerprint: a checkpoint resumes under either setting.
+
+Beside other lanes (images with tensor columns, several cameras), a sample counts as failed when it fails in any
+lane, and the step is lost when no sample survived in every lane. A delivered lost step then zeroes the failed
+samples' payload in every lane. [`Pipeline.python`][forebay.Pipeline.python] has no declared outputs to zero, so a
+step whose every sample made the function fail raises under either setting.
 
 ## Lanes, stages and outputs
 

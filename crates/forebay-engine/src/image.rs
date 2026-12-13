@@ -648,6 +648,8 @@ pub struct ImageConfig {
     pub tuning: crate::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
+    /// What a failed example becomes (see [`crate::example`]).
+    pub failures: crate::example::Policy,
 }
 
 impl ImageConfig {
@@ -655,6 +657,7 @@ impl ImageConfig {
         ImageConfig {
             draws: Default::default(),
             fields: Vec::new(),
+            failures: Default::default(),
             source,
             batch,
             size: (224, 224),
@@ -853,11 +856,14 @@ pub struct ImageBatch {
     pub units: Vec<u64>,
     /// Clips with an extra column: uint8 [B, bytes] (zeros where it failed).
     pub extra: Option<BatchTensor>,
-    /// Items that failed to decode (their slot repeats another item of the batch).
+    /// Examples of the valid prefix that failed to read or decode, each counted once.
     pub failures: usize,
     /// Failed examples replaced, whole, by another of the batch, as (slot, source slot) pairs (images; a clip's
     /// frames are not listed).
     pub replaced: Vec<(usize, usize)>,
+    /// Failed examples delivered zeroed, with their planned identity (slots of examples: images or clips; see
+    /// [`crate::example`]).
+    pub zeroed: Vec<usize>,
     /// Unreadable items skipped before / within this batch (filled from the following items: later
     /// steps shift).
     pub skipped: usize,
@@ -924,6 +930,8 @@ struct Batch {
     rows: Vec<u64>,
     /// Slots whose decode failed (CPU resize: their bytes are copied from another slot).
     failed: Mutex<Vec<bool>>,
+    /// Image slots delivered zeroed (every frame of a zeroed clip; see `ImageLane::substitutes`).
+    zeroed: Mutex<Vec<usize>>,
     /// FBZC blobs staged for GPU decompression: frames per slot, extras per clip.
     gpu_frames: Mutex<Vec<Option<Staged>>>,
     gpu_extras: Mutex<Vec<Option<Staged>>>,
@@ -4676,6 +4684,7 @@ impl ImageLane {
                             .collect(),
                         rows: b.uses.iter().map(|x| x.unit).collect(),
                         failed: Mutex::new(vec![false; k]),
+                        zeroed: Mutex::default(),
                         budget: Mutex::new(Vec::new()),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
@@ -4946,6 +4955,7 @@ impl ImageLane {
                         draws: draws.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
+                        zeroed: Mutex::default(),
                         budget: Mutex::new(permit.into_iter().collect()),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
@@ -5143,6 +5153,7 @@ impl ImageLane {
                         draws: items.iter().map(|it| it.draw).collect(),
                         rows: items.iter().map(|it| it.unit).collect(),
                         failed: Mutex::new(vec![false; batch]),
+                        zeroed: Mutex::default(),
                         budget: Mutex::new(permits),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
@@ -5422,6 +5433,7 @@ impl ImageLane {
                 let subs = self.substitutes(&b, &failed)?;
                 self.zero_missing_extras(&b);
                 self.fill_failed(&b, h, w, subs.as_deref());
+                self.zero_slots(&b, h, w);
                 subs
             }
             _ => None,
@@ -5435,21 +5447,62 @@ impl ImageLane {
         r
     }
 
-    /// Where the batch's failed slots take their example from ([`crate::example::resolve`]), per image slot:
-    /// None when no slot failed. A clip is one example: a clip with a failed frame takes another clip, every
-    /// frame (and its extra), so `src[c * frames + f] = src_clip[c] * frames + f`.
+    /// Where the batch's failed slots take their example from ([`crate::example::settle`]), per image slot:
+    /// None when no slot is replaced. A clip is one example: a clip with a failed frame takes another clip, every
+    /// frame (and its extra), so `src[c * frames + f] = src_clip[c] * frames + f`. Zeroed examples are recorded
+    /// in `b.zeroed` instead (every frame of a zeroed clip).
     fn substitutes(&self, b: &Batch, failed: &[bool]) -> Result<Option<Vec<usize>>> {
-        use crate::example::{Resolution, lost, resolve};
+        use crate::example::{Resolution, settle};
         let valid = self.planner.valid(b.step) as usize;
         let t = self.clip_frames(b);
         let per_example: Vec<bool> = failed.chunks(t).map(|f| f.iter().any(|&x| x)).collect();
-        match resolve(&per_example, valid) {
-            Resolution::Intact => Ok(None),
+        match settle(&per_example, valid, self.cfg.failures, "image lane", b.step)? {
+            Resolution::Intact | Resolution::Lost => Ok(None),
             Resolution::Substituted(src) => Ok(Some(
                 (0..failed.len()).map(|i| src[i / t] * t + i % t).collect(),
             )),
-            Resolution::Lost => Err(lost("image lane", b.step)),
+            Resolution::Zeroed => {
+                *b.zeroed.lock().unwrap() =
+                    (0..failed.len()).filter(|&i| per_example[i / t]).collect();
+                Ok(None)
+            }
         }
+    }
+
+    /// Resize::Cpu batches: zeroed slots' pixels (a failed slot is zero already; a zeroed clip's other frames
+    /// are not) and their clips' extras are zeros.
+    fn zero_slots(&self, b: &Batch, h: i32, w: i32) {
+        let zeroed = b.zeroed.lock().unwrap();
+        if zeroed.is_empty() {
+            return;
+        }
+        let slot = self.cfg.pixels.bytes() * (h * w) as usize;
+        for &s in zeroed.iter() {
+            // SAFETY: slot s is a `slot`-byte range inside [CPU_OUT, CPU_OUT + k slot) of the region; the decode
+            // threads are done with this batch.
+            unsafe { std::ptr::write_bytes(b.staging.as_ptr().add(CPU_OUT + s * slot), 0, slot) };
+        }
+        if let Some(x) = self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
+            let t = self.clip_frames(b);
+            let n = b.extra_offs.lock().unwrap().len();
+            for c in (0..n).filter(|&c| zeroed.contains(&(c * t))) {
+                // SAFETY: clip c's row of the extras block lies inside the region (sized for it); the decode
+                // threads are done with this batch.
+                unsafe {
+                    std::ptr::write_bytes(
+                        b.staging.as_ptr().add(self.aug.cpu_extra + c * x.bytes),
+                        0,
+                        x.bytes,
+                    )
+                };
+            }
+        }
+    }
+
+    /// Whether clip (or image) `c`'s extra row is delivered zeroed.
+    fn extra_zeroed(&self, b: &Batch, c: usize) -> bool {
+        let t = self.clip_frames(b);
+        b.zeroed.lock().unwrap().contains(&(c * t))
     }
 
     /// Each example's label, under the substitutes `ex`: an image's, or a clip's (its first frame's).
@@ -5497,7 +5550,7 @@ impl ImageLane {
             }
         }
         if let Some(subs) = subs {
-            let slot = 3 * (h * w) as usize;
+            let slot = self.cfg.pixels.bytes() * (h * w) as usize;
             for (s, &src) in subs.iter().enumerate().filter(|&(s, &j)| s != j) {
                 // SAFETY: slots are disjoint `slot`-byte ranges inside [CPU_OUT, CPU_OUT + k slot)
                 // of the region; the decode threads are done with this batch.
@@ -5709,6 +5762,16 @@ impl ImageLane {
                 descs[s] = descs[src];
             }
         }
+        {
+            // A zeroed clip's frames all take one of its failed frames' (zero) descriptor.
+            let t = self.clip_frames(&b);
+            for &s in b.zeroed.lock().unwrap().iter() {
+                let c = s / t;
+                if let Some(f) = (c * t..(c + 1) * t).find(|&i| failed[i]) {
+                    descs[s] = descs[f];
+                }
+            }
+        }
         // The crop descriptors travel in the staging too: a pageable copy would sync the stream.
         let descs_off = stage_bytes(&b, as_bytes(&descs), 16)
             .ok_or_else(|| Error::Other("staging full for descriptors: raise staging_mb".into()))?;
@@ -5865,7 +5928,7 @@ impl ImageLane {
                     }
                 }
                 for (c, ok) in rows.iter().enumerate() {
-                    if !ok {
+                    if !ok || self.extra_zeroed(&b, c) {
                         // SAFETY: row c of the [B, bytes] output, after its writes on the stream.
                         unsafe {
                             cudarc::driver::sys::cuMemsetD8Async(
@@ -5903,7 +5966,10 @@ impl ImageLane {
                 let (src, _s) = cudarc::driver::DevicePtr::device_ptr(&cu.dstage, &cu.stream);
                 let offs = b.extra_offs.lock().unwrap().clone();
                 for c in 0..offs.len() {
-                    let off = &offs[self.extra_src(&b, subs.as_deref(), c)];
+                    let off = match self.extra_zeroed(&b, c) {
+                        true => &None,
+                        false => &offs[self.extra_src(&b, subs.as_deref(), c)],
+                    };
                     let d = dptr + (c * x.bytes) as u64;
                     // SAFETY: the clip's decoded extra is x.bytes inside the uploaded staging bytes;
                     // the destination is clip c's row of the [B, bytes] buffer.
@@ -6088,6 +6154,11 @@ impl ImageLane {
             },
             rows,
             extra: None,
+            zeroed: {
+                let t = self.clip_frames(b);
+                let z = b.zeroed.lock().unwrap();
+                z.iter().filter(|&&s| s % t == 0).map(|&s| s / t).collect()
+            },
             replaced: ex.map_or_else(Vec::new, |src| {
                 // (per example: a clip's pairs are clip slots)
                 let t = self.clip_frames(b);
@@ -6098,14 +6169,12 @@ impl ImageLane {
                     .map(|(s, &j)| (s, j / t))
                     .collect()
             }),
-            failures: match self.clip_frames(b) {
-                1 => b.fails.load(Relaxed),
-                t => {
-                    // (a clip is one example, however many of its frames failed)
-                    let f = b.failed.lock().unwrap();
-                    let per: Vec<bool> = f.chunks(t).map(|c| c.iter().any(|&x| x)).collect();
-                    crate::example::failed_examples(&per, valid as usize)
-                }
+            failures: {
+                // (a clip is one example, however many of its frames failed)
+                let t = self.clip_frames(b);
+                let f = b.failed.lock().unwrap();
+                let per: Vec<bool> = f.chunks(t).map(|c| c.iter().any(|&x| x)).collect();
+                crate::example::failed_examples(&per, valid as usize)
             },
             skipped: b.skipped,
             end_position: b.end_position,

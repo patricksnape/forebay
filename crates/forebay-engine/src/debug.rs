@@ -47,7 +47,7 @@ pub fn log(lane: &str, msg: std::fmt::Arguments) {
 pub enum Fault {
     /// The row's reads fail (image, video).
     Io,
-    /// The row's decode fails (video).
+    /// The row's decode fails (video; patches: the volume's).
     Decode,
 }
 

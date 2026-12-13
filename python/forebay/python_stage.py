@@ -362,12 +362,15 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             delivered = list(uses)
             if fails:
                 if len(fails) == len(outs):
-                    raise RuntimeError(f"forebay python stage: every sample of step {s} failed: "
-                                       f"{results[fails[0]][1]!r}") from results[fails[0]][1]
+                    # (to_torch(failed_step=) does not apply: the function's outputs have no declared shape to zero)
+                    raise RuntimeError(f"forebay python stage: every sample of step {s} failed, so none can replace "
+                                       f"them (to_torch(failed_step=) does not apply to Pipeline.python, whose "
+                                       f"outputs have no declared shape): {results[fails[0]][1]!r}"
+                                       ) from results[fails[0]][1]
                 from forebay import _forebay
 
                 # (replaced, whole, by another sample of the batch under the engine's policy, and counted)
-                subs = _forebay.substitutes([r[1] is not None for r in results], len(outs), s) or []
+                subs = _forebay.substitutes([r[1] is not None for r in results], len(outs), s)[0] or []
                 for i in fails:
                     outs[i] = outs[subs[i]]
                     delivered[i] = uses[subs[i]]  # (its identity: the sample the slot holds)

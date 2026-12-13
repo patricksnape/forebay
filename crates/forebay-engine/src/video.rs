@@ -212,6 +212,8 @@ pub struct VideoConfig {
     /// units when `fields_by_unit` (values per unit: intervals, windows).
     pub fields: Vec<crate::FieldColumn>,
     pub fields_by_unit: bool,
+    /// What a failed clip becomes (see [`crate::example`]).
+    pub failures: crate::example::Policy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +294,7 @@ impl VideoConfig {
             draws: Default::default(),
             fields: Vec::new(),
             fields_by_unit: false,
+            failures: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -365,6 +368,8 @@ pub struct VideoBatch {
     pub skipped: usize,
     /// (slot, source slot): slots whose decode failed, filled with a copy of another item.
     pub replaced: Vec<(usize, usize)>,
+    /// Failed clips delivered zeroed, with their planned identity (slots; see [`crate::example`]).
+    pub zeroed: Vec<usize>,
     /// Index in this rank's item stream after the batch's last item: resume from here
     /// (`VideoConfig::start_position`).
     pub end_position: u64,
@@ -4129,13 +4134,24 @@ impl VideoLane {
         let valid = self.epochs.valid(b.step);
         let failed = b.failed.lock().unwrap().clone();
         let failures = crate::example::failed_examples(&failed, valid as usize);
-        let subs = match crate::example::resolve(&failed, valid as usize) {
-            crate::example::Resolution::Intact => None,
-            crate::example::Resolution::Substituted(src) => Some(src),
-            crate::example::Resolution::Lost => {
-                return Err(crate::example::lost("video lane", b.step));
+        let (subs, zeroed) = match crate::example::settle(
+            &failed,
+            valid as usize,
+            self.cfg.failures,
+            "video lane",
+            b.step,
+        )? {
+            crate::example::Resolution::Intact | crate::example::Resolution::Lost => {
+                (None, Vec::new())
+            }
+            crate::example::Resolution::Substituted(src) => (Some(src), Vec::new()),
+            crate::example::Resolution::Zeroed => {
+                (None, (0..failed.len()).filter(|&i| failed[i]).collect())
             }
         };
+        if !zeroed.is_empty() {
+            self.zero_clips(&b, &zeroed)?;
+        }
         let mut replaced = Vec::new();
         if let Some(subs) = &subs {
             let slot_bytes = frames as usize * 3 * (h * w) as usize;
@@ -4377,6 +4393,7 @@ impl VideoLane {
             starts,
             skipped: b.skipped.load(Relaxed),
             replaced,
+            zeroed,
             end_position: b.end_position.load(Relaxed),
             audio,
             feats,
@@ -4387,6 +4404,45 @@ impl VideoLane {
             frame_index,
             crops,
         })
+    }
+
+    /// Zero the clips in `slots` (failed, delivered with their planned identity): their frames on the lane stream
+    /// (host: in place), their audio and their features, whose lengths become 0.
+    fn zero_clips(&self, b: &Batch, slots: &[usize]) -> Result<()> {
+        let (frames, h, w) = b.shape;
+        let slot_bytes = frames as usize * 3 * (h * w) as usize;
+        for &s in slots {
+            let to = b.out_ptr + (s * slot_bytes) as u64;
+            match &self.cuda {
+                Some(cu) => {
+                    // SAFETY: the slot lies inside the batch buffer; ordered on the lane stream after the sessions'
+                    // copies (waited on by the caller).
+                    let r =
+                        unsafe { sys::cuMemsetD8Async(to, 0, slot_bytes, cu.stream.cu_stream()) };
+                    if r != sys::CUresult::CUDA_SUCCESS {
+                        return Err(Error::Other(format!("zero clip: {r:?}")));
+                    }
+                }
+                // SAFETY: host output: the slot lies inside the batch's region; the decode workers are done with
+                // this batch.
+                None => unsafe { std::ptr::write_bytes(to as *mut u8, 0, slot_bytes) },
+            }
+            if let (Some(region), Some((c, n))) = (&b.audio, self.audio_shape) {
+                let per = c as usize * n;
+                // SAFETY: the sessions are done with this batch; the slot's audio is a range of the region.
+                unsafe {
+                    std::ptr::write_bytes((region.as_ptr() as *mut f32).add(s * per), 0, per)
+                };
+            }
+            for (k, (region, f)) in b.feats.iter().zip(&self.cfg.feats).enumerate() {
+                let per = f.rows * f.row_bytes;
+                // SAFETY: the IO task wrote every slot before handing the batch over; the slot's window is a range
+                // of the region.
+                unsafe { std::ptr::write_bytes(region.as_ptr().add(s * per), 0, per) };
+                b.feat_len.lock().unwrap()[k][s] = 0;
+            }
+        }
+        Ok(())
     }
 
     /// What the lane reads.

@@ -151,7 +151,7 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
                               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
-                              steps_in_flight=steps_in_flight)
+                              steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value)
     kw.update(pipe._spec_kw())
     lane = _forebay.DecodeLane(dec.name, dec.column, p.source.uri, p.local_batch_size, dict(dec.options), **kw)
     lanes.append(lane)

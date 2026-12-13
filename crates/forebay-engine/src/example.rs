@@ -10,10 +10,67 @@
 //!   succeeded; a substitute keeps its own draw key, so its augmentation is the one it drew;
 //! - a padding slot (past the valid prefix) that failed takes the first successful example; the consumer trims
 //!   padding, so this only keeps its bytes defined;
-//! - a group whose valid prefix holds failures and no successful example cannot substitute: the group fails.
+//! - a group whose valid prefix holds failures and no successful example cannot substitute: [`FailedStep`] says
+//!   whether the group fails (the default) or is delivered with its failed examples zeroed.
 //!
 //! The group keeps its step, so the global step count is the same on every rank, and each failed example counts
 //! once however many of its components failed.
+//!
+//! A zeroed slot keeps the identity of its planned example (row, position, epoch, draw key, label and fields) and
+//! carries no payload: every fixed-shape output of the slot is zeros and every ragged one is empty. Beside other
+//! lanes, each lane reports its failures this way ([`Policy::Report`]) and the join resolves them across lanes.
+
+/// What a group whose every real example failed does (`to_torch(failed_step=)`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FailedStep {
+    /// The group fails: the lane returns an error.
+    #[default]
+    Raise,
+    /// The group is delivered with its failed examples zeroed ([`Resolution::Zeroed`]).
+    Deliver,
+}
+
+impl FailedStep {
+    /// `"raise"` or `"deliver"` (the values of `forebay.FailedStep`).
+    pub fn parse(s: &str) -> crate::Result<Self> {
+        match s {
+            "raise" => Ok(FailedStep::Raise),
+            "deliver" => Ok(FailedStep::Deliver),
+            _ => Err(crate::Error::Other(format!(
+                "failed_step={s:?}: expected \"raise\" or \"deliver\""
+            ))),
+        }
+    }
+}
+
+/// How a lane treats its failed examples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Replace each failed example by another of its group; a group with none to copy follows the [`FailedStep`].
+    Replace(FailedStep),
+    /// Zero every failed example and report it: the lane runs beside others, and their join resolves the slots
+    /// that failed in any lane with this module's policy.
+    Report,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy::Replace(FailedStep::Raise)
+    }
+}
+
+impl Policy {
+    /// The policy of a lane opened with `failed_step` (`"raise"` / `"deliver"`), reporting its failures to a join
+    /// when `report`.
+    pub fn parse(failed_step: &str, report: bool) -> crate::Result<Self> {
+        let f = FailedStep::parse(failed_step)?;
+        Ok(if report {
+            Policy::Report
+        } else {
+            Policy::Replace(f)
+        })
+    }
+}
 
 /// How a group's failures resolve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +79,11 @@ pub enum Resolution {
     Intact,
     /// `src[i]` is the slot whose example slot `i` delivers (`i` itself unless slot `i` failed).
     Substituted(Vec<usize>),
-    /// Every example of the valid prefix failed: the group fails.
+    /// Every example of the valid prefix failed: no slot can substitute.
     Lost,
+    /// Deliver as planned, the failed slots zeroed: every slot keeps its planned identity, and a failed slot's
+    /// payload is zeros (ragged outputs: empty).
+    Zeroed,
 }
 
 /// Resolve `failed` (one flag per slot) for a group whose first `valid` slots are real examples.
@@ -53,6 +113,25 @@ pub fn resolve(failed: &[bool], valid: usize) -> Resolution {
     Resolution::Substituted(src)
 }
 
+/// Resolve `failed` under `policy`: [`resolve`], then a lost group fails (`FailedStep::Raise`, the error of
+/// [`lost`] for lane `what`) or is zeroed (`FailedStep::Deliver`); [`Policy::Report`] zeroes any failure.
+/// Never returns [`Resolution::Lost`].
+pub fn settle(
+    failed: &[bool],
+    valid: usize,
+    policy: Policy,
+    what: &str,
+    step: u64,
+) -> crate::Result<Resolution> {
+    match (policy, resolve(failed, valid)) {
+        (_, Resolution::Intact) => Ok(Resolution::Intact),
+        (Policy::Report, _) => Ok(Resolution::Zeroed),
+        (Policy::Replace(FailedStep::Raise), Resolution::Lost) => Err(lost(what, step)),
+        (Policy::Replace(FailedStep::Deliver), Resolution::Lost) => Ok(Resolution::Zeroed),
+        (Policy::Replace(_), r) => Ok(r),
+    }
+}
+
 /// The failed examples of the valid prefix (what a group's `failures` counts).
 pub fn failed_examples(failed: &[bool], valid: usize) -> usize {
     failed[..valid.min(failed.len())]
@@ -73,7 +152,8 @@ pub fn gather<T: Clone>(v: &[T], src: Option<&[usize]>) -> Vec<T> {
 pub fn lost(what: &str, step: u64) -> crate::Error {
     crate::Error::Read(format!(
         "{what}: every example of step {step} failed, so none can replace them (a failed example is replaced, \
-         whole, by another example of its batch); check the dataset's items for this step with pipe.batch_at({step})"
+         whole, by another example of its batch); to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a \
+         step with its failed examples zeroed; the step's items: pipe.plan_view(steps=1, start={step})"
     ))
 }
 
@@ -105,6 +185,38 @@ mod tests {
         assert_eq!(resolve(&[true, true], 2), Resolution::Lost);
         // Only padding failed and nothing real to copy: nothing to do.
         assert_eq!(resolve(&[true, true], 0), Resolution::Intact);
+    }
+
+    #[test]
+    fn settle_follows_the_policy() {
+        let deliver = Policy::Replace(FailedStep::Deliver);
+        assert!(settle(&[true, true], 2, Policy::default(), "lane", 3).is_err());
+        let e = settle(&[true, true], 2, Policy::default(), "lane", 3)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("failed_step="), "{e}");
+        assert_eq!(
+            settle(&[true, true], 2, deliver, "lane", 3).unwrap(),
+            Resolution::Zeroed
+        );
+        // A group that can substitute does, whatever the failed-step setting.
+        let f = [true, false];
+        assert_eq!(
+            settle(&f, 2, deliver, "lane", 3).unwrap(),
+            Resolution::Substituted(vec![1, 1])
+        );
+        // Reported failures are zeroed, never substituted; no failure is intact.
+        assert_eq!(
+            settle(&f, 2, Policy::Report, "lane", 3).unwrap(),
+            Resolution::Zeroed
+        );
+        assert_eq!(
+            settle(&[false; 2], 2, Policy::Report, "lane", 3).unwrap(),
+            Resolution::Intact
+        );
+        assert_eq!(Policy::parse("deliver", false).unwrap(), deliver);
+        assert_eq!(Policy::parse("raise", true).unwrap(), Policy::Report);
+        assert!(Policy::parse("zero", false).is_err());
     }
 
     #[test]

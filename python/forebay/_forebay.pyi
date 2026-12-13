@@ -1076,31 +1076,34 @@ class DeviceView:
         """
         ...
 
+#: A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered zeroed with their
+#: planned identity.
+_Settled: TypeAlias = tuple[list[tuple[int, int]], list[int]]
 #: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
 #: crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when not drawn), extra, units,
 #: epochs, valid items, labels on the GPU (None on the CPU)), [(field, tensor)], short-edge (height, width) per item
-#: (empty otherwise), failed examples replaced as (slot, source slot) pairs); labels, positions, rows, units, epochs
-#: and sizes as int64 buffers.
+#: (empty otherwise), failed examples (`_Settled`)); labels, positions, rows, units, epochs and sizes as int64
+#: buffers.
 _NextBatch: TypeAlias = tuple[
     int, GpuTensor | HostTensor, bytearray, bytearray,
     tuple[bytearray, int, int, int, bytes, bytes, GpuTensor | HostTensor | None, bytearray, bytearray, int,
           GpuTensor | None],
-    list[tuple[str, GpuTensor | HostTensor]], bytearray, list[tuple[int, int]],
+    list[tuple[str, GpuTensor | HostTensor]], bytearray, _Settled,
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
-#: (slot, source slot) replacements, end position, bucket, short, frame index, crop rects, units, feature windows and
+#: failed examples (`_Settled`), end position, bucket, short, frame index, crop rects, units, feature windows and
 #: their rows, epochs, real clips), labels on the GPU (None on the CPU), [(field, tensor)]); per-clip values as little-endian buffers (int64; starts float64, crops float32).
 _NextClips: TypeAlias = tuple[
     int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, bytearray, bytearray, bytearray, bytearray,
-    tuple[int, int, list[tuple[int, int]], int, int, int, bytearray, bytearray, bytearray,
+    tuple[int, int, _Settled, int, int, int, bytearray, bytearray, bytearray,
           list[tuple[GpuTensor | HostTensor, bytearray]], bytearray, int], GpuTensor | None,
     list[tuple[str, GpuTensor | HostTensor]],
 ]
 #: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], per
-#: tensor column its items' rows (ragged columns; empty otherwise), failed examples replaced as (slot, source slot)
-#: pairs); rows, positions, epochs and lengths as int64 buffers.
+#: tensor column its items' rows (ragged columns; empty otherwise), failed examples (`_Settled`)); rows, positions,
+#: epochs and lengths as int64 buffers.
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
-                                int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray], list[tuple[int, int]]]
+                                int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray], _Settled]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
 #: [(field, tensor)]); lengths, rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
@@ -1177,6 +1180,8 @@ class ImageLane:
         tiff: str = ...,
         nvtiff_lib: str | None = ...,
         pool_sizes: Sequence[tuple[int, int]] | None = ...,
+        failed_step: str = ...,
+        report_failures: bool = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1401,6 +1406,8 @@ class VideoLane:
         blob: str = ...,
         fields: Sequence[_FieldArg] | None = ...,
         fields_by_unit: bool = ...,
+        failed_step: str = ...,
+        report_failures: bool = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1616,6 +1623,8 @@ class TensorLane:
         fields: Sequence[_FieldArg] | None = ...,
         threads: int = ...,
         nvcomp_lib: str | None = ...,
+        failed_step: str = ...,
+        report_failures: bool = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1715,6 +1724,7 @@ class AudioLane:
         decoded_pool_mb: int = ...,
         budget: _BudgetArgs | None = ...,
         fields: Sequence[_FieldArg] | None = ...,
+        failed_step: str = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1826,6 +1836,7 @@ class PatchLane:
         rule: str | None = ...,
         rule_policy: str | None = ...,
         groups: Sequence[int] | None = ...,
+        failed_step: str | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -2080,10 +2091,12 @@ def sql_query(query: str, tables: Sequence[tuple[str, bytes]], parquet: Sequence
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
     """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""
 
-def substitutes(failed: list[bool], valid: int, step: int) -> list[int] | None:
-    """Where each slot of a group takes its example from when the slots in `failed` failed.
+def substitutes(failed: list[bool], valid: int, step: int, failed_step: str = ...) -> tuple[list[int] | None, list[int]]:
+    """How a group's failures resolve under the engine's whole-example policy, as (src, zeroed).
 
-    None when nothing is replaced. Raises `RuntimeError` when every example of the valid prefix failed."""
+    `src` is None when nothing is replaced, else the source slot of every slot; `zeroed` lists the failed slots
+    delivered zeroed (`failed_step="deliver"` when every example of the valid prefix failed). Raises `RuntimeError`
+    when every example of the valid prefix failed under `failed_step="raise"`."""
 
 def draw_keys(draws: str, seed: int, units: Any, epochs: Any, positions: Any) -> bytes:
     """Each sample's draw key under `draws` (per-use, per-epoch, per-row) from the plan seed, its unit, epoch and position.

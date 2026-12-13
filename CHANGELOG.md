@@ -9,6 +9,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `to_torch(failed_step=)` (and `to_jax`, `to_dlpack`, `to_numpy`) chooses what a step whose every real sample failed
+  does: `forebay.FailedStep.RAISE` (the default) raises, and `forebay.FailedStep.DELIVER` delivers the step with each
+  failed sample's payload zeroed (ragged outputs empty, patches the pad value) and its planned identity (`row`,
+  `position`, `epoch`, `draw`, `label`, fields), counted in `batch["failures"]`. Every lane and join applies it
+  natively; beside other lanes a step is lost when no sample survived in every lane. The step count, resume and
+  the plan fingerprint are unchanged.
 - `Pipeline.lane(forebay.Decoder(name, column=, options=))` decodes a blob column with a decoder linked into
   forebay's build, on the engine's threads, with planned reads, whole-example replacement of corrupt samples, resume,
   `item_at` and `batch_at`. A decoder declares fixed, ragged and nullable outputs; a ragged output arrives as its rows
@@ -217,6 +223,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The audio and patch lanes raise at a step whose every real clip or patch failed (by default; see
+  `failed_step=`), as the other lanes do; audio raised only when every read of a step failed. Their `failures` count
+  only real samples, as the image lane's does.
+- The error of a step whose every sample failed names `failed_step=`, and a tensor lane raises it when the consumer
+  reaches that step, after delivering the steps before it.
 - A failed example is replaced whole. When an image does not decode, or any tensor column of a row is corrupt, too
   large for its column or unreadable, every output of the slot comes from another example of the batch (the next
   one that succeeded, wrapping around): the pixels or tensors, the label, the `.fields()` values, `row`, `position`,
@@ -460,6 +471,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- An image lane that resizes on the CPU replaced a failed sample of a 16-bit, float or multi-band image column with
+  the wrong number of bytes of its substitute.
 - A `forebay.Budget` whose seconds, bucket budgets or quadratic term are not positive numbers raises when the
   pipeline opens. Such a budget was planned as given (a zero budget gave one clip per batch).
 - An image-clip batch (`.image(clips=)`) delivers one `label`, `position`, `epoch` and `draw` per clip. It delivered

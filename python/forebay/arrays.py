@@ -196,6 +196,15 @@ class Library:
         """
         raise NotImplementedError
 
+    def zero_slots(self, x: Array, slots: Sequence[int]) -> Array:
+        """`x` with the rows `slots` of its first dimension zeroed (in place where the library allows).
+
+        Args:
+            x: The array.
+            slots: Indices along the first dimension.
+        """
+        raise NotImplementedError
+
     def synchronize(self) -> None:
         """Wait for the GPU work queued so far (nothing to wait for on the CPU)."""
         raise NotImplementedError
@@ -286,6 +295,11 @@ class TorchLibrary(Library):
         """As [`Library.copy`][forebay.arrays.Library.copy]."""
         return x.clone()
 
+    def zero_slots(self, x: Array, slots: Sequence[int]) -> Array:
+        """As [`Library.zero_slots`][forebay.arrays.Library.zero_slots] (in place)."""
+        x[self.torch.as_tensor(list(slots), dtype=self.torch.int64, device=x.device)] = 0
+        return x
+
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
         if self.index is not None:
@@ -359,6 +373,10 @@ class JaxLibrary(Library):
         """As [`Library.copy`][forebay.arrays.Library.copy]."""
         return self.jnp.array(x, copy=True)
 
+    def zero_slots(self, x: Array, slots: Sequence[int]) -> Array:
+        """As [`Library.zero_slots`][forebay.arrays.Library.zero_slots] (a new array: JAX arrays are immutable)."""
+        return x.at[self.jnp.asarray(list(slots), self.jnp.int64)].set(0)
+
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
         (self.jax.device_put(0, self.dev) + 0).block_until_ready()  # (JAX's queue is in order per device)
@@ -429,6 +447,17 @@ class DLPackLibrary(Library):
     def copy(self, x: Array) -> Array:
         """As [`Library.copy`][forebay.arrays.Library.copy]."""
         raise self._unsupported("copying a batch (Pipeline.ceiling)")
+
+    def zero_slots(self, x: Array, slots: Sequence[int]) -> Array:
+        """As [`Library.zero_slots`][forebay.arrays.Library.zero_slots] (NumPy arrays, in place)."""
+        import numpy as np
+
+        if isinstance(x, np.ndarray):
+            if not x.flags.writeable:
+                x = x.copy()
+            x[np.asarray(slots, np.int64)] = 0
+            return x
+        raise self._unsupported("zeroing the samples of a step that every lane beside it lost (failed_step=)")
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""

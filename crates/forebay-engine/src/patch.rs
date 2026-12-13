@@ -85,6 +85,9 @@ pub struct PatchConfig {
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// What a step whose every real patch failed does. A failed patch is not replaced: it is left as padding
+    /// (see [`crate::example`] for the lanes that replace).
+    pub failed_step: crate::example::FailedStep,
     /// Decompress volume chunks on the GPU (nvCOMP zstd) and assemble patches there (a gather
     /// kernel); the CPU workers only copy compressed chunks into staging.
     pub gpu_decompress: bool,
@@ -164,6 +167,7 @@ impl PatchConfig {
     pub fn new(uri: impl Into<String>, batch: usize, size: [u32; 3]) -> Self {
         PatchConfig {
             draws: Default::default(),
+            failed_step: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -1254,7 +1258,7 @@ pub struct PatchBatch {
     pub classes: Vec<i32>,
     pub centres: Vec<[u32; 3]>,
     pub starts: Vec<[i64; 3]>,
-    /// Patches whose chunks could not be read or decoded (left as padding).
+    /// Real patches whose chunks could not be read or decoded (left as padding).
     pub failures: usize,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
@@ -1268,6 +1272,8 @@ struct Staged {
     staging: Arc<PinnedRegion>,
     left: AtomicUsize,
     fails: AtomicUsize,
+    /// Slots whose patch failed.
+    failed: Mutex<Vec<bool>>,
     slots: Vec<Slot>,
     draws: Vec<PatchDraw>,
     /// GPU mode: bytes of staging taken by compressed chunks (bump-allocated by the workers) and each
@@ -1651,6 +1657,8 @@ impl PatchLane {
                         let bt = &job.batch;
                         let s = &bt.slots[job.slot];
                         let vi = &index[s.unit as usize];
+                        // (test hook: forebay._forebay.inject_failures(decode_rows=) fails the volume's patches)
+                        let injected = crate::debug::injected(crate::debug::Fault::Decode, s.unit);
                         if gpu_mode {
                             // Copy the compressed chunks into staging; nvCOMP and the gather kernel do
                             // the rest on the device.
@@ -1666,7 +1674,9 @@ impl PatchLane {
                                 &bt.gpu_used,
                                 gpu_cap,
                             );
-                            bt.gpu_slots.lock().unwrap()[job.slot] = Some(sg);
+                            if !injected {
+                                bt.gpu_slots.lock().unwrap()[job.slot] = Some(sg);
+                            }
                             ctr.worker_ns
                                 .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
                             let last = bt.left.fetch_sub(1, Relaxed) == 1;
@@ -1708,12 +1718,13 @@ impl PatchLane {
                             pool,
                             &hits,
                         );
-                        if r.is_err() {
+                        if r.is_err() || injected {
                             for px in oi.chunks_exact_mut(pad.len()) {
                                 px.copy_from_slice(&pad);
                             }
                             ol.fill(0);
                             bt.fails.fetch_add(1, Relaxed);
+                            bt.failed.lock().unwrap()[job.slot] = true;
                         }
                         ctr.worker_ns
                             .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
@@ -1820,6 +1831,7 @@ impl PatchLane {
                     staging,
                     left: AtomicUsize::new(n_slots),
                     fails: AtomicUsize::new(0),
+                    failed: Mutex::new(vec![false; n_slots]),
                     draws: planned.iter().map(|p| p.0).collect(),
                     slots,
                     gpu_used: AtomicUsize::new(0),
@@ -2126,6 +2138,16 @@ impl PatchLane {
         let positions: Vec<u64> = bt.slots.iter().map(|s| s.position).collect();
         let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(step));
         self.epochs.delivered(step);
+        let failures = crate::example::failed_examples(&bt.failed.lock().unwrap(), valid as usize);
+        if failures > 0
+            && failures as u64 == valid
+            && self.cfg.failed_step == crate::example::FailedStep::Raise
+        {
+            return Err(Error::Read(format!(
+                "patch lane: every patch of step {step} failed to read or decode; \
+                 to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step as padding"
+            )));
+        }
         Ok(PatchBatch {
             step,
             image,
@@ -2137,7 +2159,7 @@ impl PatchLane {
             classes: bt.draws.iter().map(|d| d.class).collect(),
             centres: bt.draws.iter().map(|d| d.centre).collect(),
             starts: bt.draws.iter().map(|d| d.start).collect(),
-            failures: bt.fails.load(Relaxed),
+            failures,
         })
     }
 
@@ -2194,6 +2216,7 @@ impl PatchLane {
             let Some(sg) = sg else {
                 sdesc.push(PatchSlotDesc::default());
                 fails += 1;
+                bt.failed.lock().unwrap()[i] = true;
                 continue;
             };
             let table = cdesc.len() as i32;
@@ -2229,6 +2252,7 @@ impl PatchLane {
             }
             if !slot_ok {
                 fails += 1;
+                bt.failed.lock().unwrap()[i] = true;
             }
             sdesc.push(PatchSlotDesc {
                 start: bt.draws[i].start,

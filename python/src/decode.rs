@@ -165,6 +165,11 @@ impl DecodeLane {
             threads: kwarg(kw, "threads", 8usize)?,
             lookahead: kwarg(kw, "lookahead", 4usize)?,
             steps_in_flight: kwarg(kw, "steps_in_flight", 2usize)?,
+            failures: forebay_engine::example::Policy::parse(
+                &kwarg(kw, "failed_step", "raise".to_string())?,
+                false,
+            )
+            .map_err(err)?,
         };
         let lane = py
             .detach(|| forebay_engine::decode::DecodeLane::new(dec, cfg))

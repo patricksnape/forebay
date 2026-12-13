@@ -85,6 +85,9 @@ pub struct AudioConfig {
     pub budget: Option<AudioBudget>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
+    /// What a step whose every real clip failed does. A failed clip is not replaced: its row is zeros and its
+    /// length 0 (see [`crate::example`] for the lanes that replace).
+    pub failed_step: crate::example::FailedStep,
 }
 
 /// Lhotse DynamicBucketingSampler-style batch budget, in seconds.
@@ -166,6 +169,7 @@ impl AudioConfig {
         AudioConfig {
             draws: Default::default(),
             fields: Vec::new(),
+            failed_step: Default::default(),
             uri: uri.into(),
             endpoint: None,
             region: "us-east-1".into(),
@@ -205,6 +209,7 @@ pub struct AudioBatch {
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub bucket: u32,
+    /// Real clips that failed to read or decode (their rows are zeros, their lengths 0).
     pub failures: usize,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
@@ -244,6 +249,8 @@ struct Batch {
     lengths: Mutex<Vec<u32>>,
     left: AtomicUsize,
     fails: AtomicUsize,
+    /// Slots whose clip failed to read or decode.
+    failed: Mutex<Vec<bool>>,
     budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
@@ -369,6 +376,7 @@ fn decode_worker(
             }
             None => {
                 b.fails.fetch_add(1, Relaxed);
+                b.failed.lock().unwrap()[job.slot] = true;
                 stats.failed.fetch_add(1, Relaxed);
             }
         }
@@ -1303,6 +1311,7 @@ impl AudioLane {
             let lead = lookahead as u64 + 1;
             crate::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
+        let raise_lost = cfg.failed_step == crate::example::FailedStep::Raise;
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
             // read bytes in step order; stage 2: the reads, `lookahead` batches at once.
@@ -1397,9 +1406,10 @@ impl AudioLane {
             };
             futures::pin_mut!(reads);
             while let Some((s, items, real, bufs, err, permit)) = reads.next().await {
-                if !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
+                if raise_lost && !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
                     *fatal_io.lock().unwrap() = Some(format!(
-                        "every read of step {s} failed ({} reads), e.g. {}",
+                        "every read of step {s} failed ({} reads), e.g. {}; \
+                         to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step zeroed",
                         bufs.len(),
                         err.unwrap_or_default()
                     ));
@@ -1436,6 +1446,7 @@ impl AudioLane {
                     lengths: Mutex::new(vec![0; k]),
                     left: AtomicUsize::new(k),
                     fails: AtomicUsize::new(0),
+                    failed: Mutex::new(vec![false; k]),
                     budget: Mutex::new(permit),
                 });
                 for (slot, buf) in bufs.into_iter().enumerate() {
@@ -1569,6 +1580,19 @@ impl AudioLane {
         } else {
             self.epochs.valid(b.step)
         };
+        let failures = {
+            use crate::example::{FailedStep, failed_examples};
+            let f = b.failed.lock().unwrap();
+            let n = failed_examples(&f, valid as usize);
+            if n > 0 && n as u64 == valid && self.cfg.failed_step == FailedStep::Raise {
+                return Err(Error::Read(format!(
+                    "audio lane: every clip of step {} failed to read or decode; \
+                     to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step zeroed",
+                    b.step
+                )));
+            }
+            n
+        };
         let (audio, fields) = match (&mut self.cuda, &self.host_out) {
             (Some(cu), _) => {
                 let out = cu.pool.get(&cu.stream)?;
@@ -1668,7 +1692,7 @@ impl AudioLane {
             valid,
             positions: b.positions.clone(),
             bucket: b.bucket,
-            failures: b.fails.load(Relaxed),
+            failures,
         })
     }
 }

@@ -3,7 +3,7 @@
     python bench/gate/paired.py data --data DIR
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --data DIR --out OUT [--pairs 10]
         [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields fields-lists
-        tensor-lists audio-budget]
+        tensor-lists audio-budget image-tensor]
     python bench/gate/paired.py report OUT [MORE ...]
 
 `data` makes the synthetic datasets (deterministic: the same bytes on every run) and indexes the image folder in
@@ -50,7 +50,7 @@ from typing import Any
 HERE = Path(__file__).resolve()
 SCRATCH = Path.home() / ".cache" / "claude-scratch"
 WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields", "fields-lists",
-             "tensor-lists", "audio-budget"]
+             "tensor-lists", "audio-budget", "image-tensor"]
 GATE = 0.98
 
 # ------------------------------------------------------------------------------------------- data
@@ -137,6 +137,17 @@ def make_data(data: Path, images: Path) -> None:
                             files={"audio": forebay.index.File()})
     if not (data / "image" / "_forebay").exists():
         forebay.index.files(str(data / "image"), str(images / "**" / "*.JPEG"), path=forebay.index.IMAGE_FOLDER)
+    if not (data / "image-tensor" / "ds" / "_forebay").exists():
+        # (the image folder's files in place, each with a float32 (16,) tensor in a file of its own)
+        jpegs = sorted(str(p) for p in images.glob("**/*.JPEG"))
+        (data / "image-tensor" / "t").mkdir(parents=True, exist_ok=True)
+        ts = []
+        for i in range(len(jpegs)):
+            t = data / "image-tensor" / "t" / f"{i:05d}.f32"
+            t.write_bytes(np.full(16, i, np.float32).tobytes())
+            ts.append(str(t))
+        forebay.index.table(str(data / "image-tensor" / "ds"), {"image": jpegs, "t": ts},
+                            files={"image": forebay.index.File(), "t": forebay.index.File()})
     print("data ready in", data)
 
 
@@ -175,6 +186,12 @@ def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
         return (forebay.Pipeline(plan)
                 .audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6), budget=forebay.Budget(seconds=60, flush_epochs=True))
                 .to_torch("cuda:0"))
+    if name == "image-tensor":
+        # (the join of two lanes over one plan: images beside a tensor column)
+        plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)
+        return (forebay.Pipeline(plan).image()
+                .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+                .tensor("t", forebay.DType.FLOAT32, (16,)).to_torch("cuda:0"))
     if name in ("image", "image-fields"):
         # (image-fields: the join, the image lane's selection with dataset fields projected from it)
         mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)

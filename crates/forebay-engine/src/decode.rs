@@ -60,6 +60,8 @@ pub struct DecodeConfig {
     pub lookahead: usize,
     /// Steps read at once.
     pub steps_in_flight: usize,
+    /// What a failed example becomes (see [`crate::example`]).
+    pub failures: crate::example::Policy,
 }
 
 /// One delivered step: the slots' examples (after any replacement) and the decoded outputs.
@@ -69,8 +71,10 @@ pub struct DecodedStep {
     pub positions: Vec<u64>,
     pub epochs: Vec<u32>,
     pub draws: Vec<u64>,
-    /// Examples that failed and were replaced.
+    /// Examples that failed (replaced, or zeroed).
     pub failures: usize,
+    /// Failed examples delivered zeroed, with their planned identity (slots; see [`crate::example`]).
+    pub zeroed: Vec<usize>,
     pub decoded: Decoded,
 }
 
@@ -87,11 +91,13 @@ impl Parallel for Pool {
     }
 }
 
-/// Decode one step's items and resolve its failures: a failed example is replaced, whole, by another of the step
-/// (outputs and identity alike); a step whose every example failed fails.
+/// Decode one step's items and resolve its failures under `policy`: a failed example is replaced, whole, by another
+/// of the step (outputs and identity alike); a step whose every example failed fails, or is delivered with its
+/// failed examples zeroed (a failed item's slots are zeros and it has no rows).
 pub fn decode_step(
     dec: &dyn CpuDecoder,
     par: &dyn Parallel,
+    policy: crate::example::Policy,
     step: u64,
     uses: &[RowUse],
     bufs: &[Option<impl AsRef<[u8]>>],
@@ -113,15 +119,19 @@ pub fn decode_step(
     let n = uses.len();
     let mut uses = uses.to_vec();
     let failures = crate::example::failed_examples(&failed, n);
-    match crate::example::resolve(&failed, n) {
-        crate::example::Resolution::Intact => {}
-        crate::example::Resolution::Lost => {
-            let why = decoded.failed.iter().flatten().next().cloned();
-            return Err(Error::Read(format!(
-                "{} ({})",
-                crate::example::lost("decoder", step),
-                why.unwrap_or_default()
-            )));
+    let mut zeroed = Vec::new();
+    let settled = crate::example::settle(&failed, n, policy, "decoder", step).map_err(|e| {
+        let why = decoded.failed.iter().flatten().next().cloned();
+        let e = match e {
+            Error::Read(m) => m,
+            e => e.to_string(),
+        };
+        Error::Read(format!("{e} ({})", why.unwrap_or_default()))
+    })?;
+    match settled {
+        crate::example::Resolution::Intact | crate::example::Resolution::Lost => {}
+        crate::example::Resolution::Zeroed => {
+            zeroed = (0..n).filter(|&i| failed[i]).collect();
         }
         crate::example::Resolution::Substituted(src) => {
             decoded.substitute(dec.outputs(), &src);
@@ -135,6 +145,7 @@ pub fn decode_step(
         epochs: uses.iter().map(|u| u.epoch).collect(),
         draws: uses.iter().map(|u| u.draw).collect(),
         failures,
+        zeroed,
         decoded,
     })
 }
@@ -178,7 +189,7 @@ impl DecodeLane {
                         .and_then(|r| r);
                     let out = got.and_then(|(s, uses, bufs)| {
                         let _span = crate::trace::span(c"decode.step");
-                        decode_step(&*dec, &pool, s, &uses, &bufs)
+                        decode_step(&*dec, &pool, cfg.failures, s, &uses, &bufs)
                     });
                     let stop = out.is_err();
                     if tx.send(out).is_err() || stop {
@@ -234,6 +245,7 @@ fn read_steps(src: &RowSource, first: u64, every: u64, tx: &SyncSender<Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::example::{FailedStep, Policy};
     use forebay_lane::{DType, DecodeError, Outcome, Output, Sequential, Slots, Values};
 
     /// One i64 per item: its first byte; a first byte of 0 is corrupt.
@@ -274,7 +286,7 @@ mod tests {
     fn a_failed_example_is_replaced_whole_and_counted() {
         let dec = First(vec![Output::fixed("x", DType::I64, &[])]);
         let bufs = [buf(&[5]), buf(&[0]), None, buf(&[7])];
-        let s = decode_step(&dec, &Sequential, 3, &uses(4), &bufs).unwrap();
+        let s = decode_step(&dec, &Sequential, Policy::default(), 3, &uses(4), &bufs).unwrap();
         assert_eq!(s.decoded.columns[0].values, Values::I64(vec![5, 7, 7, 7]));
         assert_eq!(s.rows, vec![10, 13, 13, 13]);
         assert_eq!(s.draws, vec![1000, 1003, 1003, 1003]);
@@ -284,13 +296,26 @@ mod tests {
     #[test]
     fn a_step_whose_every_example_failed_fails() {
         let dec = First(vec![Output::fixed("x", DType::I64, &[])]);
-        let e = decode_step(&dec, &Sequential, 9, &uses(2), &[buf(&[0]), None])
+        let bufs = [buf(&[0]), None];
+        let e = decode_step(&dec, &Sequential, Policy::default(), 9, &uses(2), &bufs)
             .err()
             .unwrap();
         assert!(
             e.to_string().contains("every example of step 9 failed"),
             "{e}"
         );
+        assert!(e.to_string().contains("failed_step="), "{e}");
+    }
+
+    #[test]
+    fn a_lost_step_is_delivered_zeroed_with_its_planned_identity() {
+        let dec = First(vec![Output::fixed("x", DType::I64, &[])]);
+        let deliver = Policy::Replace(FailedStep::Deliver);
+        let s = decode_step(&dec, &Sequential, deliver, 9, &uses(2), &[buf(&[0]), None]).unwrap();
+        assert_eq!(s.decoded.columns[0].values, Values::I64(vec![0, 0]));
+        assert_eq!(s.rows, vec![10, 11]);
+        assert_eq!(s.draws, vec![1000, 1001]);
+        assert_eq!((s.failures, s.zeroed), (2, vec![0, 1]));
     }
 
     #[test]

@@ -568,6 +568,22 @@ class OnError(Option):
     `position` are the sample it holds)."""
 
 
+class FailedStep(Option):
+    """What a step whose every real sample failed to read or decode does (`to_torch(failed_step=)`).
+
+    A failed sample is replaced, whole, by another sample of its batch; a step with no sample left to copy follows
+    this setting. Either way the step keeps its number, so every rank delivers the same steps, and resume is
+    unchanged.
+    """
+    RAISE = "raise"
+    """Raise a `RuntimeError` at that step."""
+    DELIVER = "deliver"
+    """Deliver the step: every output keeps its shape, each failed sample's payload is zeros (ragged and list
+    outputs: empty; patches: the pad value; audio: length 0), its slot keeps the identity of its planned sample
+    (`row`, `position`, `epoch`, `draw`, `label` and fields), and `batch["failures"]` counts it. The failure
+    limits (`max_failures`, `max_failure_rate`) still apply."""
+
+
 class Blobs(Option):
     """How `Pipeline.python` hands blob columns to the function (`blobs=`)."""
     VIEW = "view"
@@ -928,5 +944,5 @@ class Severity(Option):
 
 __all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentPacking", "FIM", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
-           "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
+           "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
            "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
