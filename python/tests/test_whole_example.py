@@ -414,3 +414,216 @@ def test_a_failed_clip_is_replaced_with_its_whole_example(videos: str, device: s
         _check_lists(b, b["row"])
         total += int(b["failures"])
     assert total == 1
+
+
+#: Audio clips and patches whose read or decode fails (audio: overwritten after indexing; patches: injected).
+BAD_SOUNDS = (2, 7, 10)
+SOUNDS = 12
+
+
+def _wav(path: Path, i: int) -> int:
+    """Row i: a 16 kHz tone of 150 * (i + 1) Hz for 0.3 + 0.05 * i seconds; its samples."""
+    import wave
+
+    k = int(16000 * (0.3 + 0.05 * i))
+    t = np.arange(k) / 16000
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes((np.sin(2 * np.pi * 150 * (i + 1) * t) * 8000).astype("<i2").tobytes())
+    return k
+
+
+@pytest.fixture(scope="module")
+def sounds(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
+    """Two datasets of the same SOUNDS clips (`_wav`), with a `duration` column, a uid and a list `hist`: the first
+    intact, the second with the clips of BAD_SOUNDS garbage of the same length."""
+    out = []
+    for name in ("clean", "failed"):
+        d = tmp_path_factory.mktemp(f"sounds-{name}")
+        paths, seconds = [], []
+        for i in range(SOUNDS):
+            p = d / f"{i:02d}.wav"
+            seconds.append(_wav(p, i) / 16000)
+            paths.append(str(p))
+        forebay.index.table(str(d / "ds"), {"audio": paths, "duration": seconds,
+                                            "uid": [2**53 + i for i in range(SOUNDS)],
+                                            "hist": [_hist(i) for i in range(SOUNDS)]},
+                            files={"audio": forebay.index.File()})
+        if name == "failed":
+            for i in BAD_SOUNDS:
+                n = os.path.getsize(paths[i])
+                Path(paths[i]).write_bytes((b"RIFF" + bytes(range(256)) * (n // 256 + 1))[:n])
+        out.append(str(d / "ds"))
+    return out[0], out[1]
+
+
+@pytest.fixture(scope="module")
+def volumes(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """SOUNDS 16^3 int16 volumes, voxel (z, y, x) of volume i = 1000 * i + 256 * z + 16 * y + x, labels 1 inside a
+    centred 8^3 box (2 elsewhere), so every patch's voxels name its volume and start."""
+    from forebay.tools.ingest_volumes import ingest
+
+    z, y, x = np.meshgrid(np.arange(16), np.arange(16), np.arange(16), indexing="ij")
+    lab = np.full((16, 16, 16), 2, np.uint8)
+    lab[4:12, 4:12, 4:12] = 1
+    vols = [((1000 * i + 256 * z + 16 * y + x).astype(np.int16), lab, f"case{i}") for i in range(SOUNDS)]
+    d = tmp_path_factory.mktemp("volumes")
+    ingest(str(d / "vols"), vols, chunk=8)
+    return str(d / "vols")
+
+
+#: The audio and patch pipelines of the replacement tests: (fixture, pipeline from a plan).
+REPLACING: dict[str, Any] = {
+    "audio": lambda p: forebay.Pipeline(p).audio(rate=8000).fields("uid", "hist"),
+    "audio-window": lambda p: forebay.Pipeline(p).audio(rate=8000, seconds=0.25).fields("uid", "hist"),
+    "audio-budget": lambda p: (forebay.Pipeline(p).audio(rate=8000, max_seconds=2.0, buckets=(0.5,),
+                                                         budget=forebay.Budget(seconds=4.0, flush_epochs=True))
+                               .fields("uid", "hist")),
+    "patches": lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=2, decompress=forebay.Decompress.CPU),
+    "patches-gpu": lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=2,
+                                                         decompress=forebay.Decompress.GPU),
+}
+
+
+def _replacing(sounds: tuple[str, str], volumes: str, name: str, failed: bool, device: str, world: int = 1,
+               rank: int = 0, batch: int = 4, last: forebay.Last = forebay.Last.WRAP,
+               shuffle: forebay.Shuffle = forebay.Shuffle.GLOBAL) -> forebay.Pipeline:
+    ds = volumes if name.startswith("patches") else sounds[failed]
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch * world, seed=5, world_size=world, rank=rank,
+                        last=last, shuffle=shuffle)
+    p = REPLACING[name](plan)
+    return p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
+
+
+def _replacing_run(pipe: forebay.Pipeline, name: str, failed: bool, steps: int | None = None,
+                   epoch: bool = True) -> list[tuple[int, dict[str, Any]]]:
+    """The pipeline's epoch 0 (or `steps` steps), patches with the volumes of BAD_SOUNDS failing when `failed`."""
+    inject = failed and name.startswith("patches")
+    forebay._forebay.inject_failures(decode_rows=list(BAD_SOUNDS) if inject else [])
+    try:
+        return _epoch(pipe) if steps is None else _steps(pipe, steps)
+    finally:
+        forebay._forebay.inject_failures()
+
+
+def _check_substitutes(clean: list[tuple[int, dict[str, Any]]], failed: list[tuple[int, dict[str, Any]]]) -> int:
+    """Assert every slot of each failed-run batch equals the clean run's slot it names (`replaced`: a failed slot's
+    substitute; every other slot itself), every output included; returns the failures."""
+    assert [s for s, _ in clean] == [s for s, _ in failed]
+    total = 0
+    for (s, a), (_, b) in zip(clean, failed):
+        n = len(a["row"])
+        assert len(b["row"]) == n and a["replaced"] == [] and int(a["failures"]) == 0
+        src = list(range(n))
+        for slot, j in b["replaced"]:
+            assert slot < n and j < n and slot != j, (s, b["replaced"])
+            src[slot] = j
+        bad = [i for i in range(n) if int(a["row"][i]) in BAD_SOUNDS]
+        assert sorted(i for i, _ in b["replaced"]) == bad, (s, b["replaced"], a["row"])
+        assert not np.isin(b["row"], BAD_SOUNDS).any()
+        idx = np.asarray(src, np.int64)
+        lists = {"hist", forebay.keys.offsets_of("hist")}
+        assert a.keys() == b.keys()
+        for k in a.keys() - lists - {"replaced", "failures", "audio"}:
+            x, y = np.asarray(a[k]), np.asarray(b[k])
+            if x.ndim and x.shape[0] == n:
+                np.testing.assert_array_equal(y, x[idx], err_msg=f"step {s}: {k}")
+            else:
+                np.testing.assert_array_equal(y, x, err_msg=f"step {s}: {k}")
+        if "audio" in a:  # (a batch is as long as its longest clip: compare each clip's samples, then its padding)
+            x, y = np.asarray(a["audio"]), np.asarray(b["audio"])
+            for i, j in enumerate(src):
+                m = int(b["length"][i])
+                np.testing.assert_array_equal(y[i, :m], x[j, :m], err_msg=f"step {s}: audio[{i}]")
+                assert not y[i, m:].any()
+        if "hist" in a:
+            _check_lists(b, b["row"])
+        total += int(b["failures"])
+    return total
+
+
+def _uses_of_bad(clean: list[tuple[int, dict[str, Any]]]) -> int:
+    return sum(int(np.isin(b["row"], BAD_SOUNDS).sum()) for _, b in clean)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("name", list(REPLACING))
+def test_a_failed_clip_or_patch_is_replaced_with_its_whole_example(sounds: tuple[str, str], volumes: str, name: str,
+                                                                    device: str) -> None:
+    """An audio clip or a 3-D patch that fails is replaced, whole, by another of its batch: every output of the slot
+    (samples and length; image, label, class, centre and start; fields, list fields included; row, position, epoch
+    and draw key) is what a run without the failure delivers for the substitute, and each failure counts once."""
+    if name == "patches-gpu" and device == "cpu":
+        pytest.skip("GPU decompression needs a CUDA device")
+    clean = _replacing_run(_replacing(sounds, volumes, name, False, device), name, False)
+    failed = _replacing_run(_replacing(sounds, volumes, name, True, device), name, True)
+    assert _check_substitutes(clean, failed) == _uses_of_bad(clean) > 0
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("name", ["audio", "audio-window", "patches"])
+def test_a_partial_tail_replaces_from_its_real_clips_or_patches(sounds: tuple[str, str], volumes: str, name: str,
+                                                                 device: str) -> None:
+    # In plan order in batches of 5 the tail is partial (audio: rows 10 and 11, of which row 10 fails): a failed clip
+    # or patch takes a real one of the tail, never padding.
+    kw: dict[str, Any] = {"batch": 5, "last": forebay.Last.PARTIAL, "shuffle": forebay.Shuffle.NONE}
+    clean = _replacing_run(_replacing(sounds, volumes, name, False, device, **kw), name, False)
+    failed = _replacing_run(_replacing(sounds, volumes, name, True, device, **kw), name, True)
+    assert _check_substitutes(clean, failed) == _uses_of_bad(clean) > 0
+    if name == "audio":
+        tail = failed[-1][1]
+        assert tail["row"].tolist() == [11, 11] and tail["replaced"] == [(0, 1)]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("name", ["audio", "audio-budget", "patches"])
+def test_two_ranks_replace_within_their_own_batches(sounds: tuple[str, str], volumes: str, name: str,
+                                                     device: str) -> None:
+    for rank in range(2):
+        kw: dict[str, Any] = {"world": 2, "rank": rank, "batch": 3}
+        clean = _replacing_run(_replacing(sounds, volumes, name, False, device, **kw), name, False)
+        failed = _replacing_run(_replacing(sounds, volumes, name, True, device, **kw), name, True)
+        assert _check_substitutes(clean, failed) == _uses_of_bad(clean)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("name", ["audio", "audio-budget", "patches"])
+def test_a_checkpoint_resumes_the_replaced_batches(sounds: tuple[str, str], volumes: str, name: str,
+                                                   device: str) -> None:
+    def pipe(failed: bool) -> forebay.Pipeline:
+        return _replacing(sounds, volumes, name, failed, device)
+
+    clean = _replacing_run(pipe(False), name, False, steps=8)
+    straight = _replacing_run(pipe(True), name, True, steps=8)
+    assert _check_substitutes(clean, straight) == _uses_of_bad(clean) > 0
+    first = pipe(True)
+    _replacing_run(first, name, True, steps=3)
+    again = pipe(True)
+    again.load_state_dict(first.state_dict())
+    resumed = _replacing_run(again, name, True, steps=5)
+    assert [s for s, _ in resumed] == [s for s, _ in straight[3:]]
+    for (s, x), (_, y) in zip(resumed, straight[3:]):
+        assert x.keys() == y.keys()
+        for k in x:
+            np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]), err_msg=f"step {s}: {k}")
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_an_audio_step_whose_reads_all_failed_raises_in_step_order(sounds: tuple[str, str], device: str) -> None:
+    """A step whose every read failed raises when the consumer reaches it, after the steps before it (which are read
+    ahead together with it), naming its reads' error; a step with one failed read replaces that clip."""
+    plan = forebay.Plan(forebay.Dataset(sounds[0]), global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE)
+    p = forebay.Pipeline(plan).audio(rate=8000)
+    seen: list[tuple[int, list[int]]] = []
+    forebay._forebay.inject_failures(io_rows=[3, 6, 7])
+    try:
+        pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
+        with pytest.raises(RuntimeError, match="every example of step 3 failed") as e:
+            for step, b in pipe.epoch(0):
+                seen.append((step, np.asarray(b["row"]).tolist()))
+    finally:
+        forebay._forebay.inject_failures()
+    assert seen == [(0, [0, 1]), (1, [2, 2]), (2, [4, 5])], seen
+    assert "its reads failed" in str(e.value) and "failed_step=" in str(e.value)

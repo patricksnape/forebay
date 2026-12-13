@@ -85,8 +85,8 @@ pub struct PatchConfig {
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
-    /// What a step whose every real patch failed does. A failed patch is not replaced: it is left as padding
-    /// (see [`crate::example`] for the lanes that replace).
+    /// What a step whose every real patch failed does. A failed patch is replaced, whole, by another patch of its
+    /// batch ([`crate::example`]).
     pub failed_step: crate::example::FailedStep,
     /// Decompress volume chunks on the GPU (nvCOMP zstd) and assemble patches there (a gather
     /// kernel); the CPU workers only copy compressed chunks into staging.
@@ -1247,6 +1247,36 @@ impl PatchPlanner {
 // ---------------------------------------------------------------------------------------------
 // The lane.
 
+/// Copy each replaced slot `i` (`src[i] != i`) of the image and label batches from its source slot: `(base, slot
+/// bytes)` of each, device pointers ordered on `stream` after the batch's writes, or host addresses (no stream) of
+/// a batch only this thread writes.
+fn copy_slots(
+    stream: Option<&CudaStream>,
+    image: (u64, usize),
+    label: (u64, usize),
+    src: &[usize],
+) -> Result<()> {
+    for (i, &j) in src.iter().enumerate().filter(|&(i, &j)| i != j) {
+        for (base, n) in [image, label] {
+            let (to, from) = (base + (i * n) as u64, base + (j * n) as u64);
+            match stream {
+                // SAFETY: two distinct slots of the batch buffer, on the lane stream after every write to them.
+                Some(st) => unsafe {
+                    let r = sys::cuMemcpyDtoDAsync_v2(to, from, n, st.cu_stream());
+                    if r != sys::CUresult::CUDA_SUCCESS {
+                        return Err(Error::Other(format!("patch replace copy: {r:?}")));
+                    }
+                },
+                // SAFETY: two distinct slots of the host staging, assembled and not yet handed out.
+                None => unsafe {
+                    std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, n)
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct PatchBatch {
     pub step: u64,
     /// [B, C, D, H, W], stored dtype.
@@ -1258,8 +1288,11 @@ pub struct PatchBatch {
     pub classes: Vec<i32>,
     pub centres: Vec<[u32; 3]>,
     pub starts: Vec<[i64; 3]>,
-    /// Real patches whose chunks could not be read or decoded (left as padding).
+    /// Real patches whose chunks could not be read or decoded, each replaced, whole, by another patch of the batch
+    /// (or, in a step that lost every real patch under `FailedStep::Deliver`, delivered as padding).
     pub failures: usize,
+    /// Failed real patches replaced, as (slot, source slot) pairs.
+    pub replaced: Vec<(usize, usize)>,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
@@ -1999,6 +2032,12 @@ impl PatchLane {
             vec![b as i64, self.channels as i64, d, h, w],
             vec![b as i64, 1, d, h, w],
         );
+        let step = self.next;
+        let valid = self.epochs.valid(step);
+        // A failed patch is replaced, whole, by another patch of the batch (crate::example): its image and label
+        // voxels are copied from the substitute's slot once the batch is assembled, and its row, position, class,
+        // centre and start are the substitute's.
+        let settled: Result<Option<Vec<usize>>>;
         let (image, label) = match self.cuda.clone() {
             Some(PatchCuda {
                 ctx,
@@ -2042,6 +2081,11 @@ impl PatchLane {
                     }
                     None
                 };
+                // (the stored values: the intensity kernel below maps the substitutes' too)
+                settled = self.settle(&bt, valid);
+                if let Ok(Some(src)) = &settled {
+                    copy_slots(Some(&stream), (pi, img_slot), (pl, lab_slot), src)?;
+                }
                 if let (Some(sk), Some(it)) = (&intensity, &self.cfg.intensity) {
                     let n = (b * self.channels as usize * vox) as i64;
                     let (a0, scale, b0, lo, hi) = it.coefficients();
@@ -2098,6 +2142,12 @@ impl PatchLane {
                 )
             }
             None => {
+                settled = self.settle(&bt, valid);
+                if let Ok(Some(src)) = &settled {
+                    let base = bt.staging.as_ptr() as u64;
+                    let labels = (base + (b * img_slot) as u64, lab_slot);
+                    copy_slots(None, (base, img_slot), labels, src)?;
+                }
                 // The staging itself: images, then labels (a view of the same region); it goes
                 // back to the IO task once both are dropped.
                 let stored = HostTensor::lane(
@@ -2133,34 +2183,52 @@ impl PatchLane {
                 (BatchTensor::Host(image), BatchTensor::Host(label))
             }
         };
-        let step = self.next;
         self.next += 1;
-        let positions: Vec<u64> = bt.slots.iter().map(|s| s.position).collect();
-        let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(step));
         self.epochs.delivered(step);
+        let src = settled?;
+        let src = src.as_deref();
         let failures = crate::example::failed_examples(&bt.failed.lock().unwrap(), valid as usize);
-        if failures > 0
-            && failures as u64 == valid
-            && self.cfg.failed_step == crate::example::FailedStep::Raise
-        {
-            return Err(Error::Read(format!(
-                "patch lane: every patch of step {step} failed to read or decode; \
-                 to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step as padding"
-            )));
-        }
+        use crate::example::gather;
+        let positions = gather(
+            &bt.slots.iter().map(|s| s.position).collect::<Vec<_>>(),
+            src,
+        );
+        let replaced = src.map_or_else(Vec::new, |s| {
+            s.iter()
+                .enumerate()
+                .filter(|&(i, &j)| i != j && (i as u64) < valid)
+                .map(|(i, &j)| (i, j))
+                .collect()
+        });
         Ok(PatchBatch {
             step,
             image,
             label,
-            rows: bt.slots.iter().map(|s| s.unit).collect(),
+            rows: gather(&bt.slots.iter().map(|s| s.unit).collect::<Vec<_>>(), src),
+            epochs: self.epochs.epochs(&positions),
             positions,
-            epochs,
             valid,
-            classes: bt.draws.iter().map(|d| d.class).collect(),
-            centres: bt.draws.iter().map(|d| d.centre).collect(),
-            starts: bt.draws.iter().map(|d| d.start).collect(),
+            classes: gather(&bt.draws.iter().map(|d| d.class).collect::<Vec<_>>(), src),
+            centres: gather(&bt.draws.iter().map(|d| d.centre).collect::<Vec<_>>(), src),
+            starts: gather(&bt.draws.iter().map(|d| d.start).collect::<Vec<_>>(), src),
             failures,
+            replaced,
         })
+    }
+
+    /// The step's failures under the lane's policy ([`crate::example::settle`]): each slot's source slot when a
+    /// patch is replaced, None when the batch is delivered as assembled (no failure, or a lost step under
+    /// `FailedStep::Deliver`: its failed patches stay padding).
+    fn settle(&self, bt: &Staged, valid: u64) -> Result<Option<Vec<usize>>> {
+        use crate::example::{Policy, Resolution, settle};
+        let failed = bt.failed.lock().unwrap();
+        let policy = Policy::Replace(self.cfg.failed_step);
+        Ok(
+            match settle(&failed, valid as usize, policy, "patch lane", bt.step)? {
+                Resolution::Substituted(src) => Some(src),
+                _ => None,
+            },
+        )
     }
 
     /// GPU mode: upload the step's compressed chunks and tables, decompress every frame with one

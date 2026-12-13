@@ -3162,8 +3162,8 @@ impl PatchPlanner {
     }
 }
 
-/// (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real items): the
-/// per-item values as int64 buffers.
+/// (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real items, replaced
+/// (slot, source slot) pairs): the per-item values as int64 buffers.
 type NextPatches<'py> = (
     u64,
     LaneTensor,
@@ -3176,6 +3176,7 @@ type NextPatches<'py> = (
     usize,
     Bound<'py, PyByteArray>,
     u64,
+    Vec<(usize, usize)>,
 );
 
 /// Patch lane: 3D patches (image + label) from chunked volumes -> device batches.
@@ -3253,6 +3254,7 @@ impl PatchLane {
             b.failures,
             i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
             b.valid,
+            b.replaced,
         ))
     }
 }
@@ -3650,7 +3652,8 @@ impl TensorLane {
     }
 }
 
-/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)]):
+/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)],
+/// replaced (slot, source slot) pairs):
 /// lengths, rows, positions and epochs as int64 buffers.
 type NextAudio<'py> = (
     u64,
@@ -3663,6 +3666,7 @@ type NextAudio<'py> = (
     Bound<'py, PyByteArray>,
     u64,
     Vec<(String, LaneTensor)>,
+    Vec<(usize, usize)>,
 );
 
 /// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
@@ -4077,6 +4081,7 @@ impl AudioLane {
                 .into_iter()
                 .map(|(n, t)| (n, LaneTensor::from(t)))
                 .collect::<Vec<_>>(),
+            b.replaced,
         ))
     }
 }

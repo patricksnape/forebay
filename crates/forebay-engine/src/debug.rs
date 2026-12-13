@@ -45,7 +45,7 @@ pub fn log(lane: &str, msg: std::fmt::Arguments) {
 /// Where a test-injected failure happens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fault {
-    /// The row's reads fail (image, video).
+    /// The row's reads fail (image, video, audio).
     Io,
     /// The row's decode fails (video; patches: the volume's).
     Decode,

@@ -239,9 +239,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
-- The audio and patch lanes raise at a step whose every real clip or patch failed (by default; see
-  `failed_step=`), as the other lanes do; audio raised only when every read of a step failed. Their `failures` count
-  only real samples, as the image lane's does.
+- The audio and patch lanes replace a failed clip or patch whole, as the other lanes do: it takes the next clip or
+  patch of its batch that succeeded (wrapping around), with every output of its slot (audio samples and `length`;
+  patch image, label, `class`, `centre` and `start`; the `.fields()` values, list fields included; `row`,
+  `position`, `epoch` and `draw`). Before, a failed clip was delivered as zeros of length 0 and a failed patch as
+  the pad value. `batch["replaced"]` lists the replaced real slots as (slot, source slot) pairs. A step whose every
+  real clip or patch failed raises (by default; see `failed_step=`) when the consumer reaches it, after the steps
+  before it; audio raised only when every read of a step failed, and could raise before earlier steps were
+  delivered. Their `failures` count only real samples, as the image lane's does.
 - The error of a step whose every sample failed names `failed_step=`, and a tensor lane raises it when the consumer
   reaches that step, after delivering the steps before it.
 - A failed example is replaced whole. When an image does not decode, or any tensor column of a row is corrupt, too

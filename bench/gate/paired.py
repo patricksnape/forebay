@@ -3,7 +3,7 @@
     python bench/gate/paired.py data --data DIR
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --data DIR --out OUT [--pairs 10]
         [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields fields-lists
-        tensor-lists audio-budget image-tensor vlm zarr]
+        tensor-lists audio-budget audio-replace patches patches-replace image-tensor vlm zarr]
     python bench/gate/paired.py report OUT [MORE ...]
 
 `data` makes the synthetic datasets (deterministic: the same bytes on every run) and indexes the image folder in
@@ -50,7 +50,7 @@ from typing import Any
 HERE = Path(__file__).resolve()
 SCRATCH = Path.home() / ".cache" / "claude-scratch"
 WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields", "fields-lists",
-             "tensor-lists", "audio-budget", "image-tensor"]
+             "tensor-lists", "audio-budget", "audio-replace", "patches", "patches-replace", "image-tensor"]
 #: Workloads of paths newer than some baselines (run them by name with --workloads): conversations with images through
 #: the image_tiles decoder (needs transformers and SmolVLM's processor), and Zarr windows (needs zarr).
 NEW = ["vlm", "zarr"]
@@ -138,6 +138,37 @@ def make_data(data: Path, images: Path) -> None:
         forebay.index.table(str(data / "audio" / "ds"), {"audio": paths, "duration": seconds,
                                                           "label": [i % 10 for i in range(2000)]},
                             files={"audio": forebay.index.File()})
+    if not (data / "audio-replace" / "ds" / "_forebay").exists():
+        # (the audio clips in place, every 50th replaced by a file of the same size that does not decode)
+        import wave
+
+        (data / "audio-replace").mkdir(exist_ok=True)
+        paths, seconds = [], []
+        for i in range(2000):
+            p = data / "audio" / f"{i:04d}.wav"
+            with wave.open(str(p), "rb") as w:
+                seconds.append(w.getnframes() / w.getframerate())
+            if i % 50 == 7:
+                bad = data / "audio-replace" / f"{i:04d}.wav"
+                bad.write_bytes((b"RIFF" + bytes(range(256)) * (p.stat().st_size // 256 + 1))[:p.stat().st_size])
+                p = bad
+            paths.append(str(p))
+        forebay.index.table(str(data / "audio-replace" / "ds"), {"audio": paths, "duration": seconds,
+                                                                  "label": [i % 10 for i in range(2000)]},
+                            files={"audio": forebay.index.File()})
+    if not (data / "volumes" / "_forebay").exists():
+        # (32 int16 volumes of 128^3, smooth values and a labelled sphere, in chunks of 32^3; about 130 MB raw)
+        from forebay.tools.ingest_volumes import ingest
+
+        def volumes() -> Iterator[tuple[Any, Any, str]]:
+            z, y, x = np.meshgrid(*(np.arange(128),) * 3, indexing="ij")
+            sphere = ((z - 64) ** 2 + (y - 64) ** 2 + (x - 64) ** 2 < 40**2).astype(np.uint8)
+            for i in range(32):
+                rng = np.random.default_rng(100 + i)
+                v = 200 * np.sin(z / (9 + i % 5)) * np.cos(x / 11) + rng.normal(0, 4, (128, 128, 128))
+                yield v.astype(np.int16), sphere, f"case{i}"
+
+        ingest(str(data / "volumes"), volumes(), chunk=32, verbose=False)
     if not (data / "image" / "_forebay").exists():
         forebay.index.files(str(data / "image"), str(images / "**" / "*.JPEG"), path=forebay.index.IMAGE_FOLDER)
     if not (data / "image-tensor" / "ds" / "_forebay").exists():
@@ -227,6 +258,19 @@ def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
         return (forebay.Pipeline(plan)
                 .audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6), budget=forebay.Budget(seconds=60, flush_epochs=True))
                 .to_torch("cuda:0"))
+    if name == "audio-replace":
+        # (audio-budget's plan over clips of which every 50th does not decode: each replaced, whole, in its batch)
+        plan = forebay.Plan(forebay.Dataset(str(data / "audio-replace" / "ds")), global_batch_size=64, seed=0)
+        return (forebay.Pipeline(plan)
+                .audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6), budget=forebay.Budget(seconds=60, flush_epochs=True))
+                .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))  # (a batch of one failed clip)
+    if name in ("patches", "patches-replace"):
+        # (64^3 patches of 128^3 volumes, MONAI-style; patches-replace: the patches of every 8th volume fail, each
+        # replaced, whole, in its batch)
+        forebay._forebay.inject_failures(decode_rows=list(range(3, 32, 8)) if name == "patches-replace" else [])
+        plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0)
+        return (forebay.Pipeline(plan).patches(size=(64, 64, 64), samples=4)
+                .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
     if name == "image-tensor":
         # (the join of two lanes over one plan: images beside a tensor column)
         plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)

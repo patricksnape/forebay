@@ -91,6 +91,8 @@ class AudioKey(StrEnum):
     """Each clip's samples before padding."""
     BUCKET = "bucket"
     """The batch's duration bucket."""
+    REPLACED = "replaced"
+    """Failed clips replaced, whole, by another clip of the batch, as (slot, source slot) pairs."""
 
 
 class PatchKey(StrEnum):
@@ -106,6 +108,8 @@ class PatchKey(StrEnum):
     """Each patch's first voxel."""
     CLASS = "class"
     """The class each patch was centred on."""
+    REPLACED = "replaced"
+    """Failed patches replaced, whole, by another patch of the batch, as (slot, source slot) pairs."""
 
 
 class TokenKey(StrEnum):

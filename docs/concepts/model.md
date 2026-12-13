@@ -289,9 +289,9 @@ The keys of each lane:
 |---|---|
 | `.image` | `image`, `label`, `crop`, `row`, `position`, `failures`, `skipped`; `flip`, `unit` (image clips), `bucket`, `image_size` (short-edge crops) when the options call for them |
 | `.video` | `video`, plus `audio` with `.audio` and each attached tensor with its `<name>_len` row counts (see [features with the clip](../guides/video.md#features-with-the-clip)), `label`, `row`, `position`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced` |
-| `.audio` (no video) | `audio`, `length`, `row`, `position`, `bucket`, `failures` |
+| `.audio` (no video) | `audio`, `length`, `row`, `position`, `bucket`, `failures`, `replaced` |
 | `.tensor` | one entry per named column, `row`, `position`, `failures` (`<name>_len` for ragged columns) |
-| `.patches` | `image` (the patches), `label`, `row`, `position`, `class`, `centre`, `start`, `failures` |
+| `.patches` | `image` (the patches), `label`, `row`, `position`, `class`, `centre`, `start`, `failures`, `replaced` |
 | `.python` | whatever your function returns, collated; see [`Pipeline.python`][forebay.Pipeline.python] |
 
 ## Samples that cannot be read
@@ -303,10 +303,9 @@ keeps going and counts what it could not read.
   one that succeeded, wrapping around. Every output of the slot comes from the substitute (pixels or tensors,
   label, fields, `row`, `position`, `epoch` and `draw`), so slot i of every output is one sample. A clip is one
   sample: a video clip that fails, or an image clip with a frame that fails, takes another clip with its frames,
-  audio and features. It is counted once in `batch["failures"]`. A step whose every sample failed has nothing to
+  audio and features. An audio clip takes another clip's samples and length, and a 3-D patch another patch's image,
+  label, class, centre and start. It is counted once in `batch["failures"]`. A step whose every sample failed has nothing to
   copy: by default it raises (see [A step whose every sample failed](#a-step-whose-every-sample-failed)).
-- An audio clip or a 3-D patch that fails is not replaced: its row is zeros with length 0 (patches: the pad value),
-  and it is counted in `batch["failures"]`.
 - An item the plan cannot read at all is skipped, and the batch is filled from the items after it. It is
   counted in `batch["skipped"]`. This is the one case where `position` falls behind `step * local_batch_size`.
 

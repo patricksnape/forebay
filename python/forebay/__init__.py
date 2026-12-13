@@ -2365,14 +2365,14 @@ class Pipeline:
         lanes.append(lane)
         while True:
             (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
-             valid) = lane.next()
+             valid, replaced) = lane.next()
             img = lib.wrap(image)  # (float32 with intensity: mapped by the lane)
             batch = {PatchKey.IMAGE.value: img, PatchKey.LABEL.value: lib.wrap(label), Meta.ROW.value: np.frombuffer(row_b, np.int64),
                      Meta.POSITION.value: np.frombuffer(pos_b, np.int64), Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
                      PatchKey.CLASS.value: lib.host(np.frombuffer(class_b, np.int64)),
                      PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
                      PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
-                     Meta.FAILURES.value: failures, "_valid": valid}
+                     Meta.FAILURES.value: failures, PatchKey.REPLACED.value: replaced, "_valid": valid}
             self._state["step"] = step + 1
             yield step, batch
 
@@ -4608,7 +4608,7 @@ class Pipeline:
         lane = _forebay.AudioLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value)
         lanes.append(lane)
         while True:
-            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts = lane.next()
+            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts, replaced = lane.next()
             a = lib.wrap(audio)
             if au.channels == 1:
                 # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
@@ -4616,7 +4616,8 @@ class Pipeline:
                 a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if own else a[:, 0]
             batch = {AudioKey.AUDIO.value: a, AudioKey.LENGTH.value: lib.host(np.frombuffer(len_b, np.int64)),
                      Meta.ROW.value: np.frombuffer(row_b, np.int64), Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
-                     Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), AudioKey.BUCKET.value: bucket, Meta.FAILURES.value: failures, "_valid": valid,
+                     Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), AudioKey.BUCKET.value: bucket, Meta.FAILURES.value: failures,
+                     AudioKey.REPLACED.value: replaced, "_valid": valid,
                      **{n: lib.wrap(t) for n, t in field_ts}}
             self._state["step"] = step + 1
             yield step, batch

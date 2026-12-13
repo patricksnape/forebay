@@ -55,12 +55,13 @@ context.
 ## Failures
 
 A complete training example is the unit of failure. When a required component of an example fails (an image that
-does not decode, a tensor that is corrupt or too large for its column), the whole example is replaced by another
+does not decode, a tensor that is corrupt or too large for its column, an audio clip or a 3-D patch whose bytes do
+not read or decode), the whole example is replaced by another
 example of the same batch: every output of the slot (pixels, tensors, label, fields, row, position, epoch and draw
 key) comes from the substitute. The substitute is the next slot of the batch's real examples, in planned order and
 wrapping around, whose example succeeded; it keeps its own draw key. A step whose real examples all failed raises an
 error, or with `to_torch(failed_step=forebay.FailedStep.DELIVER)` is delivered with each failed example zeroed: its
-payload is zeros (ragged outputs empty) and its slot keeps its planned identity. The step keeps its number, so every
+payload is zeros (ragged outputs empty, patches the pad value) and its slot keeps its planned identity. The step keeps its number, so every
 rank delivers the same steps, and `batch["failures"]` counts each failed example once. Replacement copies and zeroing
 run on the lane's stream after the slots' own writes; they never add a host synchronisation. A lane reports a lost
 step when the consumer reaches it, after the steps before it.

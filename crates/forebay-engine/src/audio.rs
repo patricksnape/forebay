@@ -85,8 +85,8 @@ pub struct AudioConfig {
     pub budget: Option<AudioBudget>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
-    /// What a step whose every real clip failed does. A failed clip is not replaced: its row is zeros and its
-    /// length 0 (see [`crate::example`] for the lanes that replace).
+    /// What a step whose every real clip failed does. A failed clip is replaced, whole, by another clip of its
+    /// batch ([`crate::example`]).
     pub failed_step: crate::example::FailedStep,
 }
 
@@ -209,8 +209,11 @@ pub struct AudioBatch {
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub bucket: u32,
-    /// Real clips that failed to read or decode (their rows are zeros, their lengths 0).
+    /// Real clips that failed to read or decode, each replaced, whole, by another clip of the batch (or, in a step
+    /// that lost every real clip under `FailedStep::Deliver`, delivered as zeros of length 0).
     pub failures: usize,
+    /// Failed real clips replaced, as (slot, source slot) pairs.
+    pub replaced: Vec<(usize, usize)>,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
@@ -251,6 +254,8 @@ struct Batch {
     fails: AtomicUsize,
     /// Slots whose clip failed to read or decode.
     failed: Mutex<Vec<bool>>,
+    /// The first error of the step's reads (named when the step loses every clip).
+    read_err: Option<String>,
     budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
@@ -1311,7 +1316,6 @@ impl AudioLane {
             let lead = lookahead as u64 + 1;
             crate::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
-        let raise_lost = cfg.failed_step == crate::example::FailedStep::Raise;
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
             // read bytes in step order; stage 2: the reads, `lookahead` batches at once.
@@ -1394,10 +1398,17 @@ impl AudioLane {
                         let sched = sched3.clone();
                         async move {
                             let got = sched.read_many(reqs).await;
-                            let err = got
+                            let mut err = got
                                 .iter()
                                 .find_map(|b| b.as_ref().err().map(|e| e.to_string()));
-                            let bufs: Vec<Option<Buf>> = got.into_iter().map(|b| b.ok()).collect();
+                            let mut bufs: Vec<Option<Buf>> = got.into_iter().map(|b| b.ok()).collect();
+                            // (test hook: forebay._forebay.inject_failures(io_rows=) fails the rows' reads)
+                            for (b, &(row, _, _)) in bufs.iter_mut().zip(&items) {
+                                if crate::debug::injected(crate::debug::Fault::Io, row) {
+                                    *b = None;
+                                    err.get_or_insert_with(|| "injected read failure".into());
+                                }
+                            }
                             (s, items, real, bufs, err, permit)
                         }
                     })
@@ -1406,15 +1417,6 @@ impl AudioLane {
             };
             futures::pin_mut!(reads);
             while let Some((s, items, real, bufs, err, permit)) = reads.next().await {
-                if raise_lost && !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
-                    *fatal_io.lock().unwrap() = Some(format!(
-                        "every read of step {s} failed ({} reads), e.g. {}; \
-                         to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step zeroed",
-                        bufs.len(),
-                        err.unwrap_or_default()
-                    ));
-                    return;
-                }
                 let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                     return;
                 };
@@ -1447,6 +1449,7 @@ impl AudioLane {
                     left: AtomicUsize::new(k),
                     fails: AtomicUsize::new(0),
                     failed: Mutex::new(vec![false; k]),
+                    read_err: err,
                     budget: Mutex::new(permit),
                 });
                 for (slot, buf) in bufs.into_iter().enumerate() {
@@ -1558,7 +1561,47 @@ impl AudioLane {
         };
         drop(wait);
         let _up = crate::trace::span(c"audio.upload").arg("step", b.step);
-        let lengths = b.lengths.lock().unwrap().clone();
+        self.epochs.delivered(b.step);
+        let valid = if self.cfg.budget.is_some() {
+            b.real
+        } else {
+            self.epochs.valid(b.step)
+        };
+        // A failed clip is replaced, whole, by another clip of the batch (crate::example): its samples are copied
+        // from the substitute's staging, and its length, row, position, epoch and fields are the substitute's.
+        let (failures, src) = {
+            use crate::example::{Policy, Resolution, failed_examples, settle};
+            let failed = b.failed.lock().unwrap().clone();
+            let policy = Policy::Replace(self.cfg.failed_step);
+            match settle(&failed, valid as usize, policy, "audio lane", b.step) {
+                Ok(Resolution::Substituted(src)) => {
+                    (failed_examples(&failed, valid as usize), Some(src))
+                }
+                Ok(_) => (failed_examples(&failed, valid as usize), None),
+                Err(e) => {
+                    // (no upload reads this staging: it goes back to the IO task)
+                    let _ = self.free_tx.send(b.staging.clone());
+                    return Err(match (&b.read_err, e) {
+                        (Some(r), Error::Read(m)) => {
+                            Error::Read(format!("{m} (its reads failed, e.g. {r})"))
+                        }
+                        (_, e) => e,
+                    });
+                }
+            }
+        };
+        let src = src.as_deref();
+        let from = |slot: usize| src.map_or(slot, |s| s[slot]);
+        let lengths = crate::example::gather(&b.lengths.lock().unwrap(), src);
+        let rows_b = crate::example::gather(&b.rows, src);
+        let positions = crate::example::gather(&b.positions, src);
+        let replaced: Vec<(usize, usize)> = src.map_or_else(Vec::new, |s| {
+            s.iter()
+                .enumerate()
+                .filter(|&(i, &j)| i != j && (i as u64) < valid)
+                .map(|(i, &j)| (i, j))
+                .collect()
+        });
         let ch = self.cfg.channels as usize;
         let t = match self.cfg.window {
             Some(_) => self.slot_samples,
@@ -1566,32 +1609,17 @@ impl AudioLane {
         };
         let rows = lengths.len();
         check_pool(rows * ch * t * 4, self.pool_bytes)?;
-        let valid: u64 = lengths.iter().map(|&n| n as u64).sum();
-        self.stats.samples.fetch_add(valid, Relaxed);
+        let total: u64 = lengths.iter().map(|&n| n as u64).sum();
+        self.stats.samples.fetch_add(total, Relaxed);
         self.stats
             .padded
-            .fetch_add((rows * t) as u64 - valid, Relaxed);
+            .fetch_add((rows * t) as u64 - total, Relaxed);
         let shape = vec![rows as i64, ch as i64, t as i64];
-        // (staging float offset, samples) of each (slot, channel) row of the [B, C, T] batch.
-        let src = |slot: usize, c: usize| (b.offs[slot] + c * b.caps[slot], lengths[slot] as usize);
-        self.epochs.delivered(b.step);
-        let valid = if self.cfg.budget.is_some() {
-            b.real
-        } else {
-            self.epochs.valid(b.step)
-        };
-        let failures = {
-            use crate::example::{FailedStep, failed_examples};
-            let f = b.failed.lock().unwrap();
-            let n = failed_examples(&f, valid as usize);
-            if n > 0 && n as u64 == valid && self.cfg.failed_step == FailedStep::Raise {
-                return Err(Error::Read(format!(
-                    "audio lane: every clip of step {} failed to read or decode; \
-                     to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step zeroed",
-                    b.step
-                )));
-            }
-            n
+        // (staging float offset, samples) of each (slot, channel) row of the [B, C, T] batch: a replaced slot's
+        // samples are its substitute's.
+        let src = |slot: usize, c: usize| {
+            let j = from(slot);
+            (b.offs[j] + c * b.caps[j], lengths[slot] as usize)
         };
         let (audio, fields) = match (&mut self.cuda, &self.host_out) {
             (Some(cu), _) => {
@@ -1622,7 +1650,7 @@ impl AudioLane {
                 }
                 let fields = crate::device::field_tensors(
                     &self.cfg.fields,
-                    &b.rows,
+                    &rows_b,
                     valid as usize,
                     &[rows as i64],
                     Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
@@ -1669,7 +1697,7 @@ impl AudioLane {
                 let fields = crate::device::field_batch(
                     crate::device::field_tensors(
                         &self.cfg.fields,
-                        &b.rows,
+                        &rows_b,
                         valid as usize,
                         &[rows as i64],
                         None,
@@ -1687,12 +1715,13 @@ impl AudioLane {
             audio,
             fields,
             lengths,
-            rows: b.rows.clone(),
-            epochs: self.epochs.epochs(&b.positions),
+            epochs: self.epochs.epochs(&positions),
+            rows: rows_b,
             valid,
-            positions: b.positions.clone(),
+            positions,
             bucket: b.bucket,
             failures,
+            replaced,
         })
     }
 }

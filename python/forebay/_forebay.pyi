@@ -1106,13 +1106,13 @@ _NextClips: TypeAlias = tuple[
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
                                 int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray], _Settled]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
-#: [(field, tensor)]); lengths, rows, positions and epochs as int64 buffers.
+#: [(field, tensor)], replaced (slot, source slot) pairs); lengths, rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
-                              list[tuple[str, GpuTensor | HostTensor]]]
+                              list[tuple[str, GpuTensor | HostTensor]], list[tuple[int, int]]]
 #: PatchLane.next: (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real
-#: items); the per-item values as int64 buffers.
+#: items, replaced (slot, source slot) pairs); the per-item values as int64 buffers.
 _NextPatches: TypeAlias = tuple[int, GpuTensor | HostTensor, GpuTensor | HostTensor, bytearray, bytearray, bytearray,
-                                bytearray, bytearray, int, bytearray, int]
+                                bytearray, bytearray, int, bytearray, int, list[tuple[int, int]]]
 #: PatchPlanner.volume: (dtype, channels, (D, H, W), chunk, voxels per label value 1..K).
 _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, int], list[int]]
 
