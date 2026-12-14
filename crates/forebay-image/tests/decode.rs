@@ -45,3 +45,61 @@ fn jpeg_size_matches_header() {
     );
     assert!(forebay_image::jpeg_size(b"not a jpeg").is_err());
 }
+
+/// `j` cut at `at` and filled up to its length with bytes no marker can start in (0, 1, ..., 255 repeated: every
+/// 0xFF is followed by 0x00, a stuffed byte).
+fn cut(j: &[u8], at: usize) -> Vec<u8> {
+    let mut v = j[..at].to_vec();
+    v.extend((0..j.len() - at).map(|i| i as u8));
+    v
+}
+
+/// Offset of the first DHT marker of a JPEG (its segments walked from SOI).
+fn first_dht(j: &[u8]) -> usize {
+    let mut i = 2;
+    while j[i + 1] != 0xC4 {
+        i += 2 + u16::from_be_bytes([j[i + 2], j[i + 3]]) as usize;
+    }
+    i
+}
+
+#[test]
+fn a_header_cut_inside_a_huffman_table_does_not_fail_the_images_after_it() {
+    let Some(j) = sample() else { return };
+    let mut dec = Decoder::new().unwrap();
+    let mut buf = vec![];
+    assert_eq!(dec.header(&j).unwrap().width, 640);
+    // (the table's counts end in garbage: libjpeg fails inside the table)
+    let bad = cut(&j, first_dht(&j) + 4 + 1 + 3);
+    assert!(dec.header(&bad).is_err());
+    assert!(dec.decode_full(&bad, &mut buf).is_err());
+    let hd = dec.header(&j).unwrap();
+    assert_eq!((hd.width, hd.height), (640, 480));
+    let f = dec.decode_full(&j, &mut buf).unwrap();
+    assert_eq!((f.width, f.height), (640, 480));
+}
+
+#[test]
+fn a_header_with_no_scan_does_not_lend_an_older_size_to_the_next_image() {
+    let Some(j) = sample() else { return };
+    let small =
+        forebay_image::transcode::encode_jpeg(&vec![90u8; 64 * 48 * 3], 64, 48, 90).unwrap();
+    let mut dec = Decoder::new().unwrap();
+    let mut buf = vec![];
+    assert_eq!(dec.header(&small).unwrap().width, 64);
+    // (the first table's values end in garbage, then no marker before the end: a frame with no scan)
+    let bad = cut(&j, first_dht(&j) + 4 + 17 + 2);
+    assert!(dec.header(&bad).is_err());
+    let hd = dec.header(&j).unwrap();
+    assert_eq!((hd.width, hd.height), (640, 480));
+    let crop = Rect {
+        x: 0.0,
+        y: 100.0,
+        w: 640.0,
+        h: 380.0,
+    };
+    let c = dec
+        .decode_crop(&j, hd, crop, (224, 224), true, &mut buf)
+        .unwrap();
+    assert!(c.width > 0 && c.height > 0, "{c:?}");
+}

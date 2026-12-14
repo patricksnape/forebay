@@ -72,7 +72,13 @@ pub struct Decoded {
 }
 
 /// One libjpeg-turbo decompressor (not thread-safe: one per worker thread).
+///
+/// A call that fails leaves the decoder ready for the next image: TurboJPEG's header read returns from a fatal
+/// error without aborting the decompressor, which would then resume the failed stream's markers on every later
+/// image (failing them all, or reporting the failed image's size for the next one), so a failed call replaces the
+/// handle.
 pub struct Decoder {
+    /// Null only when re-creating it after a failure failed (every call then fails).
     h: tj::tjhandle,
 }
 
@@ -103,8 +109,19 @@ impl Decoder {
         Error::Tj(s.to_string_lossy().into_owned())
     }
 
-    fn check(&self, rc: i32) -> Result<()> {
-        if rc == 0 { Ok(()) } else { Err(self.err()) }
+    /// `rc` of a TurboJPEG call: on failure its error, and a fresh handle for the next call.
+    fn check(&mut self, rc: i32) -> Result<()> {
+        if rc == 0 {
+            return Ok(());
+        }
+        let e = self.err();
+        // SAFETY: `h` came from tj3Init (or is null, which both calls accept) and is replaced here; no other
+        // reference to it exists (`&mut self`).
+        unsafe {
+            tj::tj3Destroy(self.h);
+            self.h = tj::tj3Init(tj::TJINIT_TJINIT_DECOMPRESS as i32);
+        }
+        Err(e)
     }
 
     /// Reads the header (size, subsampling) without decoding.

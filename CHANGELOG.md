@@ -509,6 +509,10 @@ All notable changes to forebay are recorded here. The format follows
 - `Tuning(loader=Loader(lookahead=))` did not reach the token lane, so `forebay.tune` compared identical settings.
 - `resources()` lists the token lane's read arena, staging regions and output batches, and each image column of a
   pipeline with several.
+- A JPEG whose header broke off (inside a Huffman table, or a frame with no scan before the data ended) could make
+  the CPU decode thread that met it fail every image after it, or decode the next image with an earlier image's
+  size and never return, stalling the loop. Such a JPEG is one failed sample: the thread's decoder starts afresh
+  after any failure.
 - A list column whose lists were all empty (a table of conversations none of which has an image, say) was stored as
   a column of strings and missing from `.fields`; it is a list column of numbers, delivered empty with its offsets.
 - An image lane that resizes on the CPU replaced a failed sample of a 16-bit, float or multi-band image column with
