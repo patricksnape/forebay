@@ -1496,6 +1496,7 @@ class TokenLane:
         dp_rank: int = ...,
         device: int | None = ...,
         max_batches_out: int = ...,
+        lookahead: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
         region: str = ...,
@@ -1561,6 +1562,7 @@ class TokenPlanner:
         dp_rank: int = ...,
         device: int | None = ...,
         max_batches_out: int = ...,
+        lookahead: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
         region: str = ...,
@@ -1578,6 +1580,11 @@ class TokenPlanner:
         last: str = ...,
         shuffle_documents: bool = ...,
     ) -> Self: ...
+    def footprint(self) -> list[dict[str, Any]]:
+        """What the lane holds while it runs: its read arena, staging regions and output batches."""
+        ...
+    @property
+    def lookahead(self) -> int: ...
     @property
     def len(self) -> int: ...
     def epoch_first_step(self, e: int) -> int: ...

@@ -129,7 +129,7 @@ impl Column {
 /// A decode lane: a decoder of this build on forebay's plan, reads and threads.
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
-    lane: forebay_engine::decode::DecodeLane,
+    lane: crate::engine::Unattached<forebay_engine::decode::DecodeLane>,
     /// Each output: (name, ragged, dims or row shape, nullable).
     outputs: Vec<(String, bool, Vec<usize>, bool)>,
 }
@@ -175,7 +175,10 @@ impl DecodeLane {
         let lane = py
             .detach(|| forebay_engine::decode::DecodeLane::new(dec, cfg))
             .map_err(err)?;
-        Ok(DecodeLane { lane, outputs })
+        Ok(DecodeLane {
+            lane: crate::engine::Unattached::new(lane),
+            outputs,
+        })
     }
 
     /// The next step: (step, rows, positions, epochs, draws, failures, outputs). Each output is (key, Column,

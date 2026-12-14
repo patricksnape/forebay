@@ -1,30 +1,36 @@
 """explain() reads the stats from the first batch on (start-up excluded from rates and waits)."""
 import collections
-from forebay.explain import _steady
+
+import numpy as np
+import pytest
+
+import forebay
+from forebay.explain import _steady, _Verdict
 
 
 def test_steady_excludes_startup():
     st = {"steps": 3, "samples": 768, "t0": 0.0, "first": 5.0, "first_samples": 256, "last": 5.2,
-          "waits": collections.deque([5.0, 0.1, 0.1], maxlen=10000), "lanes": []}
+          "waits": collections.deque([5.0, 0.1, 0.1], maxlen=10000), "wait_s": 5.2, "first_wait": 5.0,
+          "lanes": []}
     s = _steady(st)
     assert s["startup"] == 5.0 and s["t0"] == 5.0 and s["samples"] == 512 and s["steps"] == 2
-    assert list(s["waits"]) == [0.1, 0.1]
+    assert list(s["waits"]) == [0.1, 0.1] and abs(s["wait_s"] - 0.2) < 1e-9
     assert st["t0"] == 0.0  # (the pipeline's own stats are untouched)
 
 
 def test_steady_single_batch_unchanged():
     st = {"steps": 1, "samples": 256, "t0": 0.0, "first": 5.0, "first_samples": 256, "last": 5.0,
-          "waits": [5.0], "lanes": []}
+          "waits": [5.0], "wait_s": 5.0, "first_wait": 5.0, "lanes": []}
     assert _steady(st) is st
 
 
 def test_map_note_reports_stage_share():
     from forebay.explain import Report, _map_note
 
-    st = {"steps": 50, "samples": 300, "t0": 0.0, "last": 1.0, "waits": [0.007] * 50,
+    st = {"steps": 50, "samples": 300, "t0": 0.0, "last": 1.0, "waits": [0.007] * 50, "wait_s": 0.35,
           "map_ns": {"Augment": (40 * 4_000_000, 40)}, "lanes": []}
     r = Report()
-    _map_note(st, r)
+    _map_note(st, _Verdict.of(st), r)
     assert any("Augment 4.00 ms" in s for s in r.summary)
     assert r.findings and "57%" in r.findings[0].title  # 4 of a 7 ms wait
 
@@ -33,7 +39,8 @@ def test_map_note_silent_without_stages():
     from forebay.explain import Report, _map_note
 
     r = Report()
-    _map_note({"steps": 5, "waits": [0.01], "t0": 0, "last": 1}, r)
+    st = {"steps": 5, "waits": [0.01], "wait_s": 0.05, "t0": 0, "last": 1}
+    _map_note(st, _Verdict.of(st), r)
     assert not r.summary and not r.findings
 
 
@@ -55,3 +62,32 @@ def test_io_queue_parses_scheduler_line():
                  "ttfb p50 51.2 / p99 77.8 ms (base 25.2)")
     assert (q["limit"], q["in_flight"], q["queued"], q["p50"], q["base"]) == (32, 2, 0, 63.5, 25.2)
     assert io_queue("")["limit"] is None and io_queue("")["queued"] == 0
+
+
+@pytest.fixture(scope="module")
+def token_pipe(tmp_path_factory):
+    root = tmp_path_factory.mktemp("tok")
+    np.save(root / "ids.npy", np.arange(5000, dtype=np.int32))
+    text = forebay.index.tokens(str(root / "text"), str(root / "ids.npy"))
+    plan = forebay.Plan(text.dataset, global_batch_size=8, shuffle=forebay.Shuffle.NONE)
+    return forebay.Pipeline(plan).tokens(seq_len=64).to_numpy()
+
+
+@pytest.mark.parametrize("steps", [10_000, 100_000])
+def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe, steps):
+    """5 ms waits in 10 ms steps: half the time waited, at the window's size and ten times past it, in the text and
+    the structured report alike. The recent-wait window (10,000) holds only percentiles."""
+    it = token_pipe.steps()
+    next(it)
+    it.close()
+    st = token_pipe._state["stats"]
+    n = steps + 1  # (the first batch: start-up, left out of the steady state)
+    st.update(t0=0.0, first=0.01, first_wait=0.01, last=n * 0.01, first_samples=8, steps=n, samples=n * 8,
+              waits=collections.deque([0.005] * 10_000, maxlen=10_000), wait_s=0.01 + steps * 0.005)
+    report = token_pipe.explain(print_report=False)
+    assert report.loader_bound is True
+    assert any("waited 50%" in line for line in report.summary), report.summary
+    assert "verdict: loader-bound" in report.text()
+    assert report.as_dict()["loader_bound"] is True
+    stats = token_pipe.stats()
+    assert abs(stats["wait_ms_mean"] - 5.0) < 0.01

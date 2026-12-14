@@ -160,9 +160,41 @@ def _steady(st: _Stats) -> _Stats:
     s = st.copy()
     s["startup"] = st["first"] - st["t0"]
     s["t0"], s["samples"], s["steps"] = st["first"], st["samples"] - st["first_samples"], st["steps"] - 1
+    s["wait_s"] = st["wait_s"] - st.get("first_wait", 0.0)
     if len(st["waits"]) == st["steps"]:  # (the first wait is still in the window)
         s["waits"] = collections.deque(itertools.islice(st["waits"], 1, None), maxlen=st["waits"].maxlen)
     return s
+
+
+#: The share of the loop's time spent waiting for batches above which the loader is what limits training.
+LOADER_BOUND_SHARE = 0.10
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    """Whether the loop waited on the loader: the one verdict every part of a report uses.
+
+    Args:
+        wall: Seconds of the run (steady state: from the first batch on).
+        waited: Seconds the loop waited for batches over the same span (all of them, not a recent window).
+        share: `waited / wall`.
+        loader_bound: `share` is above `LOADER_BOUND_SHARE`.
+    """
+    wall: float
+    waited: float
+    share: float
+    loader_bound: bool
+
+    @staticmethod
+    def of(st: _Stats) -> _Verdict:
+        """The verdict of a run's statistics: cumulative wait over cumulative wall time."""
+        wall = max(st["last"] - st["t0"], 1e-9)
+        share = st["wait_s"] / wall
+        return _Verdict(wall, st["wait_s"], share, share > LOADER_BOUND_SHARE)
+
+    def line(self) -> str:
+        """The report's verdict line."""
+        return "verdict: " + ("loader-bound" if self.loader_bound else "training-bound: the loader keeps up")
 
 
 def explain(pipe: Pipeline, print_report: bool = True) -> Report:
@@ -190,27 +222,29 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     if not st or not st["lanes"]:
         raise RuntimeError("iterate the pipeline (a few hundred batches of training) before explain()")
     st = _steady(st)
+    verdict = _Verdict.of(st)
     if pipe._video is not None:
-        r = _explain_video(pipe, st)
+        r = _explain_video(pipe, st, verdict)
     elif pipe._image is not None:
-        r = _explain_image(pipe, st)
+        r = _explain_image(pipe, st, verdict)
     elif pipe._audio is not None:
-        r = _explain_audio(pipe, st)
+        r = _explain_audio(pipe, st, verdict)
     elif getattr(pipe, "_patches", None) is not None:
-        r = _explain_patches(pipe, st)
+        r = _explain_patches(pipe, st, verdict)
     elif pipe._tensors:
-        r = _explain_tensor(pipe, st)
+        r = _explain_tensor(pipe, st, verdict)
     elif pipe._tokens is not None:
-        r = _explain_tokens(pipe, st)
+        r = _explain_tokens(pipe, st, verdict)
     elif getattr(pipe, "_python", None) is not None:
-        r = _explain_python(pipe, st)
+        r = _explain_python(pipe, st, verdict)
     else:
         raise NotImplementedError("explain() covers video, image, audio, patch, tensor and token pipelines")
-    _map_note(st, r)
+    r.loader_bound = verdict.loader_bound
+    _map_note(st, verdict, r)
     _cpu_note(pipe, r)
     _apply_ceiling(pipe, st, r)
-    _tuning_note(pipe, st, r)
-    _cache_note(pipe, st, r)
+    _tuning_note(pipe, verdict, r)
+    _cache_note(pipe, verdict, r)
     if "startup" in st:
         r.summary.append(f"first batch after {st['startup']:.1f} s (planning, lane start-up; excluded above)")
     if print_report:
@@ -264,7 +298,7 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
         kind=FindingKind.COST))
 
 
-def _map_note(st: _Stats, r: Report) -> None:
+def _map_note(st: _Stats, verdict: _Verdict, r: Report) -> None:
     """Report the map stages' host time.
 
     They run on the consumer's thread, between the lanes' batches (RAFT primed: Augment was 3.7 of
@@ -274,11 +308,11 @@ def _map_note(st: _Stats, r: Report) -> None:
         return
     per = {k: ns / 1e6 / max(calls, 1) for k, (ns, calls) in m.items()}  # (from the third batch on)
     total = sum(per.values())
-    wait = 1e3 * sum(st["waits"]) / max(len(st["waits"]), 1)
+    wait = 1e3 * st["wait_s"] / max(st["steps"], 1)
     r.summary.append("map stages on the consumer's thread: " + ", ".join(
-        f"{k} {v:.2f} ms" for k, v in sorted(per.items(), key=lambda kv: -kv[1])) + f" per batch "
+        f"{k} {ms:.2f} ms" for k, ms in sorted(per.items(), key=lambda kv: -kv[1])) + f" per batch "
         f"(of a {wait:.1f} ms wait per batch)")
-    if wait > 0 and total > 0.3 * wait and sum(st["waits"]) / max(st["last"] - st["t0"], 1e-9) > 0.10:
+    if wait > 0 and total > 0.3 * wait and verdict.loader_bound:
         r.findings.append(Finding(
             f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
             "the .map / .augment / .text stages run on the training loop's thread after the lanes deliver, so "
@@ -291,7 +325,7 @@ def _map_note(st: _Stats, r: Report) -> None:
             gain=wait / max(wait - total, 1e-3), kind=FindingKind.SPEED))
 
 
-def _cache_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
+def _cache_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
     """Report a remote dataset's cache, or the cache to add.
 
     With a cache: the share of each later epoch it serves. Without one, when the loop waited for data: the cache
@@ -309,9 +343,8 @@ def _cache_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
         r.summary.append(f"cache: {io.cache_mb:,.0f} MiB ({io.cache_store or CacheStore.DISK!r}), about "
                          f"{100 * share:.0f}% of each later epoch served locally")
         return
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"]) / wall
-    if waited <= 0.10:
+    waited = verdict.share
+    if not verdict.loader_bound:
         return
     c = suggest_cache(pipe, per_epoch, available_ram_bytes())
     if c is None:
@@ -324,14 +357,13 @@ def _cache_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
         gain=1 / max(1 - waited * c.share, 0.05), kind=FindingKind.SPEED))
 
 
-def _tuning_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
+def _tuning_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
     """The IO tuning in effect, and a pointer to measuring this machine's when loader-bound."""
     from forebay.tuning import Tuning
 
     t = pipe._tuning or Tuning()
     r.summary.append(f"tuning: {t}" + ("" if t.set() else " (lane defaults)"))
-    wall = max(st["last"] - st["t0"], 1e-9)
-    if sum(st["waits"]) / wall > 0.10 and not t.set():
+    if verdict.loader_bound and not t.set():
         r.findings.append(Finding(
             "Measure this machine's IO knobs (forebay.tune)",
             "the loop waits for data and the IO knobs are at their defaults; their best values depend on the "
@@ -341,7 +373,7 @@ def _tuning_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
             gain=1.0, kind=FindingKind.SPEED))
 
 
-def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     from forebay import _FactsLane
 
     vd, plan = pipe._video, pipe.plan
@@ -354,8 +386,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
     facts = lanes[0].facts()
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"])
+    wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     n = max(c["items"], 1)
     decode, vd_sessions, _ = pipe._video_decode(vd)
     sessions = max(vd_sessions, 1) * len(lanes)
@@ -385,7 +416,6 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
         f"reads: {c['media_reads'] / n:.1f} ranged reads and {_mb(c['media_bytes'] / n)} per clip "
         f"({100 * c['media_bytes'] / n / max(facts['media_bytes'] / facts['videos'], 1):.0f}% of a mean file)",
     ]
-    loader_bound = waited / wall > 0.10
     if not loader_bound:
         r.summary.append("verdict: training-bound: the loader keeps up; changes below save CPU, bytes or setup time, "
                          "not step time")
@@ -569,11 +599,10 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
             "repeat another clip of the same batch",
             "forebay.debug(log=True) prints each failure", kind=FindingKind.QUALITY))
     f.sort(key=lambda x: (x.kind is not FindingKind.SPEED, -x.gain))
-    r.loader_bound = loader_bound
     return r
 
 
-def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     im = pipe._image
     assert im is not None
     c: dict[str, int] = {}
@@ -583,8 +612,7 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
     for lane in image_lanes:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"])
+    wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     n = max(c.get("images", 0), 1)
     threads = pipe._lane_threads(len(image_lanes)) * max(len(image_lanes), 1)  # (what the lanes ran)
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
@@ -618,8 +646,7 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
                          f"{100 * c.get('hw_padded', 0) / max(c.get('hw_calls', 0) * hw_batch, 1):.0f}% padding")
     if c.get("extra_bytes"):
         r.summary.append(f"extras: {c['extra_bytes'] / 1e6:.0f} MB read with the clips")
-    loader_bound = waited / wall > 0.10
-    r.summary.append("verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"))
+    r.summary.append(verdict.line())
     if c.get("png", 0) > 0.5 * n:
         # Measured on MPI-Sintel (1024x436): PNG 2.1x of raw; HEVC 4:4:4 CRF 10 ~20x smaller than PNG at
         # 43-45 dB (mean |err| < 1 level); lossless RGB video ~1.4x smaller than PNG but 4-8x slower.
@@ -666,7 +693,6 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
                  "or more CPU per GPU") if jpeg else
                 "prime at the training size (forebay.priming.prime_for), or more CPU per GPU", kind=FindingKind.COST))
     _explain_reads(pipe, st, r, wall, unit, loader_bound)
-    r.loader_bound = loader_bound
     return r
 
 
@@ -763,7 +789,7 @@ def _duration_edges(durations: Iterable[float], k: int = 8) -> tuple[float, ...]
     return tuple(float(e) for e in edges if 0 < e < d.max())
 
 
-def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_audio(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     from dataclasses import replace
 
     from forebay import _CountingLane
@@ -774,14 +800,12 @@ def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
     for lane in (lane for lane in st["lanes"] if isinstance(lane, _CountingLane)):
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"])
+    wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     clips = max(c.get("clips", 0), 1)
     threads = pipe._worker_threads() * len(st["lanes"])
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     audio_s = c.get("samples", 0) / au.rate
     pad = c.get("padded", 0) / max(c.get("samples", 0) + c.get("padded", 0), 1)
-    loader_bound = waited / wall > 0.10
     r = Report()
     r.summary += [
         f"delivered: {st['samples']} clips in {wall:.1f} s = {st['samples'] / wall:.0f}/s ({audio_s / wall:.0f} audio "
@@ -791,7 +815,7 @@ def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
         f"per audio second); {threads} decode threads {100 * busy:.0f}% busy; {c.get('failed', 0)} failed",
         f"padding: {100 * pad:.1f}% of the delivered samples are zero padding"
         + (f" (buckets {list(au.buckets)})" if au.buckets else " (no duration buckets)"),
-        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+        verdict.line(),
     ]
     # Padding: predict the padding of quantile edges (or finer ones) from the plan itself.
     if pad > PAD_WORTH and au.window is None:
@@ -826,7 +850,6 @@ def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
                 "a cheaper-to-decode storage format (PCM / WAV decodes ~10x faster than FLAC, at ~2x the bytes), "
                 "or more CPU per GPU", kind=FindingKind.COST))
     _explain_view_reads(pipe, st, r, wall, "clips", loader_bound)
-    r.loader_bound = loader_bound
     return r
 
 
@@ -876,7 +899,7 @@ _DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 
                 "int8": 1, "float64": 8, "bool": 1}
 
 
-def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     """Explain a 3D patches pipeline (Pipeline.patches).
 
     CPU workers decompress volume chunks and assemble patches (or stage them for nvCOMP + a GPU
@@ -893,9 +916,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
     for lane in (lane for lane in st["lanes"] if isinstance(lane, _CountingLane)):
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"])
-    loader_bound = waited / wall > 0.10
+    wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     rate = st["samples"] / wall
     _, kw = pipe._patch_args()
     gpu = bool(kw.get("gpu_decompress"))
@@ -920,7 +941,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
         f"host -> GPU: {gbps:.2f} GB/s of patches ({100 * gbps / h2d:.0f}% of {h2d:.1f} GB/s pinned)",
         f"plan: {'window plan (a volume read once for its patches)' if window else 'per-patch reads'}; IO: "
         f"{io.split(', retries')[0]}",
-        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+        verdict.line(),
     ]
     f = r.findings
     if loader_bound and busy > 0.8 and not gpu:
@@ -945,7 +966,6 @@ def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
             "deliver the stored dtype (no intensity= scaling on the host side) or smaller patches",
             kind=FindingKind.COST))
     r.findings.sort(key=lambda x: -x.gain)
-    r.loader_bound = loader_bound
     return r
 
 
@@ -998,14 +1018,12 @@ def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool, D
     return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1].value, 4) for t in tensors)
 
 
-def _explain_tokens(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_tokens(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     from forebay.options import Blocks
 
     tk = pipe._tokens
     assert tk is not None
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"])
-    loader_bound = waited / wall > 0.10
+    wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     rate = st["samples"] / wall
     view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
     s = view.summary()
@@ -1017,7 +1035,7 @@ def _explain_tokens(pipe: Pipeline, st: _Stats) -> Report:
         f"the training loop waited {100 * waited / wall:.0f}% of the time",
         f"reads: {s['gets_per_sample']:.2f} per window ({s['mb_per_get'] * 1e3:.0f} KB each); IO: "
         f"{io.split(', retries')[0]}",
-        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+        verdict.line(),
     ]
     r.summary += _supervised_lines(pipe, st)
     if loader_bound and s["mb_per_get"] < SMALL_GET_MB:
@@ -1049,14 +1067,12 @@ def _supervised_lines(pipe: Pipeline, st: _Stats) -> list[str]:
     return lines
 
 
-def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_tensor(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     import math
 
     from forebay.plan_view import _h2d_gbps
 
-    wall = max(st["last"] - st["t0"], 1e-9)
-    waited = sum(st["waits"])
-    loader_bound = waited / wall > 0.10
+    wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     per_item = tensor_item_bytes(pipe._tensors)
     rate = st["samples"] / wall
     gbps = rate * per_item / 1e9
@@ -1071,7 +1087,7 @@ def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:
         f"({per_item / 1e6:.2f} MB per item); the training loop waited {100 * waited / wall:.0f}% of the time",
         f"host -> GPU: {100 * gbps / h2d:.0f}% of this machine's pinned bandwidth ({h2d:.1f} GB/s)",
         f"reads: {s['gets_per_sample']:.2f} GETs per item ({s['mb_per_get']:.2f} MB each); IO: {io.split(', retries')[0]}",
-        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+        verdict.line(),
     ]
     if loader_bound and gbps > 0.75 * h2d:
         r.findings.append(Finding(
@@ -1114,21 +1130,19 @@ def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:
             "store several items per row (one blob holding K items' tensors), so one GET serves K items",
             gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
             kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
-    r.loader_bound = loader_bound
     return r
 
 
-def _explain_python(pipe: Pipeline, st: _Stats) -> Report:
+def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     """Python stage: where the wall time went (reads, the user fn across threads, collate)."""
     r = Report()
     t = pipe._state.get("python_stage", {})
-    wall = max(st["last"] - st["t0"], 1e-9)
+    wall, waits, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     assert pipe._python is not None
     from forebay.python_stage import knobs
 
     threads = knobs(pipe)[0]
     n = st["samples"]
-    waits = sum(st["waits"])
     from forebay import _CountingLane
     from forebay.windows import Windowed
 
@@ -1145,24 +1159,22 @@ def _explain_python(pipe: Pipeline, st: _Stats) -> Report:
                       f"{c.get('chunk_reads', 0) / w:.2f} read, {c.get('pool_hits', 0) / w:.2f} from the decoded "
                       f"pool; bytes read per window byte: "
                       f"{c.get('read_bytes', 0) / max(c.get('window_bytes', 0), 1):.2f}",
-                      f"verdict: {'loader-bound' if waits / wall > 0.2 else 'not loader-bound'}"]
-        if waits / wall > 0.2:
+                      verdict.line()]
+        if loader_bound:
             r.findings.append(Finding(
                 "More decode threads, or a decoded pool", f"the loop waits {waits / wall:.0%} of the time for windows",
                 f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}), "
                 "pools=forebay.tuning.Pools(decoded_pool_mb=1024))", gain=1.5))
-        r.loader_bound = waits / wall > 0.2
         return r
     dec = pipe._decoder()
     if dec is not None:  # (a decode lane: the engine reads and decodes; no Python per sample)
         r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s by the {dec.name!r} decoder on "
                       f"{threads} threads; the training loop waited {waits / wall:.0%} of the time for batches",
-                      f"verdict: {'loader-bound' if waits / wall > 0.2 else 'not loader-bound'}"]
-        if waits / wall > 0.2:
+                      verdict.line()]
+        if loader_bound:
             r.findings.append(Finding(
                 "More decode threads", f"the loop waits {waits / wall:.0%} of the time for the decoder",
                 f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))", gain=1.5))
-        r.loader_bound = waits / wall > 0.2
         return r
     fn_busy = t.get("fn_s", 0.0) / (wall * max(threads, 1))
     r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s; the training loop waited "
@@ -1170,16 +1182,15 @@ def _explain_python(pipe: Pipeline, st: _Stats) -> Report:
                   f"user fn: {1e3 * t.get('fn_s', 0.0) / max(n, 1):.2f} ms per sample, {threads} threads "
                   f"{fn_busy:.0%} busy; reads {t.get('read_s', 0.0):.1f} s (reader thread, overlaps); "
                   f"collate {t.get('collate_s', 0.0):.1f} s (consumer thread)",
-                  f"verdict: {'loader-bound' if waits / wall > 0.2 else 'not loader-bound'}"]
-    if waits / wall > 0.2 and fn_busy > 0.8:
+                  verdict.line()]
+    if loader_bound and fn_busy > 0.8:
         r.findings.append(Finding(
             "More threads for the per-sample function",
             f"its {threads} threads are {fn_busy:.0%} busy and the loop waits {waits / wall:.0%} of the time "
             "(helps when fn releases the GIL: OpenCV, PIL decode, numpy; else move work to a forebay lane or .map)",
             f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))", gain=1.5))
-    if waits / wall > 0.2 and t.get("read_s", 0.0) > 0.8 * wall:
+    if loader_bound and t.get("read_s", 0.0) > 0.8 * wall:
         r.findings.append(Finding(
             "Reads bind", f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
             "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads (pipe.tradeoffs())", gain=1.5))
-    r.loader_bound = waits / wall > 0.2
     return r

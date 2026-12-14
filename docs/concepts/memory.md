@@ -190,7 +190,9 @@ reads per epoch: 2 MB
 pinned: 116 MB -> 58 MB
 ```
 
-This is the toy data on a workstation with an RTX 2060 SUPER. The output batches are ten buffers: the four of
+This is the toy data on a workstation with an RTX 2060 SUPER. A token lane lists its read arena, its staging
+regions (`loader.lookahead` steps ahead, plus two uploading) and its output batches. A pipeline with several
+image columns lists each column as a lane of its own (`image <column>`), with its own arena and staging. The output batches are ten buffers: the four of
 `max_batches_out`, and six more for the batches that the helper threads gather ahead (`loader.prefetch`). A
 pipeline short of pinned memory can compare settings before a run, as the last line does. The report does not
 count the interpreter, the model, NVDEC's own decode surfaces or the decode threads' scratch memory.

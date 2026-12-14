@@ -12,7 +12,7 @@ use crate::engine::{err, kwarg, row_config};
 /// A window lane over the array an index of `forebay.index.zarr` describes.
 #[pyclass(module = "forebay._forebay")]
 pub struct WindowLane {
-    lane: forebay_engine::zarr::ZarrLane,
+    lane: crate::engine::Unattached<forebay_engine::zarr::ZarrLane>,
 }
 
 #[pymethods]
@@ -96,7 +96,9 @@ impl WindowLane {
         let lane = py
             .detach(|| forebay_engine::zarr::ZarrLane::new(cfg))
             .map_err(err)?;
-        Ok(WindowLane { lane })
+        Ok(WindowLane {
+            lane: crate::engine::Unattached::new(lane),
+        })
     }
 
     /// The next step: (step, rows, positions, epochs, draws, failures, windows). `windows` is a buffer of the

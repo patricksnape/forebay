@@ -323,8 +323,8 @@ class PipelineStats(TypedDict, total=False):
         steps: Steps delivered.
         samples: Samples delivered.
         samples_per_s: Delivery rate.
-        wait_ms_mean: Mean time the consumer waited for a batch, in ms.
-        wait_ms_p99: 99th percentile of that wait, in ms.
+        wait_ms_mean: Mean time the consumer waited for a batch over the run, in ms.
+        wait_ms_p99: 99th percentile of that wait over the last 10,000 batches, in ms.
         io: Per lane, the IO scheduler summary."""
 
     steps: int
@@ -366,18 +366,27 @@ class _FactsLane(_CountingLane, Protocol):
     def facts(self) -> _forebay._VideoFacts: ...
 
 
+#: `Pipeline._state` keys of the progress a source proposes with the batch it hands on (`Pipeline._propose`), made
+#: the reported progress when the batch is delivered (`Pipeline._commit`).
+_NEXT_STEP, _NEXT_POSITION = "_next_step", "_next_position"
+
+
 class _Stats(TypedDict):
     """Iteration progress (pipe._state["stats"]): what stats() and explain() read."""
 
     steps: int
     samples: int
-    waits: collections.deque[float]  # (the last 10,000)
+    waits: collections.deque[float]  # (the last 10,000: recent percentiles)
+    #: Seconds the consumer waited for batches, all of them.
+    wait_s: float
     lanes: list[_Lane]
     t0: float
     last: float
     #: Time and samples at the first batch (planning, lane start-up).
     first: NotRequired[float]
     first_samples: NotRequired[int]
+    #: The wait for the first batch (start-up), left out of the steady-state wait.
+    first_wait: NotRequired[float]
     #: Monotonic ns at the end of the consumer's last step (tracing only).
     step_ns: NotRequired[int]
     #: Failed samples so far (absent until the first).
@@ -2373,7 +2382,7 @@ class Pipeline:
                      PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
                      PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
                      Meta.FAILURES.value: failures, PatchKey.REPLACED.value: replaced, "_valid": valid}
-            self._state["step"] = step + 1
+            self._propose(step + 1)
             yield step, batch
 
     def raw_bytes(self, *columns: str) -> Pipeline:
@@ -3404,7 +3413,7 @@ class Pipeline:
         # batch and its one-ahead launch, and the consumer's (else the gather thread waits for a
         # buffer only the consumer can free while the consumer waits for the queue).
         object.__setattr__(pg, "_max_batches_out", self._lanes_max_batches_out())
-        keys = ("step", "position", "_mapped_n")
+        keys = (_NEXT_STEP, _NEXT_POSITION, "_mapped_n")
         # Shutdown order: the map thread stops first (its kernels read the lanes' buffers), the
         # device finishes its queued work, then the gather thread closes the lanes.
         stop_m, stop_g, end = threading.Event(), threading.Event(), object()
@@ -3622,7 +3631,7 @@ class Pipeline:
 
         def launch(item: _Step) -> tuple[int, Batch, Batch, dict[str, Any], torch.cuda.Event]:
             step, b = item
-            snap: dict[str, Any] = {k: self._state[k] for k in ("step", "position") if k in self._state}
+            snap: dict[str, Any] = {k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state}
             side.wait_stream(torch.cuda.current_stream(dev))  # the batch is ready on the current stream
             with torch.cuda.stream(side):
                 out = b
@@ -3648,7 +3657,7 @@ class Pipeline:
                 for t in tensors(out, lib.is_array):
                     if t.is_cuda:
                         t.record_stream(cs)  # made on the side stream, used on the consumer's
-                after: dict[str, Any] = {k: self._state[k] for k in ("step", "position") if k in self._state}
+                after: dict[str, Any] = {k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state}
                 self._state.update(snap)
                 self._state["_mapped_n"] = count(inp)
                 del inp  # released after the consumer stream's wait: covers the side-stream reads
@@ -3717,6 +3726,25 @@ class Pipeline:
         except TypeError:  # (an Order of Python functions: its checkpoints carry no fingerprint)
             pass
         self._state["_data"] = _resume.data_identity(self.plan)
+
+    def _propose(self, step: int, position: int | None = None) -> None:
+        """Record where the stream continues after the batch being made: its next step and stream position.
+
+        A source calls it as it hands a batch on. Nothing is committed: `_commit` copies the proposal into the
+        progress `state_dict()` reports only once the batch is about to reach the caller, after its maps,
+        conversion and checks, so a batch that fails on the way is never counted as delivered."""
+        st = self._state
+        st[_NEXT_STEP] = step
+        if position is not None:
+            st[_NEXT_POSITION] = position
+
+    def _commit(self) -> None:
+        """Make the batch about to be yielded the delivered one: its proposed step and position become progress."""
+        st = self._state
+        if _NEXT_STEP in st:
+            st["step"] = st[_NEXT_STEP]
+        if _NEXT_POSITION in st:
+            st["position"] = st[_NEXT_POSITION]
 
     def state_dict(self) -> ResumeState:
         """Return the information needed to resume at the next training step.
@@ -3802,7 +3830,8 @@ class Pipeline:
         position = int(state["position"]) if same else None
         object.__setattr__(self, "_start_step", int(state["step"]))
         object.__setattr__(self, "_start_position", position)
-        self._state.pop("position", None)
+        for k in ("position", _NEXT_STEP, _NEXT_POSITION):
+            self._state.pop(k, None)
         self._state["step"] = int(state["step"])
         object.__setattr__(self, "_resume_step", int(state["step"]))  # (an epoch(e) loop continues from it)
         object.__setattr__(self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"]))
@@ -4087,23 +4116,22 @@ class Pipeline:
     def stats(self) -> PipelineStats:
         """Report what the iteration delivered so far.
 
-        Steps and samples delivered, rate, time the consumer waited for batches (mean / p99 ms) and the IO
-        scheduler summary of the current lane(s).
+        Steps and samples delivered, rate, time the consumer waited for batches (the mean over the run, the p99
+        over the last 10,000 batches, in ms) and the IO scheduler summary of the current lane(s). A batch that
+        failed on its way (a `.map` that raised, a failure limit exceeded) is not delivered and is not counted.
 
         Returns:
             A `PipelineStats`; empty before the first batch."""
         st = self._state.get("stats")
         if not st:
             return {}
-        import statistics
-
-        waits = sorted(st["waits"]) or [0.0]
+        waits = sorted(st["waits"]) or [0.0]  # (the recent ones: for the percentile)
         wall = max(st["last"] - st["t0"], 1e-9)
         return {
             "steps": st["steps"],
             "samples": st["samples"],
             "samples_per_s": st["samples"] / wall,
-            "wait_ms_mean": 1e3 * statistics.fmean(waits),
+            "wait_ms_mean": 1e3 * st["wait_s"] / max(st["steps"], 1),
             "wait_ms_p99": 1e3 * waits[min(len(waits) - 1, int(len(waits) * 0.99))],
             "io": [lane.io_stats() for lane in st["lanes"]],
         }
@@ -4160,8 +4188,8 @@ class Pipeline:
         import time
 
         t0 = time.perf_counter()
-        st: _Stats = {"steps": 0, "samples": 0, "waits": collections.deque(maxlen=10000), "lanes": lanes, "t0": t0,
-                      "last": t0}
+        st: _Stats = {"steps": 0, "samples": 0, "waits": collections.deque(maxlen=10000), "wait_s": 0.0,
+                      "lanes": lanes, "t0": t0, "last": t0}
         self._state["stats"] = st
         import os
 
@@ -4196,20 +4224,26 @@ class Pipeline:
                 item = next(gen)
             item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
             now = time.perf_counter()
-            st["waits"].append(now - t)
-            st["steps"] += 1
-            st["samples"] += n_of(item)
-            st["last"] = now
-            if st["steps"] == 1:  # time to the first batch (planning, lane start-up)
-                st["first"], st["first_samples"] = now, st["samples"]
+            n = n_of(item)
             # (each step's failures, counted before the maps; absent for device sub-pipelines, whose batches count them)
             fails = self._state.get("_fails")
-            self._check_failures(st, item, fails.popleft() if fails else None)
+            self._check_failures(st, item, fails.popleft() if fails else None, n)
             sup = self._state.get("_supervised")
+            # The one commit point: the batch made it through its maps, conversion and checks, so it is delivered.
+            # Its progress and the delivery counters change together, right before the caller gets it.
+            wait = now - t
+            st["waits"].append(wait)
+            st["wait_s"] += wait
+            st["steps"] += 1
+            st["samples"] += n
+            st["last"] = now
+            if st["steps"] == 1:  # time to the first batch (planning, lane start-up)
+                st["first"], st["first_samples"], st["first_wait"] = now, st["samples"], wait
             if sup:  # (a token lane's loss mask: supervised targets and target slots, per source)
                 counted, slots = sup.popleft()
                 st["supervised"] = st["supervised"] + counted if "supervised" in st else counted
                 st["target_slots"] = st["target_slots"] + slots if "target_slots" in st else slots
+            self._commit()
             yield item
 
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
@@ -4285,11 +4319,13 @@ class Pipeline:
 
         return post
 
-    def _check_failures(self, st: _Stats, item: _Step, counted: int | None = None) -> None:
+    def _check_failures(self, st: _Stats, item: _Step, counted: int | None = None, samples: int = 0) -> None:
         """Warn at the loop's first failed sample, and raise once the failure budget is exceeded.
 
-        The budget is `to_torch(max_failures=, max_failure_rate=)`. `counted` is the step's failures counted
-        before the maps (`_per_step`); without it they are read from the batch (device sub-pipelines' dicts)."""
+        The budget is `to_torch(max_failures=, max_failure_rate=)`, checked against the totals this batch would
+        make: `samples` is its delivered samples, not yet counted. `counted` is the step's failures counted before
+        the maps (`_per_step`); without it they are read from the batch (device sub-pipelines' dicts). The failures
+        are added to the statistics even when the batch is refused, so `stats()` and `explain()` show them."""
         bs = item[1] if isinstance(item[1], list) else [item[1]]
         # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
         # (the batch filled from the following ones).
@@ -4299,7 +4335,7 @@ class Pipeline:
             return
         before = st.get("failures", 0)
         st["failures"] = before + new
-        f, n = st["failures"], st["samples"]
+        f, n = st["failures"], st["samples"] + samples
         if not before and self._max_failures != 0:
             warnings.warn(f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed sample is "
                           "replaced, whole (every output of its slot), by another sample of its batch, and an "
@@ -4417,6 +4453,8 @@ class Pipeline:
 
     def _iterate(self) -> _Gen:
         object.__setattr__(self, "_resume_step", None)  # (this iteration starts at the resume point itself)
+        self._state.pop(_NEXT_STEP, None)  # (a proposal of an earlier iteration is not this one's progress)
+        self._state.pop(_NEXT_POSITION, None)
         self._state.pop("_supervised", None)  # (a token lane's loss-mask counts: this iteration's own, if any)
         self._pin_fingerprint()
         self._check_lanes()
@@ -4451,7 +4489,7 @@ class Pipeline:
                     outs = [next(it) for it in its]
                     if not lanes:  # the sub-pipelines' lanes exist once they have started
                         lanes.extend(lane for sp in subs for lane in sp._state["stats"]["lanes"])
-                    self._state["step"] = outs[0][0] + 1
+                    self._propose(outs[0][0] + 1)
                     yield outs[0][0], [b for _, b in outs]
 
             def n_of_devices(item: _Step) -> int:
@@ -4577,15 +4615,15 @@ class Pipeline:
         shared = {"row", "position", "epoch", "draw", "label", "_valid"}
         lists = _list_gather(self)  # (by the joined rows: after every lane's replacements)
         lib = self._lib
+        names = [name for name, _ in subs]
         while True:
-            outs, _ = _whole_examples([next(g) for g in gens], self._failed_step, lib)
+            reports = [next(g) for g in gens]
+            _check_join(names, reports, _JOIN_IDENTITY, "lanes")  # (before any replacement can hide a shift)
+            outs, _ = _whole_examples(reports, self._failed_step, lib)
             step = outs[0][0]
             rows0 = outs[0][1]["row"]
             merged: Batch = {}
-            for (name, _), (s, b) in zip(subs, outs):
-                if s != step or not np.array_equal(b["row"], rows0):
-                    raise RuntimeError(f"forebay: lanes disagree at step {step} ({name}): an unreadable item was "
-                                       f"skipped in one lane; several lanes need every item readable")
+            for (name, _), (_, b) in zip(subs, outs):
                 for k, v in b.items():
                     if k in ("failures", "skipped"):
                         merged[k] = merged.get(k, 0) + (v or 0)
@@ -4596,7 +4634,7 @@ class Pipeline:
             if lists is not None:
                 got = _gathered(lists, np.asarray(rows0, np.int64), merged.get("_valid"))
                 merged.update({k: lib.device(v) for k, v in got.items()})
-            self._state["step"] = step + 1
+            self._propose(step + 1)
             yield step, merged
 
     def _iter_audio(self, lanes: list[_Lane]) -> _Gen:
@@ -4619,7 +4657,7 @@ class Pipeline:
                      Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), AudioKey.BUCKET.value: bucket, Meta.FAILURES.value: failures,
                      AudioKey.REPLACED.value: replaced, "_valid": valid,
                      **{n: lib.wrap(t) for n, t in field_ts}}
-            self._state["step"] = step + 1
+            self._propose(step + 1)
             yield step, batch
 
     def _iter_tensors(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
@@ -4650,7 +4688,7 @@ class Pipeline:
             if joined:  # (for the join of several lanes: this lane's failed examples, zeroed)
                 batch["_zeroed"] = zeroed
                 batch["_payload"] = tuple(k for t in self._tensors for k in (t[0], length_of(t[0])) if k in batch)
-            self._state["step"] = step + 1
+            self._propose(step + 1)
             yield step, batch
 
     def _positional(self) -> bool:
@@ -4765,7 +4803,7 @@ class Pipeline:
             chunk, pool, ordered = 1, 1, False
         kw: _LaneKw = dict(token_bytes=2 if kind.dtype is DType.UINT16 else 4, chunk=chunk, pool=pool, seed=p.seed,
                            ordered=ordered, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
-                           device=self._device, max_batches_out=self._max_batches_out,
+                           device=self._device, max_batches_out=self._max_batches_out, lookahead=self._lookahead,
                            io_limit=max(self._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                            manifest=self._manifest, column=tk.column, last=p.last.value)
         if self._tuning is not None:
@@ -4842,7 +4880,7 @@ class Pipeline:
                 batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
             batch[Meta.FAILURES.value] = 0
             batch["_valid"] = n
-            self._state["step"] = step + 1
+            self._propose(step + 1)
             yield step, batch
 
     def _iter_multi_video(self, lanes: list[_Lane]) -> _Gen:
@@ -4864,18 +4902,17 @@ class Pipeline:
         per_unit = self.unit_attributes() is not None
         gather = _list_gather(self, by_unit=per_unit)
         lib = self._lib
+        names = [name for name, _ in subs]
         while True:
+            reports = [next(g) for g in gens]
+            _check_join(names, reports, _CAMERA_IDENTITY, "video lanes")  # (before any replacement can hide a shift)
             # (a failed clip is replaced, whole, in every camera)
-            outs, swaps = _whole_examples([next(g) for g in gens], self._failed_step, lib)
+            outs, swaps = _whole_examples(reports, self._failed_step, lib)
             for _, b_ in outs:
                 b_[VideoKey.REPLACED.value] = swaps
             step = outs[0][0]
-            units0 = outs[0][1]["unit"]
             merged: Batch = {}
-            for (name, _), (s_, b) in zip(subs, outs):
-                if s_ != step or not np.array_equal(b["unit"], units0):
-                    raise RuntimeError(f"forebay: video lanes disagree at step {step} ({name}): an item was skipped "
-                                       f"in one camera; several cameras need every clip readable")
+            for (name, _), (_, b) in zip(subs, outs):
                 for k, v in b.items():
                     if k == VideoKey.VIDEO:
                         merged[name] = v
@@ -4888,7 +4925,7 @@ class Pipeline:
             if gather is not None:
                 at = np.asarray(merged[VideoKey.UNIT.value] if per_unit else merged[Meta.ROW.value], np.int64)
                 merged.update({k: lib.device(v) for k, v in _gathered(gather, at, merged.get("_valid")).items()})
-            self._state["step"] = step + 1
+            self._propose(step + 1)
             yield step, merged
 
     def _iter_video(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
@@ -4943,8 +4980,7 @@ class Pipeline:
                 batch["_payload"] = tuple(k for k in (VideoKey.VIDEO.value, VideoKey.AUDIO.value,
                                                       *(k for f in vd.feats for k in (f[0], length_of(f[0]))))
                                           if k in batch)
-            self._state["step"] = step + 1
-            self._state["position"] = end_position
+            self._propose(step + 1, end_position)
             yield step, batch
 
     def _tensor_codecs(self, columns: Iterable[str]) -> dict[str, Codec]:
@@ -5907,10 +5943,63 @@ class Pipeline:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
                 batch[ImageKey.IMAGE_SIZE.value] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))
-            self._state["step"] = step + 1
-            self._state["position"] = end_position
+            self._propose(step + 1, end_position)
             yield step, batch
 
+
+
+#: The identity of a join's example in each lane's own report: the keys every lane of the join must agree on.
+_JOIN_IDENTITY = (Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value)
+#: The same for cameras, whose example is a clip: its unit as well.
+_CAMERA_IDENTITY = ("unit", *_JOIN_IDENTITY)
+
+
+def _check_join(names: Sequence[str], outs: list[_Step], identity: tuple[str, ...], what: str) -> None:
+    """Raise unless every lane of a join reports the same step and the same examples, slot by slot.
+
+    It runs on the lanes' own reports, before `_whole_examples` resolves failures: a replacement copies a healthy
+    slot into the failed one in every lane, which can make lanes that read different examples look aligned. Each
+    lane's step, real items (`_valid`, where both report it), skipped reads, and the `identity` keys it reports (rows, positions, epochs,
+    draw keys; a camera's unit) are compared with the first lane's. A lane that skipped an unreadable item moved its
+    later slots on to the following positions while the others kept theirs, so any difference raises.
+
+    Raises:
+        RuntimeError: The lanes disagree; the message names the lane and, for a skipped read, the row."""
+    step, first = outs[0]
+    if not isinstance(first, dict):
+        return
+    skipped0 = _count(first.get(Meta.SKIPPED.value))
+    for name, (s, b) in zip(names[1:], outs[1:]):
+        if not isinstance(b, dict):
+            continue
+        bad = None
+        if s != step:
+            bad = f"it delivered step {s}"
+        elif None not in (b.get("_valid"), first.get("_valid")) and b["_valid"] != first["_valid"]:
+            bad = f"it holds {b.get('_valid')} real items and the {names[0]} lane {first.get('_valid')}"
+        else:
+            for k in identity:
+                if k in b and k in first and not np.array_equal(b[k], first[k]):
+                    bad = f"its {k}s differ"
+                    break
+        skipped = _count(b.get(Meta.SKIPPED.value))
+        if bad is None and skipped == skipped0:
+            continue
+        msg = f"forebay: {what} disagree at step {step} ({name}): {bad or 'their skipped reads differ'}"
+        if skipped != skipped0:
+            # (the lane that skipped more, and the other: the first slot whose positions differ names the row)
+            (skipper, sb), (other, ob) = sorted(((names[0], first), (name, b)),
+                                                key=lambda nb: -_count(nb[1].get(Meta.SKIPPED.value)))
+            rows_o = np.asarray(ob.get(Meta.ROW.value, ()))
+            pos_o, pos_s = np.asarray(ob.get(Meta.POSITION.value, ())), np.asarray(sb.get(Meta.POSITION.value, ()))
+            n = min(len(pos_o), len(pos_s))
+            at = np.flatnonzero(pos_o[:n] != pos_s[:n])
+            row = f" (row {int(rows_o.reshape(len(pos_o), -1)[at[0], 0])} in the {other} lane)" \
+                if len(at) and rows_o.size else ""
+            msg += (f"; the {skipper} lane skipped {max(skipped, skipped0) - min(skipped, skipped0)} unreadable "
+                    f"item(s){row}, which moves its later examples on, and the {other} lane did not")
+        raise RuntimeError(msg + "; several lanes need every item readable (a failed decode is replaced in every "
+                           "lane, a failed read is not)")
 
 
 def _whole_examples(outs: list[_Step], failed_step: FailedStep,

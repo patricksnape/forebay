@@ -45,7 +45,8 @@ class Use:
     """One allocation of a pipeline.
 
     Args:
-        lane: The lane that holds it (`"image"`, `"tensor"`, ..., or `"cache"`).
+        lane: The lane that holds it (`"image"`, `"tensor"`, `"tokens"`, ..., or `"cache"`). Each image column of a
+            pipeline with several is a lane of its own, `"image <column>"`.
         what: What it holds.
         place: Where it lives.
         bytes: Its size.
@@ -153,6 +154,8 @@ def _of(avail: int | None, what: str) -> str:
 
 def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
     """Each lane of `pipe` with its planner (built as `Pipeline._planner` builds them, no reads)."""
+    from dataclasses import replace
+
     from forebay import _forebay
 
     out: list[tuple[str, Any]] = []
@@ -172,10 +175,15 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
     if pipe._audio is not None:
         aa, akw = pipe._audio_args()
         out.append(("audio", _forebay.AudioPlanner(*aa, **akw)))
-    if pipe._image is not None:
-        ia, ikw = pipe._image_args(gpu=False)
-        ikw.update(pipe._image_pool_kw())
-        out.append(("image", _forebay.ImagePlanner(*ia, **ikw)))
+    if pipe._tokens is not None:
+        ka, kkw = pipe._token_args()
+        out.append(("tokens", _forebay.TokenPlanner(*ka, **kkw)))
+    images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
+    for im in images:  # (each image column is a lane of its own, with its own arena and staging)
+        sub = replace(pipe, _image=im, _more_images=())
+        ia, ikw = sub._image_args(gpu=False)
+        ikw.update(sub._image_pool_kw())
+        out.append(("image" if len(images) == 1 else f"image {im.column}", _forebay.ImagePlanner(*ia, **ikw)))
     return out
 
 

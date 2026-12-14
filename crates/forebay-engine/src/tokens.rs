@@ -1086,6 +1086,59 @@ pub fn supervision(cfg: &TokenLaneConfig) -> Result<Vec<Supervision>> {
     Ok(out)
 }
 
+/// The token lane's read arena.
+const READ_ARENA: usize = 256 << 20;
+
+/// The staging regions of a token lane: the steps assembled ahead (`lookahead`), plus the ones uploading.
+fn staging_regions(cfg: &TokenLaneConfig) -> usize {
+    cfg.lookahead.max(1) + 2
+}
+
+/// The bytes of one token batch (`[batch, seq + 1]` ids).
+fn batch_bytes(cfg: &TokenLaneConfig) -> usize {
+    cfg.batch * (cfg.seq as usize + 1) * cfg.id_bytes()
+}
+
+/// What a token lane holds while it runs (see crate::footprint).
+pub fn footprint(cfg: &TokenLaneConfig) -> Vec<crate::footprint::Use> {
+    use crate::footprint::{Place, Use, staging_place};
+    let gpu = cfg.device != Device::Cpu;
+    let batch = batch_bytes(cfg) as u64;
+    vec![
+        Use::new(
+            "read arena",
+            staging_place(gpu),
+            READ_ARENA as u64,
+            true,
+            "fixed",
+        ),
+        Use::new(
+            "staging regions",
+            staging_place(gpu),
+            staging_regions(cfg) as u64 * batch,
+            true,
+            "loader.lookahead",
+        ),
+        if gpu {
+            Use::new(
+                "output batches",
+                Place::Gpu,
+                batch * cfg.max_batches_out as u64,
+                false,
+                "loader.max_batches_out",
+            )
+        } else {
+            Use::new(
+                "output batches",
+                Place::Host,
+                batch * (cfg.max_batches_out as u64 + 2),
+                true,
+                "loader.max_batches_out",
+            )
+        },
+    ]
+}
+
 /// What a token lane will deliver, without reading tokens: its epochs and each position's window.
 pub struct TokenPlanner {
     pub opened: Opened,
@@ -1191,10 +1244,10 @@ impl TokenLane {
                 Some(ctx)
             }
         };
-        let batch_bytes = cfg.batch * (cfg.seq as usize + 1) * cfg.id_bytes();
+        let batch_bytes = batch_bytes(&cfg);
         let arena = match &ctx {
-            Some(c) => forebay_cuda::pinned::local_pinned_arena(c, 256 << 20)?,
-            None => forebay_core::Arena::heap(256 << 20),
+            Some(c) => forebay_cuda::pinned::local_pinned_arena(c, READ_ARENA)?,
+            None => forebay_core::Arena::heap(READ_ARENA),
         };
         let io_cfg = cfg.tuning.io(forebay_io::Config {
             hedge: None,
@@ -1206,7 +1259,7 @@ impl TokenLane {
         });
         let sched = Scheduler::new(transport, arena, io_cfg);
         // Staging regions: the steps assembled ahead, plus the ones uploading.
-        let regions = cfg.lookahead.max(1) + 2;
+        let regions = staging_regions(&cfg);
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(regions);
         for _ in 0..regions {
             free_tx

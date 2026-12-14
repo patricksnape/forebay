@@ -973,6 +973,41 @@ impl FieldGather {
     }
 }
 
+/// A lane that is dropped with the GIL released.
+///
+/// Dropping a lane stops and joins its threads, and those threads can be waiting for the GIL (an IO task computing
+/// a `forebay.Order` epoch calls into Python). Python drops the lane object with the GIL held, so the join would
+/// wait for a thread that waits for the GIL. During interpreter shutdown, when the GIL cannot be released, the
+/// lane is dropped as it is.
+pub(crate) struct Unattached<T: Send>(std::mem::ManuallyDrop<T>);
+
+impl<T: Send> Unattached<T> {
+    pub(crate) fn new(v: T) -> Self {
+        Unattached(std::mem::ManuallyDrop::new(v))
+    }
+}
+
+impl<T: Send> std::ops::Deref for Unattached<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Send> std::ops::DerefMut for Unattached<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T: Send> Drop for Unattached<T> {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here; the field is not used after this.
+        let v = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
+        let _ = Python::try_attach(|py| py.detach(move || drop(v)));
+    }
+}
+
 /// Run `f` on a lane under its lock, with the GIL released while waiting for the lock. `next` holds the lock for a
 /// whole batch, and a batch can call back into Python (a `Plan(order=)` epoch), so waiting for the lock with the
 /// GIL held deadlocks: every lane method takes the lock through this.
@@ -1264,7 +1299,7 @@ fn read_plan_dict(
 
 #[pyclass(module = "forebay._forebay")]
 pub struct ImageLane {
-    lane: Mutex<Lane>,
+    lane: Unattached<Mutex<Lane>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -1503,7 +1538,7 @@ impl ImageLane {
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(ImageLane {
-            lane: Mutex::new(lane),
+            lane: Unattached::new(Mutex::new(lane)),
             len,
         })
     }
@@ -2376,7 +2411,7 @@ impl VideoPlanner {
 
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoLane {
-    lane: Mutex<VLane>,
+    lane: Unattached<Mutex<VLane>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -2527,7 +2562,7 @@ impl VideoLane {
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
-            lane: Mutex::new(lane),
+            lane: Unattached::new(Mutex::new(lane)),
             len,
         })
     }
@@ -2910,7 +2945,7 @@ impl TensorPlanner {
 
 /// `kw[name]` or `default`.
 /// A lane's footprint (forebay_engine::footprint) as Python dicts.
-fn footprint_dicts<'py>(
+pub(crate) fn footprint_dicts<'py>(
     py: Python<'py>,
     uses: Vec<forebay_engine::footprint::Use>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
@@ -3182,7 +3217,7 @@ type NextPatches<'py> = (
 /// Patch lane: 3D patches (image + label) from chunked volumes -> device batches.
 #[pyclass(module = "forebay._forebay")]
 pub struct PatchLane {
-    lane: Mutex<forebay_engine::patch::PatchLane>,
+    lane: Unattached<Mutex<forebay_engine::patch::PatchLane>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -3207,7 +3242,7 @@ impl PatchLane {
             .map_err(err)?;
         Ok(PatchLane {
             len: lane.len(),
-            lane: Mutex::new(lane),
+            lane: Unattached::new(Mutex::new(lane)),
         })
     }
 
@@ -3355,7 +3390,7 @@ type RowUseT = (u64, u64, u32, u32, i64);
 /// The planner's rows per step and their blob bytes, for per-sample Python code (Pipeline.python).
 #[pyclass(module = "forebay._forebay")]
 pub struct RowSource {
-    src: forebay_engine::rows::RowSource,
+    src: Unattached<forebay_engine::rows::RowSource>,
     #[pyo3(get)]
     len: u64,
     #[pyo3(get)]
@@ -3392,7 +3427,7 @@ impl RowSource {
         Ok(RowSource {
             len: src.len(),
             columns: src.columns().to_vec(),
-            src,
+            src: Unattached::new(src),
         })
     }
 
@@ -3512,7 +3547,7 @@ impl RowSource {
 
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
-    lane: Mutex<TLane>,
+    lane: Unattached<Mutex<TLane>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -3610,7 +3645,7 @@ impl TensorLane {
         let lane = py.detach(|| TLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(TensorLane {
-            lane: Mutex::new(lane),
+            lane: Unattached::new(Mutex::new(lane)),
             len,
         })
     }
@@ -3939,7 +3974,7 @@ impl AudioPlanner {
 
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
-    lane: Mutex<forebay_engine::audio::AudioLane>,
+    lane: Unattached<Mutex<forebay_engine::audio::AudioLane>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -4047,7 +4082,7 @@ impl AudioLane {
             .map_err(err)?;
         let len = lane.len();
         Ok(AudioLane {
-            lane: Mutex::new(lane),
+            lane: Unattached::new(Mutex::new(lane)),
             len,
         })
     }

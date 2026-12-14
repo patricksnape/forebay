@@ -6,7 +6,7 @@ use forebay_engine::{Device, Rank};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
 
-use crate::engine::{LaneTensor, Values, err, i64_buffer, locked, tuning_of};
+use crate::engine::{LaneTensor, Unattached, Values, err, i64_buffer, locked, tuning_of};
 
 /// FIM's Python form: (rate, spm_rate, prefix id, middle id, suffix id).
 type Fim = (f64, f64, i32, i32, i32);
@@ -30,6 +30,7 @@ fn token_cfg(
     dp_rank: u64,
     device: Option<usize>,
     max_batches_out: usize,
+    lookahead: usize,
     io_limit: usize,
     endpoint: Option<String>,
     region: &str,
@@ -60,6 +61,7 @@ fn token_cfg(
     };
     cfg.device = device.map_or(Device::Cpu, Device::Cuda);
     cfg.max_batches_out = max_batches_out;
+    cfg.lookahead = lookahead;
     cfg.io_limit = io_limit;
     cfg.endpoint = endpoint;
     cfg.region = region.into();
@@ -111,14 +113,14 @@ type NextTokens<'py> = (
 /// Token lane: windows of token shards as int64 (or int32) [B, seq + 1] batches.
 #[pyclass(module = "forebay._forebay")]
 pub struct TokenLane {
-    lane: Mutex<Lane>,
+    lane: Unattached<Mutex<Lane>>,
 }
 
 #[pymethods]
 impl TokenLane {
     #[new]
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
-        start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
+        start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
         shuffle_documents=false))]
@@ -141,6 +143,7 @@ impl TokenLane {
         dp_rank: u64,
         device: Option<usize>,
         max_batches_out: usize,
+        lookahead: usize,
         io_limit: usize,
         endpoint: Option<String>,
         region: &str,
@@ -178,6 +181,7 @@ impl TokenLane {
             dp_rank,
             device,
             max_batches_out,
+            lookahead,
             io_limit,
             endpoint,
             region,
@@ -199,7 +203,7 @@ impl TokenLane {
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         Ok(TokenLane {
-            lane: Mutex::new(lane),
+            lane: Unattached::new(Mutex::new(lane)),
         })
     }
 
@@ -262,7 +266,7 @@ pub struct TokenPlanner {
 impl TokenPlanner {
     #[new]
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
-        start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, io_limit=32, endpoint=None,
+        start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
         shuffle_documents=false))]
@@ -285,6 +289,7 @@ impl TokenPlanner {
         dp_rank: u64,
         device: Option<usize>,
         max_batches_out: usize,
+        lookahead: usize,
         io_limit: usize,
         endpoint: Option<String>,
         region: &str,
@@ -319,6 +324,7 @@ impl TokenPlanner {
             dp_rank,
             device,
             max_batches_out,
+            lookahead,
             io_limit,
             endpoint,
             region,
@@ -365,6 +371,17 @@ impl TokenPlanner {
     /// out).
     fn source_samples(&self, steps: u64) -> Vec<u64> {
         self.planner.opened.source_samples(steps)
+    }
+
+    /// What the lane holds while it runs: its read arena, staging regions and output batches.
+    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        crate::engine::footprint_dicts(py, forebay_engine::tokens::footprint(&self.cfg))
+    }
+
+    /// The steps the lane reads ahead of the one it assembles.
+    #[getter]
+    fn lookahead(&self) -> usize {
+        self.cfg.lookahead
     }
 
     /// Windows of one epoch: every source's windows once.

@@ -1,6 +1,6 @@
 [package]
 name = "forebay-core"
-description = "Pinned arenas, refcounted buffers, stage graph executor, backpressure and stats."
+description = "Memory arenas and refcounted buffers, measurement helpers and the CPU cache topology."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

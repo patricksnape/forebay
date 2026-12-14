@@ -400,7 +400,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                 for name, v in ((Meta.ROW, rows), (Meta.POSITION, positions), (Meta.EPOCH, epochs),
                                 (Meta.DRAW, draws), (Meta.FAILURES, len(fails))):
                     batch.setdefault(name.value, v)
-            pipe._state["step"] = s + 1
+            pipe._propose(s + 1)
             yield s, batch
     finally:
         stop.set()

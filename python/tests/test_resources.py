@@ -1,5 +1,7 @@
 """Pipeline.resources(): the allocations each lane reports are the ones it makes, knobs move them, and the notes
 follow the totals."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -71,3 +73,37 @@ def test_a_short_place_gets_a_note(ds, monkeypatch):
     rep = _image(ds).resources()
     assert any(n.startswith("host memory is short") for n in rep.notes), rep.notes
     assert rep.as_dict()["available"]["host"] == 1 << 20
+
+
+def _token_pipe(tmp_path, tuning=None):
+    np.save(tmp_path / "ids.npy", np.arange(5000, dtype=np.int32))
+    text = forebay.index.tokens(str(tmp_path / "text"), str(tmp_path / "ids.npy"))
+    p = forebay.Pipeline(forebay.Plan(text.dataset, global_batch_size=8, seed=0)).tokens(seq_len=64)
+    return p.to_numpy(tuning=tuning)
+
+
+def test_a_token_lane_reports_its_allocations_and_takes_the_lookahead(tmp_path):
+    rep = _token_pipe(tmp_path).resources()
+    assert {u.what for u in rep.uses if u.lane == "tokens"} == {"read arena", "staging regions", "output batches"}
+    batch = 8 * 65 * 8  # ([batch, seq + 1] int64 ids)
+    assert _use(rep, "staging regions").bytes == (4 + 2) * batch  # (the default look-ahead, plus two uploading)
+    for depth in (2, 8):
+        pipe = _token_pipe(tmp_path, forebay.Tuning(loader=forebay.tuning.Loader(lookahead=depth)))
+        args, kw = pipe._token_args()
+        assert forebay._forebay.TokenPlanner(*args, **kw).lookahead == depth  # (the native setting)
+        assert _use(pipe.resources(), "staging regions").bytes == (depth + 2) * batch
+    it = iter(_token_pipe(tmp_path, forebay.Tuning(loader=forebay.tuning.Loader(lookahead=2))))
+    next(it)  # (the lane opens with that look-ahead)
+    it.close()
+
+
+def test_each_image_column_reports_its_own_arena_and_staging(ds, tmp_path):
+    paths = sorted(str(p) for p in Path(ds).parent.glob("*.jpg"))
+    forebay.index.table(str(tmp_path / "two"), {"image": paths, "second": paths, "label": [0] * len(paths)},
+                        files={"image": forebay.index.File(), "second": forebay.index.File()})
+    base = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "two")), global_batch_size=8, seed=0)).image()
+    one = base.transform(forebay.Resize((12, 12))).to_numpy().resources()
+    two = base.image(column="second").transform(forebay.Resize((12, 12))).to_numpy().resources()
+    assert [u.lane for u in one.uses if u.what == "read arena"] == ["image"]
+    assert sorted(u.lane for u in two.uses if u.what == "read arena") == ["image image", "image second"]
+    assert sorted(u.lane for u in two.uses if u.what == "staging regions") == ["image image", "image second"]

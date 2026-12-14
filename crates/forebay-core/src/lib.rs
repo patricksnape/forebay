@@ -1,4 +1,4 @@
-//! Pinned arenas, refcounted buffers, stage graph executor, backpressure and stats.
+//! Memory arenas and refcounted buffers, measurement helpers and the CPU cache topology.
 pub mod arena;
 pub mod stats;
 pub mod topology;

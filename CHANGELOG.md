@@ -492,6 +492,23 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A pipeline of several lanes (image columns with tensors, several image columns, several cameras) could deliver
+  and checkpoint a misaligned step when an image read failure shifted one lane while another lane replaced a failed
+  sample: the replacement hid the shift. The lanes' rows, positions, epochs and draw keys (a camera's clip unit too)
+  are compared before any replacement, and a step on which they differ raises before it is delivered.
+- A `.map` that raised, or a batch that exceeded `max_failures` / `max_failure_rate`, could leave `state_dict()`
+  past the batch the loop never received, or count it in `stats()`, so a resumed run skipped it. Progress and the
+  delivery counters change together, right before a batch is yielded, for `steps()`, `epoch()`, prefetching and
+  several devices; the failure limits are checked against the totals with the batch.
+- `explain()` divided the waits of the last 10,000 batches by the whole run's time, so a long run looked
+  training-bound; it uses the run's total wait. `stats()["wait_ms_mean"]` is the whole run's mean too. Every
+  report sets `loader_bound` from one verdict, at a tenth of the time waited (the token and `.python` reports left it
+  unset or used a fifth).
+- Closing or dropping a pipeline whose lanes were computing a `forebay.Order` epoch could hang the process: a lane
+  is dropped with the GIL released.
+- `Tuning(loader=Loader(lookahead=))` did not reach the token lane, so `forebay.tune` compared identical settings.
+- `resources()` lists the token lane's read arena, staging regions and output batches, and each image column of a
+  pipeline with several.
 - A list column whose lists were all empty (a table of conversations none of which has an image, say) was stored as
   a column of strings and missing from `.fields`; it is a list column of numbers, delivered empty with its offsets.
 - An image lane that resizes on the CPU replaced a failed sample of a 16-bit, float or multi-band image column with

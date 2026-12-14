@@ -30,13 +30,14 @@ the pipeline for at least a few hundred samples, then call it. Start-up is exclu
 ```
 
 The loop here does nothing but take a mean, so it waits for the loader 65% of the time, and `loader_bound`
-is `True`. In a real run, that wait is the number to read, not the loader's own rate.
+is `True`. In a real run, that wait is the number to read, not the loader's own rate. The share is the time
+waited over the time run, both counted from the first batch to the latest, however long the run.
 
 | `Report` field | Content |
 |---|---|
 | `summary` | lines of text: the delivered rate, decode work and thread utilisation, where the wait went, the tuning in effect, and the time to the first batch |
 | `findings` | a list of [`Finding`][forebay.explain.Finding]s, in order of estimated gain (below) |
-| `loader_bound` | `True` when the loop waited on the loader, `False` when it did not, `None` when this could not be determined |
+| `loader_bound` | `True` when the loop waited on the loader more than a tenth of the time, `False` when it did not, `None` when this could not be determined; the summary's verdict line says the same |
 | `hw_jpeg` | batched nvJPEG facts, for image pipelines that use it |
 | `as_dict()` | the same as JSON-ready data, with enums as their wire names, for logging |
 
@@ -68,8 +69,9 @@ What `explain` looks at depends on the lane. Some findings it can give:
 a pipeline that has none of the lanes it covers.
 
 [`Pipeline.stats`][forebay.Pipeline.stats] gives the raw counters behind `explain`. It reports the steps and
-samples delivered, `samples_per_s`, the time the consumer waited for a batch (`wait_ms_mean`,
-`wait_ms_p99`), and the IO scheduler's summary for each lane under `io`. Its rate counts from the start of
+samples delivered, `samples_per_s`, the time the consumer waited for a batch (`wait_ms_mean` over the whole
+run, `wait_ms_p99` over the last 10,000 batches), and the IO scheduler's summary for each lane under `io`. A
+batch that failed on its way to the loop (a `.map` that raised, a failure limit exceeded) is not counted. Its rate counts from the start of
 iteration, start-up included: 1,382/s above, against 32,814/s steady-state in `explain`. So compare a
 benchmark with `explain`'s rate, not with `stats()`. Use `stats()` for a logging hook and `explain()` for a
 diagnosis.

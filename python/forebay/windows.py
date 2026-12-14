@@ -301,5 +301,5 @@ def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
                   Meta.FAILURES.value: int(failures), "_valid": len(rows)})
         if fails_out is not None:
             fails_out.append(int(failures))
-        pipe._state["step"] = step + 1
+        pipe._propose(step + 1)
         yield step, b

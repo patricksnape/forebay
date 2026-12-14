@@ -325,14 +325,20 @@ step 0: failures 2, skipped 0, image (64, 3, 64, 64)
 raised: forebay: 3 failed samples in 128 delivered exceeds max_failures=2
 ```
 
-The limits are checked as batches arrive, so the error surfaces in your training loop. Three caveats:
+The limits are checked as batches arrive, against the totals with the batch being checked, so the error surfaces
+in your training loop. The batch that exceeds a limit is not delivered: `state_dict()` still names its step and
+`stats()` does not count it, so a run resumed from that checkpoint makes the same step next. A `.map` that raises
+leaves the checkpoint the same way. Three caveats:
 
 - **No limit is set by default.** A dataset that is entirely broken therefore trains on repeated copies of
   the few samples that loaded, without an error. Only a step in which every sample fails raises. Set
   `max_failures` or `max_failure_rate` for real runs, and check
   [`pipe.explain()`][forebay.Pipeline.explain], which reports the lanes' failure counters.
-- A multi-lane batch (two image columns, or several cameras) needs every item to be readable in every
-  lane, because the lanes must agree on the items. There, a skipped item is an error rather than a refill.
+- A multi-lane batch (image columns with tensors, two image columns, or several cameras) needs every item to
+  be readable in every lane, because the lanes must agree on the items. A sample that fails to decode in one
+  lane is replaced, whole, in every lane. A skipped item is an error rather than a refill: before any
+  replacement, the lanes' rows, positions, epochs and draw keys (and a camera's clip unit) are compared slot by
+  slot, and a step on which they differ raises before it is delivered, leaving the checkpoint at that step.
 - [`forebay.OnError`][forebay.OnError] applies only to [`Pipeline.python`][forebay.Pipeline.python].
   `RAISE` (the default) raises your function's exception. `REPLACE` counts it as a failure and fills the
   slot like any other failure.
