@@ -5,6 +5,7 @@ waiting in a lane's `next` returns) and closed when their loop ends. A loop that
 behind that a second loop of the same pipeline, or a new pipeline, would wait for."""
 from __future__ import annotations
 
+import sys
 from typing import Any, Callable
 
 import numpy as np
@@ -146,6 +147,7 @@ LEAKS = {
 }
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the resident set from /proc/self/statm")
 @pytest.mark.parametrize("kind", sorted(LEAKS))
 def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(data: dict[str, str], kind: str) -> None:
     """Twenty loops that end in an error, each pipeline kept alive in a reference cycle with its traceback (as a
@@ -153,7 +155,6 @@ def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(data: dict[str, str]
     process's resident memory stays flat (a lane holds its read arena and buffers: tens of MiB each)."""
     import os
     import subprocess
-    import sys
     import textwrap
 
     code = f"""
@@ -178,9 +179,11 @@ def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(data: dict[str, str]
             except ValueError as e:
                 kept.append((pipe, e, e.__traceback__))  # (a cycle: the frames hold the pipeline)
             sizes.append(rss())
-            if sizes[-1] - sizes[0] > 1024:  # (a lane kept per loop: stop before the machine runs short)
+            if min(sizes[-3:]) - sizes[0] > 1024:  # (a lane kept per loop: stop before the machine runs short)
                 break
-        grew = sizes[-1] - sizes[min(4, len(sizes) - 1)]
+        # (what stays: the lowest of the last five loops against the lowest of the first five; memory a loop is
+        # still giving back as it is sampled shows in one sample, not in all five)
+        grew = min(sizes[-5:]) - min(sizes[:5])
         print("ok" if len(sizes) == 20 and grew < 64 else f"grew {{grew:.0f}} MiB: {{[round(s) for s in sizes]}}")
         """
     out = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,
