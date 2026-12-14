@@ -6,6 +6,7 @@ use forebay_engine::tokens::{
     PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
 };
 use forebay_engine::{Device, Rank};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
 
@@ -116,7 +117,9 @@ type NextTokens<'py> = (
 /// Token lane: windows of token shards as int64 (or int32) [B, seq + 1] batches.
 #[pyclass(module = "forebay._forebay")]
 pub struct TokenLane {
-    lane: Unattached<Mutex<Lane>>,
+    /// The started lane; `None` once closed (closing frees its arena and buffers at once, not when Python collects
+    /// the lane object).
+    lane: Unattached<Mutex<Option<Lane>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
 }
@@ -215,17 +218,17 @@ impl TokenLane {
             .map_err(err)?;
         Ok(TokenLane {
             stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(lane)),
+            lane: Unattached::new(Mutex::new(Some(lane))),
         })
     }
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self, py: Python<'_>) -> String {
-        locked(py, &self.lane, |l| l.io_stats())
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open(py, &self.lane, |l| l.io_stats())
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTokens<'py>> {
-        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
+        let b = open(py, &self.lane, |l| l.next_batch())?.map_err(err)?;
         let buf = |v: &[u64]| i64_buffer(py, v.iter().map(|&x| x as i64));
         let i32s = |v: &[i32]| {
             PyByteArray::new(
@@ -262,17 +265,32 @@ impl TokenLane {
         self.stop.stop();
     }
 
-    /// Stop the lane and join its threads; raise an error that arrived after the last batch. Signals the lane
-    /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
+    /// Stop the lane, join its threads and free its memory; raise an error that arrived after the last batch.
+    /// Signals the lane before it waits for the lock, so a pending `next` returns. A second call does nothing; any
+    /// other method after it raises.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
-        locked(py, &self.lane, |l| l.finish()).map_err(err)
+        locked(py, &self.lane, |l| match l.take() {
+            Some(mut lane) => lane.finish(), // (then dropped here, with the GIL released)
+            None => Ok(()),
+        })
+        .map_err(err)
     }
 
     /// (chunks, bytes) the lane holds after the step it last assembled.
-    fn held(&self, py: Python<'_>) -> (u64, u64) {
-        locked(py, &self.lane, |l| l.held())
+    fn held(&self, py: Python<'_>) -> PyResult<(u64, u64)> {
+        open(py, &self.lane, |l| l.held())
     }
+}
+
+/// Run `f` on the lane under its lock (see `locked`), or raise once the lane is closed.
+fn open<R: Send>(
+    py: Python<'_>,
+    lane: &Mutex<Option<Lane>>,
+    f: impl FnOnce(&mut Lane) -> R + Send,
+) -> PyResult<R> {
+    locked(py, lane, |l| l.as_mut().map(f))
+        .ok_or_else(|| PyRuntimeError::new_err("forebay: the token lane is closed"))
 }
 
 /// What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`).

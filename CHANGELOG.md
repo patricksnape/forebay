@@ -498,6 +498,8 @@ All notable changes to forebay are recorded here. The format follows
   waits for a lane's pending batch first.
 - A tensor pipeline over a window plan raises the error that stopped planning its next step, after the steps before
   it, instead of `lane stopped`.
+- Ending a loop over a token lane frees the lane's read arena and buffers at once. They were held until Python's
+  cycle collector ran, which with the GIL disabled could exhaust memory over repeated loops.
 - A pipeline of several lanes (image columns with tensors, several image columns, several cameras) could deliver
   and checkpoint a misaligned step when an image read failure shifted one lane while another lane replaced a failed
   sample: the replacement hid the shift. The lanes' rows, positions, epochs and draw keys (a camera's clip unit too)
