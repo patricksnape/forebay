@@ -1,18 +1,20 @@
-"""Paired benchmark gate: a candidate build against a baseline build, in alternating order.
+"""Benchmark gate: a candidate build against a stored reference of the baseline build, or paired with it.
 
-    python bench/gate/paired.py data --data DIR
-    python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --data DIR --out OUT [--pairs 10]
-        [--seconds 20] [--workloads tokens tokens-packed tensor-raw tensor-fbzc fields image image-fields fields-lists
-        tensor-lists audio-budget audio-replace patches patches-replace image-tensor vlm zarr]
+    python bench/gate/paired.py data [--data DIR]
+    python bench/gate/paired.py reference --python PYTHON --out DIR [--runs 15] [--label REV] [--workloads ...]
+    python bench/gate/paired.py check --reference DIR --candidate PYTHON [--runs 5] [--drift-runs 2]
+        [--baseline PYTHON] [--out DIR] [--workloads ...]
+    python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --out OUT [--pairs 10] [--workloads ...]
     python bench/gate/paired.py report OUT [MORE ...]
+
+`bench/gate/README.md` says when to use which command, and which workloads exercise each shared module.
 
 `data` makes the synthetic datasets (deterministic: the same bytes on every run) and indexes the image folder in
 place. The token workloads read `bench/tokens/corpus.py`'s corpora (`--tokens`, `--tokens-small`), warm.
 
-`run` takes two Python interpreters, each with a forebay build installed (two virtual environments). Each
-workload first runs once per build to warm the page cache (discarded), then `--pairs` times per build: pair `i`
-runs the baseline first when `i` is even and the candidate first when it is odd, each run in a fresh process.
-A run times delivery for `--seconds` (and at least 10 batches) after 10 warm-up batches and records:
+Every command takes Python interpreters, each with a forebay build installed (one virtual environment per
+build), and runs each measurement in a fresh process of that interpreter. A run times delivery for `--seconds`
+(and at least 10 batches) after 10 warm-up batches and records:
 
 - the throughput (samples per second over the timed window, the GPU work included: the window ends with a
   device synchronisation);
@@ -20,41 +22,82 @@ A run times delivery for `--seconds` (and at least 10 batches) after 10 warm-up 
 - the p95 and p99 of the time the loop waited in `next()`;
 - the peak device memory of the process (NVML) and the peak resident pinned host memory (CUDA's host mappings in
   `/proc/self/smaps`), sampled every 0.5 s;
-- the bytes the lanes' IO schedulers read, and the bytes the process read through system calls (`rchar`);
-- the CPU time of the process (every thread, user and system) per sample over the timed window.
+- the bytes the lanes' IO schedulers read, and the bytes the process read through system calls (`rchar`), in
+  total and per delivered sample;
+- the CPU time of the process (every thread, user and system) per sample over the timed window;
+- the failed samples the batches of the timed window report (`batch["failures"]`).
+
+`reference` measures one build: per workload a discarded warm run, then `--runs` runs. It stores the runs
+(`runs.jsonl`) and `summary.json`: per workload the median throughput, a bootstrap 95% interval of that median, the
+run-to-run coefficient of variation and the medians of the other measures, with the machine's fingerprint (GPU and
+driver, kernel, CPU model and governor, memory), the build's identity (a hash of its installed package) and the
+harness's (a hash of the measurement code, and one per workload of its pipeline). Rerun into the same directory, it
+completes the workloads that have fewer runs.
+
+`check` runs the candidate `--runs` times per workload, interleaved with `--drift-runs` fresh runs of the
+reference's build, after a discarded warm run. It refuses a verdict (DRIFT) when the fresh baseline median is further
+from the stored one than the workload's drift tolerance (`drift_tolerance`: at least 2%, wider for a workload whose
+stored runs vary more), or when the machine, the baseline build or the harness differs from the reference's.
+Otherwise the ratio is the candidate's median over the stored median, with a bootstrap 95% interval that resamples
+both: `pass` when the ratio and the interval's lower bound are at least 0.98, `pass?` when only the ratio is, `FAIL`
+below. It prints the other measures' medians beside the stored ones and marks those more than 10% worse. Exit
+status: 3 on any DRIFT, else 1 on any FAIL, else 2 on any `pass?` (escalate: it prints the `run` command), else 0.
+
+`run` takes two builds and alternates them: each workload first runs once per build to warm the page cache
+(discarded), then `--pairs` times per build; pair `i` runs the baseline first when `i` is even and the candidate
+first when it is odd.
 
 `report` prints, per workload, the candidate/baseline throughput ratio with a 95% confidence interval from the
 paired log-ratios (Student's t, and a bootstrap of the pairs' mean), and the medians of the other measures for
 each build. The gate passes a workload when the ratio is at least 0.98 (within 2%: a rebuild of the same code moves
 some workloads by about 1%); a pass whose interval's lower bound is under 0.98 is marked `pass?`, worth a second
-run when the medians of the other measures moved too. Runs of the same builds
-in several directories (`report OUT MORE ...`) are pooled.
+run when the medians of the other measures moved too. Runs of the same builds in several directories
+(`report OUT MORE ...`) are pooled.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import inspect
 import json
 import math
 import os
+import platform
 import random
+import shlex
 import statistics
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve()
 SCRATCH = Path.home() / ".cache" / "claude-scratch"
 WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "image", "image-fields", "fields-lists",
-             "tensor-lists", "audio-budget", "audio-replace", "patches", "patches-replace", "image-tensor"]
-#: Workloads of paths newer than some baselines (run them by name with --workloads): conversations with images through
-#: the image_tiles decoder (needs transformers and SmolVLM's processor), and Zarr windows (needs zarr).
-NEW = ["vlm", "zarr"]
+             "tensor-lists", "audio-budget", "audio-replace", "patches", "patches-replace", "image-tensor", "vlm",
+             "zarr", "npy", "pointcloud", "video", "image-window", "image-rule", "image-augment", "image-geometric",
+             "image-kernel", "tensor-offsets", "image-pack", "image-cpu", "tensor-cpu", "audio-cpu", "patches-cpu",
+             "video-cpu", "tensor-replace", "video-replace", "npy-replace"]
+#: Workloads left out of the default list (run them by name with --workloads). image-replace: the baseline build
+#: (2723510) fails it (two of its corrupt JPEGs break off inside the header, and a CPU decode thread that met one
+#: failed every later image or never returned); builds after 2723510 run it, so check it with `run` or `one` only,
+#: never against a stored reference of the baseline. About 0.1% of its samples fail, not 1%: garbage entropy-coded
+#: data decodes without an error unless a crop's rows reach the end of the data.
+NEW = ["image-replace"]
 GATE = 0.98
+#: The smallest drift tolerance: `check` gives a verdict while the fresh baseline median is within
+#: `drift_tolerance` of the stored median, which is at least this and wider for workloads whose runs vary more.
+DRIFT = 0.02
+#: The normal quantile of the drift test (two-sided 99%): a stable baseline crosses the noise term about once in 100.
+DRIFT_Z = 2.576
+#: How much worse (relative) another measure may get before `check` marks it.
+WORSE = 0.10
+#: The version of the measurement: bump it when a recorded figure changes meaning.
+HARNESS = 2
 
 # ------------------------------------------------------------------------------------------- data
 
@@ -182,14 +225,162 @@ def make_data(data: Path, images: Path) -> None:
             ts.append(str(t))
         forebay.index.table(str(data / "image-tensor" / "ds"), {"image": jpegs, "t": ts},
                             files={"image": forebay.index.File(), "t": forebay.index.File()})
-    _make_new(data, images)
+    _make_decoded(data)
+    _make_video(data)
+    _make_images(data, images)
+    _make_failing(data, images)
+    _make_optional(data, images)
     print("data ready in", data)
 
 
-def _make_new(data: Path, images: Path) -> None:
-    """The NEW workloads' data, each when its libraries are installed."""
+def _npy_bytes(a: Any) -> bytes:
+    import io
+
+    import numpy as np
+
+    buf = io.BytesIO()
+    np.save(buf, a)
+    return buf.getvalue()
+
+
+def _ply_bytes(points: Any, intensity: Any) -> bytes:
+    """A binary little-endian PLY file of float32 x, y, z and intensity per vertex."""
+    import numpy as np
+
+    head = (f"ply\nformat binary_little_endian 1.0\nelement vertex {len(points)}\nproperty float x\n"
+            "property float y\nproperty float z\nproperty float intensity\nend_header\n")
+    return head.encode() + np.concatenate([points, intensity[:, None]], 1).astype("<f4").tobytes()
+
+
+def _make_decoded(data: Path) -> None:
+    """The decoder lanes' datasets: .npy blobs and PLY point clouds, each row beside a label."""
+    import numpy as np
+    from forebay import writer
+
+    if not (data / "npy" / "_forebay").exists():
+        # (65536 rows, each a float32 .npy array of 8 to 64 rows of 16: about 150 MB)
+        n, group = 65536, 4096
+
+        def arrays() -> Iterator[dict[str, Any]]:
+            for g in range(n // group):
+                rng = np.random.default_rng(2000 + g)
+                lens = rng.integers(8, 65, group)
+                yield {"emb": [_npy_bytes(rng.standard_normal((int(k), 16), np.float32)) for k in lens],
+                       "label": (np.arange(g * group, (g + 1) * group) % 1000).tolist()}
+
+        writer.write(str(data / "npy"), {"emb": writer.Blob(), "label": np.int64}, arrays(), group_rows=group)
+    if not (data / "pointcloud" / "_forebay").exists():
+        # (2048 clouds of 1024 to 8192 points with an intensity each, in binary PLY: about 150 MB)
+        n, group = 2048, 256
+
+        def clouds() -> Iterator[dict[str, Any]]:
+            for g in range(n // group):
+                rng = np.random.default_rng(3000 + g)
+                lens = rng.integers(1024, 8193, group)
+                yield {"cloud": [_ply_bytes(rng.uniform(-50, 50, (int(k), 3)).astype(np.float32),
+                                            rng.random(int(k), np.float32)) for k in lens],
+                       "label": (np.arange(g * group, (g + 1) * group) % 40).tolist()}
+
+        writer.write(str(data / "pointcloud"), {"cloud": writer.Blob(), "label": np.int64}, clouds(),
+                     group_rows=group)
+
+
+def _make_video(data: Path) -> None:
+    """The video dataset: synthetic H.264 clips made by ffmpeg, indexed in place (when ffmpeg is installed)."""
+    import shutil
+
+    import forebay
+
+    if shutil.which("ffmpeg") is None or (data / "video" / "ds" / "_forebay").exists():
+        return
+    # (100 clips of 160 frames at 256 x 256 and 25 fps, a keyframe every 32 frames: ffmpeg's moving test pattern, its
+    # hue turned per clip, encoded by libx264 on one thread so that the same ffmpeg makes the same bytes)
+    clips = data / "video" / "clips"
+    clips.mkdir(parents=True, exist_ok=True)
+    for i in range(100):
+        pattern = f"testsrc2=size=256x256:rate=25,hue=h={i * 7}"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", pattern, "-frames:v", "160",
+                        "-c:v", "libx264", "-threads", "1", "-g", "32", "-pix_fmt", "yuv420p",
+                        "-fflags", "+bitexact", "-flags:v", "+bitexact", str(clips / f"{i:02d}.mp4")], check=True)
+    forebay.index.files(str(data / "video" / "ds"), str(clips / "*.mp4"), column="media")
+
+
+def _jpegs(images: Path) -> list[Path]:
+    return sorted(images.glob("**/*.JPEG"))
+
+
+def _make_images(data: Path, images: Path) -> None:
+    """The image folder as a labelled table (by class directory) and as a JPEG pack, nothing decoded."""
+    import forebay
+    from forebay import writer
+
+    jpegs = _jpegs(images)
+    classes = sorted({p.parent.name for p in jpegs})
+    if not (data / "image-labelled" / "_forebay").exists():
+        # (the image folder's files in place, each labelled by its class directory: 10 classes)
+        forebay.index.table(str(data / "image-labelled"), {"image": [str(p) for p in jpegs],
+                                                           "label": [classes.index(p.parent.name) for p in jpegs]},
+                            files={"image": forebay.index.File()})
+    if not (data / "pack" / "images.idx").exists():
+        # (the image folder's JPEGs back to back in images.pack, in a random order fixed by the seed; the pack's
+        # root is the directory of the class directories)
+        writer.build_pack(str(jpegs[0].parent.parent), str(data / "pack"), 0)
+
+
+def _make_failing(data: Path, images: Path) -> None:
+    """The datasets of the failure workloads: about 1% of the samples fail to decode, at fixed rows."""
+    import forebay
+    import numpy as np
+    from forebay import writer
+
+    def bad(size: int) -> bytes:  # (bytes no decoder reads, of the given size)
+        return (bytes(range(256)) * (size // 256 + 1))[:size]
+
+    jpegs = _jpegs(images)
+    classes = sorted({p.parent.name for p in jpegs})
+    if not (data / "image-replace" / "ds" / "_forebay").exists():
+        # (the labelled image table with every 100th JPEG replaced by a file of the same size, its header intact and
+        # its entropy-coded data garbage)
+        (data / "image-replace").mkdir(exist_ok=True)
+        paths = []
+        for i, p in enumerate(jpegs):
+            if i % 100 == 37:
+                b = p.read_bytes()
+                q = data / "image-replace" / f"{i:05d}.JPEG"
+                q.write_bytes(b[:len(b) // 8] + bad(len(b) - len(b) // 8))
+                p = q
+            paths.append(str(p))
+        labels = [classes.index(p.parent.name) for p in jpegs]
+        forebay.index.table(str(data / "image-replace" / "ds"), {"image": paths, "label": labels},
+                            files={"image": forebay.index.File()})
+    if not (data / "tensor-replace" / "ds" / "_forebay").exists():
+        # (a float32 (16,) tensor per file, one file per image of the folder, every 100th file 4 bytes short)
+        (data / "tensor-replace" / "t").mkdir(parents=True, exist_ok=True)
+        ts = []
+        for i in range(len(jpegs)):
+            t = data / "tensor-replace" / "t" / f"{i:05d}.f32"
+            v = np.full(16, i, np.float32).tobytes()
+            t.write_bytes(v[:-4] if i % 100 == 37 else v)
+            ts.append(str(t))
+        forebay.index.table(str(data / "tensor-replace" / "ds"), {"t": ts}, files={"t": forebay.index.File()})
+    if not (data / "npy-replace" / "_forebay").exists():
+        # (16384 rows of npy's arrays, every 100th blob replaced by bytes of the same size that do not parse)
+        n, group = 16384, 4096
+
+        def arrays() -> Iterator[dict[str, Any]]:
+            for g in range(n // group):
+                rng = np.random.default_rng(2000 + g)
+                lens = rng.integers(8, 65, group)
+                blobs = [_npy_bytes(rng.standard_normal((int(k), 16), np.float32)) for k in lens]
+                yield {"emb": [bad(len(b)) if (g * group + j) % 100 == 37 else b for j, b in enumerate(blobs)],
+                       "label": (np.arange(g * group, (g + 1) * group) % 1000).tolist()}
+
+        writer.write(str(data / "npy-replace"), {"emb": writer.Blob(), "label": np.int64}, arrays(), group_rows=group)
+
+
+def _make_optional(data: Path, images: Path) -> None:
+    """The datasets that need optional libraries, each when its library is installed."""
     import importlib.util
-    import json
 
     import forebay
     import numpy as np
@@ -223,78 +414,357 @@ def _make_new(data: Path, images: Path) -> None:
                                "HuggingFaceTB/SmolVLM-256M-Instruct", column=forebay.index.Chat(images="images"))
 
 
-# ------------------------------------------------------------------------------------------- one run
+# ------------------------------------------------------------------------------------------- workloads
+#
+# Each workload's pipeline is a function of its own: its source's hash is part of the reference's fingerprint, so a
+# changed workload refuses comparison with numbers measured before the change. Every workload runs on the baseline
+# build too: use only API that the baseline (2723510) has.
+
+#: A workload's pipeline from its name, the data directory and the two token corpora.
+Builder = Callable[[str, Path, Path, Path], Any]
+PIPELINES: dict[str, Builder] = {}
+
+
+def _workload(*names: str) -> Callable[[Builder], Builder]:
+    def register(f: Builder) -> Builder:
+        for n in names:
+            PIPELINES[n] = f
+        return f
+
+    return register
+
+
+@_workload("tokens")
+def _tokens(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (docs/guides/language-models.md's table: Shuffle.GLOBAL, seq_len 2048, batches of 32, int64 on the host)
+    plan = forebay.Plan(forebay.Dataset(str(tokens / "megatron")), global_batch_size=32, seed=0)
+    return forebay.Pipeline(plan).tokens(seq_len=2048).to_numpy()
+
+
+@_workload("tokens-packed")
+def _tokens_packed(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    plan = forebay.Plan(forebay.Dataset(str(tokens_small / "megatron")), global_batch_size=32, seed=0)
+    return forebay.Pipeline(plan).tokens(seq_len=1023, packing=forebay.DocumentPacking()).to_numpy()
+
+
+@_workload("tensor-raw", "tensor-fbzc")
+def _tensor(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    plan = forebay.Plan(forebay.Dataset(str(data / name)), global_batch_size=256, seed=0)
+    return forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64)).to_torch("cuda:0")
+
+
+@_workload("fields")
+def _fields(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    plan = forebay.Plan(forebay.Dataset(str(data / "fields")), global_batch_size=8192, seed=0)
+    return forebay.Pipeline(plan).fields("uid", "label", "weight", "flag").to_numpy()
+
+
+@_workload("fields-lists")
+def _fields_lists(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (a list field beside a scalar one, fields alone)
+    plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=8192, seed=0)
+    return forebay.Pipeline(plan).fields("uid", "hist").to_numpy()
+
+
+@_workload("tensor-lists")
+def _tensor_lists(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (a list field placed by the tensor lane beside its tensor, on the GPU)
+    plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=4096, seed=0)
+    return forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (16,)).fields("uid", "hist").to_torch("cuda:0")
+
+
+@_workload("audio-budget", "audio-replace")
+def _audio(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (duration buckets and a padded budget of seconds per batch: the shared cost rule's planner; audio-replace: the
+    # same plan over clips of which every 50th does not decode, each replaced, whole, in its batch, and a batch of
+    # one failed clip delivered)
+    ds = "audio" if name == "audio-budget" else "audio-replace"
+    plan = forebay.Plan(forebay.Dataset(str(data / ds / "ds")), global_batch_size=64, seed=0)
+    pipe = forebay.Pipeline(plan).audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6),
+                                        budget=forebay.Budget(seconds=60, flush_epochs=True))
+    if name == "audio-replace":
+        return pipe.to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER)
+    return pipe.to_torch("cuda:0")
+
+
+@_workload("patches", "patches-replace")
+def _patches(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (64^3 patches of 128^3 volumes, MONAI-style; patches-replace: the patches of every 8th volume fail, each
+    # replaced, whole, in its batch)
+    forebay._forebay.inject_failures(decode_rows=list(range(3, 32, 8)) if name == "patches-replace" else [])
+    plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0)
+    return (forebay.Pipeline(plan).patches(size=(64, 64, 64), samples=4)
+            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+
+
+@_workload("image-tensor")
+def _image_tensor(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (the join of two lanes over one plan: images beside a tensor column)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+            .tensor("t", forebay.DType.FLOAT32, (16,)).to_torch("cuda:0"))
+
+
+@_workload("zarr")
+def _zarr(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (overlapping windows of a Zarr v3 array, the decoded pool at 256 MiB)
+    plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "windows")), global_batch_size=32, seed=0)
+    return forebay.Pipeline(plan).windows().to_numpy(
+        tuning=forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256)))
+
+
+@_workload("vlm")
+def _vlm(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (conversations with images: the image_tiles decoder beside the list fields, on the GPU)
+    plan = forebay.Plan(forebay.Dataset(str(data / "vlm" / "ds")), global_batch_size=8, seed=0)
+    return (forebay.Pipeline(plan).lane(forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES))
+            .fields(*forebay.index.Chat.COLUMNS).to_torch("cuda:0"))
+
+
+@_workload("npy")
+def _npy(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (ragged float32 arrays through the npy decoder, beside a scalar field, on the GPU)
+    plan = forebay.Plan(forebay.Dataset(str(data / "npy")), global_batch_size=256, seed=0)
+    dec = forebay.Decoder("npy", column="emb", options={"dtype": "float32", "row": [16]})
+    return forebay.Pipeline(plan).lane(dec).fields("label").to_torch("cuda:0")
+
+
+@_workload("pointcloud")
+def _pointcloud(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (ragged points and intensities through the pointcloud decoder, beside a scalar field, on the GPU)
+    plan = forebay.Plan(forebay.Dataset(str(data / "pointcloud")), global_batch_size=32, seed=0)
+    dec = forebay.Decoder("pointcloud", column="cloud", options={"intensity": True})
+    return forebay.Pipeline(plan).lane(dec).fields("label").to_torch("cuda:0")
+
+
+@_workload("video")
+def _video(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (clips of 16 consecutive frames at the stored size, decoded by NVDEC)
+    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0)
+    return forebay.Pipeline(plan).video(frames=16, decode=forebay.VideoDecode.NVDEC).to_torch("cuda:0")
+
+
+@_workload("image", "image-fields")
+def _image(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (image-fields: the image lane with dataset fields projected from its selection)
+    mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
+    p = (forebay.Pipeline(plan).image()
+         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std)))
+    return (p.fields("class", "width", "height") if name == "image-fields" else p).to_torch("cuda:0")
+
+
+#: The image workloads' transform chain: sizing and flip in the decoder, then the augment stage's Normalize.
+MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+
+
+@_workload("image-window", "image-rule")
+def _image_window(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (a window plan: blocks of adjacent rows read whole into a pool, each read serving up to 4 uses, decoded once
+    # into a 256 MiB GPU pool; image-rule: the labelled table, every batch 8 classes of 16 images)
+    window = forebay.StorageWindow(reuse=4, pool_mb=256, block_mb=16)
+    if name == "image-window":
+        plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0, window=window)
+    else:
+        plan = forebay.Plan(forebay.Dataset(str(data / "image-labelled")), global_batch_size=128, seed=0,
+                            window=window, rule=forebay.PerBatch("label", k=16))
+    return (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+            .to_torch("cuda:0", tuning=forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=256))))
+
+
+@_workload("image-augment")
+def _image_augment(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (every photometric kind of the augment stage after the decoder's crop and flip)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
+                       forebay.GaussianBlur(23, (0.1, 2.0), 0.5), forebay.Normalize(MEAN, STD),
+                       forebay.RandomErasing(0.25))
+            .to_torch("cuda:0"))
+
+
+@_workload("image-geometric")
+def _image_geometric(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (geometric ops only: the geometric stage moves the image and a points target, the tensor column read as
+    # 8 points per image, with the same draws)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image().transform(forebay.Resize((256, 256)))
+            .tensor("t", forebay.DType.FLOAT32, (8, 2))
+            .transform(forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.3)), forebay.HFlip(0.5),
+                       targets={"t": forebay.Role.POINTS})
+            .to_torch("cuda:0"))
+
+
+@_workload("image-kernel")
+def _image_kernel(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+    import gate_kernels
+
+    # (a user Triton kernel stage after a resize and centre crop)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image().transform(forebay.Resize(256), forebay.CenterCrop(224))
+            .kernel(gate_kernels.jitter()).to_torch("cuda:0"))
+
+
+@_workload("tensor-offsets")
+def _tensor_offsets(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+    import numpy as np
+
+    # (tensor-raw's latents with 16 future rows of a float32 (7,) action per sample, within episodes of 128 rows)
+    n = 16384
+    actions = np.random.default_rng(5).standard_normal((n, 7)).astype(np.float32)
+    plan = forebay.Plan(forebay.Dataset(str(data / "tensor-raw")), global_batch_size=256, seed=0)
+    return (forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64))
+            .offsets(actions, list(range(16)), groups=np.arange(n) // 128, key="row").to_torch("cuda:0"))
+
+
+@_workload("image-pack")
+def _image_pack(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (the image folder as a local JPEG pack)
+    plan = forebay.Plan(forebay.Pack(str(data / "pack")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+            .to_torch("cuda:0"))
+
+
+@_workload("image-cpu")
+def _image_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (image's chain on a CPU pipeline: CPU decode, crop and resize, and the CPU augment stage)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+            .to_numpy())
+
+
+@_workload("tensor-cpu")
+def _tensor_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (tensor-fbzc on a CPU pipeline: the codec decoded on the CPU)
+    plan = forebay.Plan(forebay.Dataset(str(data / "tensor-fbzc")), global_batch_size=256, seed=0)
+    return forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64)).to_numpy()
+
+
+@_workload("audio-cpu")
+def _audio_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (audio-budget on a CPU pipeline)
+    plan = forebay.Plan(forebay.Dataset(str(data / "audio" / "ds")), global_batch_size=64, seed=0)
+    return (forebay.Pipeline(plan).audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6),
+                                         budget=forebay.Budget(seconds=60, flush_epochs=True)).to_numpy())
+
+
+@_workload("patches-cpu")
+def _patches_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (patches on a CPU pipeline)
+    forebay._forebay.inject_failures(decode_rows=[])
+    plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0)
+    return forebay.Pipeline(plan).patches(size=(64, 64, 64), samples=4).to_numpy()
+
+
+@_workload("video-cpu")
+def _video_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (video's clips decoded by libavcodec on a CPU pipeline)
+    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0)
+    return forebay.Pipeline(plan).video(frames=16, decode=forebay.VideoDecode.CPU).to_numpy()
+
+
+@_workload("image-replace")
+def _image_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (image's chain over the table in which every 100th JPEG does not decode: each replaced, whole, in its batch)
+    plan = forebay.Plan(forebay.Dataset(str(data / "image-replace" / "ds")), global_batch_size=128, seed=0)
+    return (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+
+
+@_workload("tensor-replace")
+def _tensor_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (a tensor per file, every 100th file too short: each replaced, whole, in its batch)
+    plan = forebay.Plan(forebay.Dataset(str(data / "tensor-replace" / "ds")), global_batch_size=256, seed=0)
+    return (forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (16,))
+            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+
+
+@_workload("video-replace")
+def _video_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (video with the decode of one clip in 100 failing (injected): each replaced, whole, in its batch)
+    forebay._forebay.inject_failures(decode_rows=[37])
+    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0)
+    return (forebay.Pipeline(plan).video(frames=16, decode=forebay.VideoDecode.NVDEC)
+            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+
+
+@_workload("npy-replace")
+def _npy_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
+    import forebay
+
+    # (npy over rows of which every 100th blob does not parse: each replaced, whole, in its batch)
+    plan = forebay.Plan(forebay.Dataset(str(data / "npy-replace")), global_batch_size=256, seed=0)
+    dec = forebay.Decoder("npy", column="emb", options={"dtype": "float32", "row": [16]})
+    return (forebay.Pipeline(plan).lane(dec).fields("label")
+            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 
 
 def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
-    import forebay
+    return PIPELINES[name](name, data, tokens, tokens_small)
 
-    if name == "tokens":
-        # (docs/guides/language-models.md's table: Shuffle.GLOBAL, seq_len 2048, batches of 32, int64 on the host)
-        plan = forebay.Plan(forebay.Dataset(str(tokens / "megatron")), global_batch_size=32, seed=0)
-        return forebay.Pipeline(plan).tokens(seq_len=2048).to_numpy()
-    if name == "tokens-packed":
-        plan = forebay.Plan(forebay.Dataset(str(tokens_small / "megatron")), global_batch_size=32, seed=0)
-        return forebay.Pipeline(plan).tokens(seq_len=1023, packing=forebay.DocumentPacking()).to_numpy()
-    if name in ("tensor-raw", "tensor-fbzc"):
-        plan = forebay.Plan(forebay.Dataset(str(data / name)), global_batch_size=256, seed=0)
-        return (forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64))
-                .to_torch("cuda:0"))
-    if name == "fields":
-        plan = forebay.Plan(forebay.Dataset(str(data / "fields")), global_batch_size=8192, seed=0)
-        return forebay.Pipeline(plan).fields("uid", "label", "weight", "flag").to_numpy()
-    if name == "fields-lists":
-        # (a list field beside a scalar one, fields alone)
-        plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=8192, seed=0)
-        return forebay.Pipeline(plan).fields("uid", "hist").to_numpy()
-    if name == "tensor-lists":
-        # (a list field placed by the tensor lane beside its tensor, on the GPU)
-        plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=4096, seed=0)
-        return (forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (16,)).fields("uid", "hist")
-                .to_torch("cuda:0"))
-    if name == "audio-budget":
-        # (duration buckets and a padded budget of seconds per batch: the shared cost rule's planner)
-        plan = forebay.Plan(forebay.Dataset(str(data / "audio" / "ds")), global_batch_size=64, seed=0)
-        return (forebay.Pipeline(plan)
-                .audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6), budget=forebay.Budget(seconds=60, flush_epochs=True))
-                .to_torch("cuda:0"))
-    if name == "audio-replace":
-        # (audio-budget's plan over clips of which every 50th does not decode: each replaced, whole, in its batch)
-        plan = forebay.Plan(forebay.Dataset(str(data / "audio-replace" / "ds")), global_batch_size=64, seed=0)
-        return (forebay.Pipeline(plan)
-                .audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6), budget=forebay.Budget(seconds=60, flush_epochs=True))
-                .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))  # (a batch of one failed clip)
-    if name in ("patches", "patches-replace"):
-        # (64^3 patches of 128^3 volumes, MONAI-style; patches-replace: the patches of every 8th volume fail, each
-        # replaced, whole, in its batch)
-        forebay._forebay.inject_failures(decode_rows=list(range(3, 32, 8)) if name == "patches-replace" else [])
-        plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0)
-        return (forebay.Pipeline(plan).patches(size=(64, 64, 64), samples=4)
-                .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
-    if name == "image-tensor":
-        # (the join of two lanes over one plan: images beside a tensor column)
-        plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)
-        return (forebay.Pipeline(plan).image()
-                .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-                .tensor("t", forebay.DType.FLOAT32, (16,)).to_torch("cuda:0"))
-    if name == "zarr":
-        # (overlapping windows of a Zarr v3 array, the decoded pool at 256 MiB)
-        plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "windows")), global_batch_size=32, seed=0)
-        return forebay.Pipeline(plan).windows().to_numpy(
-            tuning=forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256)))
-    if name == "vlm":
-        # (conversations with images: the image_tiles decoder beside the list fields, on the GPU)
-        plan = forebay.Plan(forebay.Dataset(str(data / "vlm" / "ds")), global_batch_size=8, seed=0)
-        return (forebay.Pipeline(plan).lane(forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES))
-                .fields(*forebay.index.Chat.COLUMNS).to_torch("cuda:0"))
-    if name in ("image", "image-fields"):
-        # (image-fields: the join, the image lane's selection with dataset fields projected from it)
-        mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
-        plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
-        p = (forebay.Pipeline(plan).image()
-             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std)))
-        return (p.fields("class", "width", "height") if name == "image-fields" else p).to_torch("cuda:0")
-    raise ValueError(name)
+
+# ------------------------------------------------------------------------------------------- one run
 
 
 class Sampler:
@@ -394,13 +864,15 @@ def one(name: str, data: Path, tokens: Path, tokens_small: Path, seconds: float,
     it = pipe.steps()
     _, b = next(it)
     first = time.perf_counter() - t0
+    delivered = _size(b)
     del b
     for _ in range(warmup):
         _, b = next(it)
+        delivered += _size(b)
     if torch is not None and torch.cuda.is_available():
         torch.cuda.synchronize()
     waits: list[float] = []
-    samples = batches = 0
+    samples = batches = failures = 0
     cpu0 = _cpu()
     start = time.perf_counter()
     while True:
@@ -409,6 +881,7 @@ def one(name: str, data: Path, tokens: Path, tokens_small: Path, seconds: float,
         waits.append(time.perf_counter() - a)
         samples += _size(b)
         batches += 1
+        failures += int(b.get("failures") or 0)
         del b
         if batches >= 10 and time.perf_counter() - start >= seconds:
             break
@@ -419,15 +892,75 @@ def one(name: str, data: Path, tokens: Path, tokens_small: Path, seconds: float,
     stats = pipe.stats()
     sampler.stop()
     it.close()
+    delivered += samples
     waits.sort()
     q = lambda p: 1e3 * waits[min(len(waits) - 1, int(len(waits) * p))]
+    io, rchar = _io_bytes(dict(stats)), _rchar() - r0
     return {"workload": name, "rate": samples / wall, "batches": batches, "first_s": first,
             "wait_p95_ms": q(0.95), "wait_p99_ms": q(0.99), "device_mb": sampler.device / 2**20,
-            "pinned_mb": sampler.pinned / 2**20, "io_mb": _io_bytes(dict(stats)) / 1e6,
-            "rchar_mb": (_rchar() - r0) / 1e6, "cpu_us": 1e6 * cpu / max(samples, 1), "forebay": forebay.__file__}
+            "pinned_mb": sampler.pinned / 2**20, "io_mb": io / 1e6, "rchar_mb": rchar / 1e6,
+            "io_kb_per_sample": io / 1e3 / delivered, "rchar_kb_per_sample": rchar / 1e3 / delivered,
+            "cpu_us": 1e6 * cpu / max(samples, 1), "failures": failures, "forebay": forebay.__file__}
 
 
-# ------------------------------------------------------------------------------------------- pairs
+# ------------------------------------------------------------------------------------------- identities
+
+
+def build_info() -> dict[str, Any]:
+    """The installed forebay of this interpreter: its version, where it was installed from, and a hash of its files.
+
+    The hash covers every file of the installed package (the extension module and the Python files; not caches or
+    hidden files), so two interpreters with the same hash run the same build."""
+    import importlib.metadata
+
+    import forebay
+
+    pkg = Path(forebay.__file__).parent
+    h = hashlib.sha256()
+    for p in sorted(pkg.rglob("*")):
+        if p.is_file() and not any(x == "__pycache__" or x.startswith(".") for x in p.relative_to(pkg).parts):
+            h.update(p.relative_to(pkg).as_posix().encode() + b"\0")
+            h.update(p.read_bytes())
+    try:
+        source = json.loads(importlib.metadata.distribution("forebay").read_text("direct_url.json") or "{}").get("url")
+    except importlib.metadata.PackageNotFoundError:
+        source = None
+    return {"version": forebay.__version__, "package": str(pkg), "source": source, "build_id": h.hexdigest()[:16]}
+
+
+def machine() -> dict[str, Any]:
+    """What the measurements depend on outside the builds: GPU and driver, kernel, CPU and its governor, memory."""
+    out: dict[str, Any] = {"kernel": platform.release()}
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
+                           capture_output=True, text=True, check=True, timeout=60)
+        out["gpu"], out["driver"] = (s.strip() for s in r.stdout.splitlines()[0].split(","))
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        out["gpu"] = out["driver"] = None
+    with open("/proc/cpuinfo") as f:
+        out["cpu"] = next((ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), None)
+    governors = set()
+    for p in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/cpufreq/scaling_governor"):
+        governors.add(p.read_text().strip())
+    out["governor"] = ",".join(sorted(governors)) or None
+    with open("/proc/meminfo") as f:
+        kb = next(int(ln.split()[1]) for ln in f if ln.startswith("MemTotal:"))
+    out["memory_gb"] = round(kb / 2**20)
+    return out
+
+
+def measurement_hash() -> str:
+    """A hash of the code that measures a run: a change to it makes earlier runs incomparable."""
+    parts = [str(HARNESS)] + [inspect.getsource(f) for f in (one, Sampler, _io_bytes, _rchar, _cpu, _size)]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
+
+def workload_hash(name: str) -> str:
+    """A hash of a workload's pipeline function."""
+    return hashlib.sha256(inspect.getsource(PIPELINES[name]).encode()).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------------------------------- spawning
 
 
 def _spawn(python: str, name: str, a: argparse.Namespace) -> dict[str, Any]:
@@ -438,6 +971,24 @@ def _spawn(python: str, name: str, a: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError(f"{python} {name}: {r.stderr[-3000:]}")
     out: dict[str, Any] = json.loads(r.stdout.strip().splitlines()[-1])
     return out
+
+
+def _build_of(python: str) -> dict[str, Any]:
+    r = subprocess.run([python, str(HERE), "build"], capture_output=True, text=True, cwd=str(Path.home()),
+                       timeout=600, check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"{python} build: {r.stderr[-3000:]}")
+    out: dict[str, Any] = json.loads(r.stdout.strip().splitlines()[-1])
+    return out
+
+
+def _read_runs(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+
+
+# ------------------------------------------------------------------------------------------- pairs
 
 
 def run(a: argparse.Namespace) -> None:
@@ -517,39 +1068,263 @@ def report(out: Path, more: tuple[Path, ...] = ()) -> dict[str, Any]:
     return result
 
 
-def main() -> None:
+# ------------------------------------------------------------------------------------------- stored reference
+
+#: The measures besides throughput that a reference summarises and `check` compares (higher is worse for each),
+#: with the smallest absolute change worth marking: below it a relative change is noise of the measurement.
+MEASURES: dict[str, float] = {"first_s": 0.02, "wait_p95_ms": 0.05, "wait_p99_ms": 0.05, "cpu_us": 0.01,
+                              "device_mb": 8.0, "pinned_mb": 8.0, "io_kb_per_sample": 0.01,
+                              "rchar_kb_per_sample": 0.01}
+
+
+def _boot_ci(stat: Callable[..., float], samples: Sequence[Sequence[float]], boot: int = 10000) -> tuple[float, float]:
+    """A 95% percentile bootstrap interval of `stat` over the samples, each resampled with replacement."""
+    rng = random.Random(0)
+    got = sorted(stat(*(rng.choices(s, k=len(s)) for s in samples)) for _ in range(boot))
+    return got[int(0.025 * boot)], got[int(0.975 * boot) - 1]
+
+
+def _summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    rates = [r["rate"] for r in runs]
+    low, high = _boot_ci(statistics.median, [rates])
+    out: dict[str, Any] = {"runs": len(runs), "rate": statistics.median(rates), "rate_low": low, "rate_high": high,
+                           "cv": statistics.stdev(rates) / statistics.fmean(rates) if len(rates) > 1 else 0.0}
+    for k in MEASURES:
+        vals = [r[k] for r in runs if k in r]
+        if vals:
+            out[k] = statistics.median(vals)
+    return out
+
+
+def _paths(a: argparse.Namespace) -> dict[str, Any]:
+    return {"data": str(a.data), "tokens": str(a.tokens), "tokens_small": str(a.tokens_small), "seconds": a.seconds}
+
+
+def reference(a: argparse.Namespace) -> int:
+    """Measure one build into `a.out`: `runs.jsonl` and `summary.json`. Returns the exit status."""
+    a.out.mkdir(parents=True, exist_ok=True)
+    python = os.path.abspath(a.python)
+    fp = {"machine": machine(), "build": _build_of(python), "measurement": measurement_hash(), **_paths(a)}
+    path = a.out / "summary.json"
+    old: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
+    if old:
+        keys = ("machine", "measurement", "data", "tokens", "tokens_small", "seconds")
+        differs = [k for k in keys if old[k] != fp[k]]
+        if old["build"]["build_id"] != fp["build"]["build_id"]:
+            differs.append("build")
+        if differs:
+            print(f"{a.out} holds a reference of another {', '.join(differs)}: use a new directory", file=sys.stderr)
+            return 3
+    runs_path = a.out / "runs.jsonl"
+    runs = _read_runs(runs_path)
+    for name in a.workloads:
+        h = workload_hash(name)
+        if any(r["workload"] == name and r["workload_hash"] != h for r in runs):
+            print(f"{a.out} holds runs of another definition of {name}: use a new directory", file=sys.stderr)
+            return 3
+        have = sum(r["workload"] == name for r in runs)
+        if have >= a.runs:
+            continue
+        _spawn(python, name, a)  # (warm the page cache; discarded)
+        with runs_path.open("a") as log:
+            for i in range(have, a.runs):
+                r = _spawn(python, name, a)
+                r.update(run=i, workload_hash=h, load=os.getloadavg()[0], time=time.time())
+                runs.append(r)
+                log.write(json.dumps(r) + "\n")
+                log.flush()
+                print(f"{name} run {i}: {r['rate']:,.0f}/s", flush=True)
+    by: dict[str, list[dict[str, Any]]] = {}
+    for r in runs:
+        by.setdefault(r["workload"], []).append(r)
+    summary = {**fp, "python": python, "label": a.label or old.get("label"), "harness": HARNESS,
+               "workloads": {n: {**_summary(rs), "workload_hash": rs[0]["workload_hash"]} for n, rs in by.items()}}
+    path.write_text(json.dumps(summary, indent=1))
+    print(f"{'workload':16} {'runs':>4} {'median':>12} {'95% CI of the median':>24} {'CV':>6}")
+    for n, s in summary["workloads"].items():
+        print(f"{n:16} {s['runs']:4d} {s['rate']:12,.0f} [{s['rate_low']:10,.0f}, {s['rate_high']:10,.0f}] "
+              f"{100 * s['cv']:5.1f}%")
+    return 0
+
+
+def _schedule(runs: int, drift: int) -> list[str]:
+    """The order of a check's runs: the candidate's, with the baseline's spread evenly among them."""
+    n = runs + drift
+    at = {int((k + 0.5) * n / drift) for k in range(drift)} if drift else set()
+    order, c = [], 0
+    for i in range(n):
+        if i in at or c == runs:
+            order.append("baseline")
+        else:
+            order.append("candidate")
+            c += 1
+    return order
+
+
+def check(a: argparse.Namespace) -> int:
+    """Compare a candidate with a stored reference; returns the exit status (0 pass, 2 pass?, 1 FAIL, 3 DRIFT)."""
+    ref = json.loads((a.reference / "summary.json").read_text())
+    stored = _read_runs(a.reference / "runs.jsonl")
+    baseline = os.path.abspath(a.baseline) if a.baseline else ref["python"]
+    candidate = os.path.abspath(a.candidate)
+    now = {"machine": machine(), "build": _build_of(baseline)["build_id"], "measurement": measurement_hash()}
+    was = {"machine": ref["machine"], "build": ref["build"]["build_id"], "measurement": ref["measurement"]}
+    changed = [f"{k}: {was[k]} -> {v}" for k, v in now.items() if was[k] != v]
+    if changed:
+        print("DRIFT: the reference was measured elsewhere; re-sweep the reference or use a matching setup:")
+        for c in changed:
+            print("   ", c)
+        return 3
+    cbuild = _build_of(candidate)
+    ns = argparse.Namespace(data=Path(ref["data"]), tokens=Path(ref["tokens"]), tokens_small=Path(ref["tokens_small"]),
+                            seconds=ref["seconds"])
+    names = a.workloads or list(ref["workloads"])
+    missing = [n for n in names if n not in ref["workloads"]]
+    if missing:
+        print(f"the reference has no runs of {', '.join(missing)}: add them with `reference --workloads`",
+              file=sys.stderr)
+        return 3
+    log = None
+    if a.out is not None:
+        a.out.mkdir(parents=True, exist_ok=True)
+        log = (a.out / "runs.jsonl").open("a")
+    print(f"candidate {candidate} (build {cbuild['build_id']}) against the reference {ref.get('label') or ''} "
+          f"(build {ref['build']['build_id']}), {a.runs} candidate and {a.drift_runs} baseline runs per workload")
+    results: dict[str, dict[str, Any]] = {}
+    for name in names:
+        s = ref["workloads"][name]
+        if s["workload_hash"] != workload_hash(name):
+            results[name] = {"verdict": "DRIFT", "why": "the workload's definition changed since the reference"}
+            print(f"{name:16} DRIFT: the workload's definition changed since the reference")
+            continue
+        _spawn(candidate, name, ns)  # (warm the page cache; discarded)
+        got: dict[str, list[dict[str, Any]]] = {"candidate": [], "baseline": []}
+        for side in _schedule(a.runs, a.drift_runs):
+            r = _spawn(candidate if side == "candidate" else baseline, name, ns)
+            r.update(side=side, load=os.getloadavg()[0], time=time.time())
+            got[side].append(r)
+            if log is not None:
+                log.write(json.dumps(r) + "\n")
+                log.flush()
+        results[name] = _verdict(name, s, [r["rate"] for r in stored if r["workload"] == name], got)
+    if log is not None:
+        log.close()
+    verdicts = [r["verdict"] for r in results.values()]
+    escalate = [n for n, r in results.items() if r["verdict"] in ("FAIL", "pass?")]
+    if escalate and "DRIFT" not in verdicts:
+        out = a.out / "paired" if a.out is not None else a.reference.parent / f"paired-{time.strftime('%Y%m%d-%H%M')}"
+        cmd = [sys.executable, str(HERE), "run", "--baseline", baseline, "--candidate", candidate,
+               "--data", ref["data"], "--tokens", ref["tokens"], "--tokens-small", ref["tokens_small"],
+               "--seconds", str(ref["seconds"]), "--pairs", "20", "--out", str(out), "--workloads", *escalate]
+        print("escalate to a paired run:\n   ", shlex.join(cmd))
+    if a.out is not None:
+        (a.out / "check.json").write_text(json.dumps({"reference": str(a.reference), "candidate": candidate,
+                                                      "candidate_build": cbuild, "workloads": results}, indent=1))
+    if "DRIFT" in verdicts:
+        print("DRIFT: the baseline moved since the reference; re-sweep the reference on a quiet machine")
+        return 3
+    return 1 if "FAIL" in verdicts else 2 if "pass?" in verdicts else 0
+
+
+def drift_tolerance(cv: float, n_ref: int, n_drift: int) -> float:
+    """How far the fresh baseline median may move from the stored median before `check` refuses a verdict.
+
+    The larger of `DRIFT` and the noise of the difference of two medians: `DRIFT_Z * sqrt(pi / 2) * cv *
+    sqrt(1 / n_drift + 1 / n_ref)`, where `cv` is the stored runs' coefficient of variation and `sqrt(pi / 2)` the
+    standard error of a median over that of a mean (normal runs)."""
+    if n_drift < 1 or n_ref < 1:
+        return DRIFT
+    return max(DRIFT, DRIFT_Z * math.sqrt(math.pi / 2) * cv * math.sqrt(1 / n_drift + 1 / n_ref))
+
+
+def _verdict(name: str, s: dict[str, Any], stored: list[float], got: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Print and return one workload's verdict: drift, ratio and its interval, and the other measures."""
+    cand = [r["rate"] for r in got["candidate"]]
+    drift = statistics.median(r["rate"] for r in got["baseline"]) / s["rate"] if got["baseline"] else 1.0
+    ratio = statistics.median(cand) / s["rate"]
+    low, high = _boot_ci(lambda c, b: statistics.median(c) / statistics.median(b), [cand, stored])
+    tol = drift_tolerance(s["cv"], s["runs"], len(got["baseline"]))
+    if abs(drift - 1) > tol:
+        verdict = "DRIFT"
+    elif ratio >= GATE:
+        verdict = "pass" if low >= GATE else "pass?"
+    else:
+        verdict = "FAIL"
+    measures, worse = {}, []
+    for k, floor in MEASURES.items():
+        vals = [r[k] for r in got["candidate"] if k in r]
+        if k not in s or not vals:
+            continue
+        c = statistics.median(vals)
+        measures[k] = (s[k], c)
+        if c > s[k] * (1 + WORSE) and c - s[k] > floor:
+            worse.append(k)
+    print(f"{name:16} drift {drift:6.4f} (±{tol:.3f})  ratio {ratio:6.4f} [{low:.4f}, {high:.4f}]  {verdict:5}  "
+          f"{s['rate']:,.0f}/s -> {statistics.median(cand):,.0f}/s")
+    print(" " * 17 + "  ".join(f"{k} {v[0]:.3g}->{v[1]:.3g}{' WORSE' if k in worse else ''}"
+                               for k, v in measures.items()))
+    return {"verdict": verdict, "drift": drift, "drift_tolerance": tol, "ratio": ratio, "low": low, "high": high, "candidate_rates": cand,
+            "baseline_rates": [r["rate"] for r in got["baseline"]], "measures": measures, "worse": worse}
+
+
+def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    paths: Callable[[argparse.ArgumentParser], None] = lambda p: (
-        p.add_argument("--data", type=Path, default=SCRATCH / "rev3" / "gate-data"),
-        p.add_argument("--tokens", type=Path, default=SCRATCH / "tokbench" / "full"),
-        p.add_argument("--tokens-small", type=Path, default=SCRATCH / "tokbench" / "small"),
-        p.add_argument("--images", type=Path, default=SCRATCH / "datasets" / "imagenette" / "imagenette500"),
-        p.add_argument("--seconds", type=float, default=20.0))  # type: ignore[func-returns-value]
-    d = sub.add_parser("data")
-    paths(d)
+    every = WORKLOADS + NEW
+
+    def paths(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--data", type=Path, default=SCRATCH / "rev3" / "gate-data")
+        p.add_argument("--tokens", type=Path, default=SCRATCH / "tokbench" / "full")
+        p.add_argument("--tokens-small", type=Path, default=SCRATCH / "tokbench" / "small")
+        p.add_argument("--images", type=Path, default=SCRATCH / "datasets" / "imagenette" / "imagenette500")
+        p.add_argument("--seconds", type=float, default=20.0)
+
+    paths(sub.add_parser("data"))
     o = sub.add_parser("one")
-    o.add_argument("workload", choices=WORKLOADS + NEW)
+    o.add_argument("workload", choices=every)
     paths(o)
+    sub.add_parser("build")
     r = sub.add_parser("run")
     paths(r)
     r.add_argument("--baseline", required=True)
     r.add_argument("--candidate", required=True)
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--pairs", type=int, default=10)
-    r.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=WORKLOADS + NEW)
+    r.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=every)
     rp = sub.add_parser("report")
     rp.add_argument("out", type=Path)
     rp.add_argument("more", type=Path, nargs="*", help="more run directories of the same builds, pooled")
+    rf = sub.add_parser("reference")
+    paths(rf)
+    rf.add_argument("--python", required=True, help="the interpreter of the build to measure")
+    rf.add_argument("--out", type=Path, required=True)
+    rf.add_argument("--runs", type=int, default=15)
+    rf.add_argument("--label", help="a name for the build, such as its git revision")
+    rf.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=every)
+    c = sub.add_parser("check")
+    c.add_argument("--reference", type=Path, required=True)
+    c.add_argument("--candidate", required=True)
+    c.add_argument("--baseline", help="the interpreter of the reference's build (default: the one it recorded)")
+    c.add_argument("--runs", type=int, default=5)
+    c.add_argument("--drift-runs", type=int, default=2)
+    c.add_argument("--out", type=Path, help="where to keep the runs (runs.jsonl) and verdicts (check.json)")
+    c.add_argument("--workloads", nargs="+", choices=every, help="default: every workload of the reference")
     a = ap.parse_args()
     if a.cmd == "data":
         make_data(a.data, a.images)
     elif a.cmd == "one":
         print(json.dumps(one(a.workload, a.data, a.tokens, a.tokens_small, a.seconds)))
+    elif a.cmd == "build":
+        print(json.dumps(build_info()))
     elif a.cmd == "run":
         run(a)
+    elif a.cmd == "reference":
+        return reference(a)
+    elif a.cmd == "check":
+        return check(a)
     else:
         report(a.out, tuple(a.more))
+    return 0
 
 
 if __name__ == "__main__":

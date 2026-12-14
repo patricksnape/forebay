@@ -1,0 +1,202 @@
+# Benchmark gate
+
+`paired.py` checks that a change does not slow forebay down. Every check compares against one fixed baseline
+build, never only against the previous change, so small losses cannot add up from change to change. The baseline
+is measured once, carefully, and stored. Each change then runs a short check against the stored numbers, and only
+a borderline or failing check escalates to a long paired run.
+
+Each build to compare is a virtual environment with that forebay installed. The commands below use
+`$FROZEN` for the baseline's interpreter and `$CANDIDATE` for the build under test. Every measurement runs in a
+fresh process, one at a time, on a machine with nothing else running.
+
+## Make the data
+
+```sh
+python bench/gate/paired.py data
+```
+
+`data` writes the synthetic datasets (the same bytes on every run) to `--data`, indexes the image folder in place,
+and skips each dataset that exists. The `video` dataset needs `ffmpeg` with libx264. The `zarr` and `vlm` datasets
+need `zarr` and `transformers` in the interpreter that runs `data`. The token workloads read the corpora that
+`bench/tokens/corpus.py` makes.
+
+## Make the reference
+
+```sh
+python bench/gate/paired.py reference --python $FROZEN --out bench-ref/2723510 --label 2723510
+```
+
+Per workload, `reference` makes one discarded warm run, then `--runs` runs (15 by default), each 20 seconds of
+delivery after a warm-up. It writes:
+
+- `runs.jsonl`: every run's measures;
+- `summary.json`: per workload the median throughput, a bootstrap 95% interval of that median, the run-to-run
+  coefficient of variation (CV), and the medians of the other measures; the machine's fingerprint (GPU and driver,
+  kernel, CPU model and governor, memory); the build's identity (a hash of its installed package); and the
+  harness's identity (a hash of the measurement code, and a hash of each workload's pipeline).
+
+A reference of the default workloads is 34 workloads × 16 runs of about half a minute each. A rerun into the same
+directory completes the workloads that have fewer runs, so an interrupted sweep resumes, and `--workloads` adds a
+workload to an existing reference. A rerun refuses a directory that was measured on another machine, build or
+harness.
+
+Make the reference again when `check` reports DRIFT, after a driver, kernel or BIOS change, or after a change to
+the harness or a workload's pipeline.
+
+## Check a change
+
+```sh
+python bench/gate/paired.py check --reference bench-ref/2723510 --candidate $CANDIDATE --workloads tensor-raw npy
+```
+
+For each workload, `check` makes one discarded warm run of the candidate. It then makes `--runs` candidate runs
+(5 by default) with `--drift-runs` fresh runs of the baseline (2 by default) spread among them. `--out DIR` keeps
+the runs (`runs.jsonl`) and the verdicts (`check.json`).
+
+| Verdict | Condition | What to do |
+|---|---|---|
+| `pass` | ratio ≥ 0.98 and its interval's lower bound ≥ 0.98 | nothing |
+| `pass?` | ratio ≥ 0.98, lower bound < 0.98 | escalate to a paired run |
+| `FAIL` | ratio < 0.98 | escalate to a paired run, then fix the loss |
+| `DRIFT` | the fresh baseline median is further from the stored median than the drift tolerance, or the workload's pipeline changed | make the reference again on a quiet machine |
+
+The drift tolerance follows each workload's stored noise, so a noisy workload does not refuse a verdict by chance
+while a quiet one stays at 2%:
+
+```
+tolerance = max(0.02, 2.576 * sqrt(pi / 2) * CV * sqrt(1 / drift_runs + 1 / reference_runs))
+```
+
+`CV` is the stored runs' coefficient of variation, `sqrt(pi / 2)` turns the standard error of a mean into that of a
+median, and 2.576 is the two-sided 99% normal quantile: a baseline that has not moved exceeds the noise term in
+about one check in 100. With 15 reference runs and 2 drift runs, the tolerance stays at 2% up to a CV of about
+0.8%, and is 7% at a CV of 3%. `check` prints each workload's tolerance beside its drift.
+
+The ratio is the candidate's median throughput over the stored median. Its 95% interval is a bootstrap that
+resamples both the candidate's runs and the stored runs. Before running anything, `check` refuses with DRIFT
+when the machine's fingerprint, the baseline build or the measurement code differs from the reference's.
+
+Under the verdicts, `check` prints the stored and the candidate's medians of the other measures: time to the
+first batch, p95 and p99 wait in `next()`, CPU time per sample, peak device and pinned host memory, and bytes read
+per delivered sample. It marks a measure `WORSE` when it rose by more than 10% and by more than a small absolute
+amount (`MEASURES` in `paired.py`). A `WORSE` measure beside a `pass` still needs a look: a change may hold its
+throughput while costing CPU or memory.
+
+The exit status is 3 on any DRIFT, else 1 on any FAIL, else 2 on any `pass?`, else 0.
+
+### Which workloads to check
+
+Check every workload that runs code the change touches, including the code's transitive consumers (the table
+below). Before a milestone ends, and before deleting old code, check every workload.
+
+## Escalate to a paired run
+
+On `pass?` or `FAIL`, `check` prints the exact command of a paired run of those workloads, 20 pairs each:
+
+```sh
+python bench/gate/paired.py run --baseline $FROZEN --candidate $CANDIDATE --pairs 20 --seconds 20 \
+    --out OUT --workloads npy
+python bench/gate/paired.py report OUT
+```
+
+`run` alternates the two builds and reports the ratio from the paired log-ratios with t and bootstrap
+intervals. The paired run decides: it passes when its ratio is at least 0.98. A `pass?` that stays a `pass?` at
+20 pairs is unresolved when other measures got worse; find the cause before merging. Runs of the same builds in
+several directories pool with `report OUT MORE ...`.
+
+## Workloads
+
+| Workload | Pipeline |
+|---|---|
+| `tokens` | `.tokens(seq_len=2048)`, global shuffle, host |
+| `tokens-packed` | `.tokens(seq_len=1023, packing=forebay.DocumentPacking())`, host |
+| `tensor-raw`, `tensor-fbzc` | `.tensor` of float16 (4, 64, 64), raw and `forebay.Codec.FBZC`, GPU |
+| `tensor-cpu` | `tensor-fbzc` on a CPU pipeline (`to_numpy()`) |
+| `tensor-offsets` | `tensor-raw` with `.offsets`: 16 future rows of a (7,) action, episodes of 128 rows |
+| `tensor-replace` | `.tensor` of one file per row, every 100th file too short, replaced whole |
+| `fields` | `.fields` alone: four scalar columns, host |
+| `fields-lists` | `.fields` alone: a scalar and a list column, host |
+| `tensor-lists` | `.tensor` with a scalar and a list field placed by the tensor lane, GPU |
+| `image` | `.image()` with `RandomResizedCrop`, `HFlip` (in the decoder) and `Normalize` (the augment stage), GPU |
+| `image-fields` | `image` with three dataset fields |
+| `image-tensor` | the join of an image lane and a tensor lane over one plan |
+| `image-window` | `image` under `forebay.StorageWindow(reuse=4)` with a 256 MiB GPU decoded pool |
+| `image-rule` | `image-window` over the labelled table with `forebay.PerBatch("label", k=16)` |
+| `image-augment` | `image` with `ColorJitter`, `GaussianBlur`, `Normalize` and `RandomErasing` |
+| `image-geometric` | `Resize`, then `RandomScaleCrop` and `HFlip` moving the image and a `forebay.Role.POINTS` tensor |
+| `image-kernel` | `Resize` and `CenterCrop`, then a user `forebay.Kernel` (`gate_kernels.py`) |
+| `image-pack` | `image` from a local `forebay.Pack` |
+| `image-cpu` | `image` on a CPU pipeline (`to_numpy()`) |
+| `image-replace` | `image` over the labelled table with every 100th JPEG corrupt (the failed ones replaced whole); not in the default list (`NEW` in `paired.py`: the baseline build fails it; check it with `run` or `one`) |
+| `audio-budget` | `.audio` with duration buckets and `forebay.Budget(seconds=60)` |
+| `audio-replace` | `audio-budget` with every 50th clip undecodable, replaced whole; failed steps delivered |
+| `audio-cpu` | `audio-budget` on a CPU pipeline |
+| `patches` | `.patches(size=(64, 64, 64), samples=4)` of int16 volumes |
+| `patches-replace` | `patches` with every 8th volume failing (injected), replaced whole |
+| `patches-cpu` | `patches` on a CPU pipeline |
+| `zarr` | `.windows()` of a Zarr v3 array, decoded pool at 256 MiB, host |
+| `vlm` | `.lane(forebay.Decoder("image_tiles"))` with the chat list fields, GPU |
+| `npy` | `.lane(forebay.Decoder("npy"))`: ragged float32 arrays, with a scalar field, GPU |
+| `npy-replace` | `npy` with every 100th blob unparseable, replaced whole |
+| `pointcloud` | `.lane(forebay.Decoder("pointcloud", options={"intensity": True}))`: binary PLY, GPU |
+| `video` | `.video(frames=16, decode=forebay.VideoDecode.NVDEC)` of synthetic H.264 clips, GPU |
+| `video-cpu` | `video` decoded by libavcodec on a CPU pipeline |
+| `video-replace` | `video` with one clip in 100 failing to decode (injected), replaced whole |
+
+The failure workloads fail about 1% of their samples at fixed rows, except `audio-replace` (2%) and
+`patches-replace` (one volume in 8). The `*-replace` workloads deliver a step whose every sample failed
+(`forebay.FailedStep.DELIVER`).
+
+## Which workloads exercise which code
+
+Derived from the module imports in `crates/forebay-engine/src`, the bindings in `python/src`, the lane dispatch
+in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
+change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
+starts with `image`, and so on.
+
+| Code | Workloads |
+|---|---|
+| `Pipeline._timed`, `_pipelined`, `steps()`, the stats and the outer loop | every workload |
+| `Pipeline._iter_tokens`; `python/src/tokens.rs`; engine `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
+| plan `packing.rs` | `tokens-packed` |
+| `Pipeline._iter_tensors`; `TensorLane`; engine `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric`; `tensor::manifest_locs`: `tokens`, `tokens-packed` too |
+| `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
+| `forebay-cuda` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
+| engine `px_resize.rs`, `forebay-image` CPU decode (CPU image lane) | `image-cpu` |
+| engine `pack.rs`; `forebay.Pack` | `image-pack` |
+| `Pipeline._iter_multi`, `_whole_examples`, `_lane_subs` (joins) | `image-tensor`, `image-geometric` |
+| `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
+| `forebay.augment.Augment`, `fused`; engine `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
+| `forebay.augment` `CpuAugmentExec`; `forebay-cpu` `augment.rs` | `image-cpu` |
+| `forebay.geometric.Geometric`; engine `geometric_exec.rs` | `image-geometric` |
+| `forebay.Kernel`, `Pipeline.kernel`; engine `kernel_exec.rs` | `image-kernel` |
+| engine `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
+| `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
+| `Pipeline._iter_audio`; `AudioLane`; engine `audio.rs`; `forebay-audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
+| `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
+| `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
+| `forebay-cuda` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
+| engine `video_cpu.rs` (libavcodec decode) | `video-cpu` |
+| `forebay.python_stage.iter_python`, `row_source`; `RowSource` (engine `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
+| engine `rows.rs` helpers (`open_manifest`, `open_store`, `Locs`, `sample_rows`) | every workload |
+| engine `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
+| `forebay._decode`; `DecodeLane`; engine `decode.rs`; `forebay-lane` | `npy*`, `pointcloud`, `vlm` |
+| engine `decode/npy.rs` / `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
+| `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
+| engine `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
+| plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
+| engine `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
+| engine `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
+| replacement of failed examples (`example.rs` policy applied) | `*-replace` |
+| `forebay._forebay.inject_failures` (`engine/debug.rs`) | `patches-replace`, `video-replace` |
+| engine `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
+| engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
+| engine `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
+| engine `footprint.rs` | `tensor-*`, `image*`, `audio-*`, `patches*`, `video*` |
+| `forebay-codec` | `tensor-fbzc`, `tensor-cpu`, `patches*`, `zarr` |
+| `forebay-io` scheduler and transport | every workload but `fields` and `fields-lists`, which read no blobs |
+| `forebay-plan` (the planner) | every workload |
+
+These run in no workload: engine `plan_cache.rs` and `forebay-io` `plan_cache.rs` (the cache of remote reads: a
+workload needs remote storage and its credentials, which the gate does not hold), and `forebay-io` `inflate.rs`.
+A change to them needs a workload added first.
