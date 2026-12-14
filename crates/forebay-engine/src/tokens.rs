@@ -5,10 +5,11 @@
 //! pools of chunks. A worker thread reads the chunks the next steps need (each chunk once, its shard spans in
 //! parallel), keeps a chunk until its source's stream has passed its pool, and copies each window's tokens into the
 //! batch. On the GPU the batch is staged in pinned memory and uploaded on the lane's stream, with a ready event.
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
@@ -22,8 +23,9 @@ use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{Group, GroupPlan};
+use crate::group::{Group, GroupPlan, PlanFeed};
 use crate::rows::Locs;
+use crate::source::{Engine, ReadyFeed, Start, Stop};
 use crate::{Error, Result};
 
 /// A token lane's settings.
@@ -1206,11 +1208,41 @@ pub struct TokenLane {
     host: Option<HostFree>,
     cuda: Option<Cuda>,
     waiting: Waiting,
-    stop: Arc<AtomicBool>,
+    /// Shared with whoever may close the lane (see [`Stop`]).
+    stop: Stop,
+    /// `finish` has run.
+    finished: bool,
     worker: Option<std::thread::JoinHandle<()>>,
     plan: Arc<TokenPlan>,
     sched: Scheduler,
     held: Arc<Held>,
+}
+
+/// A token source ready to start: options checked, the dataset opened, the plan made.
+pub struct PreparedTokens {
+    cfg: TokenLaneConfig,
+    rt: tokio::runtime::Runtime,
+    opened: Opened,
+    groups: TokenGroups,
+}
+
+impl PreparedTokens {
+    pub fn new(cfg: TokenLaneConfig) -> Result<Self> {
+        let rt = cfg.tuning.runtime(4)?;
+        let opened = open(&cfg, &rt)?;
+        let groups = opened.groups(cfg.batch as u64, cfg.rank);
+        Ok(PreparedTokens {
+            cfg,
+            rt,
+            opened,
+            groups,
+        })
+    }
+
+    /// The source's groups from its start step.
+    pub fn feed(&self) -> PlanFeed<TokenGroups> {
+        PlanFeed::new(self.groups.clone(), self.cfg.start_step)
+    }
 }
 
 /// What a worker holds between steps: its chunks and their bytes.
@@ -1220,11 +1252,22 @@ struct Held {
     bytes: AtomicU64,
 }
 
-impl TokenLane {
-    pub fn new(cfg: TokenLaneConfig) -> Result<Self> {
-        let rt = cfg.tuning.runtime(4)?;
-        let opened = open(&cfg, &rt)?;
-        let groups = opened.groups(cfg.batch as u64, cfg.rank);
+/// The worker plans the steps ahead from the feed at its fill loop (deduplicating chunk reads by source, epoch and
+/// chunk), on its own runtime between reads, so the feed must be ready (it never waits).
+impl<F> Start<F> for PreparedTokens
+where
+    F: ReadyFeed<Selection = Vec<(u64, Item)>> + Send + 'static,
+    F::Error: std::fmt::Display,
+{
+    type Running = TokenLane;
+
+    fn start(self, feed: F) -> Result<TokenLane> {
+        let PreparedTokens {
+            cfg,
+            rt,
+            opened,
+            groups: _,
+        } = self;
         let Opened {
             plan,
             transport,
@@ -1285,10 +1328,24 @@ impl TokenLane {
             Some(_) => None,
         };
         let (tx, rx) = sync_channel::<Result<Staged>>(cfg.lookahead.max(1));
-        let stop = Arc::new(AtomicBool::new(false));
+        // A closer wakes the waits for output buffers (the consumer's wait for a batch and the worker's for a
+        // staging region poll the flag).
+        let stop = Stop::new();
+        {
+            let host = host.clone();
+            let pool = cuda.as_ref().map(|c| c.pool.clone());
+            stop.on_stop(move || {
+                if let Some(h) = &host {
+                    h.close();
+                }
+                if let Some(p) = &pool {
+                    p.close();
+                }
+            });
+        }
         let held = Arc::new(Held::default());
         let w = Worker {
-            groups,
+            feed,
             held: held.clone(),
             cfg: cfg.clone(),
             plan: plan.clone(),
@@ -1314,13 +1371,16 @@ impl TokenLane {
             cuda,
             waiting,
             stop,
+            finished: false,
             worker: Some(worker),
             plan,
             sched,
             held,
         })
     }
+}
 
+impl TokenLane {
     /// The chunks the worker holds and their bytes, after the step it last assembled.
     pub fn held(&self) -> (u64, u64) {
         (
@@ -1339,13 +1399,13 @@ impl TokenLane {
     }
 
     /// The next step's batch.
-    pub fn next_batch(&mut self) -> Result<TokenBatch> {
+    fn deliver(&mut self) -> Result<TokenBatch> {
         let _waiting = self.waiting.enter();
         let st = loop {
             match self.rx.recv_timeout(std::time::Duration::from_millis(20)) {
                 Ok(r) => break r?,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if self.stop.load(Ordering::Relaxed) {
+                    if self.stop.is_stopped() {
                         return Err(Error::Other("token lane stopped".into()));
                     }
                 }
@@ -1420,23 +1480,61 @@ impl TokenLane {
             loss_mask: st.loss_mask,
         })
     }
+}
 
-    pub fn close(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = &self.host {
-            h.close();
+impl crate::source::Batch for TokenBatch {
+    fn step(&self) -> u64 {
+        self.step
+    }
+
+    fn valid(&self) -> usize {
+        self.valid
+    }
+}
+
+impl Engine for TokenLane {
+    type Batch = TokenBatch;
+    type Error = Error;
+
+    fn next_batch(&mut self) -> Result<TokenBatch> {
+        if self.finished {
+            return Err(Error::Other("token lane finished".into()));
         }
-        // (unblock a worker waiting for a staging region or a send)
+        self.deliver()
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Ok(());
+        }
+        self.stop.stop();
+        // (unblock a worker waiting for a send)
         while self.rx.try_recv().is_ok() {}
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
+        let mut late = None;
+        if let Some(w) = self.worker.take()
+            && w.join().is_err()
+        {
+            late = Some(Error::Other(
+                "token lane: the worker thread panicked".into(),
+            ));
         }
+        // (the delivered batches' uploads: a failure surfaces here, after the last batch)
+        if let Some(cu) = &self.cuda
+            && let Err(e) = cu.stream.synchronize()
+        {
+            late.get_or_insert(e.into());
+        }
+        late.map_or(Ok(()), Err)
+    }
+
+    fn stop_handle(&self) -> Stop {
+        self.stop.clone()
     }
 }
 
 impl Drop for TokenLane {
     fn drop(&mut self) {
-        self.close();
+        let _ = self.finish();
     }
 }
 
@@ -1509,9 +1607,9 @@ impl<'a> Shaped<'a> {
     }
 }
 
-struct Worker {
+struct Worker<F> {
     /// Each step's samples.
-    groups: TokenGroups,
+    feed: F,
     held: Arc<Held>,
     docs_plan: Option<Arc<DocPlan>>,
     doc_starts: Arc<Vec<Vec<u64>>>,
@@ -1524,7 +1622,7 @@ struct Worker {
     rows_of: Arc<Vec<Vec<u64>>>,
     free_rx: Receiver<Arc<PinnedRegion>>,
     tx: SyncSender<Result<Staged>>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
 }
 
 type ChunkKey = (u32, u64, u64);
@@ -1610,18 +1708,23 @@ struct ChunkGroup {
 }
 
 /// A planned step: its items and the group of chunks it is first to need.
-struct Planned {
+struct Planned<H> {
     step: u64,
-    items: Vec<(u64, Item)>,
+    /// The step's group: each slot's stream position and sample.
+    group: H,
     /// Its real samples, a prefix of `items` (the rest is a Partial epoch's padding: never read).
     valid: usize,
-    group: Option<ChunkGroup>,
+    reads: Option<ChunkGroup>,
 }
 
 /// The most steps a worker plans ahead of the one it assembles.
 const MAX_AHEAD: usize = 4096;
 
-impl Worker {
+impl<F> Worker<F>
+where
+    F: ReadyFeed<Selection = Vec<(u64, Item)>>,
+    F::Error: std::fmt::Display,
+{
     /// The chunks an item reads (sorted).
     fn item_chunks(&self, it: &Item) -> Vec<u64> {
         match (it, &self.docs_plan) {
@@ -1725,37 +1828,39 @@ impl Worker {
         ChunkGroup { keys: wanted, task }
     }
 
-    async fn run(self) {
+    async fn run(mut self) {
         // (keyed by source, epoch and chunk: a chunk number is another pool's in the next epoch)
         let mut chunks: Chunks = HashMap::new();
         // The chunks planned and not yet awaited.
         let mut pending: HashSet<ChunkKey> = HashSet::new();
-        let mut ahead: VecDeque<Planned> = VecDeque::new();
+        let mut ahead: VecDeque<Planned<F::Handle>> = VecDeque::new();
         let t1 = self.cfg.seq as usize + 1;
-        let mut next_plan = self.cfg.start_step;
         // Chunks read or held at most: a pool per source and two rounds of reads (the scheduler runs `io_limit` at
         // once), so a new pool's chunks are read before its first step needs them.
         let budget =
             self.cfg.pool.min(1 << 12) as usize * self.rows_of.len() + 2 * self.cfg.io_limit;
-        while !self.stop.load(Ordering::Relaxed) {
+        // The feed's error, sent after the steps planned before it.
+        let mut feed_err: Option<Error> = None;
+        while !self.stop.is_stopped() {
             // Plan the steps ahead and start their chunks' reads: at least `lookahead` steps, and further within
             // the budget.
-            loop {
+            while feed_err.is_none() {
                 let more = ahead.len() <= self.cfg.lookahead
                     || (pending.len() + chunks.len() < budget && ahead.len() < MAX_AHEAD);
                 if !more {
                     break;
                 }
-                let g = match self.groups.next_group(&mut next_plan) {
-                    Ok(g) => g,
+                let h = match self.feed.take_group() {
+                    Ok(h) => h,
                     Err(e) => {
-                        let _ = self.tx.send(Err(e));
-                        return;
+                        feed_err = Some(Error::Other(e.to_string()));
+                        break;
                     }
                 };
-                let (items, valid) = (g.selection, g.valid_prefix);
+                let g: &Group<Vec<(u64, Item)>> = h.borrow();
+                let (step, valid) = (g.step, g.valid_prefix);
                 let mut wanted: Vec<(ChunkKey, Keep)> = Vec::new();
-                for (_, it) in &items[..valid] {
+                for (_, it) in &g.selection[..valid] {
                     for c in self.item_chunks(it) {
                         let k = (it.source(), it.epoch(), c);
                         if !chunks.contains_key(&k) && pending.insert(k) {
@@ -1763,22 +1868,29 @@ impl Worker {
                         }
                     }
                 }
-                let group = (!wanted.is_empty()).then(|| self.read_group(wanted));
+                let reads = (!wanted.is_empty()).then(|| self.read_group(wanted));
                 ahead.push_back(Planned {
-                    step: g.step,
-                    items,
+                    step,
+                    group: h,
                     valid,
-                    group,
+                    reads,
                 });
             }
-            let Planned {
+            let Some(Planned {
                 step: t,
-                items,
-                valid,
                 group,
-            } = ahead.pop_front().unwrap();
+                valid,
+                reads,
+            }) = ahead.pop_front()
+            else {
+                if let Some(e) = feed_err.take() {
+                    let _ = self.tx.send(Err(e));
+                }
+                return;
+            };
+            let items: &Vec<(u64, Item)> = &group.borrow().selection;
             // This step's new chunks, waited for.
-            if let Some(g) = group {
+            if let Some(g) = reads {
                 match g.task.await {
                     Ok(Ok(read)) => {
                         for ((k, keep), ch) in g.keys.into_iter().zip(read) {
@@ -1797,7 +1909,7 @@ impl Worker {
                 }
             }
             let region = loop {
-                if self.stop.load(Ordering::Relaxed) {
+                if self.stop.is_stopped() {
                     return;
                 }
                 match self
@@ -2032,6 +2144,13 @@ mod tests {
     use arrow::datatypes::Schema;
     use forebay_manifest::{ManifestWriter, Meta, location_fields};
 
+    /// A token lane started from its prepared source with the source's own feed.
+    fn started(cfg: TokenLaneConfig) -> Result<TokenLane> {
+        let prepared = PreparedTokens::new(cfg)?;
+        let feed = prepared.feed();
+        prepared.start(feed)
+    }
+
     /// A dataset of token shards (`u32` ids, token `t` of the whole stream has id `base + t`) under a fresh directory.
     fn dataset(name: &str, shards: &[(u32, u64)]) -> (PathBuf, Vec<u32>) {
         dataset_docs(name, shards, None)
@@ -2118,7 +2237,7 @@ mod tests {
         cfg.ordered = true;
         cfg.pool = 1;
         cfg.docs.cu_seqlens = true;
-        let mut lane = TokenLane::new(cfg).unwrap();
+        let mut lane = started(cfg).unwrap();
         let stream: Vec<i32> = (0..100).chain(160..260).collect();
         for step in 0..6u64 {
             let b = lane.next_batch().unwrap();
@@ -2156,7 +2275,7 @@ mod tests {
             cfg.pool = 1;
             cfg.last = Last::Partial;
             cfg.rank = crate::Rank { size: 2, rank };
-            let mut lane = TokenLane::new(cfg).unwrap();
+            let mut lane = started(cfg).unwrap();
             let mut got = Vec::new();
             for step in 0..4u64 {
                 let b = lane.next_batch().unwrap();
@@ -2188,7 +2307,7 @@ mod tests {
             cfg.last = Last::Partial;
             cfg.rank = crate::Rank { size: 2, rank };
             let planner = TokenPlanner::new(&cfg).unwrap();
-            let mut lane = TokenLane::new(cfg).unwrap();
+            let mut lane = started(cfg).unwrap();
             let mut cursor = 0;
             for _ in 0..24 {
                 let g = planner.groups.next_group(&mut cursor).unwrap();
@@ -2205,6 +2324,103 @@ mod tests {
             }
             assert_eq!(cursor, 24);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The planner's groups, then a wait in `take_group` until `open` is set (a feed that is not ready, so the test
+    /// can leave the consumer waiting in `next_batch`).
+    struct Stalling {
+        inner: PlanFeed<TokenGroups>,
+        left: usize,
+        open: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl crate::source::Feed for Stalling {
+        type Selection = Vec<(u64, Item)>;
+        type Handle = Group<Vec<(u64, Item)>>;
+        type Error = Error;
+
+        fn take_group(&mut self) -> Result<Self::Handle> {
+            if self.left == 0 {
+                let (m, cv) = &*self.open;
+                let mut open = m.lock().unwrap();
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+                return Err(Error::Other("feed closed".into()));
+            }
+            self.left -= 1;
+            self.inner.take_group()
+        }
+    }
+
+    impl ReadyFeed for Stalling {}
+
+    #[test]
+    fn a_stop_wakes_a_waiting_consumer_and_a_fresh_lane_starts_over() {
+        // The consumer waits for a step the feed never supplies; another thread stops the lane, and the wait ends
+        // with an error. The lane finishes (twice), and a lane opened afterwards in the same process delivers the
+        // first steps an earlier lane delivered.
+        let (dir, sources) = dataset("stop", &[(0, 300), (1, 170)]);
+        let cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 3, 8, sources.clone());
+        let mut before = started(cfg.clone()).unwrap();
+        // (int64 ids: two int32 words each)
+        let first: Vec<Vec<i32>> = (0..4)
+            .map(|_| ids(&before.next_batch().unwrap(), 3 * 9 * 2))
+            .collect();
+        before.finish().unwrap();
+        let prepared = PreparedTokens::new(cfg.clone()).unwrap();
+        let open = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let feed = Stalling {
+            inner: prepared.feed(),
+            left: 0,
+            open: open.clone(),
+        };
+        let mut lane = prepared.start(feed).unwrap();
+        let stop = lane.stop_handle();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            stop.stop();
+        });
+        let t = std::time::Instant::now();
+        let Err(e) = lane.next_batch() else {
+            panic!("an error")
+        };
+        assert!(e.to_string().contains("stopped"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        closer.join().unwrap();
+        // (the worker leaves take_group, and finish joins it)
+        *open.0.lock().unwrap() = true;
+        open.1.notify_all();
+        lane.finish().unwrap();
+        lane.finish().unwrap();
+        assert!(lane.next_batch().is_err());
+        let mut fresh = started(cfg).unwrap();
+        for want in &first {
+            assert_eq!(&ids(&fresh.next_batch().unwrap(), 3 * 9 * 2), want);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_feed_error_reaches_the_consumer_after_the_steps_before_it() {
+        let (dir, sources) = dataset("feed_error", &[(0, 300)]);
+        let cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 3, 8, sources);
+        let prepared = PreparedTokens::new(cfg).unwrap();
+        let feed = Stalling {
+            inner: prepared.feed(),
+            left: 2,
+            // (open: the third take_group fails at once)
+            open: Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new())),
+        };
+        let mut lane = prepared.start(feed).unwrap();
+        assert_eq!(lane.next_batch().unwrap().step, 0);
+        assert_eq!(lane.next_batch().unwrap().step, 1);
+        let Err(e) = lane.next_batch() else {
+            panic!("an error")
+        };
+        assert!(e.to_string().contains("feed closed"), "{e}");
+        lane.finish().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2266,7 +2482,7 @@ mod tests {
             cfg.chunk = 4;
             cfg.pool = 2;
             cfg.rank = crate::Rank { size, rank: 0 };
-            let mut lane = TokenLane::new(cfg).unwrap();
+            let mut lane = started(cfg).unwrap();
             let mut most = (0, 0);
             for _ in 0..64 * 8 / (2 * size) {
                 lane.next_batch().unwrap();
@@ -2290,7 +2506,7 @@ mod tests {
         cfg.chunk = 4;
         cfg.pool = 3;
         cfg.block = 8;
-        let mut lane = TokenLane::new(cfg).unwrap();
+        let mut lane = started(cfg).unwrap();
         let mut seen = std::collections::HashSet::new();
         for step in 0..60u64 {
             let b = lane.next_batch().unwrap();
@@ -2389,7 +2605,7 @@ mod tests {
         cfg.pool = 3;
         cfg.shuffle_documents = true;
         cfg.docs.cu_seqlens = true;
-        let mut lane = TokenLane::new(cfg.clone()).unwrap();
+        let mut lane = started(cfg.clone()).unwrap();
         let windows = lane.plan().windows()[0] as usize;
         assert_eq!(windows, 999 / 16);
         // The documents, as id ranges: each shard's ends every 37 ids.
@@ -2463,12 +2679,12 @@ mod tests {
             "a new order each epoch"
         );
         // Resuming at a later step delivers the same batches.
-        let mut again = TokenLane::new(TokenLaneConfig {
+        let mut again = started(TokenLaneConfig {
             start_step: 20,
             ..cfg.clone()
         })
         .unwrap();
-        let mut fresh = TokenLane::new(cfg).unwrap();
+        let mut fresh = started(cfg).unwrap();
         for _ in 0..20 {
             fresh.next_batch().unwrap();
         }

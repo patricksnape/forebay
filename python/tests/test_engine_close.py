@@ -1,0 +1,133 @@
+"""A loop that ends with an error closes its lanes, and the same process opens a fresh loop that starts over.
+
+The image, tensor and token lanes are stopped (every lane signalled before any is waited for, so a helper thread
+waiting in a lane's `next` returns) and closed when their loop ends. A loop that raised leaves no thread or buffer
+behind that a second loop of the same pipeline, or a new pipeline, would wait for."""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import forebay
+from forebay.tuning import Loader
+
+pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """A token corpus of ids 0..4999, 16 grey PNGs, and 16 rows of a float32 (4, 3) tensor."""
+    root = tmp_path_factory.mktemp("close")
+    np.save(root / "ids.npy", np.arange(5000, dtype=np.int32))
+    text = forebay.index.tokens(str(root / "text"), str(root / "ids.npy"))
+    images, tensors = [], []
+    for i in range(16):
+        f = root / f"{i}.png"
+        Image.new("RGB", (16, 16), (i, i, i)).save(f)
+        images.append(str(f))
+        t = root / f"{i}.bin"
+        t.write_bytes((np.arange(12, dtype=np.float32) + 100 * i).tobytes())
+        tensors.append(str(t))
+    forebay.index.table(str(root / "images"), {"image": images, "label": list(range(16))},
+                        files={"image": forebay.index.File()})
+    forebay.index.table(str(root / "tensors"), {"t": tensors, "label": list(range(16))},
+                        files={"t": forebay.index.File()})
+    return {"tokens": text.dataset.uri, "images": str(root / "images"), "tensors": str(root / "tensors")}
+
+
+def _plan(uri: str) -> forebay.Plan:
+    return forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=3)
+
+
+PIPELINES: dict[str, tuple[Callable[[str], forebay.Pipeline], str]] = {
+    "tokens": (lambda uri: forebay.Pipeline(_plan(uri)).tokens(seq_len=16), "tokens"),
+    "images": (lambda uri: forebay.Pipeline(_plan(uri)).image().transform(forebay.Resize((8, 8))), "image"),
+    "tensors": (lambda uri: forebay.Pipeline(_plan(uri)).tensor("t", forebay.DType.FLOAT32, (4, 3)), "t"),
+}
+
+
+def _raise_on_step_2() -> Callable[[dict[str, Any]], dict[str, Any]]:
+    calls = [0]
+
+    def f(batch: dict[str, Any]) -> dict[str, Any]:
+        calls[0] += 1
+        if calls[0] == 3:
+            raise RuntimeError("bad batch")
+        return batch
+
+    return f
+
+
+def _take(pipe: forebay.Pipeline, key: str, n: int) -> list[np.ndarray]:
+    it = pipe.steps()
+    try:
+        return [np.asarray(next(it)[1][key]).copy() for _ in range(n)]
+    finally:
+        it.close()
+
+
+@pytest.mark.parametrize("prefetch", [0, 2])
+@pytest.mark.parametrize("kind", sorted(PIPELINES))
+def test_a_loop_that_raised_is_closed_and_the_process_reopens(data: dict[str, str], kind: str,
+                                                                prefetch: int) -> None:
+    make, key = PIPELINES[kind]
+    uri = data[kind]
+    tuning = forebay.Tuning(loader=Loader(prefetch=prefetch))
+    pipe = make(uri).map(_raise_on_step_2()).to_numpy(tuning=tuning)
+    it = pipe.steps()
+    got = [np.asarray(next(it)[1][key]).copy() for _ in range(2)]
+    with pytest.raises(RuntimeError, match="bad batch"):
+        next(it)
+    it.close()
+    # (the lanes of the failed loop are closed: nothing of theirs is left running or holding buffers)
+    for lane in pipe._state["stats"]["lanes"]:
+        assert not hasattr(lane, "next"), "the stats keep snapshots, not lanes"
+    want = _take(make(uri).to_numpy(), key, 3)
+    for a, b in zip(got, want):
+        np.testing.assert_array_equal(a, b)
+    # The same pipeline object starts a new loop from its checkpoint (step 2), which the error left unchanged.
+    state = pipe.state_dict()
+    assert state["step"] == 2
+    pipe.load_state_dict(state)
+    again = pipe.steps()
+    try:
+        step, b = next(again)
+    finally:
+        again.close()
+    assert step == 2
+    np.testing.assert_array_equal(np.asarray(b[key]), want[2])
+
+
+@pytest.mark.parametrize("kind", sorted(PIPELINES))
+def test_a_loop_closed_early_many_times_leaves_nothing_waiting(data: dict[str, str], kind: str) -> None:
+    """Fifty loops of one batch each, with two batches produced ahead: each close stops a helper thread that may be
+    waiting in the lane's `next`, and the next loop starts at once."""
+    make, key = PIPELINES[kind]
+    tuning = forebay.Tuning(loader=Loader(prefetch=2))
+    first = None
+    for _ in range(50):
+        pipe = make(data[kind]).to_numpy(tuning=tuning)
+        it = pipe.steps()
+        b = np.asarray(next(it)[1][key]).copy()
+        it.close()
+        if first is None:
+            first = b
+        np.testing.assert_array_equal(b, first)
+
+
+def test_close_signals_before_it_waits_for_the_lane(data: dict[str, str]) -> None:
+    """`stop` needs no lock, and `close` twice is the same as once."""
+    pipe = PIPELINES["tensors"][0](data["tensors"]).to_numpy()
+    lanes: list[Any] = []
+    gen = pipe._iter_tensors(lanes)
+    next(gen)
+    lane = lanes[0]
+    lane.stop()
+    lane.close()
+    lane.close()
+    with pytest.raises(RuntimeError, match="finished"):
+        lane.next()
+    gen.close()

@@ -7,7 +7,8 @@
 use std::time::{Duration, Instant};
 
 use forebay_engine::device::{DType, Device};
-use forebay_engine::tensor::{TensorConfig, TensorLane, TensorSpec};
+use forebay_engine::source::{Engine, Start};
+use forebay_engine::tensor::{PreparedTensor, TensorConfig, TensorSpec};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
@@ -36,7 +37,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.device = Device::Cpu;
     cfg.items_in_flight = in_flight;
     cfg.tuning.inline_first = a.get(6).map(|v| v == "inline");
-    let mut lane = TensorLane::new(cfg)?;
+    let prepared = PreparedTensor::new(cfg)?;
+    let feed = prepared.feed();
+    let mut lane = prepared.start(feed)?;
     for _ in 0..20 {
         lane.next_batch()?;
     }
@@ -46,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         k += b.rows.len();
     }
     let s = t.elapsed().as_secs_f64();
+    lane.finish()?;
     println!(
         "tensor lane: {:.0} items/s, {:.2} us/item",
         k as f64 / s,

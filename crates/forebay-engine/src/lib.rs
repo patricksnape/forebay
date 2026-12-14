@@ -25,6 +25,7 @@ pub mod patch;
 pub mod plan_cache;
 mod px_resize;
 pub mod rows;
+pub mod source;
 pub mod tensor;
 pub mod tokens;
 pub mod trace;
@@ -50,7 +51,7 @@ pub use image::{
     CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,
     Interp, JpegDecode, Resize, Source,
 };
-pub use tensor::{TensorBatch, TensorCodec, TensorConfig, TensorLane, TensorSpec};
+pub use tensor::{PreparedTensor, TensorBatch, TensorCodec, TensorConfig, TensorLane, TensorSpec};
 pub use tuning::{CacheStore, Tuning};
 pub use video::{
     AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,

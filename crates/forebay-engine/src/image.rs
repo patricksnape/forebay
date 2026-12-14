@@ -10,6 +10,7 @@
 //! On [`Device::Cpu`] no CUDA context exists: the decode threads also resize, flip and lay out the
 //! planar batch in (plain host) staging, and `next_batch` hands that staging region out as a
 //! [`HostTensor`] (it returns to the lane when the consumer drops it).
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -34,7 +35,10 @@ use futures::StreamExt;
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use crate::group::{Group, PlanFeed, RowGroups, RowSelection};
 use crate::pack::{Entry, parse_index};
+use crate::rows::RowUse;
+use crate::source::{Engine, ReadyFeed, Start, Stop};
 use crate::{Error, Result};
 
 /// Where the images live.
@@ -3205,6 +3209,23 @@ pub struct ImageLane {
     n: u64,
     /// What the plan reads, without reading.
     planner: ImagePlanner,
+    /// Shared with whoever may close the lane (see [`Stop`]).
+    stop: Stop,
+    /// `finish` has run.
+    finished: bool,
+}
+
+/// An image source ready to start: options checked, the dataset opened, the plan made.
+pub struct PreparedImage {
+    cfg: ImageConfig,
+    rt: tokio::runtime::Runtime,
+    transport: Arc<dyn Transport>,
+    objects: Arc<Vec<Arc<str>>>,
+    idx: Arc<Items>,
+    xlocs: Option<XLocs>,
+    clips: Option<Arc<ImageClips>>,
+    plan: Arc<Plan<PerSample>>,
+    planner: ImagePlanner,
 }
 
 /// An image lane's CUDA state: context, lane stream, the crop kernel, output pools, device staging
@@ -4185,12 +4206,7 @@ fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSamp
     .with_order(cfg.order.clone())
 }
 
-impl ImageLane {
-    /// The lane's planner (what it reads, without reading).
-    pub fn planner(&self) -> &ImagePlanner {
-        &self.planner
-    }
-
+impl PreparedImage {
     pub fn new(cfg: ImageConfig) -> Result<Self> {
         if let (Some(w), None) = (&cfg.window, &cfg.clips) {
             crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
@@ -4229,11 +4245,73 @@ impl ImageLane {
         }
         // Planned items: images, or clip units.
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
-        // Image slots per batch.
-        let slots = cfg.batch * clips.as_ref().map_or(1, |c| c.frames as usize);
         let plan = Arc::new(image_plan(&cfg, n_items, cfg.shuffle));
         let planner =
             ImagePlanner::from_parts(cfg.clone(), idx.clone(), objects.clone(), xlocs.clone())?;
+        Ok(PreparedImage {
+            cfg,
+            rt,
+            transport,
+            objects,
+            idx,
+            xlocs,
+            clips,
+            plan,
+            planner,
+        })
+    }
+
+    /// Planned samples (images or clip units) per epoch.
+    pub fn len(&self) -> u64 {
+        self.planner.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.planner.is_empty()
+    }
+
+    /// The source's groups: the steps of its plan from the one that holds its start position (its first
+    /// `start_position % batch` uses were delivered before the start).
+    pub fn feed(&self) -> PlanFeed<RowGroups> {
+        let b = self.cfg.batch as u64;
+        let start_pos = self.cfg.start_position.unwrap_or(self.cfg.start_step * b);
+        let groups = RowGroups::new(
+            self.plan.clone(),
+            None,
+            b,
+            self.cfg.rank,
+            self.cfg.seed,
+            self.cfg.draws,
+        );
+        PlanFeed::new(groups, start_pos / b)
+    }
+}
+
+/// The ordinary reader (item mode, no window plan) takes its groups from the feed on its IO task, `group` steps
+/// per coalesced read, so the feed must be ready (it never waits). Window plans and clips are read from the window
+/// plan and the clip units, as the planner previews them.
+impl<F> Start<F> for PreparedImage
+where
+    F: ReadyFeed<Selection = RowSelection> + Send + 'static,
+    F::Error: std::fmt::Display,
+{
+    type Running = ImageLane;
+
+    fn start(self, feed: F) -> Result<ImageLane> {
+        let PreparedImage {
+            cfg,
+            rt,
+            transport,
+            objects,
+            idx,
+            xlocs,
+            clips,
+            plan,
+            planner,
+        } = self;
+        let n = idx.len() as u64;
+        // Image slots per batch.
+        let slots = cfg.batch * clips.as_ref().map_or(1, |c| c.frames as usize);
         let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -4430,8 +4508,7 @@ impl ImageLane {
         let out_size = cfg.size;
         let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
-        let (sched2, plan2, idx2, objects2) =
-            (sched.clone(), plan.clone(), idx.clone(), objects.clone());
+        let (sched2, idx2, objects2) = (sched.clone(), idx.clone(), objects.clone());
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
@@ -5038,22 +5115,41 @@ impl ImageLane {
                 // group, and the head group waited for arena space only they held (the CLIP bench
                 // hung in fb.tune with no read in flight). Stage 2 (concurrent, in order): reads.
                 let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
-                let planned = futures::stream::iter(0u64..).then(move |k| {
-                    let (plan, idx, objects, budget) =
-                        (plan2.clone(), idx2.clone(), objects2.clone(), budget.clone());
-                    let disk = disk.clone();
+                // The first group's uses before the start position were delivered before the start.
+                let skip = (start_pos % batch as u64) as usize;
+                let fatal_feed = fatal_io.clone();
+                let planned = futures::stream::unfold((feed, skip), move |(mut feed, skip)| {
+                    let (idx, objects, budget) = (idx2.clone(), objects2.clone(), budget.clone());
+                    let (disk, fatal) = (disk.clone(), fatal_feed.clone());
                     async move {
-                        let q0 = start_pos + k * span;
+                        // `group` successive groups from the feed, each use with its index in this rank's stream.
+                        let mut items: Vec<(u64, RowUse)> = Vec::with_capacity(span as usize);
+                        for k in 0..group {
+                            let h = match feed.take_group() {
+                                Ok(h) => h,
+                                Err(e) => {
+                                    fatal.lock().unwrap().get_or_insert(e.to_string());
+                                    return None;
+                                }
+                            };
+                            let g: &Group<RowSelection> = h.borrow();
+                            let from = if k == 0 { skip } else { 0 };
+                            let q0 = g.step * batch as u64;
+                            items.extend(
+                                g.selection.uses[from..]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, u)| (q0 + (from + i) as u64, *u)),
+                            );
+                        }
+                        let q_end = items.last().map_or(0, |x| x.0 + 1);
                         // (past the planned positions: a read's next use is one after them)
                         if let Some(dc) = &disk {
-                            dc.advance(q0 + span);
+                            dc.advance(q_end);
                         }
-                        let items: Vec<_> = (q0..q0 + span)
-                            .map(|q| plan.item(rank.position(batch as u64, q)))
-                            .collect();
                         let reqs: Vec<_> = items
                             .iter()
-                            .map(|it| item_read(&idx, &objects, it.unit))
+                            .map(|(_, u)| item_read(&idx, &objects, u.row))
                             .collect();
                         let units: Vec<u32> = reqs
                             .iter()
@@ -5069,30 +5165,29 @@ impl ImageLane {
                             .iter()
                             .map(|&u| all.as_mut().and_then(|p| p.split(u as usize)))
                             .collect();
-                        (q0, items, reqs, permits)
+                        Some(((items, reqs, permits), (feed, 0)))
                     }
                 });
                 let reads = planned
-                    .map(|(q0, items, reqs, permits)| {
+                    .map(|(items, reqs, permits)| {
                         let sched = sched2.clone();
                         async move {
                             let bufs = sched.read_many(reqs).await;
-                            (q0, items, bufs, permits)
+                            (items, bufs, permits)
                         }
                     })
                     .buffered(lookahead.div_ceil(group).max(1) + usize::from(group > 1));
                 futures::pin_mut!(reads);
-                type Good = (u64, forebay_plan::Item, Buf, Option<tokio::sync::OwnedSemaphorePermit>);
+                type Good = (u64, RowUse, Buf, Option<tokio::sync::OwnedSemaphorePermit>);
                 let mut good: std::collections::VecDeque<Good> = Default::default();
                 let (mut s, mut skipped) = (start, 0usize);
                 // Consecutive failed reads: skip + shift would otherwise read an unreadable dataset
                 // forever. A run this long with no success means reading cannot succeed.
                 let (mut run, give_up) = (0usize, (64 * batch).max(1024));
-                while let Some((q0, items, bufs, permits)) = reads.next().await {
-                    for (i, ((it, buf), permit)) in items.into_iter().zip(bufs).zip(permits).enumerate() {
-                        let q = q0 + i as u64;
+                while let Some((items, bufs, permits)) = reads.next().await {
+                    for (((q, it), buf), permit) in items.into_iter().zip(bufs).zip(permits) {
                         match buf {
-                            Ok(b) if !injected_fail(it.unit) => {
+                            Ok(b) if !injected_fail(it.row) => {
                                 run = 0;
                                 good.push_back((q, it, b, permit))
                             }
@@ -5148,10 +5243,10 @@ impl ImageLane {
                         descs: Mutex::new(vec![zero_desc(); batch]),
                         left: AtomicUsize::new(batch),
                         fails: AtomicUsize::new(0),
-                        labels: items.iter().map(|it| idx.get(it.unit).label).collect(),
+                        labels: items.iter().map(|it| idx.get(it.row).label).collect(),
                         positions: items.iter().map(|it| it.position).collect(),
                         draws: items.iter().map(|it| it.draw).collect(),
-                        rows: items.iter().map(|it| it.unit).collect(),
+                        rows: items.iter().map(|it| it.row).collect(),
                         failed: Mutex::new(vec![false; batch]),
                         zeroed: Mutex::default(),
                         budget: Mutex::new(permits),
@@ -5218,7 +5313,25 @@ impl ImageLane {
                 })
             }
         };
+        // A closer wakes the IO stage's wait for a staging region and the waits for output buffers, and stops the
+        // IO task (the consumer's wait polls the flag).
+        let stop = Stop::new();
+        {
+            let free = free.clone();
+            let pools: Vec<BufferPool> = cuda
+                .iter()
+                .flat_map(|c| std::iter::once(c.pool.clone()).chain(c.extra_pool.clone()))
+                .collect();
+            let io = io.abort_handle();
+            stop.on_stop(move || {
+                free.close();
+                pools.iter().for_each(BufferPool::close);
+                io.abort();
+            });
+        }
         Ok(ImageLane {
+            stop,
+            finished: false,
             aug,
             window_sched: cwin_sched,
             cuda,
@@ -5238,6 +5351,13 @@ impl ImageLane {
             n,
             planner,
         })
+    }
+}
+
+impl ImageLane {
+    /// The lane's planner (what it reads, without reading).
+    pub fn planner(&self) -> &ImagePlanner {
+        &self.planner
     }
 
     /// Counters since start, by name.
@@ -5361,8 +5481,6 @@ impl ImageLane {
         }
     }
 
-    /// The next batch, in step order. Blocks until its items are decoded; GPU work is queued, not
-    /// waited for (consumers wait on the tensor's ready event).
     /// Each item's source rectangle [x, y, w, h] (image pixels) and flip, as its decode drew them:
     /// output (canvas) pixel u of an (oh, ow) batch reads source x = r.x + u r.w / ow (flipped:
     /// r.x + r.w - u r.w / ow), likewise y. `sizes`: the items' (width, height); `draws`: their
@@ -5389,7 +5507,7 @@ impl ImageLane {
             .collect()
     }
 
-    pub fn next_batch(&mut self) -> Result<ImageBatch> {
+    fn deliver(&mut self) -> Result<ImageBatch> {
         let _waiting = self.waiting.enter();
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
@@ -5412,6 +5530,9 @@ impl ImageLane {
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(e) = self.fatal.lock().unwrap().clone() {
                         return Err(Error::Read(e));
+                    }
+                    if self.stop.is_stopped() {
+                        return Err(Error::Other("image lane stopped".into()));
                     }
                     if !warned && t_wait.elapsed() > Duration::from_secs(30) {
                         warned = true;
@@ -5667,7 +5788,7 @@ impl ImageLane {
                 }
                 _ => None,
             };
-            let (mut r, ready) = self.finish(cu, b, out, h, w, subs.as_deref())?;
+            let (mut r, ready) = self.seal(cu, b, out, h, w, subs.as_deref())?;
             if let Some((dst, pool, n, bytes)) = extra {
                 r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                     dst,
@@ -5994,7 +6115,7 @@ impl ImageLane {
             }
             _ => None,
         };
-        let (mut r, ready) = self.finish(cu, b, out, h, w, subs.as_deref())?;
+        let (mut r, ready) = self.seal(cu, b, out, h, w, subs.as_deref())?;
         if let Some((dst, pool, n, bytes)) = extra {
             r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                 dst,
@@ -6011,7 +6132,7 @@ impl ImageLane {
 
     /// Record the batch's ready event, queue its staging buffer for retirement, wrap it up (and
     /// return the ready event, which the batch's other tensors share).
-    fn finish(
+    fn seal(
         &mut self,
         cu: &mut LaneCuda,
         b: Arc<Batch>,
@@ -6339,24 +6460,63 @@ impl LaneCuda {
     }
 }
 
-impl Drop for ImageLane {
-    fn drop(&mut self) {
-        self.free.close();
-        if let Some(cu) = &self.cuda {
-            cu.pool.close();
+impl crate::source::Batch for ImageBatch {
+    fn step(&self) -> u64 {
+        self.step
+    }
+
+    fn valid(&self) -> usize {
+        self.valid as usize
+    }
+}
+
+impl Engine for ImageLane {
+    type Batch = ImageBatch;
+    type Error = Error;
+
+    /// The next batch, in step order. Blocks until its items are decoded; GPU work is queued, not waited for
+    /// (consumers wait on the tensor's ready event).
+    fn next_batch(&mut self) -> Result<ImageBatch> {
+        if self.finished {
+            return Err(Error::Other("image lane finished".into()));
         }
-        self.io.abort();
-        if let Some(cu) = &self.cuda {
-            let _ = cu.stream.synchronize();
+        self.deliver()
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Ok(());
         }
-        // The runtime's worker threads may be blocked in block_in_place; don't wait for them.
+        self.stop.stop();
+        let mut late = None;
+        if let Some(cu) = &self.cuda
+            && let Err(e) = cu.stream.synchronize()
+        {
+            late = Some(e.into());
+        }
+        // (the delivered batches' uploads are complete: a corrupt chunk their GPU decompression reported surfaces
+        // here, after the last batch)
+        if let Some(e) = self.retire() {
+            late.get_or_insert(Error::Read(e));
+        }
+        // The runtime's worker threads may be blocked in block_in_place; don't wait for them. The decode threads
+        // end when the IO task's job sender goes.
         let rt = std::mem::replace(
             &mut self.rt,
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap(),
+            tokio::runtime::Builder::new_current_thread().build()?,
         );
         rt.shutdown_background();
+        late.map_or(Ok(()), Err)
+    }
+
+    fn stop_handle(&self) -> Stop {
+        self.stop.clone()
+    }
+}
+
+impl Drop for ImageLane {
+    fn drop(&mut self) {
+        let _ = self.finish();
     }
 }
 

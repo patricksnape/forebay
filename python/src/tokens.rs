@@ -1,7 +1,10 @@
 //! The token lane and its planner (LLM pretraining windows).
 use std::sync::Mutex;
 
-use forebay_engine::tokens::{TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner};
+use forebay_engine::source::{Engine, Start, Stop};
+use forebay_engine::tokens::{
+    PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
+};
 use forebay_engine::{Device, Rank};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
@@ -114,6 +117,8 @@ type NextTokens<'py> = (
 #[pyclass(module = "forebay._forebay")]
 pub struct TokenLane {
     lane: Unattached<Mutex<Lane>>,
+    /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
+    stop: Stop,
 }
 
 #[pymethods]
@@ -201,8 +206,15 @@ impl TokenLane {
             last,
             shuffle_documents,
         )?;
-        let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
+        let lane = py
+            .detach(|| {
+                let prepared = PreparedTokens::new(cfg)?;
+                let feed = prepared.feed();
+                prepared.start(feed)
+            })
+            .map_err(err)?;
         Ok(TokenLane {
+            stop: lane.stop_handle(),
             lane: Unattached::new(Mutex::new(lane)),
         })
     }
@@ -245,8 +257,16 @@ impl TokenLane {
         ))
     }
 
-    fn close(&self, py: Python<'_>) {
-        locked(py, &self.lane, |l| l.close())
+    /// Signal the lane to stop, without waiting for it: a pending `next` returns with an error.
+    fn stop(&self) {
+        self.stop.stop();
+    }
+
+    /// Stop the lane and join its threads; raise an error that arrived after the last batch. Signals the lane
+    /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        self.stop.stop();
+        locked(py, &self.lane, |l| l.finish()).map_err(err)
     }
 
     /// (chunks, bytes) the lane holds after the step it last assembled.

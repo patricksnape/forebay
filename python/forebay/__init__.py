@@ -353,6 +353,17 @@ class _Lane(Protocol):
 
 
 @runtime_checkable
+class _ClosingLane(_Lane, Protocol):
+    """A lane that is stopped and closed explicitly (the image, tensor and token lanes).
+
+    `stop` signals it without waiting for it; `close` joins its threads and raises an error that arrived after its
+    last batch."""
+
+    def stop(self) -> None: ...
+    def close(self) -> None: ...
+
+
+@runtime_checkable
 class _CountingLane(_Lane, Protocol):
     """A lane that keeps counters (every lane but the tensor lane and row sources)."""
 
@@ -4195,14 +4206,32 @@ class Pipeline:
 
         nsys = bool(os.environ.get("NVTX_INJECTION64_PATH"))  # set by Nsight Systems itself
         rec = _forebay.trace_record
+        failed = True
         try:
             yield from self._timed_loop(gen, st, nsys, rec, n_of)
+            failed = False
+        except GeneratorExit:
+            failed = False
+            raise
         finally:
-            # Iteration ended (exhausted, closed, or the loop broke out): keep what stats() and
-            # explain() read and let the lanes go. Holding the lanes kept their decoders, threads and
-            # device memory (~2 GB for a hybrid video lane) alive until the Pipeline was freed.
+            # Iteration ended (exhausted, closed, or the loop broke out): every lane is signalled before any is
+            # waited for (a helper thread may be waiting in a lane's `next`), what stats() and explain() read is
+            # kept, and the lanes go. Holding the lanes kept their decoders, threads and device memory (~2 GB for
+            # a hybrid video lane) alive until the Pipeline was freed.
+            closing = [lane for lane in lanes if isinstance(lane, _ClosingLane)]
+            for lane in closing:
+                lane.stop()
             st["lanes"] = [_LaneSnapshot(lane) for lane in st["lanes"]]
             gen.close()
+            late: RuntimeError | None = None
+            for lane in closing:
+                try:
+                    lane.close()
+                except RuntimeError as e:
+                    late = late or e
+            # (an error after the last delivered batch, raised unless another one is already on its way)
+            if late is not None and not failed:
+                raise late
 
     def _timed_loop(self, gen: _Gen, st: _Stats, nsys: bool, rec: Callable[[str, int, int], None],
                     n_of: Callable[[_Step], int]) -> Iterator[_Step]:

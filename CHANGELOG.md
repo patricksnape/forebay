@@ -492,6 +492,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- An error the image, tensor or token lane meets after handing out the loop's last batch (a failed device copy or
+  upload, a corrupt chunk in the GPU decompression of a delivered image) raises when the loop ends, instead of being
+  dropped with the lane. Ending a loop with batches produced ahead (`forebay.tuning.Loader(prefetch=)`) no longer
+  waits for a lane's pending batch first.
+- A tensor pipeline over a window plan raises the error that stopped planning its next step, after the steps before
+  it, instead of `lane stopped`.
 - A pipeline of several lanes (image columns with tensors, several image columns, several cameras) could deliver
   and checkpoint a misaligned step when an image read failure shifted one lane while another lane replaced a failed
   sample: the replacement hid the shift. The lanes' rows, positions, epochs and draw keys (a camera's clip unit too)

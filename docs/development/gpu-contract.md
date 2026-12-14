@@ -26,7 +26,8 @@ Two rules follow:
   stream on a worker thread, never the consumer's thread or the device.
 - **A result validated after delivery fails the loop.** The image lane decodes compressed (FBZC) images on the GPU
   and checks nvCOMP's statuses when the batch's upload completes. A failed status raises at the next
-  `next_batch`, with the step it belongs to; it cannot replace an example that the consumer already has.
+  `next_batch`, with the step it belongs to, or, for the loop's last batch, when the loop ends; it cannot replace an
+  example that the consumer already has.
 
 ## Buffers are leased through their last use
 
@@ -41,14 +42,15 @@ consumer releases it.
   before writing. Freed device memory (labels, fields) is released in the same stream order.
 - **Staging outlives its copies.** Pinned staging and read buffers go back to their pools only after the copy or
   kernel that reads them has completed, which is checked with events, not by synchronising the stream.
-- **Cancelled or dropped work drains before its memory goes.** A lane being dropped closes its pools, aborts its
-  reads and synchronises its own stream once, so no copy still reads memory being freed.
+- **Cancelled or dropped work drains before its memory goes.** A lane that finishes (when its loop ends, or when
+  it is dropped) closes its pools, aborts its reads and synchronises its own stream once, so no copy still reads
+  memory being freed. An error that synchronisation reports raises when the loop ends.
 
 ## No whole-device synchronisation
 
 The generic parts of forebay (the planner, delivery, the failure policy, the pools) never call
 `cuCtxSynchronize` or synchronise another component's stream. A lane may wait on its own events, or synchronise its
-own stream on a worker thread or when it is dropped. The one exception is a tensor exported through DLPack without a
+own stream on a worker thread or when it finishes. The one exception is a tensor exported through DLPack without a
 consumer stream: its release cannot be ordered after work forebay does not know about, so dropping it waits for the
 context.
 

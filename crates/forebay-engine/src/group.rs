@@ -2,30 +2,18 @@
 //!
 //! A [`GroupPlan`] walks a private cursor and yields each step's [`Group`]: the rank's slots, how many of them are
 //! real examples (a prefix), and a selection whose type belongs to the plan (rows with their positions and draws,
-//! token windows or packed bins). The workers that plan a step ahead take its group, and the previews
-//! (`item_at`, `batch_at`, plan views) walk the same plan, so what a preview shows is what the workers deliver.
-//!
-//! The interface is internal: lanes call their plan's concrete type, and nothing outside the engine implements it.
+//! token windows or packed bins). A started engine takes its groups from a [`PlanFeed`] (the plan and its
+//! cursor), and the previews (`item_at`, `batch_at`, plan views) read the same plan by step, so what a preview
+//! shows is what the engine delivers.
 
 use std::sync::Arc;
 
 use forebay_plan::{PerSample, Plan, WindowBatch, WindowPlan};
 
 use crate::rows::RowUse;
-use crate::{Rank, Result};
-
-/// The examples of one rank in one step.
-#[derive(Debug, Clone)]
-pub struct Group<S> {
-    pub step: u64,
-    pub rank: u64,
-    /// The rank's physical slots in the step's batch.
-    pub slots: usize,
-    /// Slots that hold real examples: a prefix of the slots (the rest are a `Last::Partial` epoch end's padding,
-    /// never read).
-    pub valid_prefix: usize,
-    pub selection: S,
-}
+pub use crate::source::Group;
+use crate::source::{Feed, ReadyFeed};
+use crate::{Error, Rank, Result};
 
 /// A planner of groups: the rank layout, the data and the plan are fixed when it is built, and `next_group`
 /// returns the group at `cursor` and advances it.
@@ -35,6 +23,31 @@ pub trait GroupPlan {
 
     fn next_group(&self, cursor: &mut Self::Cursor) -> Result<Group<Self::Selection>>;
 }
+
+/// A planner and its cursor as a feed: each `take_group` is the planner's next group, computed in the call.
+pub struct PlanFeed<P: GroupPlan> {
+    plan: P,
+    cursor: P::Cursor,
+}
+
+impl<P: GroupPlan> PlanFeed<P> {
+    /// The groups of `plan` from `cursor`.
+    pub fn new(plan: P, cursor: P::Cursor) -> Self {
+        PlanFeed { plan, cursor }
+    }
+}
+
+impl<P: GroupPlan> Feed for PlanFeed<P> {
+    type Selection = P::Selection;
+    type Handle = Group<P::Selection>;
+    type Error = Error;
+
+    fn take_group(&mut self) -> Result<Group<P::Selection>> {
+        self.plan.next_group(&mut self.cursor)
+    }
+}
+
+impl<P: GroupPlan> ReadyFeed for PlanFeed<P> {}
 
 /// The rows a fixed-row step selects: each use's row, stream position, epoch, repeat and draw key. A window plan
 /// keeps its batch too, for the window reader that makes its window resident.

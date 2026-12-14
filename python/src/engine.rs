@@ -1,10 +1,13 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack; host
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
 use forebay_engine::example::{FailedStep, Policy};
+use forebay_engine::image::PreparedImage;
+use forebay_engine::source::{Engine, Start, Stop};
 use forebay_engine::{
     Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
-    ImageLane as Lane, Rank, Resize, Short, Source, SourceKind, Spacing, TensorCodec, TensorConfig,
-    TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
+    ImageLane as Lane, PreparedTensor, Rank, Resize, Short, Source, SourceKind, Spacing,
+    TensorCodec, TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
+    VideoUnits,
 };
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -1300,6 +1303,8 @@ fn read_plan_dict(
 #[pyclass(module = "forebay._forebay")]
 pub struct ImageLane {
     lane: Unattached<Mutex<Lane>>,
+    /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
+    stop: Stop,
     #[pyo3(get)]
     len: u64,
 }
@@ -1535,12 +1540,31 @@ impl ImageLane {
                 "crop modes apply to item mode, not clips",
             ));
         }
-        let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
+        let lane = py
+            .detach(|| {
+                let prepared = PreparedImage::new(cfg)?;
+                let feed = prepared.feed();
+                prepared.start(feed)
+            })
+            .map_err(err)?;
         let len = lane.len();
         Ok(ImageLane {
+            stop: lane.stop_handle(),
             lane: Unattached::new(Mutex::new(lane)),
             len,
         })
+    }
+
+    /// Signal the lane to stop, without waiting for it: a pending `next` returns with an error.
+    fn stop(&self) {
+        self.stop.stop();
+    }
+
+    /// Stop the lane and join its threads; raise an error that arrived after the last batch. Signals the lane
+    /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        self.stop.stop();
+        locked(py, &self.lane, |l| l.finish()).map_err(err)
     }
 
     /// The step the next batch will be.
@@ -3548,6 +3572,8 @@ impl RowSource {
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
     lane: Unattached<Mutex<TLane>>,
+    /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
+    stop: Stop,
     #[pyo3(get)]
     len: u64,
 }
@@ -3642,12 +3668,31 @@ impl TensorLane {
         if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
-        let lane = py.detach(|| TLane::new(cfg)).map_err(err)?;
+        let lane = py
+            .detach(|| {
+                let prepared = PreparedTensor::new(cfg)?;
+                let feed = prepared.feed();
+                prepared.start(feed)
+            })
+            .map_err(err)?;
         let len = lane.len();
         Ok(TensorLane {
+            stop: lane.stop_handle(),
             lane: Unattached::new(Mutex::new(lane)),
             len,
         })
+    }
+
+    /// Signal the lane to stop, without waiting for it: a pending `next` returns with an error.
+    fn stop(&self) {
+        self.stop.stop();
+    }
+
+    /// Stop the lane and join its threads; raise an error that arrived after the last batch. Signals the lane
+    /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        self.stop.stop();
+        locked(py, &self.lane, |l| l.finish()).map_err(err)
     }
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).

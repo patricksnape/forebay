@@ -10,6 +10,7 @@
 //! On [`Device::Cpu`] no CUDA context exists: the arena is plain host memory, the copier copies
 //! each chunk into a host batch buffer (handed out as a [`HostTensor`] that returns to the lane
 //! when the consumer drops it).
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -25,7 +26,8 @@ use futures::StreamExt;
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{Group, GroupPlan, RowGroups, RowSelection};
+use crate::group::{Group, PlanFeed, RowGroups, RowSelection};
+use crate::source::{Engine, ReadyFeed, Start, Stop};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
@@ -1750,14 +1752,88 @@ pub struct TensorLane {
     uploads: crate::device::SmallUploads,
     /// Each row's tensor locations: ragged columns' lengths.
     locs: Arc<Locs>,
+    /// Shared with whoever may close the lane (see [`Stop`]).
+    stop: Stop,
+    /// `finish` has run.
+    finished: bool,
 }
 
-impl TensorLane {
+/// A tensor source ready to start: options checked, the dataset opened, the plan made.
+pub struct PreparedTensor {
+    cfg: TensorConfig,
+    rt: tokio::runtime::Runtime,
+    transport: Arc<dyn Transport>,
+    objects: Arc<Vec<Arc<str>>>,
+    locs: Arc<Locs>,
+    plan: Arc<Plan<PerSample>>,
+    window: Option<Arc<forebay_plan::WindowPlan>>,
+    groups: RowGroups,
+}
+
+impl PreparedTensor {
     pub fn new(cfg: TensorConfig) -> Result<Self> {
         if let Some(w) = &cfg.plan_window {
             crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
         }
         let rt = cfg.tuning.runtime(4)?;
+        let (transport, objects, locs, _) = open_tensors(&cfg, &rt)?;
+        let n = locs.len() as u64;
+        if n == 0 {
+            return Err(Error::Other("empty dataset".into()));
+        }
+        repeats_of(&cfg, n)?;
+        let plan = tensor_plan(&cfg, cfg.shuffle, n);
+        let window = tensor_window(&cfg, &locs)?;
+        let groups = row_groups(&cfg, &plan, window.as_ref());
+        Ok(PreparedTensor {
+            cfg,
+            rt,
+            transport,
+            objects: Arc::new(objects),
+            locs: Arc::new(locs),
+            plan,
+            window,
+            groups,
+        })
+    }
+
+    /// Rows in the dataset.
+    pub fn len(&self) -> u64 {
+        self.locs.len() as u64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.locs.len() == 0
+    }
+
+    /// The source's groups from its start step.
+    pub fn feed(&self) -> PlanFeed<RowGroups> {
+        PlanFeed::new(self.groups.clone(), self.cfg.start_step)
+    }
+}
+
+/// The fixed-row reader claims each step's batch buffers (host slots, GPUDirect destinations) before it takes the
+/// step's group and starts its reads; the window reader makes the step's window resident first. Both take their
+/// groups on the IO task, so the feed must be ready (it never waits).
+impl<F> Start<F> for PreparedTensor
+where
+    F: ReadyFeed<Selection = RowSelection> + Send + 'static,
+    F::Handle: Send,
+    F::Error: std::fmt::Display,
+{
+    type Running = TensorLane;
+
+    fn start(self, mut feed: F) -> Result<TensorLane> {
+        let PreparedTensor {
+            cfg,
+            rt,
+            transport,
+            objects,
+            locs,
+            plan,
+            window,
+            groups: _,
+        } = self;
         let ctx = match cfg.device {
             Device::Cpu => None,
             Device::Cuda(d) => {
@@ -1766,16 +1842,8 @@ impl TensorLane {
                 Some(ctx)
             }
         };
-        let (transport, objects, locs, _) = open_tensors(&cfg, &rt)?;
         let n = locs.len() as u64;
-        if n == 0 {
-            return Err(Error::Other("empty dataset".into()));
-        }
-        let (objects, locs) = (Arc::new(objects), Arc::new(locs));
         let lane_locs = locs.clone();
-        repeats_of(&cfg, n)?;
-        let plan = tensor_plan(&cfg, cfg.shuffle, n);
-        let window = tensor_window(&cfg, &locs)?;
         let arena_bytes = arena_size(&cfg);
         let arena = match &ctx {
             Some(c) => forebay_cuda::pinned::local_pinned_arena(c, arena_bytes)?,
@@ -1873,8 +1941,6 @@ impl TensorLane {
         };
         let sched2 = sched.clone();
         let (outs2, chunk_tx2) = (outs.clone(), chunk_tx.clone());
-        // Each step's rows, taken by the IO task as it starts the step, and reported with the step's batch.
-        let groups = Arc::new(row_groups(&cfg, &plan, window.as_ref()));
         let global_batch = b * cfg.rank.size;
         let (host_dsts2, specs2) = (host_dsts.clone(), specs.clone());
         let rank = cfg.rank;
@@ -1884,7 +1950,7 @@ impl TensorLane {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
             let slots3 = decode_slots.clone();
-            let (groups3, plan3) = (groups.clone(), plan.clone());
+            let (plan3, fault3) = (plan.clone(), fault.clone());
             let disk = crate::plan_cache::for_dataset(
                 &cfg.tuning,
                 &cfg.uri,
@@ -1903,11 +1969,16 @@ impl TensorLane {
                 });
                 let mut reader =
                     crate::window_io::WindowReader::new(sched3, wp.clone(), reads, disk);
-                let mut cursor = start;
                 loop {
-                    let Ok(g) = groups3.next_group(&mut cursor) else {
-                        return;
+                    // (a group the feed cannot make ends the lane with its error, after the steps before it)
+                    let h = match feed.take_group() {
+                        Ok(h) => h,
+                        Err(e) => {
+                            fault3.lock().unwrap().get_or_insert(e.to_string());
+                            return;
+                        }
                     };
+                    let g: &Group<RowSelection> = h.borrow();
                     let s = g.step;
                     let bt = g
                         .selection
@@ -1917,7 +1988,7 @@ impl TensorLane {
                     let Some(parts) = reader.batch(bt).await else {
                         return;
                     };
-                    let delivered = Delivered::of(&g, Some(&wp), &plan3, global_batch);
+                    let delivered = Delivered::of(g, Some(&wp), &plan3, global_batch);
                     let o = outs3.clone();
                     let outs = tokio::task::spawn_blocking(move || o.get()).await;
                     let Ok(Ok(outs)) = outs else {
@@ -2032,185 +2103,182 @@ impl TensorLane {
                 Default::default();
             let (gds2, dev_dsts2) = (gds.clone(), dev_dsts.clone());
             let device_reads = device_reads2.clone();
-            let (groups2, plan2) = (groups.clone(), plan.clone());
+            let (plan2, fault2) = (plan.clone(), fault.clone());
             rt.spawn(async move {
-                let msgs = futures::stream::iter(start..)
-                    .then(move |step| {
-                        // A step's buffers before its first item (in step order; waits for the consumer
-                        // to release one, which never needs the copier).
-                        let (o, tx, dsts, specs0) = (
-                            outs2.clone(),
-                            chunk_tx2.clone(),
-                            host_dsts2.clone(),
-                            specs2.clone(),
-                        );
-                        let (gds, dev_dsts) = (gds2.clone(), dev_dsts2.clone());
-                        let (groups, plan) = (groups2.clone(), plan2.clone());
-                        async move {
-                            // On a blocking thread, awaited: the IO task keeps polling the
-                            // reads already in flight (older steps) while this waits.
-                            let outs = tokio::task::spawn_blocking(move || o.get())
-                                .await
-                                .map_err(|e| Error::Other(e.to_string()))
-                                .and_then(|r| r)
-                                .ok()?;
-                            // Host batches: this step's slots, before any item is read.
-                            if let Some(slots) = host_slots(&outs, &specs0, b as usize) {
-                                dsts.lock().unwrap().insert(step, slots);
-                            }
-                            if let Some((ctx, stream, _)) = &gds {
-                                let _ = ctx.bind_to_thread();
-                                let ptrs = outs
-                                    .iter()
-                                    .map(|o| match o {
-                                        Out::Cuda(o) => o.device_ptr(stream).0,
-                                        Out::Host(r) => r.as_ptr() as u64,
-                                    })
-                                    .collect();
-                                if let Ok(ev) = ctx.new_event(Some(
-                                    cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
-                                )) && ev.record(stream).is_ok()
-                                {
-                                    let mut d = dev_dsts.lock().unwrap();
-                                    // (earlier steps' items took theirs when they were planned)
-                                    d.retain(|&s, _| s + 1 >= step);
-                                    d.insert(step, Arc::new((ptrs, ev)));
-                                }
-                            }
-                            let g = groups.group(step);
-                            let delivered = Delivered::of(&g, None, &plan, global_batch);
-                            let _ = tx
-                                .send(Msg::Begin {
-                                    step,
-                                    outs,
-                                    delivered,
+                // Step by step, in order: the step's buffers, then its group from the feed.
+                let msgs = futures::stream::unfold((feed, start), move |(mut feed, step)| {
+                    // A step's buffers before its first item (in step order; waits for the consumer
+                    // to release one, which never needs the copier).
+                    let (o, tx, dsts, specs0) = (
+                        outs2.clone(),
+                        chunk_tx2.clone(),
+                        host_dsts2.clone(),
+                        specs2.clone(),
+                    );
+                    let (gds, dev_dsts) = (gds2.clone(), dev_dsts2.clone());
+                    let (plan, fault) = (plan2.clone(), fault2.clone());
+                    async move {
+                        // On a blocking thread, awaited: the IO task keeps polling the
+                        // reads already in flight (older steps) while this waits.
+                        let outs = tokio::task::spawn_blocking(move || o.get())
+                            .await
+                            .map_err(|e| Error::Other(e.to_string()))
+                            .and_then(|r| r)
+                            .ok()?;
+                        // Host batches: this step's slots, before any item is read.
+                        if let Some(slots) = host_slots(&outs, &specs0, b as usize) {
+                            dsts.lock().unwrap().insert(step, slots);
+                        }
+                        if let Some((ctx, stream, _)) = &gds {
+                            let _ = ctx.bind_to_thread();
+                            let ptrs = outs
+                                .iter()
+                                .map(|o| match o {
+                                    Out::Cuda(o) => o.device_ptr(stream).0,
+                                    Out::Host(r) => r.as_ptr() as u64,
                                 })
-                                .await;
-                            Some(g)
+                                .collect();
+                            if let Ok(ev) = ctx.new_event(Some(
+                                cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                            )) && ev.record(stream).is_ok()
+                            {
+                                let mut d = dev_dsts.lock().unwrap();
+                                // (earlier steps' items took theirs when they were planned)
+                                d.retain(|&s, _| s + 1 >= step);
+                                d.insert(step, Arc::new((ptrs, ev)));
+                            }
                         }
-                    })
-                    .take_while(|g| futures::future::ready(g.is_some()))
-                    .flat_map(|g| {
-                        let g = g.expect("taken while some");
-                        let step = g.step;
-                        futures::stream::iter(
-                            g.selection
-                                .uses
-                                .into_iter()
-                                .enumerate()
-                                .map(move |(slot, u)| (step, slot, u.row)),
-                        )
-                    })
-                    .map(move |(step, slot, unit)| {
-                        // (past the planned positions: a read's next use is one after them)
-                        if let Some(dc) = &disk {
-                            dc.advance(step * b + slot as u64 + 1);
-                        }
-                        let (sched, locs, objects, specs, opts) = (
-                            sched2.clone(),
-                            locs.clone(),
-                            objects.clone(),
-                            specs.clone(),
-                            opts.clone(),
-                        );
-                        let row = &locs.row(unit);
-                        let dev = dev_dsts.lock().unwrap().get(&step).cloned();
-                        let (gds, disk) = (gds.clone(), disk.clone());
-                        let device_reads = device_reads.clone();
-                        let streams: Vec<_> = specs
-                            .iter()
-                            .enumerate()
-                            .map(|(col, s)| {
-                                let (o, off, len) = row[col];
-                                if !s.stored_ok(len as usize) {
-                                    return futures::stream::iter(vec![Msg::Fail {
-                                        step,
-                                        slot,
-                                        col,
-                                    }])
+                        // (a group the feed cannot make ends the lane with its error, after the steps
+                        // before it)
+                        let h = match feed.take_group() {
+                            Ok(h) => h,
+                            Err(e) => {
+                                fault.lock().unwrap().get_or_insert(e.to_string());
+                                return None;
+                            }
+                        };
+                        let g: &Group<RowSelection> = h.borrow();
+                        debug_assert_eq!(g.step, step, "the feed's groups are the lane's steps");
+                        let delivered = Delivered::of(g, None, &plan, global_batch);
+                        let _ = tx
+                            .send(Msg::Begin {
+                                step,
+                                outs,
+                                delivered,
+                            })
+                            .await;
+                        Some((h, (feed, step + 1)))
+                    }
+                })
+                .flat_map(|h| {
+                    // (each slot's row, read from the group the handle keeps)
+                    let (step, n) = {
+                        let g: &Group<RowSelection> = h.borrow();
+                        (g.step, g.selection.uses.len())
+                    };
+                    futures::stream::iter((0..n).map(move |slot| {
+                        let g: &Group<RowSelection> = h.borrow();
+                        (step, slot, g.selection.uses[slot].row)
+                    }))
+                })
+                .map(move |(step, slot, unit)| {
+                    // (past the planned positions: a read's next use is one after them)
+                    if let Some(dc) = &disk {
+                        dc.advance(step * b + slot as u64 + 1);
+                    }
+                    let (sched, locs, objects, specs, opts) = (
+                        sched2.clone(),
+                        locs.clone(),
+                        objects.clone(),
+                        specs.clone(),
+                        opts.clone(),
+                    );
+                    let row = &locs.row(unit);
+                    let dev = dev_dsts.lock().unwrap().get(&step).cloned();
+                    let (gds, disk) = (gds.clone(), disk.clone());
+                    let device_reads = device_reads.clone();
+                    let streams: Vec<_> = specs
+                        .iter()
+                        .enumerate()
+                        .map(|(col, s)| {
+                            let (o, off, len) = row[col];
+                            if !s.stored_ok(len as usize) {
+                                return futures::stream::iter(vec![Msg::Fail { step, slot, col }])
                                     .boxed();
-                                }
-                                // A compressed item: read whole, decoded on a blocking thread (into its slot
-                                // of a host batch).
-                                if s.codec == TensorCodec::Fbzc {
-                                    let slot_buf = host_dsts
-                                        .lock()
-                                        .unwrap()
-                                        .get_mut(&step)
-                                        .and_then(|t| t[col][slot].take());
-                                    let read = Read::new(
-                                        objects[o as usize].clone(),
-                                        off..off + len as u64,
-                                    );
-                                    let (sched, spec, slots) =
-                                        (sched.clone(), s.clone(), decode_slots.clone());
-                                    return futures::stream::once(async move {
-                                        let blob = if len == 0 {
-                                            Some(None)
-                                        } else {
-                                            sched.read(read).await.ok().map(Some)
-                                        };
-                                        compressed_msg(
-                                            slots,
-                                            spec,
-                                            (step, slot, col),
-                                            blob,
-                                            slot_buf,
-                                        )
-                                        .await
-                                    })
-                                    .boxed();
-                                }
-                                // A short ragged item: zero the slot's rest first (empty: no reads).
-                                let short = (len as usize) < s.bytes();
-                                let head = futures::stream::iter(
-                                    short
-                                        .then_some(Msg::Short {
-                                            step,
-                                            slot,
-                                            col,
-                                            len: len as usize,
-                                        })
-                                        .into_iter()
-                                        .collect::<Vec<_>>(),
-                                );
-                                if len == 0 {
-                                    return head.boxed();
-                                }
-                                let read =
-                                    Read::new(objects[o as usize].clone(), off..off + len as u64);
+                            }
+                            // A compressed item: read whole, decoded on a blocking thread (into its slot
+                            // of a host batch).
+                            if s.codec == TensorCodec::Fbzc {
                                 let slot_buf = host_dsts
                                     .lock()
                                     .unwrap()
                                     .get_mut(&step)
                                     .and_then(|t| t[col][slot].take());
-                                // Cached, with a store that reads into device memory: straight into
-                                // the slot on the GPU, once the consumer has released the buffer
-                                // (a failed read is read as usual).
-                                let direct = match (&gds, &dev, &disk) {
-                                    (Some((ctx, _, scratch)), Some(dev), Some(dc))
-                                        if dc.holds(&read.object, read.range.clone()) =>
-                                    {
-                                        let dst = dev.0[col] + (slot * s.bytes()) as u64;
-                                        Some((
-                                            ctx.clone(),
-                                            scratch.clone(),
-                                            dev.clone(),
-                                            dc.clone(),
-                                            dst,
-                                        ))
-                                    }
-                                    _ => None,
-                                };
-                                if let Some((ctx, scratch, dev, dc, dst)) = direct {
-                                    let (read2, sched, opts, n) =
-                                        (read.clone(), sched.clone(), opts.clone(), len as usize);
-                                    let r = read2.clone();
-                                    let gate = device_reads.clone();
-                                    let body = futures::stream::once(async move {
-                                        tokio::task::spawn_blocking(move || {
-                                            gate.run(|| {
-                                                ctx.bind_to_thread().is_ok()
+                                let read =
+                                    Read::new(objects[o as usize].clone(), off..off + len as u64);
+                                let (sched, spec, slots) =
+                                    (sched.clone(), s.clone(), decode_slots.clone());
+                                return futures::stream::once(async move {
+                                    let blob = if len == 0 {
+                                        Some(None)
+                                    } else {
+                                        sched.read(read).await.ok().map(Some)
+                                    };
+                                    compressed_msg(slots, spec, (step, slot, col), blob, slot_buf)
+                                        .await
+                                })
+                                .boxed();
+                            }
+                            // A short ragged item: zero the slot's rest first (empty: no reads).
+                            let short = (len as usize) < s.bytes();
+                            let head = futures::stream::iter(
+                                short
+                                    .then_some(Msg::Short {
+                                        step,
+                                        slot,
+                                        col,
+                                        len: len as usize,
+                                    })
+                                    .into_iter()
+                                    .collect::<Vec<_>>(),
+                            );
+                            if len == 0 {
+                                return head.boxed();
+                            }
+                            let read =
+                                Read::new(objects[o as usize].clone(), off..off + len as u64);
+                            let slot_buf = host_dsts
+                                .lock()
+                                .unwrap()
+                                .get_mut(&step)
+                                .and_then(|t| t[col][slot].take());
+                            // Cached, with a store that reads into device memory: straight into
+                            // the slot on the GPU, once the consumer has released the buffer
+                            // (a failed read is read as usual).
+                            let direct = match (&gds, &dev, &disk) {
+                                (Some((ctx, _, scratch)), Some(dev), Some(dc))
+                                    if dc.holds(&read.object, read.range.clone()) =>
+                                {
+                                    let dst = dev.0[col] + (slot * s.bytes()) as u64;
+                                    Some((
+                                        ctx.clone(),
+                                        scratch.clone(),
+                                        dev.clone(),
+                                        dc.clone(),
+                                        dst,
+                                    ))
+                                }
+                                _ => None,
+                            };
+                            if let Some((ctx, scratch, dev, dc, dst)) = direct {
+                                let (read2, sched, opts, n) =
+                                    (read.clone(), sched.clone(), opts.clone(), len as usize);
+                                let r = read2.clone();
+                                let gate = device_reads.clone();
+                                let body = futures::stream::once(async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        gate.run(|| {
+                                            ctx.bind_to_thread().is_ok()
                                                     && dev.1.synchronize().is_ok()
                                                     // ([dst, dst + n) is this item's part of its
                                                     // slot in the step's buffer, which the
@@ -2218,73 +2286,73 @@ impl TensorLane {
                                                     // else writes, and the lane keeps alive until
                                                     // this read returns: DeviceReads)
                                                     && scratch.read(&dc, &r, dst)
-                                            })
                                         })
-                                        .await
-                                        .unwrap_or(false)
                                     })
-                                    .flat_map(move |hit| {
-                                        if hit {
-                                            sched.count_cache_hit();
-                                            futures::stream::iter(vec![Msg::Copied {
-                                                step,
-                                                slot,
-                                                col,
-                                                n,
-                                            }])
-                                            .boxed()
-                                        } else {
-                                            sched
-                                                .read_stream(read2.clone(), opts.clone())
-                                                .map(move |c| match c {
-                                                    Ok(c) => Msg::Chunk {
-                                                        step,
-                                                        slot,
-                                                        col,
-                                                        at: (c.offset - off) as usize,
-                                                        buf: c.buf,
-                                                    },
-                                                    Err(_) => Msg::Fail { step, slot, col },
-                                                })
-                                                .boxed()
-                                        }
-                                    });
-                                    return head.chain(body).boxed();
-                                }
-                                let body = match slot_buf {
-                                    // Host batch: read straight into the slot.
-                                    Some(mut dst) => {
-                                        let n = len as usize;
-                                        let dst = dst.split_to(n);
-                                        let sched = sched.clone();
-                                        futures::stream::once(async move {
-                                            match sched.read_into(read, dst).await {
-                                                Ok(_) => Msg::Copied { step, slot, col, n },
-                                                Err(_) => Msg::Fail { step, slot, col },
-                                            }
-                                        })
+                                    .await
+                                    .unwrap_or(false)
+                                })
+                                .flat_map(move |hit| {
+                                    if hit {
+                                        sched.count_cache_hit();
+                                        futures::stream::iter(vec![Msg::Copied {
+                                            step,
+                                            slot,
+                                            col,
+                                            n,
+                                        }])
                                         .boxed()
+                                    } else {
+                                        sched
+                                            .read_stream(read2.clone(), opts.clone())
+                                            .map(move |c| match c {
+                                                Ok(c) => Msg::Chunk {
+                                                    step,
+                                                    slot,
+                                                    col,
+                                                    at: (c.offset - off) as usize,
+                                                    buf: c.buf,
+                                                },
+                                                Err(_) => Msg::Fail { step, slot, col },
+                                            })
+                                            .boxed()
                                     }
-                                    None => sched
-                                        .read_stream(read, opts.clone())
-                                        .map(move |c| match c {
-                                            Ok(c) => Msg::Chunk {
-                                                step,
-                                                slot,
-                                                col,
-                                                at: (c.offset - off) as usize,
-                                                buf: c.buf,
-                                            },
+                                });
+                                return head.chain(body).boxed();
+                            }
+                            let body = match slot_buf {
+                                // Host batch: read straight into the slot.
+                                Some(mut dst) => {
+                                    let n = len as usize;
+                                    let dst = dst.split_to(n);
+                                    let sched = sched.clone();
+                                    futures::stream::once(async move {
+                                        match sched.read_into(read, dst).await {
+                                            Ok(_) => Msg::Copied { step, slot, col, n },
                                             Err(_) => Msg::Fail { step, slot, col },
-                                        })
-                                        .boxed(),
-                                };
-                                head.chain(body).boxed()
-                            })
-                            .collect();
-                        futures::stream::select_all(streams)
-                    })
-                    .flatten_unordered(par);
+                                        }
+                                    })
+                                    .boxed()
+                                }
+                                None => sched
+                                    .read_stream(read, opts.clone())
+                                    .map(move |c| match c {
+                                        Ok(c) => Msg::Chunk {
+                                            step,
+                                            slot,
+                                            col,
+                                            at: (c.offset - off) as usize,
+                                            buf: c.buf,
+                                        },
+                                        Err(_) => Msg::Fail { step, slot, col },
+                                    })
+                                    .boxed(),
+                            };
+                            head.chain(body).boxed()
+                        })
+                        .collect();
+                    futures::stream::select_all(streams)
+                })
+                .flatten_unordered(par);
                 futures::pin_mut!(msgs);
                 while let Some(m) = msgs.next().await {
                     if chunk_tx.send(m).await.is_err() {
@@ -2293,7 +2361,13 @@ impl TensorLane {
                 }
             })
         };
+        // A closer wakes the IO task's wait for a batch buffer (the consumer's wait polls the flag).
+        let stop = Stop::new();
+        let outs_closed = outs.clone();
+        stop.on_stop(move || outs_closed.close());
         Ok(TensorLane {
+            stop,
+            finished: false,
             device_reads,
             locs: lane_locs,
             uploads: Default::default(),
@@ -2312,7 +2386,69 @@ impl TensorLane {
             n,
         })
     }
+}
 
+impl crate::source::Batch for TensorBatch {
+    fn step(&self) -> u64 {
+        self.step
+    }
+
+    fn valid(&self) -> usize {
+        self.valid as usize
+    }
+}
+
+impl Engine for TensorLane {
+    type Batch = TensorBatch;
+    type Error = Error;
+
+    fn next_batch(&mut self) -> Result<TensorBatch> {
+        if self.finished {
+            return Err(Error::Other("tensor lane finished".into()));
+        }
+        self.deliver()
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Ok(());
+        }
+        self.stop.stop();
+        // Device reads (blocking threads, which the runtime's shutdown does not stop) write into
+        // the copier's batch buffers, and the copier drops them as soon as the IO task's channel
+        // closes: wait for the reads in flight, and stop new ones, before anything else goes.
+        self.device_reads.close();
+        self.io.abort();
+        let rt = std::mem::replace(
+            &mut self.rt,
+            tokio::runtime::Builder::new_current_thread().build()?,
+        );
+        // Teardown order: stop the IO tasks (their chunk senders go with them), drop the results
+        // channel (the copier stops handing out batches), join the copier (it retires every copy
+        // in flight), then drain the stream; only then do the arena and buffers go.
+        rt.shutdown_background();
+        drop(std::mem::replace(&mut self.done_rx, sync_channel(1).1));
+        let mut late = None;
+        if let Some(t) = self.copier.take()
+            && t.join().is_err()
+        {
+            late = Some(Error::Other("tensor lane: the copy thread panicked".into()));
+        }
+        // (the delivered batches' copies: a failure surfaces here, after the last batch)
+        if let Outs::Cuda { stream, .. } = &self.outs
+            && let Err(e) = stream.synchronize()
+        {
+            late.get_or_insert(e.into());
+        }
+        late.map_or(Ok(()), Err)
+    }
+
+    fn stop_handle(&self) -> Stop {
+        self.stop.clone()
+    }
+}
+
+impl TensorLane {
     pub fn len(&self) -> u64 {
         self.n
     }
@@ -2329,7 +2465,7 @@ impl TensorLane {
         &self.sched
     }
 
-    pub fn next_batch(&mut self) -> Result<TensorBatch> {
+    fn deliver(&mut self) -> Result<TensorBatch> {
         let _waiting = self.waiting.enter();
         if let Outs::Cuda { ctx, .. } = &self.outs {
             ctx.bind_to_thread()?;
@@ -2343,7 +2479,11 @@ impl TensorLane {
                 Ok((s, p, e)) => {
                     self.pending.insert(s, (p, e));
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.stop.is_stopped() {
+                        return Err(Error::Other("tensor lane stopped".into()));
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(match self.fault.lock().unwrap().clone() {
                         Some(e) => Error::Other(e),
@@ -2572,29 +2712,7 @@ fn emit(
 
 impl Drop for TensorLane {
     fn drop(&mut self) {
-        // Device reads (blocking threads, which the runtime's shutdown does not stop) write into
-        // the copier's batch buffers, and the copier drops them as soon as the IO task's channel
-        // closes: wait for the reads in flight, and stop new ones, before anything else goes.
-        self.device_reads.close();
-        self.outs.close();
-        self.io.abort();
-        let rt = std::mem::replace(
-            &mut self.rt,
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap(),
-        );
-        // Teardown order: stop the IO tasks (their chunk senders go with them), drop the results
-        // channel (the copier stops handing out batches), join the copier (it retires every copy
-        // in flight), then drain the stream; only then do the arena and buffers go.
-        rt.shutdown_background();
-        drop(std::mem::replace(&mut self.done_rx, sync_channel(1).1));
-        if let Some(t) = self.copier.take() {
-            let _ = t.join();
-        }
-        if let Outs::Cuda { stream, .. } = &self.outs {
-            let _ = stream.synchronize();
-        }
+        let _ = self.finish();
     }
 }
 
