@@ -10,6 +10,7 @@ mod encode;
 mod engine;
 mod host;
 mod index;
+mod join;
 mod offsets;
 mod prime;
 mod sql;
@@ -36,6 +37,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
     cuda::register(m)?;
     engine::register(m)?;
+    join::register(m)?;
     decode::register(m)?;
     zarr::register(m)?;
     tokens::register(m)?;

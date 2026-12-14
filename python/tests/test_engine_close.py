@@ -1,6 +1,6 @@
 """A loop that ends with an error closes its lanes, and the same process opens a fresh loop that starts over.
 
-The image, tensor and token lanes are stopped (every lane signalled before any is waited for, so a helper thread
+Every lane is stopped (every lane signalled before any is waited for, so a helper thread
 waiting in a lane's `next` returns) and closed when their loop ends. A loop that raised leaves no thread or buffer
 behind that a second loop of the same pipeline, or a new pipeline, would wait for."""
 from __future__ import annotations
@@ -35,7 +35,10 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
                         files={"image": forebay.index.File()})
     forebay.index.table(str(root / "tensors"), {"t": tensors, "label": list(range(16))},
                         files={"t": forebay.index.File()})
-    return {"tokens": text.dataset.uri, "images": str(root / "images"), "tensors": str(root / "tensors")}
+    forebay.index.table(str(root / "both"), {"image": images, "t": tensors, "label": list(range(16))},
+                        files={"image": forebay.index.File(), "t": forebay.index.File()})
+    return {"tokens": text.dataset.uri, "images": str(root / "images"), "tensors": str(root / "tensors"),
+            "both": str(root / "both")}
 
 
 def _plan(uri: str) -> forebay.Plan:
@@ -119,7 +122,7 @@ def test_a_loop_closed_early_many_times_leaves_nothing_waiting(data: dict[str, s
 
 
 def test_close_signals_before_it_waits_for_the_lane(data: dict[str, str]) -> None:
-    """`stop` needs no lock, and `close` twice is the same as once."""
+    """`stop` needs no lock, `close` twice is the same as once, and a closed lane refuses calls."""
     pipe = PIPELINES["tensors"][0](data["tensors"]).to_numpy()
     lanes: list[Any] = []
     gen = pipe._iter_tensors(lanes)
@@ -128,6 +131,58 @@ def test_close_signals_before_it_waits_for_the_lane(data: dict[str, str]) -> Non
     lane.stop()
     lane.close()
     lane.close()
-    with pytest.raises(RuntimeError, match="finished"):
+    with pytest.raises(RuntimeError, match="the tensor lane is closed"):
         lane.next()
     gen.close()
+
+
+#: Pipelines whose loops end in an error, built in a subprocess from the `data` fixture's datasets (`d`).
+LEAKS = {
+    "images": "forebay.Pipeline(plan(d['images'])).image().transform(forebay.Resize((64, 64)))",
+    "tensors": "forebay.Pipeline(plan(d['tensors'])).tensor('t', forebay.DType.FLOAT32, (4, 3))",
+    "join": "forebay.Pipeline(plan(d['both'])).image().transform(forebay.Resize((64, 64)))"
+            ".tensor('t', forebay.DType.FLOAT32, (4, 3))",
+    "python": "forebay.Pipeline(plan(d['images'])).python(lambda s: {'n': s['row']}, columns=['image'])",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(LEAKS))
+def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(data: dict[str, str], kind: str) -> None:
+    """Twenty loops that end in an error, each pipeline kept alive in a reference cycle with its traceback (as a
+    test's `excinfo` keeps it), with the cycle collector off: the lanes are freed when the loop ends, so the
+    process's resident memory stays flat (a lane holds its read arena and buffers: tens of MiB each)."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    code = f"""
+        import gc, warnings
+        warnings.simplefilter("ignore")
+        import forebay
+        gc.disable()
+        d = {data!r}
+        def plan(uri):
+            return forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=3)
+        def rss():
+            with open("/proc/self/statm") as f:
+                return int(f.read().split()[1]) * 4096 / 2**20
+        kept, sizes = [], []
+        for i in range(20):
+            pipe = {LEAKS[kind]}
+            def fail(b):
+                raise ValueError("bad batch")
+            try:
+                for _ in pipe.map(fail).to_numpy().steps():
+                    pass
+            except ValueError as e:
+                kept.append((pipe, e, e.__traceback__))  # (a cycle: the frames hold the pipeline)
+            sizes.append(rss())
+            if sizes[-1] - sizes[0] > 1024:  # (a lane kept per loop: stop before the machine runs short)
+                break
+        grew = sizes[-1] - sizes[min(4, len(sizes) - 1)]
+        print("ok" if len(sizes) == 20 and grew < 64 else f"grew {{grew:.0f}} MiB: {{[round(s) for s in sizes]}}")
+        """
+    out = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    assert out.returncode == 0 and out.stdout.strip() == "ok", (out.stdout, out.stderr[-3000:])

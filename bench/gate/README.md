@@ -164,7 +164,8 @@ starts with `image`, and so on.
 | `forebay-cuda` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
 | engine `px_resize.rs`, `forebay-image` CPU decode (CPU image lane) | `image-cpu` |
 | engine `pack.rs`; `forebay.Pack` | `image-pack` |
-| `Pipeline._iter_multi`, `_whole_examples`, `_lane_subs` (joins) | `image-tensor`, `image-geometric` |
+| `Pipeline._iter_joined`, `_lane_subs`; engine `join.rs`, `source.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
+| `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
 | `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
 | `forebay.augment.Augment`, `fused`; engine `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
 | `forebay.augment` `CpuAugmentExec`; `forebay-cpu` `augment.rs` | `image-cpu` |

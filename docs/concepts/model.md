@@ -334,11 +334,12 @@ leaves the checkpoint the same way. Three caveats:
   the few samples that loaded, without an error. Only a step in which every sample fails raises. Set
   `max_failures` or `max_failure_rate` for real runs, and check
   [`pipe.explain()`][forebay.Pipeline.explain], which reports the lanes' failure counters.
-- A multi-lane batch (image columns with tensors, two image columns, or several cameras) needs every item to
-  be readable in every lane, because the lanes must agree on the items. A sample that fails to decode in one
-  lane is replaced, whole, in every lane. A skipped item is an error rather than a refill: before any
-  replacement, the lanes' rows, positions, epochs and draw keys (and a camera's clip unit) are compared slot by
-  slot, and a step on which they differ raises before it is delivered, leaving the checkpoint at that step.
+- A multi-lane batch (image columns with tensors, two image columns, or several cameras) resolves failures
+  across its lanes. A sample that cannot be read or decoded in any lane is replaced, whole, in every lane, and
+  counts once; an image beside other lanes keeps its slot when its bytes cannot be read, so the samples after it
+  keep their positions. Before any replacement the lanes' rows, positions, epochs and draw keys (and a camera's
+  clip unit) are compared slot by slot, and a step on which they differ (cameras that read different clips)
+  raises before it is delivered, leaving the checkpoint at that step.
 - [`forebay.OnError`][forebay.OnError] applies only to [`Pipeline.python`][forebay.Pipeline.python].
   `RAISE` (the default) raises your function's exception. `REPLACE` counts it as a failure and fills the
   slot like any other failure.

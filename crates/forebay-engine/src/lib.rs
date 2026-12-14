@@ -18,6 +18,8 @@ pub mod geometric_exec;
 #[doc(hidden)]
 pub mod group;
 pub mod image;
+#[doc(hidden)]
+pub mod join;
 pub mod kernel_exec;
 pub mod offsets;
 pub mod pack;

@@ -129,7 +129,8 @@ impl Column {
 /// A decode lane: a decoder of this build on forebay's plan, reads and threads.
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
-    lane: crate::engine::Unattached<forebay_engine::decode::DecodeLane>,
+    /// None once closed: `close` frees the lane at once, not when the object is collected.
+    lane: crate::engine::Shared<forebay_engine::decode::DecodeLane>,
     /// Each output: (name, ragged, dims or row shape, nullable).
     outputs: Vec<(String, bool, Vec<usize>, bool)>,
 }
@@ -176,7 +177,7 @@ impl DecodeLane {
             .detach(|| forebay_engine::decode::DecodeLane::new(dec, cfg))
             .map_err(err)?;
         Ok(DecodeLane {
-            lane: crate::engine::Unattached::new(lane),
+            lane: crate::engine::Shared::new(lane, "decode"),
             outputs,
         })
     }
@@ -185,7 +186,8 @@ impl DecodeLane {
     /// shape); a ragged output adds its offsets (B + 1) and lengths (B) as int64 Columns, and a nullable one its
     /// null mask (bool), under the keys the caller gives them.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let s = py.detach(|| self.lane.next()).map_err(err)?;
+        let lane = self.lane.get()?;
+        let s = py.detach(|| lane.next()).map_err(err)?;
         let n = s.rows.len();
         let outs = PyList::empty(py);
         for ((name, ragged, dims, nullable), c) in self.outputs.iter().zip(s.decoded.columns) {
@@ -233,8 +235,17 @@ impl DecodeLane {
             .into_pyobject(py)
     }
 
-    fn io_stats(&self) -> String {
-        self.lane.source().scheduler().stats().to_string()
+    fn io_stats(&self) -> PyResult<String> {
+        Ok(self.lane.get()?.source().scheduler().stats().to_string())
+    }
+
+    /// Nothing to signal: the lane has no stop handle.
+    fn stop(&self) {}
+
+    /// Free the lane (its threads, reads and buffers) with the GIL released; later calls raise. A second call does
+    /// nothing.
+    fn close(&self, py: Python<'_>) {
+        self.lane.close(py);
     }
 }
 

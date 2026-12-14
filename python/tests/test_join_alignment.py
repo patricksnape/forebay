@@ -1,10 +1,10 @@
-"""A join of several lanes checks that every lane planned and read the same examples before it resolves failures.
+"""A join of several lanes delivers one example per slot across its outputs, with failures resolved across lanes.
 
-The image lane skips an unreadable item, so its later slots shift to the following positions, while a tensor or
-camera lane keeps each slot and reports the failure. Resolving the failures first (a failed slot copies a
-healthy one in every lane) can make the shifted lanes look aligned, so the check compares each lane's own step,
-real items, rows, positions and epochs first. A join whose lanes disagree raises before it delivers the step, and
-the checkpoint still names that step."""
+Images beside a tensor are joined natively: both lanes take one plan's groups, an unreadable image keeps its slot
+(it does not skip to the next item) and is reported like a corrupt tensor, and the join replaces the failed
+example, whole, in both lanes, counting it once. Later steps keep their positions and a checkpoint resumes them.
+Several cameras are checked before their failures resolve: cameras that read different clips raise before the step
+is delivered, and the checkpoint still names that step."""
 from __future__ import annotations
 
 import os
@@ -56,25 +56,52 @@ def _joined(ds: str, order: list[int], prefetch: int | None = None) -> forebay.P
 
 @pytest.mark.parametrize("order", ORDERS)
 @pytest.mark.parametrize("mode", ["epoch", "steps", "steps-prefetch"])
-def test_an_image_read_failure_beside_a_failed_tensor_raises_before_step_0(rows: str, order: str, mode: str) -> None:
-    """Row 1's image read fails (its lane moves on to the next position) and its tensor is truncated (that lane
-    keeps the slot). The first step must not be delivered, and the checkpoint stays at step 0."""
+def test_an_image_read_failure_beside_a_failed_tensor_is_one_replaced_example(rows: str, order: str,
+                                                                               mode: str) -> None:
+    """Row 1's image read fails and its tensor is truncated: one failed example, replaced in both lanes by slot 0;
+    step 1 keeps positions 4..7, and a checkpoint after step 0 resumes step 1 as the uninterrupted run delivers it."""
     pipe = _joined(rows, ORDERS[order], prefetch=2 if mode == "steps-prefetch" else None)
-    before = pipe.state_dict()
     forebay._forebay.inject_failures(io_rows=[1])
     try:
         it = pipe.epoch(0) if mode == "epoch" else pipe.steps()
         try:
-            with pytest.raises(RuntimeError, match="lanes disagree at step 0") as e:
-                next(it)
+            s0, b0 = next(it)
+            state = pipe.state_dict()
+            s1, b1 = next(it)
         finally:
             it.close()
+        again = _joined(rows, ORDERS[order])
+        again.load_state_dict(state)
+        it2 = again.epoch(0) if mode == "epoch" else again.steps()
+        try:
+            r1, c1 = next(it2)
+        finally:
+            it2.close()
     finally:
         forebay._forebay.inject_failures()
-    assert "skipped" in str(e.value) and "row 1" in str(e.value)
-    assert pipe.state_dict() == before
-    assert pipe.state_dict()["step"] == 0 and "position" not in pipe.state_dict()
-    assert pipe.stats().get("steps", 0) == 0
+    first = ORDERS[order][:4]
+    assert (s0, int(b0["failures"]), int(b0["skipped"])) == (0, 1, 0)
+    assert b0["row"].tolist() == [*first[:3], first[0]] and b0["position"].tolist() == [0, 1, 2, 0]
+    for b in (b0, b1, c1):  # (one example per slot: the image's grey level, the tensor and the row agree)
+        np.testing.assert_array_equal(np.asarray(b["raw"]).reshape(-1), b["row"])
+        np.testing.assert_array_equal(np.asarray(b["image"])[:, 0, 0, 0], b["row"])
+        np.testing.assert_array_equal(np.asarray(b["label"]), b["row"])
+    assert state["step"] == 1 and "position" not in state
+    assert s1 == r1 == 1 and b1["position"].tolist() == c1["position"].tolist() == [4, 5, 6, 7]
+    assert b1["row"].tolist() == c1["row"].tolist() == ORDERS[order][4:8]
+
+
+def test_an_image_read_failure_alone_is_replaced_in_every_lane(rows: str) -> None:
+    order = [4, 5, 6, 7, 8, 3, 2, 0]
+    forebay._forebay.inject_failures(io_rows=[6])
+    try:
+        (s, b), (_, b1) = list(_joined(rows, order).epoch(0))
+    finally:
+        forebay._forebay.inject_failures()
+    assert int(b["failures"]) == 1 and b["row"].tolist() == [4, 5, 7, 7]
+    np.testing.assert_array_equal(np.asarray(b["raw"]).reshape(-1), b["row"])
+    np.testing.assert_array_equal(np.asarray(b["image"])[:, 0, 0, 0], b["row"])
+    assert b1["position"].tolist() == [4, 5, 6, 7] and int(b1["failures"]) == 0
 
 
 def test_a_join_without_failures_is_unchanged(rows: str) -> None:
@@ -114,8 +141,8 @@ def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
 
 
 def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
-    """A caught alignment error shuts its lanes down, and a new pipeline opened straight after runs (bounded: a
-    process that hangs fails the test)."""
+    """A step whose every example failed raises (failed_step=RAISE) and shuts its lanes down, and a new pipeline
+    opened straight after runs (bounded: a process that hangs fails the test)."""
     code = f"""
         import warnings
         warnings.simplefilter("ignore")
@@ -124,13 +151,13 @@ def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
             plan = forebay.Plan(forebay.Dataset({rows!r}), global_batch_size=4, order=forebay.Order(order))
             return (forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12)))
                     .tensor("raw", forebay.DType.INT32, (1,)).to_numpy())
-        for order in ({ORDERS['distinct']!r}, {ORDERS['repeated']!r}) * 3:
-            forebay._forebay.inject_failures(io_rows=[1])
+        for _ in range(6):
+            forebay._forebay.inject_failures(io_rows=[4, 5, 6])  # (with row 1's truncated tensor: all of step 0)
             try:
-                for _ in pipe(order).epoch(0):
-                    raise AssertionError("a misaligned step was delivered")
+                for _ in pipe({ORDERS['distinct']!r}).epoch(0):
+                    raise AssertionError("a lost step was delivered")
             except RuntimeError as e:
-                assert "lanes disagree" in str(e), e
+                assert "every example of step 0 failed" in str(e), e
             finally:
                 forebay._forebay.inject_failures()
             assert len(list(pipe({CLEAN!r}).epoch(0))) == 2

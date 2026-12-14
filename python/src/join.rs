@@ -1,0 +1,280 @@
+//! Joins of several lanes over one plan, resolved natively: the lanes share their groups through a [`JoinFeed`],
+//! report their failed examples, and a [`Join`] settles every step's failures once and resolves every lane with the
+//! same decision (`forebay_engine::join`).
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use forebay_engine::group::{PlanFeed, RowGroups, RowSelection};
+use forebay_engine::join::{Join as Coordinator, RECOVERY_BYTES};
+use forebay_engine::source::{Branch, BranchOf, Export, Feed, Group, Recovery, Tap, fanout};
+use forebay_engine::{Error, ImageBatch, ImageLane as Lane, TensorBatch, TensorLane as TLane};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+use crate::engine::{ImageLane, TensorLane, err, image_next, tensor_next};
+
+type RowFeed = PlanFeed<RowGroups>;
+
+/// The groups of one plan, shared by the lanes of a join: each lane opened with `feed=` takes its own tap, and every
+/// group is planned once. Every lane must plan the same first group (checked as each lane opens).
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct JoinFeed {
+    state: Mutex<FeedState>,
+}
+
+struct FeedState {
+    branches: usize,
+    first: Option<Group<RowSelection>>,
+    taps: VecDeque<Tap<RowFeed>>,
+}
+
+#[pymethods]
+impl JoinFeed {
+    #[new]
+    fn new(branches: usize) -> PyResult<Self> {
+        if branches < 2 {
+            return Err(PyValueError::new_err(
+                "JoinFeed: a join has at least two lanes",
+            ));
+        }
+        Ok(JoinFeed {
+            state: Mutex::new(FeedState {
+                branches,
+                first: None,
+                taps: VecDeque::new(),
+            }),
+        })
+    }
+}
+
+impl JoinFeed {
+    /// The next lane's tap. `check` is the lane's own feed: its first group must be the first lane's. The first
+    /// lane's `feed` becomes the shared one.
+    pub(crate) fn tap(
+        &self,
+        mut check: RowFeed,
+        feed: RowFeed,
+    ) -> forebay_engine::Result<Tap<RowFeed>> {
+        let g = check.take_group()?;
+        let mut st = self.state.lock().unwrap();
+        match &st.first {
+            None => {
+                st.taps = fanout(feed, st.branches).into();
+                st.first = Some(g);
+            }
+            Some(f) => {
+                let same = f.step == g.step
+                    && f.slots == g.slots
+                    && f.valid_prefix == g.valid_prefix
+                    && f.selection.rows() == g.selection.rows()
+                    && f.selection.positions() == g.selection.positions();
+                if !same {
+                    return Err(Error::Other(format!(
+                        "join: a lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",
+                        g.step,
+                        g.selection.rows(),
+                        f.step,
+                        f.selection.rows()
+                    )));
+                }
+            }
+        }
+        st.taps.pop_front().ok_or_else(|| {
+            Error::Other(format!("join: more lanes than the feed's {}", st.branches))
+        })
+    }
+}
+
+/// A lane's `feed=`: only a lane that reports its failures takes part in a join.
+pub(crate) fn shared<'a>(
+    feed: Option<&'a Bound<'_, JoinFeed>>,
+    report_failures: bool,
+) -> PyResult<Option<&'a JoinFeed>> {
+    match feed {
+        Some(_) if !report_failures => Err(PyValueError::new_err(
+            "a lane in a join (feed=) reports its failures (report_failures=True)",
+        )),
+        Some(f) => Ok(Some(f.get())),
+        None => Ok(None),
+    }
+}
+
+/// The resolved parts of a joined step, in lane order.
+pub(crate) struct Parts(Vec<Part>);
+
+// (held on the stack for one step: boxing the image batch would allocate per step)
+#[allow(clippy::large_enum_variant)]
+enum Part {
+    Image(ImageBatch),
+    Tensor(TensorBatch),
+}
+
+impl Export<Parts> for ImageBatch {
+    type Error = Error;
+
+    fn export(self, out: &mut Parts) -> forebay_engine::Result<()> {
+        out.0.push(Part::Image(self));
+        Ok(())
+    }
+}
+
+impl Export<Parts> for TensorBatch {
+    type Error = Error;
+
+    fn export(self, out: &mut Parts) -> forebay_engine::Result<()> {
+        out.0.push(Part::Tensor(self));
+        Ok(())
+    }
+}
+
+enum Member {
+    Image(Py<ImageLane>),
+    Tensor(Py<TensorLane>),
+}
+
+enum LaneLock<'a> {
+    Image(&'a Mutex<Option<Lane>>),
+    Tensor(&'a Mutex<Option<TLane>>),
+}
+
+enum Guard<'a> {
+    Image(std::sync::MutexGuard<'a, Option<Lane>>),
+    Tensor(std::sync::MutexGuard<'a, Option<TLane>>),
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Adapter<'a> {
+    Image(BranchOf<'a, Lane>),
+    Tensor(BranchOf<'a, TLane>),
+}
+
+/// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
+/// they hold the same examples, settles their failures once (a failed example is replaced, whole, in every lane, or
+/// the step follows `failed_step`) and returns `(step, [each lane's batch, as its own next() returns it], failures,
+/// valid)`. The lanes keep their own `stop()` and `close()`.
+#[pyclass(module = "forebay._forebay")]
+pub struct Join {
+    members: Vec<Member>,
+    join: Mutex<Coordinator>,
+}
+
+#[pymethods]
+impl Join {
+    #[new]
+    #[pyo3(signature = (lanes, names, failed_step="raise"))]
+    fn new(lanes: Vec<Bound<'_, PyAny>>, names: Vec<String>, failed_step: &str) -> PyResult<Self> {
+        if lanes.len() < 2 || lanes.len() != names.len() {
+            return Err(PyValueError::new_err(
+                "Join: two or more lanes, each with a name",
+            ));
+        }
+        let members = lanes
+            .iter()
+            .map(|l| {
+                if let Ok(i) = l.cast::<ImageLane>() {
+                    Ok(Member::Image(i.clone().unbind()))
+                } else if let Ok(t) = l.cast::<TensorLane>() {
+                    Ok(Member::Tensor(t.clone().unbind()))
+                } else {
+                    Err(PyValueError::new_err(
+                        "Join: an image or tensor lane opened with feed=",
+                    ))
+                }
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let fs = forebay_engine::example::FailedStep::parse(failed_step).map_err(err)?;
+        Ok(Join {
+            members,
+            join: Mutex::new(Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES))),
+        })
+    }
+
+    /// The next joined step. The GIL is released while the lanes deliver.
+    fn next(&self, py: Python<'_>) -> PyResult<(u64, Vec<Py<PyAny>>, usize, u64)> {
+        let images: Vec<PyRef<'_, ImageLane>> = self
+            .members
+            .iter()
+            .filter_map(|m| match m {
+                Member::Image(p) => Some(p.bind(py).borrow()),
+                Member::Tensor(_) => None,
+            })
+            .collect();
+        let tensors: Vec<PyRef<'_, TensorLane>> = self
+            .members
+            .iter()
+            .filter_map(|m| match m {
+                Member::Tensor(p) => Some(p.bind(py).borrow()),
+                Member::Image(_) => None,
+            })
+            .collect();
+        // (each member's lane, in member order)
+        let (mut ii, mut ti) = (images.iter(), tensors.iter());
+        let locks: Vec<LaneLock<'_>> = self
+            .members
+            .iter()
+            .map(|m| match m {
+                Member::Image(_) => {
+                    LaneLock::Image(&ii.next().expect("one image lane per member").lane)
+                }
+                Member::Tensor(_) => {
+                    LaneLock::Tensor(&ti.next().expect("one tensor lane per member").lane)
+                }
+            })
+            .collect();
+        let join = &self.join;
+        let (joined, parts) = py
+            .detach(|| {
+                let mut join = join.lock().unwrap();
+                let mut guards: Vec<Guard<'_>> = locks
+                    .iter()
+                    .map(|l| match l {
+                        LaneLock::Image(m) => Guard::Image(m.lock().unwrap()),
+                        LaneLock::Tensor(m) => Guard::Tensor(m.lock().unwrap()),
+                    })
+                    .collect();
+                let closed =
+                    |kind: &str| Error::Other(format!("forebay: the {kind} lane is closed"));
+                let mut adapters: Vec<Adapter<'_>> = guards
+                    .iter_mut()
+                    .map(|g| {
+                        Ok(match g {
+                            Guard::Image(l) => Adapter::Image(BranchOf::new(
+                                l.as_mut().ok_or_else(|| closed("image"))?,
+                            )),
+                            Guard::Tensor(l) => Adapter::Tensor(BranchOf::new(
+                                l.as_mut().ok_or_else(|| closed("tensor"))?,
+                            )),
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?;
+                let mut list: Vec<&mut dyn Branch<Parts, Error = Error>> = adapters
+                    .iter_mut()
+                    .map(|a| match a {
+                        Adapter::Image(b) => b as &mut dyn Branch<Parts, Error = Error>,
+                        Adapter::Tensor(b) => b as &mut dyn Branch<Parts, Error = Error>,
+                    })
+                    .collect();
+                let mut out = Parts(Vec::with_capacity(list.len()));
+                let joined = join.step(list.as_mut_slice(), &mut out)?;
+                Ok::<_, Error>((joined, out))
+            })
+            .map_err(err)?;
+        let parts = parts
+            .0
+            .into_iter()
+            .map(|p| {
+                Ok(match p {
+                    Part::Image(b) => image_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                    Part::Tensor(b) => tensor_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok((joined.key.step, parts, joined.failures, joined.valid as u64))
+    }
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<JoinFeed>()?;
+    m.add_class::<Join>()?;
+    Ok(())
+}

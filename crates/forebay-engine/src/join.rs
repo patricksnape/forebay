@@ -1,0 +1,740 @@
+//! The join of several engines over one plan: one step of every engine becomes one delivered step.
+//!
+//! Every branch takes the same groups (a [`crate::source::fanout`]) and reports its failed slots without replacing
+//! them ([`crate::source::Reports`]). Per step the coordinator:
+//!
+//! 1. stages one part from every branch and checks that their keys, valid prefixes, slot counts and slot
+//!    positions agree (a misaligned step is never delivered);
+//! 2. folds each branch's failures into one union before anything is replaced: padding is ignored, and an example
+//!    that failed in several branches counts once;
+//! 3. settles the union once ([`crate::example::resolve`]): no real failure keeps the parts, a failed example takes
+//!    another example of the step in every branch ([`Decision::Gather`]), and a step whose every example failed
+//!    raises or is delivered zeroed ([`FailedStep`], [`Decision::ZeroAll`]);
+//! 4. resolves every part with that one decision and exports it.
+//!
+//! An error at any point retires every staged part (their buffers go back to their engines), nothing is delivered,
+//! and the join refuses further steps: a caller's checkpoint still names the step.
+//!
+//! The coordinator drives any [`Branches`]: a runtime list of [`Branch`] objects (two virtual calls per branch per
+//! step), or a caller's own statically typed list.
+
+use crate::example::{FailedStep, Resolution, lost, resolve};
+use crate::source::{Branch, Decision, GroupKey, Recovery, Staged};
+use crate::{Error, Result};
+
+/// The recovery allowance of a join: what a step's replacements may allocate beside the engines' own buffers.
+pub const RECOVERY_BYTES: usize = 64 << 20;
+
+/// The branches of a join, by index: what the coordinator calls per step.
+pub trait Branches<O> {
+    fn count(&self) -> usize;
+    fn stage(&mut self, i: usize) -> Result<Staged<'_>>;
+    fn resolve_into(
+        &mut self,
+        i: usize,
+        d: Decision<'_>,
+        cx: &mut Recovery,
+        out: &mut O,
+    ) -> Result<()>;
+    fn retire(&mut self, i: usize);
+}
+
+impl<O> Branches<O> for [&mut dyn Branch<O, Error = Error>] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn stage(&mut self, i: usize) -> Result<Staged<'_>> {
+        self[i].stage()
+    }
+
+    fn resolve_into(
+        &mut self,
+        i: usize,
+        d: Decision<'_>,
+        cx: &mut Recovery,
+        out: &mut O,
+    ) -> Result<()> {
+        self[i].resolve_into(d, cx, out)
+    }
+
+    fn retire(&mut self, i: usize) {
+        self[i].retire();
+    }
+}
+
+/// What a joined step delivered beside its parts' outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub key: GroupKey,
+    /// Real examples (a prefix of the slots).
+    pub valid: usize,
+    pub slots: usize,
+    /// Real examples that failed in any branch, each counted once.
+    pub failures: usize,
+    /// Failed examples replaced, as (slot, source slot) pairs.
+    pub replaced: Vec<(usize, usize)>,
+    /// Failed examples delivered zeroed with their planned identity (a step whose every example failed).
+    pub zeroed: Vec<usize>,
+}
+
+/// The decision of one step, before it borrows the donor list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Keep,
+    Gather,
+    Zero,
+}
+
+/// The coordinator of one joined run.
+pub struct Join {
+    names: Vec<String>,
+    failed_step: FailedStep,
+    recovery: Recovery,
+    /// This step: the first branch's key, valid prefix and slots, its positions, the union of real failures and
+    /// the donors (reused from step to step).
+    first: Option<(GroupKey, usize, usize)>,
+    positions: Vec<u64>,
+    failed: Vec<bool>,
+    src: Vec<usize>,
+    broken: bool,
+}
+
+impl Join {
+    /// A join of the branches `names` (for errors), in their order.
+    pub fn new(names: Vec<String>, failed_step: FailedStep, recovery: Recovery) -> Self {
+        Join {
+            names,
+            failed_step,
+            recovery,
+            first: None,
+            positions: Vec::new(),
+            failed: Vec::new(),
+            src: Vec::new(),
+            broken: false,
+        }
+    }
+
+    /// The recovery allowance and the most a step drew from it.
+    pub fn recovery(&self) -> &Recovery {
+        &self.recovery
+    }
+
+    /// The next joined step: one part of every branch, resolved with one decision and exported into `out` in
+    /// branch order. On an error `out` may hold the exports of the branches before the failing one: drop it.
+    pub fn step<O, B: Branches<O> + ?Sized>(
+        &mut self,
+        branches: &mut B,
+        out: &mut O,
+    ) -> Result<Joined> {
+        if self.broken {
+            return Err(Error::Other(
+                "join: stopped after an earlier error (open the pipeline again)".into(),
+            ));
+        }
+        let n = branches.count();
+        if n != self.names.len() {
+            return Err(Error::Other(format!(
+                "join of {} branches given {n}",
+                self.names.len()
+            )));
+        }
+        self.recovery.reset();
+        self.first = None;
+        for i in 0..n {
+            let r = match branches.stage(i) {
+                Ok(s) => self.fold(i, s),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
+                (0..=i).for_each(|j| branches.retire(j));
+                self.broken = true;
+                return Err(e);
+            }
+        }
+        let (key, valid, slots) = self.first.expect("a join has branches");
+        let kind = match self.decide(key.step, valid) {
+            Ok(k) => k,
+            Err(e) => {
+                (0..n).for_each(|j| branches.retire(j));
+                self.broken = true;
+                return Err(e);
+            }
+        };
+        let src = std::mem::take(&mut self.src);
+        let d = match kind {
+            Kind::Keep => Decision::Keep,
+            Kind::Gather => Decision::Gather(&src),
+            Kind::Zero => Decision::ZeroAll,
+        };
+        for i in 0..n {
+            if let Err(e) = branches.resolve_into(i, d, &mut self.recovery, out) {
+                (i + 1..n).for_each(|j| branches.retire(j));
+                self.src = src;
+                self.broken = true;
+                return Err(e);
+            }
+        }
+        let real = &self.failed[..valid];
+        let joined = Joined {
+            key,
+            valid,
+            slots,
+            failures: real.iter().filter(|&&f| f).count(),
+            replaced: match kind {
+                Kind::Gather => (0..valid)
+                    .filter(|&i| src[i] != i)
+                    .map(|i| (i, src[i]))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            zeroed: match kind {
+                Kind::Zero => (0..valid).filter(|&i| real[i]).collect(),
+                _ => Vec::new(),
+            },
+        };
+        self.src = src;
+        Ok(joined)
+    }
+
+    /// Check branch `i`'s staged part against the first branch's and add its real failures to the union.
+    fn fold(&mut self, i: usize, s: Staged<'_>) -> Result<()> {
+        if s.positions.len() != s.slots || s.valid > s.slots {
+            return Err(Error::Other(format!(
+                "join: the {} branch reported {} positions for {} slots ({} real) at step {}",
+                self.names[i],
+                s.positions.len(),
+                s.slots,
+                s.valid,
+                s.key.step
+            )));
+        }
+        match self.first {
+            None => {
+                self.first = Some((s.key, s.valid, s.slots));
+                self.positions.clear();
+                self.positions.extend_from_slice(s.positions);
+                self.failed.clear();
+                self.failed.resize(s.slots, false);
+            }
+            Some((key, valid, slots)) => {
+                let bad = if s.key != key {
+                    Some(format!(
+                        "its key is {:?}, the first branch's {key:?}",
+                        s.key
+                    ))
+                } else if s.slots != slots || s.valid != valid {
+                    Some(format!(
+                        "it holds {} slots ({} real), the first branch {slots} ({valid} real)",
+                        s.slots, s.valid
+                    ))
+                } else if s.positions != self.positions.as_slice() {
+                    let at = (0..slots)
+                        .find(|&k| s.positions[k] != self.positions[k])
+                        .unwrap_or(0);
+                    Some(format!(
+                        "its slot {at} holds position {}, the first branch's position {}",
+                        s.positions[at], self.positions[at]
+                    ))
+                } else {
+                    None
+                };
+                if let Some(bad) = bad {
+                    return Err(Error::Other(format!(
+                        "forebay: the joined sources disagree at step {} ({} and {}): {bad}; a misaligned step is \
+                         never delivered",
+                        key.step, self.names[0], self.names[i]
+                    )));
+                }
+            }
+        }
+        for &f in s.failed {
+            if f >= s.slots {
+                return Err(Error::Other(format!(
+                    "join: the {} branch reported failed slot {f} of {} at step {}",
+                    self.names[i], s.slots, s.key.step
+                )));
+            }
+            // (a padding slot's failure is ignored: the consumer trims padding, and its branch zeroed it)
+            if f < s.valid {
+                self.failed[f] = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Settle the union once.
+    fn decide(&mut self, step: u64, valid: usize) -> Result<Kind> {
+        if !self.failed.iter().any(|&f| f) {
+            return Ok(Kind::Keep);
+        }
+        match resolve(&self.failed, valid) {
+            Resolution::Intact => Ok(Kind::Keep),
+            Resolution::Substituted(src) => {
+                self.src = src;
+                Ok(Kind::Gather)
+            }
+            Resolution::Lost | Resolution::Zeroed => match self.failed_step {
+                FailedStep::Raise => Err(lost("join", step)),
+                FailedStep::Deliver => Ok(Kind::Zero),
+            },
+        }
+    }
+}
+
+/// Signal every branch to stop, then finish each (siblings are signalled before any is joined); the first error.
+pub fn finish_all<O>(branches: &mut [&mut dyn Branch<O, Error = Error>]) -> Result<()> {
+    for b in branches.iter() {
+        b.stop_handle().stop();
+    }
+    let mut first = None;
+    for b in branches.iter_mut() {
+        if let Err(e) = b.finish() {
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::{Batch, BranchOf, Engine, Export, JoinPart, Reports, Stop};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// A CPU branch: each slot's payload is a ragged list of bytes, its row the position.
+    struct Part {
+        key: GroupKey,
+        valid: usize,
+        positions: Vec<u64>,
+        failed: Vec<usize>,
+        payload: Vec<Vec<u8>>,
+        name: &'static str,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Out {
+        name: &'static str,
+        positions: Vec<u64>,
+        payload: Vec<Vec<u8>>,
+    }
+
+    impl Batch for Part {
+        fn step(&self) -> u64 {
+            self.key.step
+        }
+        fn valid(&self) -> usize {
+            self.valid
+        }
+    }
+
+    impl JoinPart for Part {
+        type Delivered = Out;
+        type Error = Error;
+        fn key(&self) -> GroupKey {
+            self.key
+        }
+        fn slots(&self) -> usize {
+            self.positions.len()
+        }
+        fn positions(&self) -> &[u64] {
+            &self.positions
+        }
+        fn failed_slots(&self) -> &[usize] {
+            &self.failed
+        }
+        fn resolve(mut self, d: Decision<'_>, cx: &mut Recovery) -> Result<Out> {
+            match d {
+                Decision::Keep => {}
+                Decision::Gather(src) => {
+                    // (a ragged output: the new buffer is charged before it exists)
+                    let need = src
+                        .iter()
+                        .try_fold(0usize, |a, &j| a.checked_add(self.payload[j].len()));
+                    cx.charge(need.ok_or_else(|| Error::Other("overflow".into()))?)
+                        .map_err(|e| Error::Other(e.to_string()))?;
+                    self.payload = src.iter().map(|&j| self.payload[j].clone()).collect();
+                    self.positions = src.iter().map(|&j| self.positions[j]).collect();
+                }
+                Decision::ZeroAll => {
+                    for p in &mut self.payload[..self.valid] {
+                        p.clear();
+                    }
+                }
+            }
+            Ok(Out {
+                name: self.name,
+                positions: self.positions,
+                payload: self.payload,
+            })
+        }
+    }
+
+    impl Export<Vec<Out>> for Out {
+        type Error = Error;
+        fn export(self, out: &mut Vec<Out>) -> Result<()> {
+            out.push(self);
+            Ok(())
+        }
+    }
+
+    /// A branch's steps: (valid, failed slots, payload lengths) per step, from a channel so a test can stall it.
+    struct Fake {
+        name: &'static str,
+        rx: Receiver<(usize, Vec<usize>, Vec<usize>)>,
+        step: u64,
+        stop: Stop,
+        shift: bool,
+    }
+
+    impl Engine for Fake {
+        type Batch = Part;
+        type Error = Error;
+        fn next_batch(&mut self) -> Result<Part> {
+            self.next_part()
+        }
+        fn finish(&mut self) -> Result<()> {
+            self.stop.stop();
+            Ok(())
+        }
+        fn stop_handle(&self) -> Stop {
+            self.stop.clone()
+        }
+    }
+
+    impl Reports for Fake {
+        type Part = Part;
+        fn next_part(&mut self) -> Result<Part> {
+            let (valid, failed, lens) = loop {
+                if self.stop.is_stopped() {
+                    return Err(Error::Other(format!("{} stopped", self.name)));
+                }
+                match self.rx.recv_timeout(Duration::from_millis(5)) {
+                    Ok(v) => break v,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => return Err(Error::Other("no more steps".into())),
+                }
+            };
+            let n = lens.len() as u64;
+            let s = self.step;
+            self.step += 1;
+            let shift = u64::from(self.shift && s == 1);
+            Ok(Part {
+                key: GroupKey {
+                    generation: 7,
+                    rank: 0,
+                    step: s,
+                    attempt: 0,
+                },
+                valid,
+                positions: (0..n).map(|i| s * n + i + shift).collect(),
+                payload: lens
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &l)| {
+                        if failed.contains(&i) {
+                            vec![]
+                        } else {
+                            vec![i as u8; l]
+                        }
+                    })
+                    .collect(),
+                failed,
+                name: self.name,
+            })
+        }
+    }
+
+    /// A fake branch's step: (valid, failed slots, payload lengths).
+    type FakeStep = (usize, Vec<usize>, Vec<usize>);
+
+    fn fake(name: &'static str) -> (Fake, Sender<FakeStep>) {
+        let (tx, rx) = channel();
+        let f = Fake {
+            name,
+            rx,
+            step: 0,
+            stop: Stop::new(),
+            shift: false,
+        };
+        (f, tx)
+    }
+
+    fn join(names: &[&str], failed_step: FailedStep, limit: usize) -> Join {
+        Join::new(
+            names.iter().map(|s| s.to_string()).collect(),
+            failed_step,
+            Recovery::new(limit),
+        )
+    }
+
+    fn step3(j: &mut Join, a: &mut Fake, b: &mut Fake, c: &mut Fake) -> Result<(Joined, Vec<Out>)> {
+        let (mut a, mut b, mut c) = (BranchOf::new(a), BranchOf::new(b), BranchOf::new(c));
+        let mut out = Vec::new();
+        let list: &mut [&mut dyn Branch<Vec<Out>, Error = Error>] = &mut [&mut a, &mut b, &mut c];
+        let got = j.step(list, &mut out)?;
+        Ok((got, out))
+    }
+
+    #[test]
+    fn failures_of_every_branch_settle_once_and_a_ragged_output_grows_within_the_allowance() {
+        // The probe's first step: each branch fails one slot; only slot 3 has a whole example. The ragged
+        // branch's lengths [1, 2, 0, 4] (7 values) become [4, 4, 4, 4] (16); the other two branches' outputs
+        // charge 4 each.
+        for (limit, fits) in [(24, true), (23, false)] {
+            let ((mut a, ta), (mut b, tb), (mut c, tc)) =
+                (fake("image"), fake("tensor"), fake("npy"));
+            ta.send((4, vec![0], vec![1; 4])).unwrap();
+            tb.send((4, vec![1], vec![1; 4])).unwrap();
+            tc.send((4, vec![2], vec![1, 2, 0, 4])).unwrap();
+            let mut j = join(&["image", "tensor", "npy"], FailedStep::Raise, limit);
+            let got = step3(&mut j, &mut a, &mut b, &mut c);
+            if !fits {
+                let e = got.err().unwrap().to_string();
+                assert!(
+                    e.contains("needs 16 bytes") && e.contains("15 of its 23 bytes"),
+                    "{e}"
+                );
+                // (the join stops: the step is never delivered)
+                assert!(step3(&mut j, &mut a, &mut b, &mut c).is_err());
+                continue;
+            }
+            let (joined, out) = got.unwrap();
+            assert_eq!(joined.failures, 3);
+            assert_eq!(joined.replaced, vec![(0, 3), (1, 3), (2, 3)]);
+            for o in &out {
+                assert_eq!(o.positions, vec![3, 3, 3, 3], "{}", o.name);
+            }
+            assert_eq!(out[2].payload.iter().map(Vec::len).sum::<usize>(), 16);
+            assert_eq!(j.recovery().peak(), 24);
+        }
+    }
+
+    #[test]
+    fn padding_failures_and_an_empty_rank_keep_their_step() {
+        let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("a"), fake("b"), fake("c"));
+        // Step 0: one real example of four, padding slots 1 and 2 failed. Step 1: no real example.
+        for (valid, fa, fb) in [(1, vec![1], vec![2]), (0, vec![0, 3], vec![])] {
+            ta.send((valid, fa, vec![1; 4])).unwrap();
+            tb.send((valid, fb, vec![1; 4])).unwrap();
+            tc.send((valid, vec![], vec![1; 4])).unwrap();
+        }
+        let mut j = join(&["a", "b", "c"], FailedStep::Raise, 0);
+        for s in 0..2 {
+            let (joined, out) = step3(&mut j, &mut a, &mut b, &mut c).unwrap();
+            assert_eq!((joined.key.step, joined.failures), (s, 0));
+            assert!(joined.replaced.is_empty() && joined.zeroed.is_empty());
+            assert_eq!(out[0].positions, (4 * s..4 * s + 4).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_step_whose_every_example_failed_raises_or_is_delivered_zeroed() {
+        for policy in [FailedStep::Raise, FailedStep::Deliver] {
+            let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("a"), fake("b"), fake("c"));
+            ta.send((2, vec![0], vec![3; 2])).unwrap();
+            tb.send((2, vec![1], vec![3; 2])).unwrap();
+            tc.send((2, vec![], vec![3; 2])).unwrap();
+            let mut j = join(&["a", "b", "c"], policy, 0);
+            let got = step3(&mut j, &mut a, &mut b, &mut c);
+            match policy {
+                FailedStep::Raise => {
+                    let e = got.err().unwrap().to_string();
+                    assert!(e.contains("every example of step 0 failed"), "{e}");
+                }
+                FailedStep::Deliver => {
+                    let (joined, out) = got.unwrap();
+                    assert_eq!((joined.failures, joined.zeroed.clone()), (2, vec![0, 1]));
+                    for o in &out {
+                        assert_eq!(o.positions, vec![0, 1]);
+                        assert!(o.payload.iter().all(Vec::is_empty), "{}", o.name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_branch_that_shifted_its_slots_is_never_delivered() {
+        let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("image"), fake("tensor"), fake("c"));
+        b.shift = true;
+        for _ in 0..2 {
+            ta.send((4, vec![], vec![1; 4])).unwrap();
+            tb.send((4, vec![], vec![1; 4])).unwrap();
+            tc.send((4, vec![], vec![1; 4])).unwrap();
+        }
+        let mut j = join(&["image", "tensor", "c"], FailedStep::Raise, 0);
+        step3(&mut j, &mut a, &mut b, &mut c).unwrap();
+        let e = step3(&mut j, &mut a, &mut b, &mut c)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.contains("disagree at step 1 (image and tensor)") && e.contains("position 5"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_stalled_oldest_branch_delays_the_step_and_a_stop_ends_the_wait() {
+        let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("a"), fake("b"), fake("c"));
+        let mut j = join(&["a", "b", "c"], FailedStep::Raise, 0);
+        // b and c are a step ahead; a's step 0 arrives late.
+        for t in [&tb, &tc] {
+            t.send((2, vec![], vec![1; 2])).unwrap();
+            t.send((2, vec![], vec![1; 2])).unwrap();
+        }
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            ta.send((2, vec![], vec![1; 2])).unwrap();
+            ta
+        });
+        let (joined, _) = step3(&mut j, &mut a, &mut b, &mut c).unwrap();
+        assert_eq!(joined.key.step, 0);
+        let _ta = late.join().unwrap();
+        // Step 1: a never delivers; a stop from another thread ends the wait.
+        let stop = a.stop_handle();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            stop.stop();
+        });
+        let e = step3(&mut j, &mut a, &mut b, &mut c)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("a stopped"), "{e}");
+        closer.join().unwrap();
+        let (mut ba, mut bb, mut bc) = (
+            BranchOf::new(&mut a),
+            BranchOf::new(&mut b),
+            BranchOf::new(&mut c),
+        );
+        let list: &mut [&mut dyn Branch<Vec<Out>, Error = Error>] =
+            &mut [&mut ba, &mut bb, &mut bc];
+        finish_all(list).unwrap();
+        assert!(b.stop_handle().is_stopped() && c.stop_handle().is_stopped());
+        let _ = (tb, tc);
+    }
+
+    /// A statically typed list: the coordinator's other dispatch.
+    struct Pair<'a, A: Reports, B: Reports>(BranchOf<'a, A>, BranchOf<'a, B>);
+
+    impl<A, B> Branches<Vec<Out>> for Pair<'_, A, B>
+    where
+        A: Reports<Error = Error>,
+        B: Reports<Error = Error>,
+        <A::Part as JoinPart>::Delivered: Export<Vec<Out>, Error = Error>,
+        <B::Part as JoinPart>::Delivered: Export<Vec<Out>, Error = Error>,
+    {
+        fn count(&self) -> usize {
+            2
+        }
+        fn stage(&mut self, i: usize) -> Result<Staged<'_>> {
+            if i == 0 {
+                self.0.stage()
+            } else {
+                self.1.stage()
+            }
+        }
+        fn resolve_into(
+            &mut self,
+            i: usize,
+            d: Decision<'_>,
+            cx: &mut Recovery,
+            out: &mut Vec<Out>,
+        ) -> Result<()> {
+            if i == 0 {
+                Branch::resolve_into(&mut self.0, d, cx, out)
+            } else {
+                Branch::resolve_into(&mut self.1, d, cx, out)
+            }
+        }
+        fn retire(&mut self, i: usize) {
+            if i == 0 {
+                Branch::<Vec<Out>>::retire(&mut self.0)
+            } else {
+                Branch::<Vec<Out>>::retire(&mut self.1)
+            }
+        }
+    }
+
+    #[test]
+    fn a_typed_pair_and_a_branch_list_deliver_the_same_steps() {
+        let run = |typed: bool| {
+            let ((mut a, ta), (mut b, tb)) = (fake("a"), fake("b"));
+            for s in 0..4usize {
+                ta.send((4, if s == 1 { vec![2] } else { vec![] }, vec![2; 4]))
+                    .unwrap();
+                tb.send((4, if s == 2 { vec![0, 3] } else { vec![] }, vec![2; 4]))
+                    .unwrap();
+            }
+            let mut j = join(&["a", "b"], FailedStep::Raise, 1 << 10);
+            let mut got = Vec::new();
+            for _ in 0..4 {
+                let mut out = Vec::new();
+                let (mut ba, mut bb) = (BranchOf::new(&mut a), BranchOf::new(&mut b));
+                let joined = if typed {
+                    j.step(&mut Pair(ba, bb), &mut out).unwrap()
+                } else {
+                    let list: &mut [&mut dyn Branch<Vec<Out>, Error = Error>] =
+                        &mut [&mut ba, &mut bb];
+                    j.step(list, &mut out).unwrap()
+                };
+                got.push((joined, out));
+            }
+            got
+        };
+        let (typed, list) = (run(true), run(false));
+        assert_eq!(typed, list);
+        assert_eq!(list[1].0.replaced, vec![(2, 3)]);
+        assert_eq!(list[2].0.replaced, vec![(0, 1), (3, 1)]);
+        assert_eq!(list[2].1[0].positions, vec![9, 9, 10, 9]);
+    }
+
+    #[test]
+    fn a_shared_feed_computes_each_group_once_and_frees_it_when_every_branch_took_it() {
+        use crate::source::{Feed, Group, fanout};
+        struct Count(Arc<Mutex<u64>>);
+        impl Feed for Count {
+            type Selection = u64;
+            type Handle = Group<u64>;
+            type Error = String;
+            fn take_group(&mut self) -> std::result::Result<Group<u64>, String> {
+                let mut n = self.0.lock().unwrap();
+                *n += 1;
+                if *n > 5 {
+                    return Err("planner failed at 5".into());
+                }
+                Ok(Group {
+                    step: *n - 1,
+                    rank: 0,
+                    slots: 1,
+                    valid_prefix: 1,
+                    selection: *n - 1,
+                })
+            }
+        }
+        let calls = Arc::new(Mutex::new(0));
+        let mut taps = fanout(Count(calls.clone()), 3);
+        let g = taps[0].generation();
+        assert!(g > 0 && taps.iter().all(|t| t.generation() == g));
+        let mut c = taps.pop().unwrap();
+        let (a0, b0) = (taps[0].take_group().unwrap(), taps[1].take_group().unwrap());
+        assert!(Arc::ptr_eq(&a0, &b0));
+        // (a branch that dropped its tap holds nothing back)
+        assert_eq!(c.take_group().unwrap().step, 0);
+        drop(c);
+        for s in 1..5 {
+            assert_eq!(taps[0].take_group().unwrap().step, s);
+        }
+        for s in 1..5 {
+            assert_eq!(taps[1].take_group().unwrap().step, s);
+        }
+        assert_eq!(*calls.lock().unwrap(), 5);
+        for t in &mut taps {
+            assert_eq!(t.take_group().unwrap_err().0, "planner failed at 5");
+        }
+    }
+}

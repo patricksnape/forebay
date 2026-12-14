@@ -13,7 +13,7 @@ use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyCapsule, PyDict};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(crate) fn err<E: std::fmt::Display>(e: E) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
@@ -1022,6 +1022,98 @@ pub(crate) fn locked<L: Send, R: Send>(
     py.detach(|| f(&mut lane.lock().unwrap()))
 }
 
+/// Run `f` on an open lane under its lock (as [`locked`]); raises once `close` freed the lane.
+pub(crate) fn open_lane<L: Send, R: Send>(
+    py: Python<'_>,
+    lane: &Mutex<Option<L>>,
+    kind: &str,
+    f: impl FnOnce(&mut L) -> R + Send,
+) -> PyResult<R> {
+    py.detach(|| lane.lock().unwrap().as_mut().map(f))
+        .ok_or_else(|| closed(kind))
+}
+
+/// The error of a call on a closed lane.
+pub(crate) fn closed(kind: &str) -> PyErr {
+    PyRuntimeError::new_err(format!("forebay: the {kind} lane is closed"))
+}
+
+/// A lane its methods share without a lock (reads run in parallel): each call holds its own reference ([`Held`]),
+/// so `close` frees the lane once the calls in flight return; whoever drops the last reference frees it with the
+/// GIL released.
+pub(crate) struct Shared<T: Send + Sync> {
+    lane: Mutex<Option<Arc<T>>>,
+    kind: &'static str,
+}
+
+impl<T: Send + Sync> Shared<T> {
+    pub(crate) fn new(v: T, kind: &'static str) -> Self {
+        Shared {
+            lane: Mutex::new(Some(Arc::new(v))),
+            kind,
+        }
+    }
+
+    /// The open lane; raises once closed.
+    pub(crate) fn get(&self) -> PyResult<Held<T>> {
+        let l = self.lane.lock().unwrap().clone();
+        l.map(|a| Held(Some(a))).ok_or_else(|| closed(self.kind))
+    }
+
+    /// Take the lane out (later calls raise) and drop this reference.
+    pub(crate) fn close(&self, py: Python<'_>) {
+        let l = Held(self.lane.lock().unwrap().take());
+        py.detach(move || drop(l));
+    }
+}
+
+impl<T: Send + Sync> Drop for Shared<T> {
+    fn drop(&mut self) {
+        drop(Held(self.lane.get_mut().unwrap().take()));
+    }
+}
+
+/// A call's reference to a [`Shared`] lane: the last one frees the lane with the GIL released.
+pub(crate) struct Held<T: Send + Sync>(Option<Arc<T>>);
+
+impl<T: Send + Sync> std::ops::Deref for Held<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("a held lane")
+    }
+}
+
+impl<T: Send + Sync> Drop for Held<T> {
+    fn drop(&mut self) {
+        // (only the last reference frees the lane: the others drop at no cost, with the GIL as it is)
+        if let Some(v) = self.0.take().and_then(Arc::into_inner) {
+            let _ = Python::try_attach(|py| py.detach(move || drop(v)));
+        }
+    }
+}
+
+/// Take the lane out (later calls raise [`closed`]) and drop it with the GIL released: for a lane with no `finish`.
+pub(crate) fn drop_lane<L: Send>(py: Python<'_>, lane: &Mutex<Option<L>>) {
+    py.detach(|| drop(lane.lock().unwrap().take()));
+}
+
+/// Take the lane out (later calls raise [`closed`]), finish it and free it, all with the GIL released; a second
+/// call does nothing.
+pub(crate) fn close_lane<L: Engine<Error = forebay_engine::Error> + Send>(
+    py: Python<'_>,
+    lane: &Mutex<Option<L>>,
+) -> PyResult<()> {
+    py.detach(|| {
+        let Some(mut l) = lane.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let r = l.finish();
+        drop(l);
+        r
+    })
+    .map_err(err)
+}
+
 /// (step, images, labels, positions, (rows, failures, skipped, end position, crops as f32 x, y, w, h per image
 /// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items, labels on the GPU
 /// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
@@ -1030,7 +1122,7 @@ pub(crate) fn locked<L: Send, R: Send>(
 /// planned identity (see `forebay_engine::example`).
 type Settled = (Vec<(usize, usize)>, Vec<usize>);
 
-type NextBatch<'py> = (
+pub(crate) type NextBatch<'py> = (
     u64,
     LaneTensor,
     Bound<'py, PyByteArray>,
@@ -1302,7 +1394,8 @@ fn read_plan_dict(
 
 #[pyclass(module = "forebay._forebay")]
 pub struct ImageLane {
-    lane: Unattached<Mutex<Lane>>,
+    /// None once closed: `close` frees the engine at once, not when the object is collected.
+    pub(crate) lane: Unattached<Mutex<Option<Lane>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     #[pyo3(get)]
@@ -1318,7 +1411,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1388,6 +1481,7 @@ impl ImageLane {
         pool_sizes: Option<Vec<(u32, u32)>>,
         failed_step: &str,
         report_failures: bool,
+        feed: Option<Bound<'_, crate::join::JoinFeed>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -1540,17 +1634,26 @@ impl ImageLane {
                 "crop modes apply to item mode, not clips",
             ));
         }
+        let shared = crate::join::shared(feed.as_ref(), report_failures)?;
         let lane = py
             .detach(|| {
                 let prepared = PreparedImage::new(cfg)?;
-                let feed = prepared.feed();
-                prepared.start(feed)
+                match shared {
+                    Some(j) => {
+                        let tap = j.tap(prepared.feed(), prepared.feed())?;
+                        prepared.start(tap)
+                    }
+                    None => {
+                        let feed = prepared.feed();
+                        prepared.start(feed)
+                    }
+                }
             })
             .map_err(err)?;
         let len = lane.len();
         Ok(ImageLane {
             stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(lane)),
+            lane: Unattached::new(Mutex::new(Some(lane))),
             len,
         })
     }
@@ -1564,13 +1667,13 @@ impl ImageLane {
     /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
-        locked(py, &self.lane, |l| l.finish()).map_err(err)
+        close_lane(py, &self.lane)
     }
 
     /// The step the next batch will be.
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self, py: Python<'_>) -> String {
-        locked(py, &self.lane, |l| {
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open_lane(py, &self.lane, "image", |l| {
             let s = l.scheduler().stats().to_string();
             match l.window_scheduler() {
                 Some(w) => format!("{s}; window reads: {}", w.stats()),
@@ -1592,21 +1695,23 @@ impl ImageLane {
         gap: Option<u64>,
         window: usize,
     ) -> PyResult<std::collections::HashMap<&'static str, u64>> {
-        let batch = locked(py, &self.lane, |l| l.planner().batch());
+        let batch = open_lane(py, &self.lane, "image", |l| l.planner().batch())?;
         let sh = shuffle.map(|s| parse_shuffle(s, batch)).transpose()?;
-        let r = locked(py, &self.lane, |l| {
+        let r = open_lane(py, &self.lane, "image", |l| {
             l.planner().read_plan(steps, sh, gap, window)
-        });
+        })?;
         Ok(read_plan_dict(&r))
     }
 
-    fn step(&self, py: Python<'_>) -> u64 {
-        locked(py, &self.lane, |l| l.step())
+    fn step(&self, py: Python<'_>) -> PyResult<u64> {
+        open_lane(py, &self.lane, "image", |l| l.step())
     }
 
     /// Counters since start (images, png, jpeg, bytes, extra_bytes, decode_ns).
-    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
-        locked(py, &self.lane, |l| l.counters().into_iter().collect())
+    fn counters(&self, py: Python<'_>) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        open_lane(py, &self.lane, "image", |l| {
+            l.counters().into_iter().collect()
+        })
     }
 
     /// Each item's source rectangle (x, y, w, h) and flip as its decode drew them, for an (oh, ow)
@@ -1619,10 +1724,10 @@ impl ImageLane {
         widths: Values<i64>,
         heights: Values<i64>,
         draws: Values<i64>,
-    ) -> (
+    ) -> PyResult<(
         Bound<'py, pyo3::types::PyBytes>,
         Bound<'py, pyo3::types::PyBytes>,
-    ) {
+    )> {
         let sizes: Vec<(u32, u32)> = widths
             .0
             .into_iter()
@@ -1630,54 +1735,61 @@ impl ImageLane {
             .map(|(w, h)| (w as u32, h as u32))
             .collect();
         let draws: Vec<u64> = draws.0.into_iter().map(|p| p as u64).collect();
-        let got = locked(py, &self.lane, |l| l.item_crops(out, &sizes, &draws));
+        let got = open_lane(py, &self.lane, "image", |l| {
+            l.item_crops(out, &sizes, &draws)
+        })?;
         let crops: Vec<u8> = got
             .iter()
             .flat_map(|(c, _)| c.iter().flat_map(|v| v.to_le_bytes()))
             .collect();
         let flips: Vec<u8> = got.iter().map(|(_, f)| *f as u8).collect();
-        (
+        Ok((
             pyo3::types::PyBytes::new(py, &crops),
             pyo3::types::PyBytes::new(py, &flips),
-        )
+        ))
     }
 
     /// Next batch ([`NextBatch`]). The GIL is released while waiting.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextBatch<'py>> {
-        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
-        // (crops and flips as bytes: one buffer each, not a Python object per value)
-        let crops: Vec<u8> = b
-            .crops
-            .iter()
-            .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
-            .collect();
-        let flips: Vec<u8> = b.flips.iter().map(|&f| f as u8).collect();
-        Ok((
-            b.step,
-            LaneTensor::from(b.images),
-            i64_buffer(py, b.labels.iter().copied()),
-            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
-            (
-                i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
-                b.failures,
-                b.skipped,
-                b.end_position,
-                PyBytes::new(py, &crops),
-                PyBytes::new(py, &flips),
-                b.extra.map(LaneTensor::from),
-                i64_buffer(py, b.units.iter().map(|&u| u as i64)),
-                i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
-                b.valid,
-                b.label_tensor.map(LaneTensor::from),
-            ),
-            b.fields
-                .into_iter()
-                .map(|(n, t)| (n, LaneTensor::from(t)))
-                .collect::<Vec<_>>(),
-            i64_buffer(py, b.image_sizes.iter().flatten().copied()),
-            (b.replaced, b.zeroed),
-        ))
+        let b = open_lane(py, &self.lane, "image", |l| l.next_batch())?.map_err(err)?;
+        Ok(image_next(py, b))
     }
+}
+
+/// An image batch as Python receives it ([`NextBatch`]).
+pub(crate) fn image_next(py: Python<'_>, b: forebay_engine::ImageBatch) -> NextBatch<'_> {
+    // (crops and flips as bytes: one buffer each, not a Python object per value)
+    let crops: Vec<u8> = b
+        .crops
+        .iter()
+        .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
+        .collect();
+    let flips: Vec<u8> = b.flips.iter().map(|&f| f as u8).collect();
+    (
+        b.step,
+        LaneTensor::from(b.images),
+        i64_buffer(py, b.labels.iter().copied()),
+        i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+        (
+            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+            b.failures,
+            b.skipped,
+            b.end_position,
+            PyBytes::new(py, &crops),
+            PyBytes::new(py, &flips),
+            b.extra.map(LaneTensor::from),
+            i64_buffer(py, b.units.iter().map(|&u| u as i64)),
+            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+            b.valid,
+            b.label_tensor.map(LaneTensor::from),
+        ),
+        b.fields
+            .into_iter()
+            .map(|(n, t)| (n, LaneTensor::from(t)))
+            .collect::<Vec<_>>(),
+        i64_buffer(py, b.image_sizes.iter().flatten().copied()),
+        (b.replaced, b.zeroed),
+    )
 }
 
 /// (step, frames, audio, labels, rows, positions, starts, meta, labels on the GPU (None on the CPU)): labels, rows
@@ -2435,7 +2547,8 @@ impl VideoPlanner {
 
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoLane {
-    lane: Unattached<Mutex<VLane>>,
+    /// None once closed: `close` frees the engine at once, not when the object is collected.
+    lane: Unattached<Mutex<Option<VLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -2586,14 +2699,24 @@ impl VideoLane {
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
-            lane: Unattached::new(Mutex::new(lane)),
+            lane: Unattached::new(Mutex::new(Some(lane))),
             len,
         })
     }
 
+    /// Nothing to signal: the video lane has no stop handle (`close` waits for a pending `next`).
+    fn stop(&self) {}
+
+    /// Free the lane (its threads, buffers and device memory) with the GIL released; later calls raise. A second
+    /// call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        drop_lane(py, &self.lane);
+        Ok(())
+    }
+
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self, py: Python<'_>) -> String {
-        locked(py, &self.lane, |l| {
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open_lane(py, &self.lane, "video", |l| {
             let s = l.scheduler().stats().to_string();
             match l.window_scheduler() {
                 Some(w) => format!("{s}; window reads: {}", w.stats()),
@@ -2602,13 +2725,13 @@ impl VideoLane {
         })
     }
 
-    fn step(&self, py: Python<'_>) -> u64 {
-        locked(py, &self.lane, |l| l.step())
+    fn step(&self, py: Python<'_>) -> PyResult<u64> {
+        open_lane(py, &self.lane, "video", |l| l.step())
     }
 
     /// Next batch: (step, frames GpuTensor, labels, rows, positions, clip starts, failures).
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextClips<'py>> {
-        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
+        let b = open_lane(py, &self.lane, "video", |l| l.next_batch())?.map_err(err)?;
         let audio = b.audio.map(LaneTensor::from);
         let label_tensor = b.label_tensor.map(LaneTensor::from);
         let fields: Vec<(String, LaneTensor)> = b
@@ -2647,13 +2770,15 @@ impl VideoLane {
     }
 
     /// Lane counters since start (items, bytes, packets fed, lead-in, index builds, times in ns).
-    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
-        locked(py, &self.lane, |l| l.counters().into_iter().collect())
+    fn counters(&self, py: Python<'_>) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        open_lane(py, &self.lane, "video", |l| {
+            l.counters().into_iter().collect()
+        })
     }
 
     /// What the lane reads: source kind, videos, units, objects, bytes, classes, shapes, per bucket.
     fn facts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        let f = locked(py, &self.lane, |l| l.facts().clone());
+        let f = open_lane(py, &self.lane, "video", |l| l.facts().clone())?;
         let f = &f;
         let d = pyo3::types::PyDict::new(py);
         d.set_item(
@@ -2681,7 +2806,7 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
 
 /// (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], ragged lengths, failed
 /// examples ([`Settled`])): rows, positions, epochs and lengths as int64 buffers.
-type NextTensors<'py> = (
+pub(crate) type NextTensors<'py> = (
     u64,
     Vec<(String, LaneTensor)>,
     Bound<'py, PyByteArray>,
@@ -3241,7 +3366,8 @@ type NextPatches<'py> = (
 /// Patch lane: 3D patches (image + label) from chunked volumes -> device batches.
 #[pyclass(module = "forebay._forebay")]
 pub struct PatchLane {
-    lane: Unattached<Mutex<forebay_engine::patch::PatchLane>>,
+    /// None once closed: `close` frees the engine at once, not when the object is collected.
+    lane: Unattached<Mutex<Option<forebay_engine::patch::PatchLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -3266,12 +3392,22 @@ impl PatchLane {
             .map_err(err)?;
         Ok(PatchLane {
             len: lane.len(),
-            lane: Unattached::new(Mutex::new(lane)),
+            lane: Unattached::new(Mutex::new(Some(lane))),
         })
     }
 
-    fn io_stats(&self, py: Python<'_>) -> String {
-        locked(py, &self.lane, |l| {
+    /// Nothing to signal: the patch lane has no stop handle (`close` waits for a pending `next`).
+    fn stop(&self) {}
+
+    /// Free the lane (its threads, buffers and device memory) with the GIL released; later calls raise. A second
+    /// call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        drop_lane(py, &self.lane);
+        Ok(())
+    }
+
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open_lane(py, &self.lane, "patch", |l| {
             let s = l.scheduler().stats().to_string();
             match l.window_scheduler() {
                 Some(w) => format!("{s}; window reads: {}", w.stats()),
@@ -3280,14 +3416,15 @@ impl PatchLane {
         })
     }
 
-    fn step(&self, py: Python<'_>) -> u64 {
-        locked(py, &self.lane, |l| l.step())
+    fn step(&self, py: Python<'_>) -> PyResult<u64> {
+        open_lane(py, &self.lane, "patch", |l| l.step())
     }
 
-    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
-        let (counts, pool_hits) = locked(py, &self.lane, |l| (l.counters(), l.pool_hits()));
+    fn counters(&self, py: Python<'_>) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        let (counts, pool_hits) =
+            open_lane(py, &self.lane, "patch", |l| (l.counters(), l.pool_hits()))?;
         let [patches, chunks, worker_ns, wait_ns, workers] = counts;
-        [
+        Ok([
             ("pool_hits", pool_hits),
             ("patches", patches),
             ("chunks", chunks),
@@ -3295,11 +3432,11 @@ impl PatchLane {
             ("wait_ns", wait_ns),
             ("workers", workers),
         ]
-        .into()
+        .into())
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextPatches<'py>> {
-        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
+        let b = open_lane(py, &self.lane, "patch", |l| l.next_batch())?.map_err(err)?;
         let wrap = LaneTensor::from;
         Ok((
             b.step,
@@ -3414,7 +3551,8 @@ type RowUseT = (u64, u64, u32, u32, i64);
 /// The planner's rows per step and their blob bytes, for per-sample Python code (Pipeline.python).
 #[pyclass(module = "forebay._forebay")]
 pub struct RowSource {
-    src: Unattached<forebay_engine::rows::RowSource>,
+    /// None once closed: `close` frees the source at once, not when the object is collected.
+    src: Shared<forebay_engine::rows::RowSource>,
     #[pyo3(get)]
     len: u64,
     #[pyo3(get)]
@@ -3425,14 +3563,14 @@ pub struct RowSource {
 impl RowSource {
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
     /// makes its batches its own way (the caller walks the plan instead).
-    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
-        self.src.row_positions(row, &epochs)
+    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> PyResult<Option<Vec<(u32, u64)>>> {
+        Ok(self.src.get()?.row_positions(row, &epochs))
     }
 
     /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
     /// `up_front`, `knob`), computed as the lane sizes them.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        footprint_dicts(py, self.src.footprint())
+        footprint_dicts(py, self.src.get()?.footprint())
     }
 
     #[new]
@@ -3451,48 +3589,51 @@ impl RowSource {
         Ok(RowSource {
             len: src.len(),
             columns: src.columns().to_vec(),
-            src: Unattached::new(src),
+            src: Shared::new(src, "row source"),
         })
     }
 
-    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
-        py.detach(|| self.src.epoch_first_step(e))
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> PyResult<u64> {
+        let src = self.src.get()?;
+        Ok(py.detach(|| src.epoch_first_step(e)))
     }
 
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
     /// padded last step).
-    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
-        py.detach(|| self.src.valid(step))
+    fn valid(&self, py: Python<'_>, step: u64) -> PyResult<u64> {
+        let src = self.src.get()?;
+        Ok(py.detach(|| src.valid(step)))
     }
 
     /// The epoch of each stream position (a batch's `position` values).
-    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
-        py.detach(|| self.src.epochs_of(&positions))
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> PyResult<Vec<u32>> {
+        let src = self.src.get()?;
+        Ok(py.detach(|| src.epochs_of(&positions)))
     }
 
     /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, draw key). The
     /// steps are read next: a remote dataset's disk cache advances past them.
-    fn steps(&self, py: Python<'_>, start: u64, count: u64) -> Vec<Vec<RowUseT>> {
-        py.detach(|| {
+    fn steps(&self, py: Python<'_>, start: u64, count: u64) -> PyResult<Vec<Vec<RowUseT>>> {
+        let src = self.src.get()?;
+        Ok(py.detach(|| {
             (start..start + count)
                 .map(|s| {
-                    self.src
-                        .step(s)
+                    src.step(s)
                         .into_iter()
                         .map(|u| (u.row, u.position, u.epoch, u.copy, u.draw as i64))
                         .collect()
                 })
                 .collect()
-        })
+        }))
     }
 
     /// The same uses as `steps`, for a preview: the disk cache is left as it is.
-    fn preview_steps(&self, py: Python<'_>, start: u64, count: u64) -> Vec<Vec<RowUseT>> {
-        py.detach(|| {
+    fn preview_steps(&self, py: Python<'_>, start: u64, count: u64) -> PyResult<Vec<Vec<RowUseT>>> {
+        let src = self.src.get()?;
+        Ok(py.detach(|| {
             (start..start + count)
                 .map(|s| {
-                    self.src
-                        .group(s)
+                    src.group(s)
                         .selection
                         .uses
                         .into_iter()
@@ -3500,7 +3641,7 @@ impl RowSource {
                         .collect()
                 })
                 .collect()
-        })
+        }))
     }
 
     /// Bytes of `columns` (names; None: all) of `rows`: per row a list of Blobs (zero-copy views;
@@ -3515,27 +3656,24 @@ impl RowSource {
         step: Option<u64>,
         copy: bool,
     ) -> PyResult<Vec<Vec<Option<Bound<'py, PyAny>>>>> {
+        let src = self.src.get()?;
         let idx: Option<Vec<usize>> = columns
             .map(|cs| {
                 cs.iter()
                     .map(|c| {
-                        self.src
-                            .columns()
-                            .iter()
-                            .position(|x| x == c)
-                            .ok_or_else(|| {
-                                PyValueError::new_err(format!(
-                                    "column {c:?} not read (have {:?})",
-                                    self.src.columns()
-                                ))
-                            })
+                        src.columns().iter().position(|x| x == c).ok_or_else(|| {
+                            PyValueError::new_err(format!(
+                                "column {c:?} not read (have {:?})",
+                                src.columns()
+                            ))
+                        })
                     })
                     .collect::<PyResult<_>>()
             })
             .transpose()?;
-        let win = step.and_then(|s| self.src.step_window(s));
+        let win = step.and_then(|s| src.step_window(s));
         let got = py
-            .detach(|| self.src.read(&rows, idx.as_deref(), win))
+            .detach(|| src.read(&rows, idx.as_deref(), win))
             .map_err(err)?;
         got.into_iter()
             .map(|r| {
@@ -3556,22 +3694,34 @@ impl RowSource {
     }
 
     /// Bytes per row of the read columns.
-    fn row_bytes(&self, rows: Vec<u64>) -> Vec<u64> {
-        rows.into_iter().map(|r| self.src.row_bytes(r)).collect()
+    fn row_bytes(&self, rows: Vec<u64>) -> PyResult<Vec<u64>> {
+        let src = self.src.get()?;
+        Ok(rows.into_iter().map(|r| src.row_bytes(r)).collect())
     }
 
-    fn io_stats(&self) -> String {
-        let s = self.src.scheduler().stats().to_string();
-        match self.src.window_scheduler() {
+    fn io_stats(&self) -> PyResult<String> {
+        let src = self.src.get()?;
+        let s = src.scheduler().stats().to_string();
+        Ok(match src.window_scheduler() {
             Some(w) => format!("{s}; window reads: {}", w.stats()),
             None => s,
-        }
+        })
+    }
+
+    /// Nothing to signal: a row source has no stop handle.
+    fn stop(&self) {}
+
+    /// Free the source (its scheduler, arena and cache) with the GIL released; later calls raise. A second call
+    /// does nothing.
+    fn close(&self, py: Python<'_>) {
+        self.src.close(py);
     }
 }
 
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
-    lane: Unattached<Mutex<TLane>>,
+    /// None once closed: `close` frees the engine at once, not when the object is collected.
+    pub(crate) lane: Unattached<Mutex<Option<TLane>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     #[pyo3(get)]
@@ -3585,7 +3735,7 @@ impl TensorLane {
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None, fields=None,
-        threads=0, nvcomp_lib=None, failed_step="raise", report_failures=false))]
+        threads=0, nvcomp_lib=None, failed_step="raise", report_failures=false, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3624,6 +3774,7 @@ impl TensorLane {
         nvcomp_lib: Option<String>,
         failed_step: &str,
         report_failures: bool,
+        feed: Option<Bound<'_, crate::join::JoinFeed>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -3668,17 +3819,26 @@ impl TensorLane {
         if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
+        let shared = crate::join::shared(feed.as_ref(), report_failures)?;
         let lane = py
             .detach(|| {
                 let prepared = PreparedTensor::new(cfg)?;
-                let feed = prepared.feed();
-                prepared.start(feed)
+                match shared {
+                    Some(j) => {
+                        let tap = j.tap(prepared.feed(), prepared.feed())?;
+                        prepared.start(tap)
+                    }
+                    None => {
+                        let feed = prepared.feed();
+                        prepared.start(feed)
+                    }
+                }
             })
             .map_err(err)?;
         let len = lane.len();
         Ok(TensorLane {
             stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(lane)),
+            lane: Unattached::new(Mutex::new(Some(lane))),
             len,
         })
     }
@@ -3692,44 +3852,51 @@ impl TensorLane {
     /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
-        locked(py, &self.lane, |l| l.finish()).map_err(err)
+        close_lane(py, &self.lane)
     }
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self, py: Python<'_>) -> String {
-        locked(py, &self.lane, |l| l.scheduler().stats().to_string())
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open_lane(py, &self.lane, "tensor", |l| {
+            l.scheduler().stats().to_string()
+        })
     }
 
-    fn step(&self, py: Python<'_>) -> u64 {
-        locked(py, &self.lane, |l| l.step())
+    fn step(&self, py: Python<'_>) -> PyResult<u64> {
+        open_lane(py, &self.lane, "tensor", |l| l.step())
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTensors<'py>> {
-        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
-        let ts = b
-            .tensors
+        let b = open_lane(py, &self.lane, "tensor", |l| l.next_batch())?.map_err(err)?;
+        Ok(tensor_next(py, b))
+    }
+}
+
+/// A tensor batch as Python receives it ([`NextTensors`]).
+pub(crate) fn tensor_next(py: Python<'_>, b: forebay_engine::TensorBatch) -> NextTensors<'_> {
+    let ts = b
+        .tensors
+        .into_iter()
+        .map(|(n, t)| (n, LaneTensor::from(t)))
+        .collect();
+    (
+        b.step,
+        ts,
+        i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+        i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+        b.failures,
+        i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+        b.valid,
+        b.fields
             .into_iter()
             .map(|(n, t)| (n, LaneTensor::from(t)))
-            .collect();
-        Ok((
-            b.step,
-            ts,
-            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
-            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
-            b.failures,
-            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
-            b.valid,
-            b.fields
-                .into_iter()
-                .map(|(n, t)| (n, LaneTensor::from(t)))
-                .collect::<Vec<_>>(),
-            b.ragged_lens
-                .iter()
-                .map(|l| i64_buffer(py, l.iter().copied()))
-                .collect::<Vec<_>>(),
-            (b.replaced, b.zeroed),
-        ))
-    }
+            .collect::<Vec<_>>(),
+        b.ragged_lens
+            .iter()
+            .map(|l| i64_buffer(py, l.iter().copied()))
+            .collect::<Vec<_>>(),
+        (b.replaced, b.zeroed),
+    )
 }
 
 /// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)],
@@ -4019,7 +4186,8 @@ impl AudioPlanner {
 
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
-    lane: Unattached<Mutex<forebay_engine::audio::AudioLane>>,
+    /// None once closed: `close` frees the engine at once, not when the object is collected.
+    lane: Unattached<Mutex<Option<forebay_engine::audio::AudioLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -4127,26 +4295,40 @@ impl AudioLane {
             .map_err(err)?;
         let len = lane.len();
         Ok(AudioLane {
-            lane: Unattached::new(Mutex::new(lane)),
+            lane: Unattached::new(Mutex::new(Some(lane))),
             len,
         })
     }
 
-    fn io_stats(&self, py: Python<'_>) -> String {
-        locked(py, &self.lane, |l| l.scheduler().stats().to_string())
+    /// Nothing to signal: the audio lane has no stop handle (`close` waits for a pending `next`).
+    fn stop(&self) {}
+
+    /// Free the lane (its threads, buffers and device memory) with the GIL released; later calls raise. A second
+    /// call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        drop_lane(py, &self.lane);
+        Ok(())
     }
 
-    fn step(&self, py: Python<'_>) -> u64 {
-        locked(py, &self.lane, |l| l.step())
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open_lane(py, &self.lane, "audio", |l| {
+            l.scheduler().stats().to_string()
+        })
+    }
+
+    fn step(&self, py: Python<'_>) -> PyResult<u64> {
+        open_lane(py, &self.lane, "audio", |l| l.step())
     }
 
     /// Counters (monotonic): clips, bytes, decode_ns, samples, padded, failed.
-    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
-        locked(py, &self.lane, |l| l.counters().into_iter().collect())
+    fn counters(&self, py: Python<'_>) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        open_lane(py, &self.lane, "audio", |l| {
+            l.counters().into_iter().collect()
+        })
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextAudio<'py>> {
-        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
+        let b = open_lane(py, &self.lane, "audio", |l| l.next_batch())?.map_err(err)?;
         Ok((
             b.step,
             LaneTensor::from(b.audio),

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use forebay_lane::{CpuDecoder, Decoded, Item, Parallel, Registration, Spec};
 
 use crate::rows::{RowConfig, RowSource, RowUse};
+use crate::source::{Decision, GroupKey, JoinPart, Recovery};
 use crate::{Error, Result};
 
 mod npy;
@@ -150,6 +151,97 @@ pub fn decode_step(
         zeroed,
         decoded,
     })
+}
+
+/// A step decoded under [`crate::example::Policy::Report`], as a join's part: its failed items keep their slots
+/// (zeros, no rows) until the join decides. A gather rebuilds each output from the donors, so a ragged output can
+/// grow: its new buffer is charged to the join's [`Recovery`] before it is allocated.
+pub struct ReportedStep {
+    pub key: GroupKey,
+    pub step: DecodedStep,
+    pub outputs: Vec<forebay_lane::Output>,
+}
+
+impl crate::source::Batch for ReportedStep {
+    fn step(&self) -> u64 {
+        self.step.step
+    }
+
+    fn valid(&self) -> usize {
+        self.step.rows.len()
+    }
+}
+
+impl JoinPart for ReportedStep {
+    type Delivered = DecodedStep;
+    type Error = Error;
+
+    fn key(&self) -> GroupKey {
+        self.key
+    }
+
+    fn slots(&self) -> usize {
+        self.step.positions.len()
+    }
+
+    fn positions(&self) -> &[u64] {
+        &self.step.positions
+    }
+
+    fn failed_slots(&self) -> &[usize] {
+        &self.step.zeroed
+    }
+
+    fn resolve(self, d: Decision<'_>, cx: &mut Recovery) -> Result<DecodedStep> {
+        use crate::example::gather;
+        let ReportedStep {
+            mut step, outputs, ..
+        } = self;
+        step.failures = 0;
+        match d {
+            Decision::Keep => step.zeroed.clear(),
+            Decision::ZeroAll => {
+                // (a step holds its real items only: every slot is zeroed)
+                for (c, o) in step.decoded.columns.iter_mut().zip(&outputs) {
+                    if o.is_ragged() {
+                        c.values = forebay_lane::Values::zeros(o.dtype, 0);
+                        c.rows.iter_mut().for_each(|r| *r = 0);
+                    } else {
+                        c.values = forebay_lane::Values::zeros(o.dtype, c.values.len());
+                    }
+                }
+                step.zeroed = (0..step.rows.len()).collect();
+            }
+            Decision::Gather(src) => {
+                // The gathered outputs' bytes, from the donors' lengths, before anything is allocated.
+                let mut need = 0usize;
+                for (c, o) in step.decoded.columns.iter().zip(&outputs) {
+                    let unit = o.elements() * o.dtype.size();
+                    let units = if o.is_ragged() {
+                        src.iter()
+                            .try_fold(0usize, |a, &j| a.checked_add(c.rows[j]))
+                    } else {
+                        Some(src.len())
+                    };
+                    need = units
+                        .and_then(|u| u.checked_mul(unit))
+                        .and_then(|b| b.checked_add(need))
+                        .ok_or_else(|| {
+                            Error::Other("decoder: replacement size overflows".into())
+                        })?;
+                }
+                cx.charge(need)
+                    .map_err(|e| Error::Other(format!("decoder: {e}")))?;
+                step.decoded.substitute(&outputs, src);
+                step.rows = gather(&step.rows, Some(src));
+                step.positions = gather(&step.positions, Some(src));
+                step.epochs = gather(&step.epochs, Some(src));
+                step.draws = gather(&step.draws, Some(src));
+                step.zeroed.clear();
+            }
+        }
+        Ok(step)
+    }
 }
 
 /// A lane of one decoder: steps planned, read and decoded ahead on its own threads, delivered in order.
@@ -318,6 +410,77 @@ mod tests {
         assert_eq!(s.rows, vec![10, 11]);
         assert_eq!(s.draws, vec![1000, 1001]);
         assert_eq!((s.failures, s.zeroed), (2, vec![0, 1]));
+    }
+
+    /// A ragged npy step of four items: rows [1, 2, 0, 4] (7 values) with item 2 corrupt.
+    fn npy_step() -> (DecodedStep, Vec<Output>) {
+        use forebay_lane::{Spec, Value};
+        let spec = Spec::new("emb").with("dtype", Value::Str("float32".into()));
+        let dec = (NPY.open)(&spec).unwrap();
+        let arr = |n: usize, v: f32| {
+            let mut h = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({n},), }}");
+            while (10 + h.len() + 1) % 64 != 0 {
+                h.push(' ');
+            }
+            h.push('\n');
+            let mut b = b"\x93NUMPY\x01\x00".to_vec();
+            b.extend_from_slice(&(h.len() as u16).to_le_bytes());
+            b.extend_from_slice(h.as_bytes());
+            (0..n).for_each(|_| b.extend_from_slice(&v.to_le_bytes()));
+            b
+        };
+        let bufs = [
+            Some(arr(1, 1.0)),
+            Some(arr(2, 2.0)),
+            Some(b"bad".to_vec()),
+            Some(arr(4, 4.0)),
+        ];
+        let s = decode_step(&*dec, &Sequential, Policy::Report, 0, &uses(4), &bufs).unwrap();
+        (s, dec.outputs().to_vec())
+    }
+
+    #[test]
+    fn a_reported_ragged_step_grows_within_the_recovery_allowance_and_fails_beyond_it() {
+        let key = GroupKey {
+            generation: 1,
+            rank: 0,
+            step: 0,
+            attempt: 0,
+        };
+        let (s, outputs) = npy_step();
+        assert_eq!(
+            (s.zeroed.clone(), s.decoded.columns[0].offsets()),
+            (vec![2], vec![0, 1, 3, 3, 7])
+        );
+        // The join's decision: every slot takes slot 3 (slots 0 and 1 failed in other sources).
+        let part = ReportedStep {
+            key,
+            step: s,
+            outputs: outputs.clone(),
+        };
+        assert_eq!(part.failed_slots(), &[2]);
+        let mut cx = Recovery::new(64);
+        let got = part
+            .resolve(Decision::Gather(&[3, 3, 3, 3]), &mut cx)
+            .unwrap();
+        let c = &got.decoded.columns[0];
+        assert_eq!(c.offsets(), vec![0, 4, 8, 12, 16]);
+        assert_eq!(c.values, Values::F32(vec![4.0; 16]));
+        assert_eq!((got.rows, cx.peak()), (vec![13; 4], 64));
+        // 16 float32 values need 64 bytes: an allowance of 63 refuses before allocating.
+        let part = ReportedStep {
+            key,
+            step: npy_step().0,
+            outputs,
+        };
+        let e = part
+            .resolve(Decision::Gather(&[3, 3, 3, 3]), &mut Recovery::new(63))
+            .err()
+            .unwrap();
+        assert!(
+            e.to_string().contains("needs 64 bytes") && e.to_string().contains("63 bytes"),
+            "{e}"
+        );
     }
 
     #[test]

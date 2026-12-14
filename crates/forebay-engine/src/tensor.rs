@@ -27,7 +27,9 @@ use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
 use crate::group::{Group, PlanFeed, RowGroups, RowSelection};
-use crate::source::{Engine, ReadyFeed, Start, Stop};
+use crate::source::{
+    Decision, Engine, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
+};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
@@ -1756,6 +1758,8 @@ pub struct TensorLane {
     stop: Stop,
     /// `finish` has run.
     finished: bool,
+    /// The run of the feed it started with ([`crate::source::Feed::generation`]): its joined parts' keys.
+    generation: u64,
 }
 
 /// A tensor source ready to start: options checked, the dataset opened, the plan made.
@@ -1834,6 +1838,7 @@ where
             window,
             groups: _,
         } = self;
+        let generation = feed.generation();
         let ctx = match cfg.device {
             Device::Cpu => None,
             Device::Cuda(d) => {
@@ -2368,6 +2373,7 @@ where
         Ok(TensorLane {
             stop,
             finished: false,
+            generation,
             device_reads,
             locs: lane_locs,
             uploads: Default::default(),
@@ -2445,6 +2451,116 @@ impl Engine for TensorLane {
 
     fn stop_handle(&self) -> Stop {
         self.stop.clone()
+    }
+}
+
+/// A batch of a tensor lane started beside other sources ([`crate::example::Policy::Report`]): each failed
+/// example keeps its slot, zeroed, and is reported to the join, which resolves it in every source at once.
+pub struct ReportedTensor {
+    key: GroupKey,
+    batch: TensorBatch,
+}
+
+impl ReportedTensor {
+    /// The batch as the lane delivered it (failed slots zeroed, nothing replaced).
+    pub fn batch(&self) -> &TensorBatch {
+        &self.batch
+    }
+}
+
+impl crate::source::Batch for ReportedTensor {
+    fn step(&self) -> u64 {
+        self.batch.step
+    }
+
+    fn valid(&self) -> usize {
+        self.batch.valid as usize
+    }
+}
+
+impl JoinPart for ReportedTensor {
+    type Delivered = TensorBatch;
+    type Error = Error;
+
+    fn key(&self) -> GroupKey {
+        self.key
+    }
+
+    fn slots(&self) -> usize {
+        self.batch.positions.len()
+    }
+
+    fn positions(&self) -> &[u64] {
+        &self.batch.positions
+    }
+
+    fn failed_slots(&self) -> &[usize] {
+        &self.batch.zeroed
+    }
+
+    /// `Gather` copies each failed slot of every tensor and field from its donor (in place, on the lane's stream:
+    /// a donor never failed) with its ragged lengths and identity; `ZeroAll` zeroes every real slot's tensors and
+    /// lengths.
+    fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<TensorBatch> {
+        use crate::example::gather;
+        let mut b = self.batch;
+        let valid = b.valid as usize;
+        b.failures = 0;
+        b.zeroed.clear();
+        b.replaced.clear();
+        match d {
+            Decision::Keep => {}
+            Decision::Gather(src) => {
+                let moves: Vec<(usize, usize)> = (0..src.len())
+                    .filter(|&i| src[i] != i)
+                    .map(|i| (i, src[i]))
+                    .collect();
+                for (_, t) in b.tensors.iter_mut().chain(b.fields.iter_mut()) {
+                    t.copy_slots(&moves)?;
+                }
+                for l in &mut b.ragged_lens {
+                    *l = gather(l, Some(src));
+                }
+                b.rows = gather(&b.rows, Some(src));
+                b.positions = gather(&b.positions, Some(src));
+                b.epochs = gather(&b.epochs, Some(src));
+                b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
+            }
+            Decision::ZeroAll => {
+                let real: Vec<usize> = (0..valid).collect();
+                for (_, t) in &mut b.tensors {
+                    t.zero_slots(&real)?;
+                }
+                for l in &mut b.ragged_lens {
+                    l.iter_mut().take(valid).for_each(|x| *x = 0);
+                }
+                b.zeroed = real;
+            }
+        }
+        Ok(b)
+    }
+}
+
+impl Reports for TensorLane {
+    type Part = ReportedTensor;
+
+    /// The next batch as a join's part: only for a lane opened with [`crate::example::Policy::Report`].
+    fn next_part(&mut self) -> Result<ReportedTensor> {
+        if self.cfg.failures != crate::example::Policy::Report {
+            return Err(Error::Other(
+                "tensor lane: a join takes a lane that reports its failures".into(),
+            ));
+        }
+        let batch = self.next_batch()?;
+        Ok(ReportedTensor {
+            key: GroupKey {
+                generation: self.generation,
+                rank: self.cfg.rank.rank,
+                step: batch.step,
+                attempt: 0,
+            },
+            batch,
+        })
     }
 }
 

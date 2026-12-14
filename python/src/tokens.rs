@@ -6,11 +6,12 @@ use forebay_engine::tokens::{
     PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
 };
 use forebay_engine::{Device, Rank};
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
 
-use crate::engine::{LaneTensor, Unattached, Values, err, i64_buffer, locked, tuning_of};
+use crate::engine::{
+    LaneTensor, Unattached, Values, close_lane, err, i64_buffer, open_lane, tuning_of,
+};
 
 /// FIM's Python form: (rate, spm_rate, prefix id, middle id, suffix id).
 type Fim = (f64, f64, i32, i32, i32);
@@ -224,11 +225,11 @@ impl TokenLane {
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
     fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
-        open(py, &self.lane, |l| l.io_stats())
+        open_lane(py, &self.lane, "token", |l| l.io_stats())
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTokens<'py>> {
-        let b = open(py, &self.lane, |l| l.next_batch())?.map_err(err)?;
+        let b = open_lane(py, &self.lane, "token", |l| l.next_batch())?.map_err(err)?;
         let buf = |v: &[u64]| i64_buffer(py, v.iter().map(|&x| x as i64));
         let i32s = |v: &[i32]| {
             PyByteArray::new(
@@ -270,27 +271,13 @@ impl TokenLane {
     /// other method after it raises.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
-        locked(py, &self.lane, |l| match l.take() {
-            Some(mut lane) => lane.finish(), // (then dropped here, with the GIL released)
-            None => Ok(()),
-        })
-        .map_err(err)
+        close_lane(py, &self.lane)
     }
 
     /// (chunks, bytes) the lane holds after the step it last assembled.
     fn held(&self, py: Python<'_>) -> PyResult<(u64, u64)> {
-        open(py, &self.lane, |l| l.held())
+        open_lane(py, &self.lane, "token", |l| l.held())
     }
-}
-
-/// Run `f` on the lane under its lock (see `locked`), or raise once the lane is closed.
-fn open<R: Send>(
-    py: Python<'_>,
-    lane: &Mutex<Option<Lane>>,
-    f: impl FnOnce(&mut Lane) -> R + Send,
-) -> PyResult<R> {
-    locked(py, lane, |l| l.as_mut().map(f))
-        .ok_or_else(|| PyRuntimeError::new_err("forebay: the token lane is closed"))
 }
 
 /// What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`).

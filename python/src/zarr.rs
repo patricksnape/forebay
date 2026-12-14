@@ -12,7 +12,8 @@ use crate::engine::{err, kwarg, row_config};
 /// A window lane over the array an index of `forebay.index.zarr` describes.
 #[pyclass(module = "forebay._forebay")]
 pub struct WindowLane {
-    lane: crate::engine::Unattached<forebay_engine::zarr::ZarrLane>,
+    /// None once closed: `close` frees the lane at once, not when the object is collected.
+    lane: crate::engine::Shared<forebay_engine::zarr::ZarrLane>,
 }
 
 #[pymethods]
@@ -97,14 +98,15 @@ impl WindowLane {
             .detach(|| forebay_engine::zarr::ZarrLane::new(cfg))
             .map_err(err)?;
         Ok(WindowLane {
-            lane: crate::engine::Unattached::new(lane),
+            lane: crate::engine::Shared::new(lane, "window"),
         })
     }
 
     /// The next step: (step, rows, positions, epochs, draws, failures, windows). `windows` is a buffer of the
     /// step's windows, C order, little-endian.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let s = py.detach(|| self.lane.next()).map_err(err)?;
+        let lane = self.lane.get()?;
+        let s = py.detach(|| lane.next()).map_err(err)?;
         (
             s.step,
             s.rows,
@@ -123,12 +125,21 @@ impl WindowLane {
     }
 
     /// What was read and decoded against what the windows needed (see the lane's documentation).
-    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
-        self.lane.counters().into_iter().collect()
+    fn counters(&self) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        Ok(self.lane.get()?.counters().into_iter().collect())
     }
 
-    fn io_stats(&self) -> String {
-        self.lane.source().scheduler().stats().to_string()
+    fn io_stats(&self) -> PyResult<String> {
+        Ok(self.lane.get()?.source().scheduler().stats().to_string())
+    }
+
+    /// Nothing to signal: the lane has no stop handle.
+    fn stop(&self) {}
+
+    /// Free the lane (its threads, reads and buffers) with the GIL released; later calls raise. A second call does
+    /// nothing.
+    fn close(&self, py: Python<'_>) {
+        self.lane.close(py);
     }
 }
 

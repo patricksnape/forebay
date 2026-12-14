@@ -344,21 +344,13 @@ class _ViewCommon(TypedDict):
 
 
 class _Lane(Protocol):
-    """What every lane (and planner-backed row source) offers: its IO summary.
+    """What every lane (and planner-backed row source) offers: its IO summary, `stop` and `close`.
 
-    Counters and facts exist on the
-    lanes that keep them (read through _LaneSnapshot)."""
+    `stop` signals the lane without waiting for it (lanes without a stop handle do nothing); `close` frees it at
+    once (threads, buffers and device memory) and raises an error that arrived after its last batch; every later
+    call raises. Counters and facts exist on the lanes that keep them (read through _LaneSnapshot)."""
 
     def io_stats(self) -> str: ...
-
-
-@runtime_checkable
-class _ClosingLane(_Lane, Protocol):
-    """A lane that is stopped and closed explicitly (the image, tensor and token lanes).
-
-    `stop` signals it without waiting for it; `close` joins its threads and raises an error that arrived after its
-    last batch."""
-
     def stop(self) -> None: ...
     def close(self) -> None: ...
 
@@ -422,8 +414,11 @@ class _LaneSnapshot:
         if isinstance(lane, _LaneSnapshot):
             self._c, self._f, self._io = lane._c, lane._f, lane._io
             return
-        def get(name: str, default: Any) -> Any:  # (a counters / facts / io_stats result)
-            return getattr(lane, name)() if hasattr(lane, name) else default
+        def get(name: str, default: Any) -> Any:  # (a counters / facts / io_stats result; none once closed)
+            try:
+                return getattr(lane, name)() if hasattr(lane, name) else default
+            except RuntimeError:
+                return default
 
         self._c, self._f, self._io = get("counters", {}), get("facts", {}), get("io_stats", "")
 
@@ -435,6 +430,12 @@ class _LaneSnapshot:
 
     def io_stats(self) -> str:
         return str(self._io)
+
+    def stop(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
 
 
 def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldArg] | None:
@@ -3401,7 +3402,13 @@ class Pipeline:
         # (_timed_loop takes them in step order; the python stage adds its own).
         self._state["_fails"] = collections.deque()
         if prefetch <= 0:
-            yield from self._mapped(self._per_step(make_src(self), post))
+            src = self._per_step(make_src(self), post)
+            try:
+                yield from self._mapped(src)
+            finally:
+                # (a map that raised leaves the source suspended, and its traceback keeps it: close it now, so what
+                # it holds goes with the loop)
+                src.close()
             return
         import copy
         import queue
@@ -4218,7 +4225,7 @@ class Pipeline:
             # waited for (a helper thread may be waiting in a lane's `next`), what stats() and explain() read is
             # kept, and the lanes go. Holding the lanes kept their decoders, threads and device memory (~2 GB for
             # a hybrid video lane) alive until the Pipeline was freed.
-            closing = [lane for lane in lanes if isinstance(lane, _ClosingLane)]
+            closing = list(lanes)
             for lane in closing:
                 lane.stop()
             st["lanes"] = [_LaneSnapshot(lane) for lane in st["lanes"]]
@@ -4633,6 +4640,9 @@ class Pipeline:
         th = self._lane_threads(len(self._more_images) + (self._image is not None))
         subs = [(name, _checked(sub if name == "tensors" else replace(sub, _threads=th)))
                 for name, sub in self._lane_subs()]
+        if self._native_join():
+            yield from self._iter_joined(lanes, subs)
+            return
         from forebay.python_stage import iter_python
 
         if self._bytes and (self.plan.window is not None or self.plan.rule is not None):
@@ -4666,6 +4676,42 @@ class Pipeline:
             self._propose(step + 1)
             yield step, merged
 
+    def _native_join(self) -> bool:
+        """Whether the join runs natively: one image column of items beside tensors (`_iter_joined`)."""
+        return (self._image is not None and self._image.clips is None and not self._more_images
+                and bool(self._tensors) and not self._bytes)
+
+    def _iter_joined(self, lanes: list[_Lane], subs: list[tuple[str, Self]]) -> _Gen:
+        """An image lane and a tensor lane over one plan, joined natively.
+
+        Both lanes take the plan's groups from one shared feed and report their failed examples; the native join
+        checks each step's examples agree, settles the failures of both lanes once and resolves both with the same
+        decision (`_forebay.Join`), so slot i of every output is one example and each failed example counts once."""
+        (iname, isub), (tname, tsub) = subs
+        feed = _forebay.JoinFeed(2)
+        ilane, image_of = isub._image_lane(lanes, feed=feed)
+        tlane, tensor_of = tsub._tensor_lane(lanes, feed=feed)
+        join = _forebay.Join([ilane, tlane], [iname, tname], failed_step=self._failed_step.value)
+        shared = {Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value, ImageKey.LABEL.value,
+                  "_valid"}
+        lists = _list_gather(self)
+        lib = self._lib
+        while True:
+            step, (ib, tb), failures, _ = join.next()
+            _, merged, _ = image_of(ib)  # (step only: nothing shifts, so a step names its position)
+            _, tensors = tensor_of(tb)
+            for k, v in tensors.items():
+                if k not in merged:
+                    merged[k] = v
+                elif k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
+                    merged[camera_key(tname, k)] = v
+            merged[Meta.FAILURES.value] = failures
+            if lists is not None:
+                got = _gathered(lists, np.asarray(merged[Meta.ROW.value], np.int64), merged.get("_valid"))
+                merged.update({k: lib.device(v) for k, v in got.items()})
+            self._propose(step + 1)
+            yield step, merged
+
     def _iter_audio(self, lanes: list[_Lane]) -> _Gen:
         lib = self._lib
         au = self._audio
@@ -4692,18 +4738,31 @@ class Pipeline:
     def _iter_tensors(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
         """The tensor lane's batches.
 
-        `joined`: beside other lanes, each failed example is zeroed and reported (`_zeroed`, with the `_payload`
-        keys) for `_whole_examples`."""
+        `joined`: beside other lanes resolved here, each failed example is zeroed and reported (`_zeroed`, with the
+        `_payload` keys) for `_whole_examples`."""
+        lane, batch_of = self._tensor_lane(lanes, joined)
+        while True:
+            step, batch = batch_of(lane.next())
+            self._propose(step + 1)
+            yield step, batch
+
+    def _tensor_lane(self, lanes: list[_Lane], joined: bool = False,
+                     feed: _forebay.JoinFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
+        """The tensor lane (appended to `lanes`) and the function that turns its `next()` into a step's batch.
+
+        `joined`: the batches carry `_zeroed` and `_payload` for `_whole_examples`. `feed`: the lane takes its groups
+        from a native join's shared feed and reports its failures to that join."""
         import numpy as np
 
         lib = self._lib
         args, kw = self._tensor_args()
         lane_fields = _lane_fields(self)
         lane = _forebay.TensorLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                   report_failures=joined)
+                                   report_failures=joined or feed is not None, feed=feed)
         lanes.append(lane)
-        while True:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = lane.next()
+
+        def batch_of(got: Any) -> _Step:
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = got
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update({Meta.ROW.value: rows, Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
@@ -4717,8 +4776,9 @@ class Pipeline:
             if joined:  # (for the join of several lanes: this lane's failed examples, zeroed)
                 batch["_zeroed"] = zeroed
                 batch["_payload"] = tuple(k for t in self._tensors for k in (t[0], length_of(t[0])) if k in batch)
-            self._propose(step + 1)
-            yield step, batch
+            return step, batch
+
+        return lane, batch_of
 
     def _positional(self) -> bool:
         """Whether the plan is a function of the position: position `p` is in step `p // global_batch_size`."""
@@ -5888,8 +5948,21 @@ class Pipeline:
     def _iter_image(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
         """The image lane's batches.
 
-        `joined`: beside other lanes, each failed example is zeroed and reported (`_zeroed`, with the `_payload`
-        keys) for `_whole_examples`."""
+        `joined`: beside other lanes resolved here, each failed example is zeroed and reported (`_zeroed`, with the
+        `_payload` keys) for `_whole_examples`."""
+        lane, batch_of = self._image_lane(lanes, joined)
+        while True:
+            step, batch, end_position = batch_of(lane.next())
+            self._propose(step + 1, end_position)
+            yield step, batch
+
+    def _image_lane(self, lanes: list[_Lane], joined: bool = False, feed: _forebay.JoinFeed | None = None
+                    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+        """The image lane (appended to `lanes`) and the function that turns its `next()` into a step's batch.
+
+        The function returns the step, its batch and the stream position after it. `joined`: the batches carry
+        `_zeroed` and `_payload` for `_whole_examples`. `feed`: the lane takes its groups from a native join's shared
+        feed and reports its failures to that join (an unreadable item keeps its slot)."""
         lib = self._lib
         if self._image is None:
             raise ValueError("call .image(...) first")
@@ -5917,12 +5990,13 @@ class Pipeline:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane_fields = _lane_fields(self)
         lane = _forebay.ImageLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                  report_failures=joined)
+                                  report_failures=joined or feed is not None, feed=feed)
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
-        while True:
+
+        def batch_of(got: Any) -> tuple[int, Batch, int]:
             step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
-                                           epoch_b, valid, label_t), field_ts, size_b, (_, zeroed) = lane.next()
+                                           epoch_b, valid, label_t), field_ts, size_b, (_, zeroed) = got
             img = lib.wrap(images)
             labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -5972,8 +6046,9 @@ class Pipeline:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
                 batch[ImageKey.IMAGE_SIZE.value] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))
-            self._propose(step + 1, end_position)
-            yield step, batch
+            return step, batch, end_position
+
+        return lane, batch_of
 
 
 

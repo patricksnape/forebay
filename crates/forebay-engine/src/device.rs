@@ -378,6 +378,16 @@ impl DeviceTensor {
         p
     }
 
+    /// Queue `f(base address, stream)` on the tensor's stream after the work its ready event covers, then move the
+    /// ready event past it (before export: the tensor is still the lane's).
+    fn on_stream(&mut self, f: impl FnOnce(u64, sys::CUstream) -> Result<()>) -> Result<()> {
+        self.ctx.bind_to_thread()?;
+        self.stream.wait(&self.ready)?;
+        f(self.ptr(), self.stream.cu_stream())?;
+        self.ready = Arc::new(self.stream.record_event(None)?);
+        Ok(())
+    }
+
     pub fn bytes(&self) -> usize {
         self.shape.iter().product::<i64>() as usize * self.dtype.size()
     }
@@ -576,6 +586,95 @@ impl BatchTensor {
         match self {
             BatchTensor::Cuda(t) => &t.shape,
             BatchTensor::Host(t) => &t.shape,
+        }
+    }
+
+    /// Bytes per entry of the leading dimension (a slot of a batch), for a contiguous tensor.
+    fn slot_bytes(&self, what: &str) -> Result<(usize, usize)> {
+        let (shape, strided, bytes) = match self {
+            BatchTensor::Cuda(t) => (&t.shape, t.strides.is_some(), t.bytes()),
+            BatchTensor::Host(t) => (&t.shape, t.strides.is_some(), t.bytes()),
+        };
+        match shape.first() {
+            Some(&n) if n > 0 && !strided => Ok((n as usize, bytes / n as usize)),
+            Some(0) => Ok((0, 0)),
+            _ => Err(Error::Other(format!(
+                "{what}: a batch tensor of shape {shape:?}{}",
+                if strided { ", strided" } else { "" }
+            ))),
+        }
+    }
+
+    /// Make slot `dst` a copy of slot `src` for every `(dst, src)` in `moves` (slots along the leading dimension).
+    /// A source is never a destination. On the device the copies are queued on the tensor's stream after its
+    /// writes, and the tensor's ready event moves past them; the tensor must not be exported yet.
+    pub fn copy_slots(&mut self, moves: &[(usize, usize)]) -> Result<()> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        let (n, sb) = self.slot_bytes("copy_slots")?;
+        if let Some(&(d, s)) = moves.iter().find(|&&(d, s)| d >= n || s >= n) {
+            return Err(Error::Other(format!("copy_slots: slot {s} to {d} of {n}")));
+        }
+        match self {
+            BatchTensor::Cuda(t) => t.on_stream(|base, stream| {
+                for &(d, s) in moves {
+                    // SAFETY: two distinct slots inside the tensor's buffer, on its stream after its writes.
+                    let r = unsafe {
+                        sys::cuMemcpyDtoDAsync_v2(
+                            base + (d * sb) as u64,
+                            base + (s * sb) as u64,
+                            sb,
+                            stream,
+                        )
+                    };
+                    if r != sys::CUresult::CUDA_SUCCESS {
+                        return Err(Error::Other(format!("copy_slots: {r:?}")));
+                    }
+                }
+                Ok(())
+            }),
+            BatchTensor::Host(t) => {
+                let base = t.ptr();
+                for &(d, s) in moves {
+                    // SAFETY: two distinct slots inside the tensor (checked above), not yet handed out.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(base.add(s * sb), base.add(d * sb), sb)
+                    };
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Zero the slots `slots` (along the leading dimension), as [`BatchTensor::copy_slots`] orders its copies.
+    pub fn zero_slots(&mut self, slots: &[usize]) -> Result<()> {
+        if slots.is_empty() {
+            return Ok(());
+        }
+        let (n, sb) = self.slot_bytes("zero_slots")?;
+        if let Some(&s) = slots.iter().find(|&&s| s >= n) {
+            return Err(Error::Other(format!("zero_slots: slot {s} of {n}")));
+        }
+        match self {
+            BatchTensor::Cuda(t) => t.on_stream(|base, stream| {
+                for &s in slots {
+                    // SAFETY: a slot inside the tensor's buffer, on its stream after its writes.
+                    let r = unsafe { sys::cuMemsetD8Async(base + (s * sb) as u64, 0, sb, stream) };
+                    if r != sys::CUresult::CUDA_SUCCESS {
+                        return Err(Error::Other(format!("zero_slots: {r:?}")));
+                    }
+                }
+                Ok(())
+            }),
+            BatchTensor::Host(t) => {
+                let base = t.ptr();
+                for &s in slots {
+                    // SAFETY: a slot inside the tensor (checked above), not yet handed out.
+                    unsafe { std::ptr::write_bytes(base.add(s * sb), 0, sb) };
+                }
+                Ok(())
+            }
         }
     }
 }

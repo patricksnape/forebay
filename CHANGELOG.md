@@ -239,6 +239,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Images beside tensors are joined natively: both lanes take one plan's steps, and every step's failures are
+  settled once across them, so an unreadable image is replaced, whole, in both lanes (counted once) instead of
+  raising, and later samples keep their positions. An image beside other lanes (tensors, other image columns) keeps
+  its slot when its bytes cannot be read, as a failed decode does, rather than moving its later samples on.
 - The audio and patch lanes replace a failed clip or patch whole, as the other lanes do: it takes the next clip or
   patch of its batch that succeeded (wrapping around), with every output of its slot (audio samples and `length`;
   patch image, label, `class`, `centre` and `start`; the `.fields()` values, list fields included; `row`,
@@ -492,14 +496,16 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A loop that ends, raised included, frees every lane's threads, read buffers and device memory at once (image,
+  tensor, token, video, audio, patch and window lanes, decoders and the Python stage's reads), instead of when the
+  cycle collector frees a pipeline that a traceback still holds (with the GIL disabled, repeated loops could
+  exhaust memory); a closed lane raises if it is used again.
 - An error the image, tensor or token lane meets after handing out the loop's last batch (a failed device copy or
   upload, a corrupt chunk in the GPU decompression of a delivered image) raises when the loop ends, instead of being
   dropped with the lane. Ending a loop with batches produced ahead (`forebay.tuning.Loader(prefetch=)`) no longer
   waits for a lane's pending batch first.
 - A tensor pipeline over a window plan raises the error that stopped planning its next step, after the steps before
   it, instead of `lane stopped`.
-- Ending a loop over a token lane frees the lane's read arena and buffers at once. They were held until Python's
-  cycle collector ran, which with the GIL disabled could exhaust memory over repeated loops.
 - A pipeline of several lanes (image columns with tensors, several image columns, several cameras) could deliver
   and checkpoint a misaligned step when an image read failure shifted one lane while another lane replaced a failed
   sample: the replacement hid the shift. The lanes' rows, positions, epochs and draw keys (a camera's clip unit too)

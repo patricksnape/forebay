@@ -38,7 +38,9 @@ use crate::device::{
 use crate::group::{Group, PlanFeed, RowGroups, RowSelection};
 use crate::pack::{Entry, parse_index};
 use crate::rows::RowUse;
-use crate::source::{Engine, ReadyFeed, Start, Stop};
+use crate::source::{
+    Decision, Engine, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
+};
 use crate::{Error, Result};
 
 /// Where the images live.
@@ -3213,6 +3215,8 @@ pub struct ImageLane {
     stop: Stop,
     /// `finish` has run.
     finished: bool,
+    /// The run of the feed it started with ([`crate::source::Feed::generation`]): its joined parts' keys.
+    generation: u64,
 }
 
 /// An image source ready to start: options checked, the dataset opened, the plan made.
@@ -4309,6 +4313,7 @@ where
             plan,
             planner,
         } = self;
+        let generation = feed.generation();
         let n = idx.len() as u64;
         // Image slots per batch.
         let slots = cfg.batch * clips.as_ref().map_or(1, |c| c.frames as usize);
@@ -4508,6 +4513,7 @@ where
         let out_size = cfg.size;
         let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
+        let failures = cfg.failures;
         let (sched2, idx2, objects2) = (sched.clone(), idx.clone(), objects.clone());
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
@@ -5106,7 +5112,9 @@ where
                 // each, so runs of adjacent items coalesce, across batches too: a block shuffle
                 // spreads each window's blocks over the batches that consume it); unreadable items
                 // are dropped and batches are filled from the following positions (skip + shift,
-                // deterministic for the same failures).
+                // deterministic for the same failures), except beside other sources, where an
+                // unreadable item keeps its slot and is reported as failed.
+                let report = matches!(failures, crate::example::Policy::Report);
                 let span = (group * batch) as u64;
                 // Stage 1 (sequential): plan each group and reserve its read bytes in order, one
                 // permit per item (returned when that item's batch has decoded). Concurrent
@@ -5178,7 +5186,7 @@ where
                     })
                     .buffered(lookahead.div_ceil(group).max(1) + usize::from(group > 1));
                 futures::pin_mut!(reads);
-                type Good = (u64, RowUse, Buf, Option<tokio::sync::OwnedSemaphorePermit>);
+                type Good = (u64, RowUse, Option<Buf>, Option<tokio::sync::OwnedSemaphorePermit>);
                 let mut good: std::collections::VecDeque<Good> = Default::default();
                 let (mut s, mut skipped) = (start, 0usize);
                 // Consecutive failed reads: skip + shift would otherwise read an unreadable dataset
@@ -5189,11 +5197,18 @@ where
                         match buf {
                             Ok(b) if !injected_fail(it.row) => {
                                 run = 0;
-                                good.push_back((q, it, b, permit))
+                                good.push_back((q, it, Some(b), permit))
                             }
+                            // Beside other sources an unreadable item keeps its slot and fails there: the
+                            // join resolves it in every source.
+                            Ok(_) if report => good.push_back((q, it, None, permit)),
                             Ok(_) => skipped += 1,
                             Err(e) => {
-                                skipped += 1;
+                                if report {
+                                    good.push_back((q, it, None, permit));
+                                } else {
+                                    skipped += 1;
+                                }
                                 run += 1;
                                 if run >= give_up {
                                     *fatal_io.lock().unwrap() = Some(format!(
@@ -5215,7 +5230,7 @@ where
                         .into_iter()
                         .map(|(_, it, b, p)| {
                             permits.extend(p);
-                            (it, Ok::<Buf, ()>(b))
+                            (it, b)
                         })
                         .unzip();
                     // Items read past this batch's end are counted with the next batch.
@@ -5261,7 +5276,7 @@ where
                         let job = Job {
                             batch: b.clone(),
                             slot,
-                            jpeg: buf.ok(),
+                            jpeg: buf,
                             draw: it.draw,
                             crop: None,
                             extra: None,
@@ -5332,6 +5347,7 @@ where
         Ok(ImageLane {
             stop,
             finished: false,
+            generation,
             aug,
             window_sched: cwin_sched,
             cuda,
@@ -6517,6 +6533,129 @@ impl Engine for ImageLane {
 impl Drop for ImageLane {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+/// A batch of an image lane started beside other sources ([`crate::example::Policy::Report`]): its failed items
+/// keep their slots, zeroed, and are reported to the join, which resolves them in every source at once.
+pub struct ReportedImage {
+    key: GroupKey,
+    batch: ImageBatch,
+}
+
+impl ReportedImage {
+    /// The batch as the lane delivered it (failed slots zeroed, nothing replaced).
+    pub fn batch(&self) -> &ImageBatch {
+        &self.batch
+    }
+}
+
+impl crate::source::Batch for ReportedImage {
+    fn step(&self) -> u64 {
+        self.batch.step
+    }
+
+    fn valid(&self) -> usize {
+        self.batch.valid as usize
+    }
+}
+
+/// `v` with each slot taken from its donor, when `v` holds one value per slot.
+fn gather_slots<T: Clone>(v: &mut Vec<T>, src: &[usize]) {
+    if v.len() == src.len() {
+        *v = src.iter().map(|&j| v[j].clone()).collect();
+    }
+}
+
+impl JoinPart for ReportedImage {
+    type Delivered = ImageBatch;
+    type Error = Error;
+
+    fn key(&self) -> GroupKey {
+        self.key
+    }
+
+    fn slots(&self) -> usize {
+        self.batch.positions.len()
+    }
+
+    fn positions(&self) -> &[u64] {
+        &self.batch.positions
+    }
+
+    fn failed_slots(&self) -> &[usize] {
+        &self.batch.zeroed
+    }
+
+    /// `Gather` copies each failed slot's image, label and fields from its donor on the lane's stream (in place:
+    /// a donor never failed) and gathers the slots' identity, crops and flips; `ZeroAll` zeroes every real
+    /// slot's image.
+    fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<ImageBatch> {
+        let mut b = self.batch;
+        let valid = b.valid as usize;
+        b.failures = 0;
+        b.zeroed.clear();
+        b.replaced.clear();
+        match d {
+            Decision::Keep => {}
+            Decision::Gather(src) => {
+                let moves: Vec<(usize, usize)> = (0..src.len())
+                    .filter(|&i| src[i] != i)
+                    .map(|i| (i, src[i]))
+                    .collect();
+                b.images.copy_slots(&moves)?;
+                if let Some(t) = &mut b.label_tensor {
+                    t.copy_slots(&moves)?;
+                }
+                if let Some(t) = &mut b.extra {
+                    t.copy_slots(&moves)?;
+                }
+                for (_, t) in &mut b.fields {
+                    t.copy_slots(&moves)?;
+                }
+                gather_slots(&mut b.labels, src);
+                gather_slots(&mut b.positions, src);
+                gather_slots(&mut b.rows, src);
+                gather_slots(&mut b.crops, src);
+                gather_slots(&mut b.flips, src);
+                gather_slots(&mut b.epochs, src);
+                gather_slots(&mut b.units, src);
+                gather_slots(&mut b.image_sizes, src);
+                b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
+            }
+            Decision::ZeroAll => {
+                let real: Vec<usize> = (0..valid).collect();
+                b.images.zero_slots(&real)?;
+                if let Some(t) = &mut b.extra {
+                    t.zero_slots(&real)?;
+                }
+                b.zeroed = real;
+            }
+        }
+        Ok(b)
+    }
+}
+
+impl Reports for ImageLane {
+    type Part = ReportedImage;
+
+    /// The next batch as a join's part: only for a lane of items (not clips) opened with
+    /// [`crate::example::Policy::Report`].
+    fn next_part(&mut self) -> Result<ReportedImage> {
+        if self.cfg.failures != crate::example::Policy::Report || self.cfg.clips.is_some() {
+            return Err(Error::Other(
+                "image lane: a join takes a lane of items that reports its failures".into(),
+            ));
+        }
+        let batch = self.next_batch()?;
+        Ok(ReportedImage {
+            key: GroupKey {
+                generation: self.generation,
+                rank: self.cfg.rank.rank,
+                step: batch.step,
+                attempt: 0,
+            },
+            batch,
+        })
     }
 }
 

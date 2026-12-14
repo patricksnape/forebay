@@ -295,8 +295,13 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                         break
                     except queue.Full:
                         pass
-        except BaseException as e:  # surfaced to the consumer
-            q.put(e)
+        except BaseException as e:  # surfaced to the consumer, unless it is gone
+            while not stop.is_set():
+                try:
+                    q.put(e, timeout=0.1)
+                    break
+                except queue.Full:
+                    pass
 
     th = threading.Thread(target=reader, name="forebay-python-read", daemon=True)
     th.start()
@@ -406,6 +411,18 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
         rpool.shutdown(wait=False, cancel_futures=True)
+        # (the steps read ahead hold views of the source's read buffers, and this frame's closures refer to one
+        # another: let the steps go with the loop, so the source's memory is freed when it closes rather than when
+        # the cycle collector runs; the reader can put one more step into the room a drain makes, so it is drained
+        # again once the reader has stopped)
+        inflight.clear()
+        for _ in range(2):
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            th.join(timeout=10)
 
 
 def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
