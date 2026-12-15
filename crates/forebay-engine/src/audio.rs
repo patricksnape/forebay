@@ -269,11 +269,11 @@ struct Job {
 
 /// Decode, downmix and resample a file into `planes` ([C, total]); total samples per channel.
 fn decode_planes(file: &[u8], shape: Shape, planes: &mut Vec<f32>) -> Option<usize> {
-    let a = forebay_audio::decode_file(file).ok()?;
+    let a = forebay_codec::audio::decode_file(file).ok()?;
     let frames = a.frames() as f64 * shape.rate as f64 / a.sample_rate.max(1) as f64;
     let total = (frames.round() as usize).min(shape.max_samples);
     planes.resize(shape.channels as usize * total, 0.0f32);
-    forebay_audio::resample_into(&a, shape.rate, shape.channels, planes);
+    forebay_codec::audio::resample_into(&a, shape.rate, shape.channels, planes);
     Some(total)
 }
 

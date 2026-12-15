@@ -6,6 +6,7 @@
 //! along) and the exact packets to feed, and [`annexb`] rewrites length-prefixed (MP4/MKV "AVCC")
 //! H.264/HEVC packets into the Annex-B form NVDEC's parser takes, in place. No demuxer runs at read time.
 pub mod annexb;
+pub mod audio;
 mod codec;
 mod ingest;
 #[cfg(feature = "libav")]
@@ -50,7 +51,7 @@ pub struct Packets {
     pub skip_start: Vec<u32>,
     /// Audio only: sample index (at the track's sample rate) of this packet's first decoded sample.
     /// Each packet's first sample as decoded (container timestamps can be off by rounding or coarser
-    /// than a sample); filled by `forebay_audio::refine_timeline` at indexing. Empty = derive from `pts`.
+    /// than a sample); filled by [`audio::refine_timeline`] at indexing. Empty = derive from `pts`.
     #[serde(default)]
     pub sample_start: Vec<i64>,
 }

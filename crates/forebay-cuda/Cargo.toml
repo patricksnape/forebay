@@ -27,13 +27,12 @@ libc = "0.2"
 cc = "1"
 
 [dev-dependencies]
-forebay-image = { workspace = true }
+forebay-codec = { workspace = true, features = ["image"] }
 forebay-plan = { workspace = true }
 fast_image_resize = "6"
 forebay-io = { workspace = true }
 futures = "0.3"
 forebay-manifest = { workspace = true }
-forebay-audio = { workspace = true }
 object_store = { version = "0.14.2", features = ["aws", "http"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 arrow = "58"

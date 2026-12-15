@@ -152,7 +152,7 @@ fn unfilt(kind: &str, o: &mut [u8], w: usize, h: usize) {
 fn main() {
     let files: Vec<String> = std::env::args().skip(1).collect();
     let pngs: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
-    let (w, h) = forebay_image::png_size(&pngs[0]).unwrap();
+    let (w, h) = forebay_codec::image::png_size(&pngs[0]).unwrap();
     let (w, h) = (w as usize, h as usize);
     let n = w * h * 3;
     let mut scratch = Vec::new();
@@ -160,7 +160,7 @@ fn main() {
         .iter()
         .map(|p| {
             let mut o = vec![0; n];
-            forebay_image::png_decode_rgb(p, &mut o, &mut scratch).unwrap();
+            forebay_codec::image::png_decode_rgb(p, &mut o, &mut scratch).unwrap();
             o
         })
         .collect();
@@ -168,7 +168,7 @@ fn main() {
     let mut out = vec![0u8; n];
     let t = Instant::now();
     for p in &pngs {
-        forebay_image::png_decode_rgb(p, &mut out, &mut scratch).unwrap();
+        forebay_codec::image::png_decode_rgb(p, &mut out, &mut scratch).unwrap();
     }
     let dt = t.elapsed().as_secs_f64();
     let sz: usize = pngs.iter().map(|p| p.len()).sum();
@@ -255,7 +255,8 @@ fn main() {
                             let (mut o, mut sc2) = (vec![0u8; n], Vec::new());
                             for _ in 0..reps {
                                 for p in &pngs {
-                                    forebay_image::png_decode_rgb(p, &mut o, &mut sc2).unwrap();
+                                    forebay_codec::image::png_decode_rgb(p, &mut o, &mut sc2)
+                                        .unwrap();
                                 }
                             }
                         });

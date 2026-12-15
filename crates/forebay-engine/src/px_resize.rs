@@ -1,7 +1,7 @@
 //! The CPU form of forebay.kernels.image.image_crop_resize_px: one image's crop and resize for any sample layout,
 //! with the kernel's arithmetic (f32, the same operations in the same order), so CPU and GPU lanes agree.
 
-use forebay_image::native::{Depth, Pixels};
+use forebay_codec::image::native::{Depth, Pixels};
 
 /// A crop of a whole decoded image: [x, y, w, h] in its pixels, and the kernel's flip flags (1: mirror, 2: pad
 /// black past the image).

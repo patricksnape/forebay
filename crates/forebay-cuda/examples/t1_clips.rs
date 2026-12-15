@@ -100,8 +100,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ta = Instant::now();
         for cut in &plan.audio {
             let track = &ix.audio[cut.track];
-            if forebay_audio::supported(&track.codec) {
-                let mut ad = forebay_audio::TrackDecoder::new(track)?;
+            if forebay_codec::audio::supported(&track.codec) {
+                let mut ad = forebay_index::audio::TrackDecoder::new(track)?;
                 let au = ad.decode_cut(track, cut, &buf)?;
                 audio_frames += au.frames();
             }

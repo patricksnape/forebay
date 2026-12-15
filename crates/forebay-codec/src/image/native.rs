@@ -7,7 +7,7 @@
 //! 16 bits scales by 257, 16 to 8 keeps the high byte, and float keeps the stored values (8- and 16-bit samples as
 //! their integers, floats as stored); floats convert to an integer depth by rounding and clamping.
 
-use crate::{Error, Result, formats};
+use crate::image::{Error, Result, formats};
 
 /// The sample type of a [`Pixels`] layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,7 +75,7 @@ fn bad(what: &'static str, e: impl ToString) -> Error {
 
 fn png_info(b: &[u8]) -> Result<Info> {
     // IHDR: width, height, bit depth, colour type (0 grey, 2 RGB, 3 palette, 4 grey + alpha, 6 RGBA)
-    if b.len() < 33 || !crate::is_png(b) {
+    if b.len() < 33 || !crate::image::is_png(b) {
         return Err(Error::Png("no IHDR".into()));
     }
     let u = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -166,11 +166,11 @@ pub fn info(b: &[u8]) -> Result<Info> {
         alpha: false,
         depth: Depth::U8,
     };
-    if crate::is_png(b) {
+    if crate::image::is_png(b) {
         return png_info(b);
     }
-    if crate::avif::is_avif(b) {
-        return crate::avif::size(b).map(rgb8);
+    if crate::image::avif::is_avif(b) {
+        return crate::image::avif::size(b).map(rgb8);
     }
     if formats::webp::is_webp(b) {
         let d =
@@ -201,7 +201,7 @@ pub fn info(b: &[u8]) -> Result<Info> {
     if formats::jp2::is_jp2(b) {
         return jp2_info(b);
     }
-    let hd = crate::Decoder::new()?.header(b)?;
+    let hd = crate::image::Decoder::new()?.header(b)?;
     Ok(Info {
         width: hd.width,
         height: hd.height,
@@ -211,8 +211,8 @@ pub fn info(b: &[u8]) -> Result<Info> {
     })
 }
 
-fn decode_native(b: &[u8], jpeg: &mut Option<crate::Decoder>) -> Result<Native> {
-    if crate::is_png(b) {
+fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>) -> Result<Native> {
+    if crate::image::is_png(b) {
         use zune_core::colorspace::ColorSpace as Cs;
         use zune_core::result::DecodingResult as R;
         let mut d = zune_png::PngDecoder::new(zune_core::bytestream::ZCursor::new(b));
@@ -344,12 +344,12 @@ fn decode_native(b: &[u8], jpeg: &mut Option<crate::Decoder>) -> Result<Native> 
             samples,
         });
     }
-    if crate::avif::is_avif(b) {
+    if crate::image::avif::is_avif(b) {
         return Err(bad("avif", "decoded by the engine (dav1d)"));
     }
     let dec = match jpeg {
         Some(d) => d,
-        None => jpeg.insert(crate::Decoder::new()?),
+        None => jpeg.insert(crate::image::Decoder::new()?),
     };
     let hd = dec.header(b)?;
     let mut rgb = Vec::new();
@@ -417,7 +417,7 @@ pub fn decode(
     b: &[u8],
     px: Pixels,
     out: &mut [u8],
-    jpeg: &mut Option<crate::Decoder>,
+    jpeg: &mut Option<crate::image::Decoder>,
 ) -> Result<(u32, u32)> {
     convert(decode_native(b, jpeg)?, px, out)
 }

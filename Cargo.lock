@@ -1792,22 +1792,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "forebay-audio"
-version = "0.1.0-rc.3"
-dependencies = [
- "forebay-index",
- "symphonia",
- "symphonia-opus",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "forebay-codec"
 version = "0.1.0-rc.3"
 dependencies = [
+ "cc",
+ "fast_image_resize",
+ "image-webp",
+ "jpeg2k",
+ "libc",
  "lz4_flex",
+ "symphonia",
+ "symphonia-opus",
  "thiserror 2.0.21",
+ "tiff",
+ "turbojpeg-sys",
  "zstd",
+ "zune-core",
+ "zune-png",
 ]
 
 [[package]]
@@ -1842,10 +1843,9 @@ dependencies = [
  "cc",
  "cudarc",
  "fast_image_resize",
- "forebay-audio",
+ "forebay-codec",
  "forebay-core",
  "forebay-cpu",
- "forebay-image",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",
@@ -1874,11 +1874,9 @@ dependencies = [
  "cudarc",
  "fast_image_resize",
  "ffmpeg-sys-next",
- "forebay-audio",
  "forebay-codec",
  "forebay-core",
  "forebay-cuda",
- "forebay-image",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",
@@ -1911,31 +1909,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "forebay-image"
-version = "0.1.0-rc.3"
-dependencies = [
- "cc",
- "fast_image_resize",
- "forebay-codec",
- "image-webp",
- "jpeg2k",
- "libc",
- "lz4_flex",
- "thiserror 2.0.21",
- "tiff",
- "turbojpeg-sys",
- "zstd",
- "zune-core",
- "zune-png",
-]
-
-[[package]]
 name = "forebay-index"
 version = "0.1.0-rc.3"
 dependencies = [
  "ffmpeg-sys-next",
+ "forebay-codec",
  "serde",
  "serde_json",
+ "symphonia",
  "thiserror 2.0.21",
 ]
 
@@ -1987,7 +1968,6 @@ dependencies = [
  "bytes",
  "cudarc",
  "datafusion",
- "forebay-audio",
  "forebay-codec",
  "forebay-columns",
  "forebay-core",
@@ -1995,7 +1975,6 @@ dependencies = [
  "forebay-cuda",
  "forebay-encode",
  "forebay-engine",
- "forebay-image",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",

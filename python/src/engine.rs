@@ -1223,8 +1223,8 @@ fn device_of(device: Option<usize>) -> forebay_engine::Device {
 
 /// The image lane's configuration from the Python arguments (ImageLane and ImagePlanner).
 /// An image lane's sample layout from its wire form, (channels, "u8" / "u16" / "f32"); None: 8-bit RGB.
-fn parse_pixels(p: Option<(u32, String)>) -> PyResult<forebay_image::native::Pixels> {
-    use forebay_image::native::{Depth, Pixels};
+fn parse_pixels(p: Option<(u32, String)>) -> PyResult<forebay_codec::image::native::Pixels> {
+    use forebay_codec::image::native::{Depth, Pixels};
     let Some((channels, depth)) = p else {
         return Ok(Pixels::RGB8);
     };
@@ -4378,14 +4378,14 @@ fn manifest_blob_bytes(py: Python<'_>, dir: &str) -> PyResult<u64> {
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
 fn build_pack(py: Python<'_>, root: &str, out: &str, shuffle_seed: Option<u64>) -> PyResult<usize> {
-    py.detach(|| forebay_engine::pack::build(root.as_ref(), out.as_ref(), shuffle_seed))
+    py.detach(|| forebay_codec::pack::build(root.as_ref(), out.as_ref(), shuffle_seed))
         .map_err(err)
 }
 
-fn image_format(f: &str) -> PyResult<forebay_image::Format> {
+fn image_format(f: &str) -> PyResult<forebay_codec::image::Format> {
     match f {
-        "auto" => Ok(forebay_image::Format::Auto),
-        "fbzc" => Ok(forebay_image::Format::Fbzc),
+        "auto" => Ok(forebay_codec::image::Format::Auto),
+        "fbzc" => Ok(forebay_codec::image::Format::Fbzc),
         _ => Err(PyValueError::new_err(
             "format: 'auto' (JPEG / PNG) or 'fbzc'",
         )),
@@ -4471,10 +4471,10 @@ fn png_to_fbzc<'py>(
 ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
     let v = py
         .detach(|| {
-            let (w, h) = forebay_image::png_size(png)?;
+            let (w, h) = forebay_codec::image::png_size(png)?;
             let mut rgb = vec![0; (w * h * 3) as usize];
-            forebay_image::png_decode_rgb(png, &mut rgb, &mut Vec::new())?;
-            forebay_image::fbzc_encode_rgb(&rgb, w, h, level)
+            forebay_codec::image::png_decode_rgb(png, &mut rgb, &mut Vec::new())?;
+            forebay_codec::image::fbzc_encode_rgb(&rgb, w, h, level)
         })
         .map_err(err)?;
     Ok(pyo3::types::PyBytes::new(py, &v))
@@ -4492,10 +4492,10 @@ fn decode_lossless<'py>(
     let f = image_format(format)?;
     let (w, h, v) = py
         .detach(|| {
-            let (w, h) = forebay_image::lossless_size(data, f)?;
+            let (w, h) = forebay_codec::image::lossless_size(data, f)?;
             let mut rgb = vec![0; (w * h * 3) as usize];
-            forebay_image::lossless_decode_rgb(data, f, &mut rgb, &mut Vec::new())?;
-            Ok::<_, forebay_image::Error>((w, h, rgb))
+            forebay_codec::image::lossless_decode_rgb(data, f, &mut rgb, &mut Vec::new())?;
+            Ok::<_, forebay_codec::image::Error>((w, h, rgb))
         })
         .map_err(err)?;
     Ok((h, w, pyo3::types::PyBytes::new(py, &v)))
@@ -4906,9 +4906,9 @@ fn quiesce(py: Python<'_>) {
 /// What an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32").
 #[pyfunction]
 fn image_info(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32, u32, bool, &'static str)> {
-    use forebay_image::native::Depth;
+    use forebay_codec::image::native::Depth;
     let i = py
-        .detach(|| forebay_image::native::info(data))
+        .detach(|| forebay_codec::image::native::info(data))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let depth = match i.depth {
         Depth::U8 => "u8",
@@ -4928,10 +4928,10 @@ fn size_columns(column: &str, columns: Vec<String>) -> Option<(String, String)> 
 #[pyfunction]
 fn image_size(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32)> {
     py.detach(|| {
-        if forebay_image::avif::is_avif(data) {
-            forebay_image::avif::size(data)
+        if forebay_codec::image::avif::is_avif(data) {
+            forebay_codec::image::avif::size(data)
         } else {
-            forebay_image::transcode::size(data)
+            forebay_codec::image::transcode::size(data)
         }
     })
     .map_err(|e| PyValueError::new_err(e.to_string()))
@@ -4946,12 +4946,12 @@ fn decode_image<'py>(
     mask: bool,
 ) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, u32, u32, usize, usize)> {
     let (b, w, h, c, s) = py
-        .detach(|| forebay_image::transcode::decode(data, mask))
+        .detach(|| forebay_codec::image::transcode::decode(data, mask))
         .map_err(|e| PyValueError::new_err(format!("image decode: {e}")))?;
     Ok((pyo3::types::PyBytes::new(py, &b), w, h, c, s))
 }
 
-/// Transcode one image for priming (forebay_image::transcode): decode, resize to (width, height) (None: keep),
+/// Transcode one image for priming (forebay_codec::image::transcode): decode, resize to (width, height) (None: keep),
 /// encode as `codec` ("jpeg" at `quality`, "png", "fbzc" in `chunk`-byte frames at zstd `level`, or "raw": the
 /// lane's planar output of (out_h, out_w)). A `mask` keeps its stored samples (nearest-neighbour resize, PNG).
 /// Returns (bytes, width, height). Releases the GIL.
@@ -4972,7 +4972,7 @@ fn encode_image<'py>(
 ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
     let out = py
         .detach(|| {
-            forebay_image::transcode::encode_pixels(
+            forebay_codec::image::transcode::encode_pixels(
                 pixels, width, height, channels, bits, jpeg, quality,
             )
         })
@@ -4994,7 +4994,7 @@ fn transcode_image<'py>(
     level: i32,
     out: Option<(u32, u32)>,
 ) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, u32, u32)> {
-    use forebay_image::transcode::{Codec, transcode};
+    use forebay_codec::image::transcode::{Codec, transcode};
     let codec = match (codec, out) {
         ("jpeg", _) => Codec::Jpeg { quality },
         ("png", _) => Codec::Png,

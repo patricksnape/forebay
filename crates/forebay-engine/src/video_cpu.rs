@@ -600,7 +600,7 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
     thread_local! {
         static DEC: std::cell::RefCell<Option<CpuDecoder>> = const { std::cell::RefCell::new(None) };
     }
-    let a = forebay_image::avif::parse(b).map_err(|e| e.to_string())?;
+    let a = forebay_codec::image::avif::parse(b).map_err(|e| e.to_string())?;
     let need = a.width as usize * a.height as usize * 3;
     if out.len() < need {
         return Err(format!("avif: output {} < {need} bytes", out.len()));
@@ -677,7 +677,7 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
                 let y = std::slice::from_raw_parts(f.data[0], ys * h);
                 let u = std::slice::from_raw_parts(f.data[1], cs * ch);
                 let v = std::slice::from_raw_parts(f.data[2], cs * ch);
-                forebay_image::avif::yuv_to_rgb(
+                forebay_codec::image::avif::yuv_to_rgb(
                     y,
                     ys,
                     u,
@@ -701,7 +701,7 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
 
 /// Decode an AVIF's AV1 item without the RGB conversion (timing: examples/avif_bench).
 pub fn decode_avif_planes_only(b: &[u8]) -> Result<(), String> {
-    let a = forebay_image::avif::parse(b).map_err(|e| e.to_string())?;
+    let a = forebay_codec::image::avif::parse(b).map_err(|e| e.to_string())?;
     let mut dec = CpuDecoder::new(VideoCodec::Av1, &[])?;
     let mut data = a.config_obus.clone();
     data.extend_from_slice(&a.data);

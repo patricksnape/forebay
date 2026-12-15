@@ -4,7 +4,7 @@
 //! Images become 8-bit RGB and resize by area averaging when shrinking (OpenCV's INTER_AREA; bilinear when growing). Masks keep
 //! what they store (gray, gray + alpha, RGB or RGBA; 8 or 16 bits per sample) and resize by nearest
 //! neighbour, so labels are never blended; they are written as PNG.
-use crate::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, png_size};
+use crate::image::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, png_size};
 use fast_image_resize as fir;
 use turbojpeg_sys as tj;
 use zune_core::bit_depth::BitDepth;
@@ -38,19 +38,19 @@ fn is_jpeg(b: &[u8]) -> bool {
 }
 
 fn is_fbzc(b: &[u8]) -> bool {
-    forebay_codec::parse(b).is_ok()
+    crate::parse(b).is_ok()
 }
 
 /// (width, height) of a JPEG, PNG or FBZC image, from its header.
 pub fn size(data: &[u8]) -> Result<(u32, u32)> {
     if is_jpeg(data) {
-        crate::jpeg_size(data)
-    } else if crate::is_png(data) {
+        crate::image::jpeg_size(data)
+    } else if crate::image::is_png(data) {
         png_size(data)
     } else if is_fbzc(data) {
         fbzc_size(data)
-    } else if crate::is_lossless(data, crate::Format::Auto) {
-        crate::lossless_size(data, crate::Format::Auto)
+    } else if crate::image::is_lossless(data, crate::image::Format::Auto) {
+        crate::image::lossless_size(data, crate::image::Format::Auto)
     } else {
         Err(Error::Png(
             "not a JPEG, PNG, WebP, TIFF, JPEG 2000 or FBZC image".into(),
@@ -72,7 +72,12 @@ pub fn decode_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     if is_fbzc(data) {
         fbzc_decode_rgb(data, &mut out, &mut scratch)?;
     } else {
-        crate::lossless_decode_rgb(data, crate::Format::Auto, &mut out, &mut scratch)?;
+        crate::image::lossless_decode_rgb(
+            data,
+            crate::image::Format::Auto,
+            &mut out,
+            &mut scratch,
+        )?;
     }
     Ok((out, w, h))
 }
@@ -89,7 +94,7 @@ struct Mask {
 fn decode_mask(data: &[u8]) -> Result<Mask> {
     use zune_core::options::DecoderOptions;
     let err = |e: zune_png::error::PngDecodeErrors| Error::Png(format!("{e:?}"));
-    if !crate::is_png(data) {
+    if !crate::image::is_png(data) {
         return Err(Error::Png("masks are PNG".into()));
     }
     let opts = DecoderOptions::default().set_byte_endian(zune_core::bit_depth::ByteEndian::BE);
@@ -382,9 +387,9 @@ pub fn transcode(
     let data = match codec {
         Codec::Jpeg { quality } => encode_jpeg(&rgb, w, h, quality)?,
         Codec::Png => encode_png(&rgb, w, h, ColorSpace::RGB, BitDepth::Eight)?,
-        Codec::Fbzc { chunk, level } => forebay_codec::encode(
+        Codec::Fbzc { chunk, level } => crate::encode(
             &rgb,
-            forebay_codec::Filter::Rgb8 {
+            crate::Filter::Rgb8 {
                 width: w,
                 height: h,
             },

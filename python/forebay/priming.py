@@ -292,7 +292,7 @@ def _parity(x: float, like: int) -> int:
 
 
 def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict[str, int]]:
-    """Transcode one image (forebay_image::transcode, in Rust: decode, resize, encode; the GIL is released)."""
+    """Transcode one image (forebay_codec::image::transcode, in Rust: decode, resize, encode; the GIL is released)."""
     from forebay import _forebay
 
     mask = role is Role.MASK
@@ -658,7 +658,7 @@ def _video_frames(data: bytes, k: int, size: tuple[int, int] | None = None) -> l
 
 
 def _pixels(data: bytes, mask: bool) -> NDArray:
-    """Decoded samples (forebay_image::transcode::decode) as an array [H, W, C]."""
+    """Decoded samples (forebay_codec::image::transcode::decode) as an array [H, W, C]."""
     from forebay import _forebay
 
     b, w, h, c, size = _forebay.decode_image(data, mask)

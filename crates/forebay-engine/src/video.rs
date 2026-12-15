@@ -1673,11 +1673,11 @@ fn complete(
             let a = f.audio.as_ref()?;
             let (ix, ..) = f.item.as_ref()?;
             let track = &ix.audio[a.track];
-            let mut dec = forebay_audio::TrackDecoder::new(track).ok()?;
+            let mut dec = forebay_index::audio::TrackDecoder::new(track).ok()?;
             dec.decode_cut(track, &a.cut, a.buf.as_ref()?).ok()
         })();
         match decoded {
-            Some(pcm) if ok => forebay_audio::resample_into(&pcm, rate, ch, out),
+            Some(pcm) if ok => forebay_codec::audio::resample_into(&pcm, rate, ch, out),
             _ => out.fill(0.0),
         }
     }
@@ -2125,7 +2125,7 @@ fn plan_clip(
         let cut = cp
             .audio
             .into_iter()
-            .find(|c| forebay_audio::supported(&ix.audio[c.track].codec))?;
+            .find(|c| forebay_codec::audio::supported(&ix.audio[c.track].codec))?;
         Some(AudioItem {
             track: cut.track,
             cut,
@@ -4558,11 +4558,11 @@ fn lower_priority(nice: i32) {
 
 #[cfg(test)]
 mod tests {
-    use forebay_audio::resample_into;
+    use forebay_codec::audio::resample_into;
 
-    fn tone(rate: u32, hz: f64, secs: f64) -> forebay_audio::Audio {
+    fn tone(rate: u32, hz: f64, secs: f64) -> forebay_codec::audio::Audio {
         let n = (rate as f64 * secs) as usize;
-        forebay_audio::Audio {
+        forebay_codec::audio::Audio {
             sample_rate: rate,
             channels: 1,
             samples: (0..n)

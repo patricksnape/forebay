@@ -2,7 +2,7 @@
 //! The AV1 payload is decoded by the engine (libdav1d), then converted to RGB here
 //! ([`yuv_to_rgb`]). Single coded images only (no grids, no alpha items).
 
-use crate::{Error, Result};
+use crate::image::{Error, Result};
 
 /// The primary image of an AVIF file.
 #[derive(Debug, Clone, PartialEq)]

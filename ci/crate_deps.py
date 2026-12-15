@@ -44,6 +44,11 @@ RULES = (
         crates=("forebay-pointcloud",),
         allow=frozenset({"forebay-source", "forebay-core"}),
     ),
+    Rule(
+        why="codecs sit below engines: forebay-codec depends on no forebay crate but forebay-core",
+        crates=("forebay-codec",),
+        allow=frozenset({"forebay-core"}),
+    ),
 )
 
 

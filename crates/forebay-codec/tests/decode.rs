@@ -1,4 +1,4 @@
-use forebay_image::{Decoder, Rect};
+use forebay_codec::image::{Decoder, Rect};
 
 /// A synthetic 640x480 4:2:0 JPEG (gradients + noise, generated for this test).
 fn sample() -> Option<Vec<u8>> {
@@ -38,12 +38,15 @@ fn full_crop_scaled_agree_on_size() {
 fn jpeg_size_matches_header() {
     let Some(j) = sample() else { return };
     let hd = Decoder::new().unwrap().header(&j).unwrap();
-    assert_eq!(forebay_image::jpeg_size(&j).unwrap(), (hd.width, hd.height));
     assert_eq!(
-        forebay_image::image_size(&j, forebay_image::Format::Auto).unwrap(),
+        forebay_codec::image::jpeg_size(&j).unwrap(),
+        (hd.width, hd.height)
+    );
+    assert_eq!(
+        forebay_codec::image::image_size(&j, forebay_codec::image::Format::Auto).unwrap(),
         (640, 480)
     );
-    assert!(forebay_image::jpeg_size(b"not a jpeg").is_err());
+    assert!(forebay_codec::image::jpeg_size(b"not a jpeg").is_err());
 }
 
 /// `j` cut at `at` and filled up to its length with bytes no marker can start in (0, 1, ..., 255 repeated: every
@@ -83,7 +86,7 @@ fn a_header_cut_inside_a_huffman_table_does_not_fail_the_images_after_it() {
 fn a_header_with_no_scan_does_not_lend_an_older_size_to_the_next_image() {
     let Some(j) = sample() else { return };
     let small =
-        forebay_image::transcode::encode_jpeg(&vec![90u8; 64 * 48 * 3], 64, 48, 90).unwrap();
+        forebay_codec::image::transcode::encode_jpeg(&vec![90u8; 64 * 48 * 3], 64, 48, 90).unwrap();
     let mut dec = Decoder::new().unwrap();
     let mut buf = vec![];
     assert_eq!(dec.header(&small).unwrap().width, 64);

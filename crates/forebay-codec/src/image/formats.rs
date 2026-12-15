@@ -1,7 +1,7 @@
 //! WebP, TIFF and JPEG 2000: decoded whole on the CPU to packed 8-bit RGB, as PNG is (16-bit samples keep their
 //! high byte, alpha is dropped, grey is expanded). Pure Rust decoders: image-webp, tiff, jpeg2k (openjp2).
 
-use crate::{Error, Result};
+use crate::image::{Error, Result};
 
 fn err(what: &'static str) -> impl Fn(String) -> Error {
     move |e| Error::Format(what, e)
@@ -237,10 +237,15 @@ mod tests {
     }
 
     fn decode(b: &[u8]) -> (u32, u32, Vec<u8>) {
-        let (w, h) = crate::lossless_size(b, crate::Format::Auto).unwrap();
+        let (w, h) = crate::image::lossless_size(b, crate::image::Format::Auto).unwrap();
         let mut out = vec![0; (w * h * 3) as usize];
-        let wh =
-            crate::lossless_decode_rgb(b, crate::Format::Auto, &mut out, &mut Vec::new()).unwrap();
+        let wh = crate::image::lossless_decode_rgb(
+            b,
+            crate::image::Format::Auto,
+            &mut out,
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(wh, (w, h));
         (w, h, out)
     }
@@ -253,7 +258,7 @@ mod tests {
         image_webp::WebPEncoder::new(&mut b)
             .encode(&rgb, w, h, image_webp::ColorType::Rgb8)
             .unwrap();
-        assert!(webp::is_webp(&b) && crate::is_lossless(&b, crate::Format::Auto));
+        assert!(webp::is_webp(&b) && crate::image::is_lossless(&b, crate::image::Format::Auto));
         assert_eq!(decode(&b), (w, h, rgb.clone()));
         let rgba: Vec<u8> = rgb.chunks(3).flat_map(|p| [p[0], p[1], p[2], 77]).collect();
         let mut b = Vec::new();

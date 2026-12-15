@@ -20,7 +20,6 @@ pub mod image;
 pub mod join;
 pub mod kernel_exec;
 pub mod offsets;
-pub mod pack;
 pub mod patch;
 pub mod plan_cache;
 mod px_resize;

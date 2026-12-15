@@ -124,9 +124,9 @@ fn wuffs_matches_zune_on_rgb_and_grey() {
             let p = png(w, h, ch, &px, false);
             let mut a = vec![0u8; w * h * 3];
             let mut b = vec![0u8; w * h * 3];
-            let got = forebay_image::png_decode_rgb_wuffs(&p, &mut a);
+            let got = forebay_codec::image::png_decode_rgb_wuffs(&p, &mut a);
             assert_eq!(got, Some((w as u32, h as u32)), "wuffs took {w}x{h}x{ch}");
-            forebay_image::png_decode_rgb_zune(&p, &mut b, &mut Vec::new()).unwrap();
+            forebay_codec::image::png_decode_rgb_zune(&p, &mut b, &mut Vec::new()).unwrap();
             assert_eq!(a, b, "{w}x{h}x{ch}");
             if ch == 3 {
                 assert_eq!(a, px, "RGB is exact");
@@ -141,16 +141,22 @@ fn alpha_and_transparency_fall_back_to_zune() {
     let rgba = pixels(w * h * 4, 3);
     let p = png(w, h, 4, &rgba, false);
     let mut out = vec![0u8; w * h * 3];
-    assert_eq!(forebay_image::png_decode_rgb_wuffs(&p, &mut out), None);
-    forebay_image::png_decode_rgb(&p, &mut out, &mut Vec::new()).unwrap();
+    assert_eq!(
+        forebay_codec::image::png_decode_rgb_wuffs(&p, &mut out),
+        None
+    );
+    forebay_codec::image::png_decode_rgb(&p, &mut out, &mut Vec::new()).unwrap();
     let rgb: Vec<u8> = rgba.chunks(4).flat_map(|c| c[..3].to_vec()).collect();
     assert_eq!(out, rgb, "alpha dropped");
     let t = png(w, h, 3, &pixels(w * h * 3, 5), true);
-    assert_eq!(forebay_image::png_decode_rgb_wuffs(&t, &mut out), None);
+    assert_eq!(
+        forebay_codec::image::png_decode_rgb_wuffs(&t, &mut out),
+        None
+    );
     // Too-small output: no panic, no write past the end.
     let ok = png(w, h, 3, &pixels(w * h * 3, 6), false);
     assert_eq!(
-        forebay_image::png_decode_rgb_wuffs(&ok, &mut out[..10]),
+        forebay_codec::image::png_decode_rgb_wuffs(&ok, &mut out[..10]),
         None
     );
 }

@@ -2,7 +2,7 @@
 //! print rate / channels / frames.
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let audio = forebay_audio::decode_file(&std::fs::read(&a[1]).unwrap()).unwrap();
+    let audio = forebay_codec::audio::decode_file(&std::fs::read(&a[1]).unwrap()).unwrap();
     let bytes: Vec<u8> = audio.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     std::fs::write(&a[2], bytes).unwrap();
     println!(

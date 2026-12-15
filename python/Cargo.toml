@@ -21,12 +21,10 @@ workspace = true
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 forebay-index = { workspace = true, features = ["libav"] }
 forebay-manifest = { workspace = true }
-forebay-audio = { workspace = true }
 forebay-cuda = { workspace = true }
 forebay-engine = { workspace = true }
 forebay-plan = { workspace = true, features = ["python"] }
-forebay-image = { workspace = true }
-forebay-codec = { workspace = true }
+forebay-codec = { workspace = true, features = ["image"] }
 forebay-core = { workspace = true }
 forebay-cpu = { workspace = true }
 forebay-source = { workspace = true }

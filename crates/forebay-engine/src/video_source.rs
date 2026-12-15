@@ -482,7 +482,7 @@ impl Indexes {
                 &path,
                 forebay_index::IngestOptions { validate: false },
             )?;
-            if let Err(e) = forebay_audio::refine_file(&mut ix, &path) {
+            if let Err(e) = forebay_index::audio::refine_file(&mut ix, &path) {
                 debug(format_args!("audio timeline {}: {e}", path.display()));
             }
             Ok::<_, forebay_index::IngestError>(ix)

@@ -8,7 +8,7 @@
 //! column), read with the forebay-io scheduler (file, or the local rustfs bucket `bench` for `s3`)
 //! in the planner's shuffled order, `--lookahead` batches ahead. Decode threads draw each item's
 //! RandomResizedCrop from the header, reserve its space in a pinned batch buffer and decode only the
-//! crop (forebay-image) straight into it; one H2D per batch, then the `crop_resize` kernel writes
+//! crop (forebay-codec) straight into it; one H2D per batch, then the `crop_resize` kernel writes
 //! planar uint8 [B, 3, 224, 224] on the GPU (random horizontal flip included). Reports img/s, CPU
 //! ms per image (whole process), batch waits; `--evict` drops the pack from the page cache first
 //! (cold local disk). `--block-kb N`: block shuffle with N KiB blocks (fewer, larger reads).
@@ -23,12 +23,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg, sys};
+use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
 use forebay_core::stats::process_cpu_seconds;
 use forebay_core::{Arena, Buf};
 use forebay_cuda::kernels::{CropDesc, crop_resize};
 use forebay_cuda::pinned::PinnedRegion;
-use forebay_image::{CropPlan, Decoder, random_resized_crop};
 use forebay_io::{
     Config, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
 };

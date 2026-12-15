@@ -14,12 +14,10 @@ workspace = true
 forebay-core = { workspace = true }
 forebay-io = { workspace = true }
 forebay-plan = { workspace = true }
-forebay-image = { workspace = true }
-forebay-codec = { workspace = true }
+forebay-codec = { workspace = true, features = ["image"] }
 forebay-cuda = { workspace = true }
 forebay-manifest = { workspace = true }
 forebay-index = { workspace = true, features = ["libav"] }
-forebay-audio = { workspace = true }
 forebay-source = { workspace = true }
 rayon = "1"
 arrow = "58"

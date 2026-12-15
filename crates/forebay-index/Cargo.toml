@@ -16,6 +16,9 @@ workspace = true
 libav = ["dep:ffmpeg-sys-next"]
 
 [dependencies]
+# Audio decode for clip cutting and the sample-accurate timeline (src/audio.rs).
+forebay-codec = { workspace = true }
+symphonia = { version = "0.6.1", default-features = false }
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "avformat"], optional = true }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

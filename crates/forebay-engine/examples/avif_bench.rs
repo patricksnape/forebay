@@ -2,7 +2,7 @@
 fn main() {
     let path = std::env::args().nth(1).expect("FILE.avif");
     let b = std::fs::read(&path).unwrap();
-    let a = forebay_image::avif::parse(&b).unwrap();
+    let a = forebay_codec::image::avif::parse(&b).unwrap();
     let mut out = vec![0u8; a.width as usize * a.height as usize * 3];
     for _ in 0..3 {
         forebay_engine::decode_avif_rgb(&b, &mut out).unwrap();

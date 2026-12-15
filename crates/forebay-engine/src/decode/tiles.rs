@@ -204,7 +204,7 @@ impl CpuDecoder for Tiles {
         let slot = out.get::<u8>(0)?;
         let mut at = 0;
         for (i, e) in images.iter().enumerate() {
-            let (rgb, w, h) = forebay_image::transcode::decode_rgb(e.bytes)
+            let (rgb, w, h) = forebay_codec::image::transcode::decode_rgb(e.bytes)
                 .map_err(|err| corrupt(format!("image {i}: {err}")))?;
             if (w, h) != e.stored {
                 return Err(corrupt(format!(
@@ -262,7 +262,7 @@ mod tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
-        forebay_image::transcode::encode_pixels(&rgb, w, h, 3, 8, false, 0).unwrap()
+        forebay_codec::image::transcode::encode_pixels(&rgb, w, h, 3, 8, false, 0).unwrap()
     }
 
     #[test]

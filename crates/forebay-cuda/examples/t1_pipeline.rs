@@ -184,8 +184,8 @@ fn main() -> R<()> {
         let t = Instant::now();
         for cut in &plan.audio {
             let track = &ix.audio[cut.track];
-            if forebay_audio::supported(&track.codec) {
-                let mut ad = forebay_audio::TrackDecoder::new(track)?;
+            if forebay_codec::audio::supported(&track.codec) {
+                let mut ad = forebay_index::audio::TrackDecoder::new(track)?;
                 audio_frames += ad.decode_cut(track, cut, &buf)?.frames();
             }
         }

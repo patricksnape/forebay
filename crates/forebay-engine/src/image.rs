@@ -1,9 +1,9 @@
 //! Image lane: ImageNet-style training batches (RandomResizedCrop + flip) on one GPU.
 //!
-//! IO (tokio, 2 workers) reads each step's JPEGs from a [`pack`](crate::pack) in planner order,
+//! IO (tokio, 2 workers) reads each step's JPEGs from a [`pack`](forebay_codec::pack) in planner order,
 //! `lookahead` steps ahead, through the forebay-io scheduler (local file or S3). Decode threads draw
 //! each item's crop from its header, reserve the crop's decoded size in a pinned staging buffer and
-//! decode only the crop into it (forebay-image). [`ImageLane::next_batch`] (the consumer's thread)
+//! decode only the crop into it (forebay-codec). [`ImageLane::next_batch`] (the consumer's thread)
 //! uploads the staging buffer with one H2D, runs `crop_resize` into a pooled device buffer and
 //! returns the batch with a ready event: no host synchronisation anywhere on the path.
 //!
@@ -20,12 +20,12 @@ use std::time::Duration;
 
 use cudarc::driver::DevicePtr;
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtrMut};
+use forebay_codec::image::native::{Depth, Pixels};
+use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
 use forebay_core::{Arena, Buf};
 use forebay_cuda::kernels::CropDesc;
 use forebay_cuda::pinned::PinnedRegion;
-use forebay_image::native::{Depth, Pixels};
-use forebay_image::{CropPlan, Decoder, random_resized_crop};
 use forebay_io::{
     Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
 };
@@ -36,9 +36,9 @@ use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
 use crate::group::{PlanFeed, RowGroups, RowSelection};
-use crate::pack::{Entry, parse_index};
 use crate::rows::RowUse;
 use crate::{Error, Result};
+use forebay_codec::pack::{Entry, parse_index};
 use forebay_source::{
     Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
 };
@@ -274,12 +274,12 @@ pub enum CenterResize {
 /// The source rectangle and descriptor flags of an item's output: the crop mode's box, or the
 /// item's random resized crop and flip draws (in this order, from `rng`) for training. Flags: bit 0
 /// flip, bit 1 black outside the image (letterbox boxes reach past it).
-fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, i32) {
+fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image::Rect, i32) {
     let (oh, ow) = (aug.out.0 as f64, aug.out.1 as f64);
     let (wf, hf) = (w as f64, h as f64);
     let centred = |bw: f64, bh: f64| {
         let (bw, bh) = (bw.min(wf), bh.min(hf));
-        forebay_image::Rect {
+        forebay_codec::image::Rect {
             x: (wf - bw) / 2.0,
             y: (hf - bh) / 2.0,
             w: bw,
@@ -291,7 +291,7 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
     let letterbox = |rh: f64, rw: f64| {
         let s = (rw / wf).min(rh / hf);
         let (bw, bh) = (ow / s, oh / s);
-        forebay_image::Rect {
+        forebay_codec::image::Rect {
             x: (wf - bw) / 2.0,
             y: (hf - bh) / 2.0,
             w: bw,
@@ -304,7 +304,7 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
             (c, (aug.flip && rng.f() < 0.5) as i32)
         }
         CropMode::Whole => (
-            forebay_image::Rect {
+            forebay_codec::image::Rect {
                 x: 0.0,
                 y: 0.0,
                 w: wf,
@@ -328,7 +328,7 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
             let (nw, nh) = se.output(w, h, se.short(rng.f()));
             let (bw, bh) = (ow * wf / nw as f64, oh * hf / nh as f64);
             let flip = aug.flip && rng.f() < 0.5;
-            let r = forebay_image::Rect {
+            let r = forebay_codec::image::Rect {
                 x: if flip { wf - bw } else { 0.0 },
                 y: 0.0,
                 w: bw,
@@ -345,7 +345,7 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
                 (hf * s + 0.5).floor().max(oh),
             );
             let (kx, ky) = (wf / rw, hf / rh);
-            let r = forebay_image::Rect {
+            let r = forebay_codec::image::Rect {
                 x: ((rw - ow) / 2.0).floor() * kx,
                 y: ((rh - oh) / 2.0).floor() * ky,
                 w: ow * kx,
@@ -413,7 +413,7 @@ fn area_taps(c0: f64, s: f64, n_src: usize, n_out: usize, pad: bool) -> Vec<Vec<
 fn area_into(
     src: &[u8],
     (sw, sh): (usize, usize),
-    crop: &forebay_image::Rect,
+    crop: &forebay_codec::image::Rect,
     (w, h): (usize, usize),
     pad: bool,
     flip: bool,
@@ -470,7 +470,7 @@ fn nearest_index(c0: f32, s: f32, u: usize) -> f32 {
 fn nearest_into(
     src: &[u8],
     (sw, sh): (usize, usize),
-    crop: &forebay_image::Rect,
+    crop: &forebay_codec::image::Rect,
     (w, h): (usize, usize),
     pad: bool,
     flip: bool,
@@ -569,9 +569,9 @@ pub struct ImageConfig {
     /// clips x `frames` images, each clip cropped around its unit's box (only the box is decoded).
     pub clips: Option<ImageClips>,
     /// Container format of the image blobs (Auto: JPEG or PNG per image; Fbzc: FBZC RGB blobs).
-    pub format: forebay_image::Format,
+    pub format: forebay_codec::image::Format,
     /// The output's sample layout: channels and depth (8-bit RGB by default). Any other layout decodes each
-    /// image whole into it (forebay_image::native) and crops and resizes it with image_crop_resize_px; it needs
+    /// image whole into it (forebay_codec::image::native) and crops and resizes it with image_crop_resize_px; it needs
     /// `JpegDecode::Cpu`, the Auto format, no clips and no decoded pool.
     pub pixels: Pixels,
     /// Decompress FBZC frames and extras on the GPU with nvCOMP (else on the CPU).
@@ -671,7 +671,7 @@ impl ImageConfig {
             start_step: 0,
             start_position: None,
             clips: None,
-            format: forebay_image::Format::Auto,
+            format: forebay_codec::image::Format::Auto,
             pixels: Pixels::RGB8,
             gpu_decompress: false,
             nvcomp_lib: None,
@@ -1364,7 +1364,7 @@ struct Aug {
     dct: bool,
     seed: u64,
     cpu_resize: bool,
-    format: forebay_image::Format,
+    format: forebay_codec::image::Format,
     /// FBZC blobs decompress on the GPU (nvCOMP).
     gpu: bool,
     /// Decode whole images at full resolution (GPU decoded pool mode).
@@ -1408,12 +1408,12 @@ fn px_dtype(px: Pixels) -> DType {
     }
 }
 
-/// Size of an image the native path decodes (AVIF from its header, the rest from forebay_image::native::info).
+/// Size of an image the native path decodes (AVIF from its header, the rest from forebay_codec::image::native::info).
 fn px_size(img: &[u8]) -> Option<(u32, u32)> {
-    if forebay_image::avif::is_avif(img) {
-        return forebay_image::avif::size(img).ok();
+    if forebay_codec::image::avif::is_avif(img) {
+        return forebay_codec::image::avif::size(img).ok();
     }
-    forebay_image::native::info(img)
+    forebay_codec::image::native::info(img)
         .ok()
         .map(|i| (i.width, i.height))
 }
@@ -1427,12 +1427,12 @@ fn px_decode(
     out: &mut [u8],
     jpeg: &mut Option<Decoder>,
 ) -> Option<()> {
-    if forebay_image::avif::is_avif(img) {
+    if forebay_codec::image::avif::is_avif(img) {
         let mut rgb = vec![0u8; w as usize * h as usize * 3];
         crate::video_cpu::decode_avif_rgb(img, &mut rgb).ok()?;
-        forebay_image::native::convert_rgb8(&rgb, w, h, px, out).ok()?;
+        forebay_codec::image::native::convert_rgb8(&rgb, w, h, px, out).ok()?;
     } else {
-        forebay_image::native::decode(img, px, out, jpeg).ok()?;
+        forebay_codec::image::native::decode(img, px, out, jpeg).ok()?;
     }
     Some(())
 }
@@ -1518,7 +1518,7 @@ fn decode_one(
     aug: Aug,
 ) -> Option<CropDesc> {
     let mut rng = Rng::new(aug.seed, position);
-    if forebay_image::is_lossless(jpeg, aug.format) {
+    if forebay_codec::image::is_lossless(jpeg, aug.format) {
         return decode_png(b, jpeg, position, fixed, aug);
     }
     let hd = dec.header(jpeg).ok()?;
@@ -1526,7 +1526,7 @@ fn decode_one(
     if aug.full {
         // Whole image, full resolution: the crop (random, or a clip's box) is cut by the kernel (as
         // for lossless images), so a use cut from the decoded pool gets exactly these pixels.
-        let whole = forebay_image::Rect {
+        let whole = forebay_codec::image::Rect {
             x: 0.0,
             y: 0.0,
             w: hd.width as f64,
@@ -1550,7 +1550,7 @@ fn decode_one(
             let y0 = (r[1] as f64).clamp(0.0, hd.height as f64 - 1.0);
             let x1 = ((r[0] + r[2]) as f64).clamp(x0 + 1.0, hd.width as f64);
             let y1 = ((r[1] + r[3]) as f64).clamp(y0 + 1.0, hd.height as f64);
-            let c = forebay_image::Rect {
+            let c = forebay_codec::image::Rect {
                 x: x0,
                 y: y0,
                 w: x1 - x0,
@@ -2122,11 +2122,11 @@ fn decode_gpu_whole(
     img: &[u8],
     aug: Aug,
 ) -> Option<CropDesc> {
-    if g.j2k_lib.is_some() && forebay_image::formats::jp2::is_jp2(img) {
+    if g.j2k_lib.is_some() && forebay_codec::image::formats::jp2::is_jp2(img) {
         let _g = crate::trace::span(c"image.decode.nvjpeg2k");
         return decode_gpu_j2k(g, b, job.slot, img, job.draw, job.crop, aug);
     }
-    if g.tiff_lib.is_some() && forebay_image::formats::tiff::is_tiff(img) {
+    if g.tiff_lib.is_some() && forebay_codec::image::formats::tiff::is_tiff(img) {
         let _g = crate::trace::span(c"image.decode.nvtiff");
         return decode_gpu_tiff(g, b, job.slot, img, job.draw, job.crop, aug);
     }
@@ -2217,15 +2217,18 @@ fn decode_png(
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let (w, h) = forebay_image::lossless_size(png, aug.format).ok()?;
+    let (w, h) = forebay_codec::image::lossless_size(png, aug.format).ok()?;
     let bytes = (w * h * 3) as usize;
     let mut res = reserve(b, bytes)?;
     let out = res.buf(b, bytes);
-    if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(png) {
+    if aug.format == forebay_codec::image::Format::Auto && forebay_codec::image::avif::is_avif(png)
+    {
         crate::video_cpu::decode_avif_rgb(png, out).ok()?;
     } else {
         SCRATCH
-            .with(|s| forebay_image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut()))
+            .with(|s| {
+                forebay_codec::image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut())
+            })
             .ok()?;
     }
     let off = res.done(b);
@@ -2377,7 +2380,7 @@ fn decode_one_cpu(
     use fast_image_resize::images::{Image, ImageRef};
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions};
     let mut rng = Rng::new(aug.seed, position);
-    let rect = |r: [f32; 4]| forebay_image::Rect {
+    let rect = |r: [f32; 4]| forebay_codec::image::Rect {
         x: r[0] as f64,
         y: r[1] as f64,
         w: r[2] as f64,
@@ -2386,18 +2389,20 @@ fn decode_one_cpu(
     // (decoded width, height, bytes, the box in them, flags): lossless images (PNG, AVIF, FBZC)
     // whole, as the GPU path decodes them (decode_png); JPEG cropped (to the box's part inside the
     // image) and DCT-scaled.
-    let (dw, dh, n, crop, flags) = if forebay_image::is_lossless(jpeg, aug.format) {
-        let (w, h) = forebay_image::lossless_size(jpeg, aug.format).ok()?;
+    let (dw, dh, n, crop, flags) = if forebay_codec::image::is_lossless(jpeg, aug.format) {
+        let (w, h) = forebay_codec::image::lossless_size(jpeg, aug.format).ok()?;
         let (crop, flags) = match fixed {
             Some(r) => (rect(r), 0),
             None => item_crop(&aug, w, h, &mut rng),
         };
         let n = (w * h * 3) as usize;
         grow(&mut cr.scratch, n); // (grown, never shrunk: zeroed once, not per item)
-        if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(jpeg) {
+        if aug.format == forebay_codec::image::Format::Auto
+            && forebay_codec::image::avif::is_avif(jpeg)
+        {
             crate::video_cpu::decode_avif_rgb(jpeg, &mut cr.scratch[..n]).ok()?;
         } else {
-            forebay_image::lossless_decode_rgb(
+            forebay_codec::image::lossless_decode_rgb(
                 jpeg,
                 aug.format,
                 &mut cr.scratch[..n],
@@ -2428,7 +2433,7 @@ fn decode_one_cpu(
         } else {
             let x0 = crop.x.clamp(0.0, wf - 1.0);
             let y0 = crop.y.clamp(0.0, hf - 1.0);
-            forebay_image::Rect {
+            forebay_codec::image::Rect {
                 x: x0,
                 y: y0,
                 w: (crop.x + crop.w).clamp(x0 + 1.0, wf) - x0,
@@ -2442,7 +2447,7 @@ fn decode_one_cpu(
             .ok()?;
         // The whole box in decoded-region pixels (= d.crop when it lies inside the image).
         let (sx, sy) = (d.crop.w / inner.w, d.crop.h / inner.h);
-        let full = forebay_image::Rect {
+        let full = forebay_codec::image::Rect {
             x: d.crop.x + (crop.x - inner.x) * sx,
             y: d.crop.y + (crop.y - inner.y) * sy,
             w: crop.w * sx,
@@ -2617,7 +2622,7 @@ fn decode_worker(
         ),
         part: Vec::new(),
     };
-    // Layouts other than 8-bit RGB: their JPEG decoder (forebay_image::native).
+    // Layouts other than 8-bit RGB: their JPEG decoder (forebay_codec::image::native).
     let mut native: Option<Decoder> = None;
     // Jobs pulled but not yet decoded: one lock per pull of up to `chunk` jobs (tuning.decode_chunk).
     let mut pulled: std::collections::VecDeque<Job> =
@@ -2652,7 +2657,7 @@ fn decode_worker(
         begin_item(&job, aug, &extra, &stats);
         if job.crop.is_none()
             && let Some(j) = job.jpeg.as_ref()
-            && let Ok((w, h)) = forebay_image::image_size(j, aug.format)
+            && let Ok((w, h)) = forebay_codec::image::image_size(j, aug.format)
         {
             // (the size this item's crop is drawn from, for the batch's reported crops)
             b.sizes[job.slot].store((w as u64) << 32 | h as u64, Relaxed);
@@ -2689,20 +2694,20 @@ fn decode_worker(
             record_desc(&job, d);
         } else {
             let d = job.jpeg.as_ref().and_then(|j| {
-                let name = if aug.format == forebay_image::Format::Fbzc {
+                let name = if aug.format == forebay_codec::image::Format::Fbzc {
                     c"image.decode.fbzc"
-                } else if forebay_image::is_png(j) {
+                } else if forebay_codec::image::is_png(j) {
                     c"image.decode.png"
-                } else if forebay_image::avif::is_avif(j) {
+                } else if forebay_codec::image::avif::is_avif(j) {
                     c"image.decode.avif"
                 } else {
                     c"image.decode.jpeg"
                 };
                 let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
-                if aug.gpu && aug.format == forebay_image::Format::Fbzc {
+                if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
                     return stage_frame(b, job.slot, j, job.draw, job.crop, aug);
                 }
-                if aug.format == forebay_image::Format::Auto
+                if aug.format == forebay_codec::image::Format::Auto
                     && let Some(d) = gj
                         .as_mut()
                         .and_then(|g| decode_gpu_whole(g, b, &job, j, aug))
@@ -2711,7 +2716,7 @@ fn decode_worker(
                     return Some(d);
                 }
                 if let Some(g) = gj.as_mut()
-                    && !forebay_image::is_lossless(j, aug.format)
+                    && !forebay_codec::image::is_lossless(j, aug.format)
                 {
                     let _g = crate::trace::span(c"image.decode.nvjpeg");
                     if let Some(d) = decode_gpu_jpeg(g, b, job.slot, j, job.draw, job.crop, aug) {
@@ -2810,8 +2815,8 @@ fn hw_decode_worker(
                 &stats,
             );
             let Some(j) = job.jpeg.as_ref() else { continue };
-            if aug.format == forebay_image::Format::Fbzc
-                || forebay_image::is_lossless(j, aug.format)
+            if aug.format == forebay_codec::image::Format::Fbzc
+                || forebay_codec::image::is_lossless(j, aug.format)
             {
                 continue;
             }
@@ -3030,7 +3035,7 @@ fn hw_decode_worker(
                     ..aug
                 };
                 let _s = crate::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
-                if aug.gpu && aug.format == forebay_image::Format::Fbzc {
+                if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
                     return stage_frame(&job.batch, job.slot, j, job.draw, job.crop, a);
                 }
                 decode_one(&mut dec, &job.batch, j, job.draw, job.crop, a)
@@ -3053,9 +3058,9 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
     if let Some(j) = &job.jpeg {
         stats.images.fetch_add(1, Relaxed);
         stats.bytes.fetch_add(j.len() as u64, Relaxed);
-        if aug.format == forebay_image::Format::Fbzc {
+        if aug.format == forebay_codec::image::Format::Fbzc {
             stats.fbzc.fetch_add(1, Relaxed);
-        } else if forebay_image::is_png(j) {
+        } else if forebay_codec::image::is_png(j) {
             stats.png.fetch_add(1, Relaxed);
         } else {
             stats.jpeg.fetch_add(1, Relaxed);
@@ -4415,7 +4420,7 @@ where
             if cfg.jpeg != JpegDecode::Cpu {
                 return refuse("they need the CPU JPEG decoder");
             }
-            if cfg.format != forebay_image::Format::Auto {
+            if cfg.format != forebay_codec::image::Format::Auto {
                 return refuse("they read detected formats, not FBZC blobs");
             }
             if cfg.clips.is_some() {
@@ -4666,8 +4671,9 @@ where
                             let sizes: Vec<Option<(u32, u32)>> = bufs
                                 .iter()
                                 .map(|buf| {
-                                    buf.as_ref()
-                                        .and_then(|x| forebay_image::image_size(x, aug.format).ok())
+                                    buf.as_ref().and_then(|x| {
+                                        forebay_codec::image::image_size(x, aug.format).ok()
+                                    })
                                 })
                                 .collect();
                             let roles: Vec<Option<Role>> = b
@@ -4950,7 +4956,7 @@ where
                                     .iter()
                                     .map(|b| {
                                         b.as_ref().ok().and_then(|x| {
-                                            forebay_image::image_size(x, aug.format).ok()
+                                            forebay_codec::image::image_size(x, aug.format).ok()
                                         })
                                     })
                                     .collect();

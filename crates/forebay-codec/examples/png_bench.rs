@@ -5,9 +5,9 @@ fn main() {
     let (mut out, mut scratch, mut sum) = (Vec::new(), Vec::new(), 0u64);
     let t = std::time::Instant::now();
     for d in &data {
-        let (w, h) = forebay_image::png_size(d).unwrap();
+        let (w, h) = forebay_codec::image::png_size(d).unwrap();
         out.resize((w * h * 3) as usize, 0);
-        forebay_image::png_decode_rgb(d, &mut out, &mut scratch).unwrap();
+        forebay_codec::image::png_decode_rgb(d, &mut out, &mut scratch).unwrap();
         sum += out.iter().map(|&v| v as u64).sum::<u64>();
     }
     let dt = t.elapsed().as_secs_f64();

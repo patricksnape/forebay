@@ -167,8 +167,9 @@ starts with `image`, and so on.
 | `Pipeline._iter_tensors`; `TensorLane`; engine `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric`; `tensor::manifest_locs`: `tokens`, `tokens-packed` too |
 | `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
 | `forebay-cuda` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
-| engine `px_resize.rs`, `forebay-image` CPU decode (CPU image lane) | `image-cpu` |
-| engine `pack.rs`; `forebay.Pack` | `image-pack` |
+| `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images) | `image*` |
+| engine `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
+| `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
 | `Pipeline._iter_joined`, `_lane_subs`; engine `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
 | `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
@@ -178,7 +179,7 @@ starts with `image`, and so on.
 | `forebay.Kernel`, `Pipeline.kernel`; engine `kernel_exec.rs` | `image-kernel` |
 | engine `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
 | `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
-| `Pipeline._iter_audio`; `AudioLane`; engine `audio.rs`; `forebay-audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
+| `Pipeline._iter_audio`; `AudioLane`; engine `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
 | `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
 | `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-cuda` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
@@ -200,10 +201,11 @@ starts with `image`, and so on.
 | engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
 | engine `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
 | engine `footprint.rs` | `tensor-*`, `image*`, `audio-*`, `patches*`, `video*` |
-| `forebay-codec` | `tensor-fbzc`, `tensor-cpu`, `patches*`, `zarr` |
+| `forebay-codec` root (FBZC) and `blosc` | `tensor-fbzc`, `tensor-cpu`, `patches*`, `zarr` |
 | `forebay-io` scheduler and transport | every workload but `fields` and `fields-lists`, which read no blobs |
 | `forebay-plan` (the planner) | every workload |
 
 These run in no workload: engine `plan_cache.rs` and `forebay-io` `plan_cache.rs` (the cache of remote reads: a
-workload needs remote storage and its credentials, which the gate does not hold), and `forebay-io` `inflate.rs`.
+workload needs remote storage and its credentials, which the gate does not hold), `forebay-io` `inflate.rs`, and
+`forebay_index::audio` (a video clip's audio track, and the audio timeline refined at indexing).
 A change to them needs a workload added first.

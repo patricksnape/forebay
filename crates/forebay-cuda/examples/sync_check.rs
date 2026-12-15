@@ -78,12 +78,12 @@ pub fn run(files: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     for path in files {
         let mut ix = forebay_index::ingest(path)?;
         let file = std::fs::read(path)?;
-        let refined = forebay_audio::refine_timeline(&mut ix, &mut |pos, len| {
+        let refined = forebay_index::audio::refine_timeline(&mut ix, &mut |pos, len| {
             Ok(file[pos as usize..pos as usize + len].to_vec())
         })?;
         let v = ix.video.as_ref().unwrap();
         let a = &ix.audio[0];
-        if !forebay_audio::supported(&a.codec) {
+        if !forebay_codec::audio::supported(&a.codec) {
             println!(
                 "{:22} audio codec {} unsupported",
                 path.rsplit('/').next().unwrap(),
@@ -99,7 +99,7 @@ pub fn run(files: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             Codec::H264
         };
         let mut vd = Decoder::new(ctx.clone(), codec, DecoderConfig::default())?;
-        let mut ad = forebay_audio::TrackDecoder::new(a)?;
+        let mut ad = forebay_index::audio::TrackDecoder::new(a)?;
         let base = v.time_base.seconds(*v.packets.pts.iter().min().unwrap());
         let (mut lags, mut maxdiff, mut syncs) = (Vec::new(), 0f32, Vec::new());
         for k in 1..=5 {

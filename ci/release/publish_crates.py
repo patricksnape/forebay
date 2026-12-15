@@ -34,7 +34,7 @@ def workspace_crates() -> list[dict]:
             raise SystemExit(f"dependency cycle: {' -> '.join(path + (name,))}")
         for dep in crates[name]["dependencies"]:
             # (dev-dependencies too: `cargo publish` resolves every dependency with a version on crates.io,
-            # dev ones included, so forebay-cuda's dev-dependency forebay-image must be published first)
+            # dev ones included, so forebay-cuda's dev-dependency forebay-codec must be published first)
             if dep["name"] in crates and dep.get("req", "*") != "*":
                 visit(dep["name"], path + (name,))
         order.append(name)

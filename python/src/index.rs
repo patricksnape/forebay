@@ -14,7 +14,7 @@ fn ingest<'py>(
         .detach(|| {
             let mut ix = forebay_index::ingest(&path)?;
             // (sample-accurate audio placement; a track that fails to decode keeps its timestamps)
-            let _ = forebay_audio::refine_file(&mut ix, &path);
+            let _ = forebay_index::audio::refine_file(&mut ix, &path);
             Ok::<_, forebay_index::IngestError>(ix)
         })
         .map_err(|e| PyRuntimeError::new_err(format!("{}: {e}", path.display())))?;
@@ -32,7 +32,7 @@ fn ingest_bytes<'py>(
         .detach(|| {
             let mut ix = forebay_index::ingest_bytes(data)?;
             // (sample-accurate audio placement; a track that fails to decode keeps its timestamps)
-            let _ = forebay_audio::refine_timeline(&mut ix, &mut |pos, len| {
+            let _ = forebay_index::audio::refine_timeline(&mut ix, &mut |pos, len| {
                 usize::try_from(pos)
                     .ok()
                     .and_then(|p| data.get(p..p.checked_add(len)?))
@@ -78,7 +78,7 @@ fn summary<'py>(
         d.set_item("audio_codec", &a.codec)?;
         d.set_item("audio_rate", a.sample_rate)?;
         d.set_item("audio_channels", a.channels)?;
-        d.set_item("audio_decodable", forebay_audio::supported(&a.codec))?;
+        d.set_item("audio_decodable", forebay_codec::audio::supported(&a.codec))?;
     }
     d.set_item("audio_tracks", ix.audio.len())?;
     Ok((PyBytes::new(py, &ix.to_bytes()), d))

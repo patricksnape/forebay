@@ -486,6 +486,12 @@ All notable changes to forebay are recorded here. The format follows
   upload the columns asked for with `Pipeline.fields`, without Python on the path of each batch. `to_dlpack` delivers
   `label` and the fields as GPU tensors like the images (they were NumPy arrays); `to_jax` imports them on the GPU,
   as int32 unless `jax_enable_x64` is set. A ragged tensor column's `<name>_len` comes from the lane.
+- The `forebay-image` and `forebay-audio` crates are merged into `forebay-codec`, the crate of forebay's codecs:
+  `forebay_image::X` is `forebay_codec::image::X` (the crate's `image` feature, which needs libjpeg-turbo), and
+  `forebay_audio`'s decoding and resampling are `forebay_codec::audio`. Its track decoder and timeline refinement
+  (`TrackDecoder`, `refine_timeline`, `refine_file`) are `forebay_index::audio`, and the JPEG pack
+  (`forebay_engine::pack`) is `forebay_codec::pack`. `forebay-image` and `forebay-audio` get no new versions on
+  crates.io.
 
 ### Removed
 

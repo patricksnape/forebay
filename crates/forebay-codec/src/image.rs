@@ -490,27 +490,27 @@ pub fn png_decode_rgb_zune(
 pub enum Format {
     #[default]
     Auto,
-    /// FBZC with the Rgb8 filter (forebay_codec): exact; decodes on the GPU with nvCOMP, or here.
+    /// FBZC with the Rgb8 filter (the crate root): exact; decodes on the GPU with nvCOMP, or here.
     Fbzc,
 }
 
 /// (width, height) of an FBZC RGB image (from its header).
 pub fn fbzc_size(b: &[u8]) -> Result<(u32, u32)> {
-    match forebay_codec::parse(b)
+    match crate::parse(b)
         .map_err(|e| Error::Fbzc(e.to_string()))?
         .filter
     {
-        forebay_codec::Filter::Rgb8 { width, height } => Ok((width, height)),
+        crate::Filter::Rgb8 { width, height } => Ok((width, height)),
         f => Err(Error::Fbzc(format!("not an RGB image blob (filter {f:?})"))),
     }
 }
 
 /// Encode packed 8-bit RGB as FBZC (Rgb8 filter, 32 KiB chunks) at zstd `level`.
 pub fn fbzc_encode_rgb(rgb: &[u8], width: u32, height: u32, level: i32) -> Result<Vec<u8>> {
-    forebay_codec::encode(
+    crate::encode(
         rgb,
-        forebay_codec::Filter::Rgb8 { width, height },
-        forebay_codec::DEFAULT_CHUNK,
+        crate::Filter::Rgb8 { width, height },
+        crate::DEFAULT_CHUNK,
         level,
     )
     .map_err(|e| Error::Fbzc(e.to_string()))
@@ -523,8 +523,7 @@ pub fn fbzc_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Resul
     if out.len() < n {
         return Err(Error::Fbzc(format!("output {} < {n} bytes", out.len())));
     }
-    forebay_codec::decode_into(b, &mut out[..n], scratch)
-        .map_err(|e| Error::Fbzc(e.to_string()))?;
+    crate::decode_into(b, &mut out[..n], scratch).map_err(|e| Error::Fbzc(e.to_string()))?;
     Ok((w, h))
 }
 

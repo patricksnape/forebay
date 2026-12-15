@@ -13,7 +13,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
-use forebay_image::{Decoder, random_resized_crop};
+use forebay_codec::image::{Decoder, random_resized_crop};
 
 const OUT: u32 = 224;
 
