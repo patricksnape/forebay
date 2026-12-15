@@ -88,8 +88,8 @@ WORKLOADS = ["tokens", "tokens-packed", "tensor-raw", "tensor-fbzc", "fields", "
 #: Workloads left out of the default list (run them by name with --workloads). image-replace: the baseline build
 #: (2723510) fails it (two of its corrupt JPEGs break off inside the header, and a CPU decode thread that met one
 #: failed every later image or never returned); builds after 2723510 run it, so measure it on the candidate alone with
-#: `one`, never with the baseline build (`run`, `check`, `reference`). About 0.1% of its samples fail, not 1%: garbage entropy-coded
-#: data decodes without an error unless a crop's rows reach the end of the data.
+#: `one`, never with the baseline build (`run`, `check`, `reference`). About 0.1% of its samples fail, not 1%:
+#: garbage entropy-coded data decodes without an error unless a crop's rows reach the end of the data.
 NEW = ["image-replace"]
 GATE = 0.98
 #: The smallest drift tolerance: `check` gives a verdict while the fresh baseline median is within
