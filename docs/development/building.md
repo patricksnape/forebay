@@ -40,6 +40,10 @@ Two parts are optional. With the CUDA toolkit's NVTX headers, the build compiles
 With `FOREBAY_TRITON_BASELINE` set, the build embeds precompiled kernels. Without it, the built-in kernels
 compile on first use and need `triton`. Nothing else needs the CUDA toolkit.
 
+`.cargo/config.toml` starts every function on a 64-byte boundary, so a benchmark of two builds compares their
+code and not where the linker placed it. A `RUSTFLAGS` environment variable replaces those flags: add
+`-C llvm-args=-align-all-functions=6` to it when you set one.
+
 === "Linux"
 
     | dependency | Debian / Ubuntu |
