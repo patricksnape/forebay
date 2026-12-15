@@ -212,8 +212,8 @@ pub struct VideoConfig {
     /// units when `fields_by_unit` (values per unit: intervals, windows).
     pub fields: Vec<crate::FieldColumn>,
     pub fields_by_unit: bool,
-    /// What a failed clip becomes (see [`crate::example`]).
-    pub failures: crate::example::Policy,
+    /// What a failed clip becomes (see [`forebay_source::example`]).
+    pub failures: forebay_source::example::Policy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,7 +368,7 @@ pub struct VideoBatch {
     pub skipped: usize,
     /// (slot, source slot): slots whose decode failed, filled with a copy of another item.
     pub replaced: Vec<(usize, usize)>,
-    /// Failed clips delivered zeroed, with their planned identity (slots; see [`crate::example`]).
+    /// Failed clips delivered zeroed, with their planned identity (slots; see [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
     /// Index in this rank's item stream after the batch's last item: resume from here
     /// (`VideoConfig::start_position`).
@@ -4128,24 +4128,23 @@ impl VideoLane {
                 }
             }
         }
-        // A failed clip is replaced, whole, by another example of the batch (crate::example): its frames on the
-        // lane stream (host: a copy), audio in the pinned buffer before its upload, features, and below its
+        // A failed clip is replaced, whole, by another example of the batch (forebay_source::example): its frames on
+        // the lane stream (host: a copy), audio in the pinned buffer before its upload, features, and below its
         // label, row, unit, position, start, frame numbers, crop and fields.
         let valid = self.epochs.valid(b.step);
         let failed = b.failed.lock().unwrap().clone();
-        let failures = crate::example::failed_examples(&failed, valid as usize);
-        let (subs, zeroed) = match crate::example::settle(
+        let failures = forebay_source::example::failed_examples(&failed, valid as usize);
+        let (subs, zeroed) = match forebay_source::example::settle(
             &failed,
             valid as usize,
             self.cfg.failures,
             "video lane",
             b.step,
         )? {
-            crate::example::Resolution::Intact | crate::example::Resolution::Lost => {
-                (None, Vec::new())
-            }
-            crate::example::Resolution::Substituted(src) => (Some(src), Vec::new()),
-            crate::example::Resolution::Zeroed => {
+            forebay_source::example::Resolution::Intact
+            | forebay_source::example::Resolution::Lost => (None, Vec::new()),
+            forebay_source::example::Resolution::Substituted(src) => (Some(src), Vec::new()),
+            forebay_source::example::Resolution::Zeroed => {
                 (None, (0..failed.len()).filter(|&i| failed[i]).collect())
             }
         };
@@ -4202,11 +4201,12 @@ impl VideoLane {
             }
         }
         let subs = subs.as_deref();
-        let gather = |v: &Mutex<Vec<u64>>| crate::example::gather(&v.lock().unwrap(), subs);
+        let gather =
+            |v: &Mutex<Vec<u64>>| forebay_source::example::gather(&v.lock().unwrap(), subs);
         let (rows, units, positions) = (gather(&b.rows), gather(&b.units), gather(&b.positions));
-        let labels = crate::example::gather(&b.labels.lock().unwrap(), subs);
-        let starts = crate::example::gather(&b.starts.lock().unwrap(), subs);
-        let crops = crate::example::gather(&b.crops.lock().unwrap(), subs);
+        let labels = forebay_source::example::gather(&b.labels.lock().unwrap(), subs);
+        let starts = forebay_source::example::gather(&b.starts.lock().unwrap(), subs);
+        let crops = forebay_source::example::gather(&b.crops.lock().unwrap(), subs);
         let frame_index = {
             // (frames per clip: [B * frames], row-major)
             let fi = b.frame_index.lock().unwrap();

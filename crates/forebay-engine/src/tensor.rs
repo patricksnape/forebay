@@ -26,13 +26,13 @@ use futures::StreamExt;
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{Group, PlanFeed, RowGroups, RowSelection};
-use crate::source::{
-    Decision, Engine, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
-};
+use crate::group::{PlanFeed, RowGroups, RowSelection};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
+use forebay_source::{
+    Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
+};
 
 /// How a tensor column's items are stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -131,8 +131,8 @@ pub struct TensorConfig {
     pub nvcomp_lib: Option<PathBuf>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
-    /// What a failed example becomes (see [`crate::example`]).
-    pub failures: crate::example::Policy,
+    /// What a failed example becomes (see [`forebay_source::example`]).
+    pub failures: forebay_source::example::Policy,
 }
 
 impl TensorConfig {
@@ -178,7 +178,7 @@ pub struct TensorBatch {
     pub failures: usize,
     /// Failed examples replaced, whole, by another of the batch, as (slot, source slot) pairs.
     pub replaced: Vec<(usize, usize)>,
-    /// Failed examples delivered zeroed, with their planned identity (slots; see [`crate::example`]).
+    /// Failed examples delivered zeroed, with their planned identity (slots; see [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
     /// The epoch of each item (its position's).
     pub epochs: Vec<u32>,
@@ -934,7 +934,7 @@ struct Copier {
     specs: Vec<TensorSpec>,
     batch: usize,
     /// What a failed example becomes.
-    policy: crate::example::Policy,
+    policy: forebay_source::example::Policy,
     inflight: VecDeque<(CudaEvent, Buf)>,
     /// Retired copies' events, recorded again for later chunks (creating and destroying an event per chunk takes
     /// a driver lock).
@@ -1567,12 +1567,12 @@ impl Copier {
     }
 
     /// A complete step whose examples failed: each failed example (a row any of whose tensors failed) is
-    /// replaced, whole, by its substitute ([`crate::example::settle`]): every tensor's slot, its decoded length
-    /// and its row, position and epoch; or, zeroed, every tensor's slot is zeros and its length 0. The copies run
-    /// on the lane stream after the substitute's own writes (or on this thread for host batches); a failed example
+    /// replaced, whole, by its substitute ([`forebay_source::example::settle`]): every tensor's slot, its decoded
+    /// length and its row, position and epoch; or, zeroed, every tensor's slot is zeros and its length 0. The copies
+    /// run on the lane stream after the substitute's own writes (or on this thread for host batches); a failed example
     /// counts once.
     fn settle(&mut self, step: u64, p: &mut Pending) -> Result<()> {
-        use crate::example::{Resolution, failed_examples, gather, settle};
+        use forebay_source::example::{Resolution, failed_examples, gather, settle};
         if p.fails == 0 {
             return Ok(());
         }
@@ -1587,7 +1587,7 @@ impl Copier {
             Ok(r) => r,
             Err(e) => {
                 // (raised at the consumer's step: earlier steps still in flight are delivered first)
-                p.lost = Some(e);
+                p.lost = Some(e.into());
                 return Ok(());
             }
         };
@@ -1758,7 +1758,7 @@ pub struct TensorLane {
     stop: Stop,
     /// `finish` has run.
     finished: bool,
-    /// The run of the feed it started with ([`crate::source::Feed::generation`]): its joined parts' keys.
+    /// The run of the feed it started with ([`forebay_source::Feed::generation`]): its joined parts' keys.
     generation: u64,
 }
 
@@ -2394,7 +2394,7 @@ where
     }
 }
 
-impl crate::source::Batch for TensorBatch {
+impl forebay_source::Batch for TensorBatch {
     fn step(&self) -> u64 {
         self.step
     }
@@ -2454,7 +2454,7 @@ impl Engine for TensorLane {
     }
 }
 
-/// A batch of a tensor lane started beside other sources ([`crate::example::Policy::Report`]): each failed
+/// A batch of a tensor lane started beside other sources ([`forebay_source::example::Policy::Report`]): each failed
 /// example keeps its slot, zeroed, and is reported to the join, which resolves it in every source at once.
 pub struct ReportedTensor {
     key: GroupKey,
@@ -2468,7 +2468,7 @@ impl ReportedTensor {
     }
 }
 
-impl crate::source::Batch for ReportedTensor {
+impl forebay_source::Batch for ReportedTensor {
     fn step(&self) -> u64 {
         self.batch.step
     }
@@ -2502,7 +2502,7 @@ impl JoinPart for ReportedTensor {
     /// a donor never failed) with its ragged lengths and identity; `ZeroAll` zeroes every real slot's tensors and
     /// lengths.
     fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<TensorBatch> {
-        use crate::example::gather;
+        use forebay_source::example::gather;
         let mut b = self.batch;
         let valid = b.valid as usize;
         b.failures = 0;
@@ -2544,9 +2544,9 @@ impl JoinPart for ReportedTensor {
 impl Reports for TensorLane {
     type Part = ReportedTensor;
 
-    /// The next batch as a join's part: only for a lane opened with [`crate::example::Policy::Report`].
+    /// The next batch as a join's part: only for a lane opened with [`forebay_source::example::Policy::Report`].
     fn next_part(&mut self) -> Result<ReportedTensor> {
-        if self.cfg.failures != crate::example::Policy::Report {
+        if self.cfg.failures != forebay_source::example::Policy::Report {
             return Err(Error::Other(
                 "tensor lane: a join takes a lane that reports its failures".into(),
             ));

@@ -20,7 +20,7 @@ forebay-cuda = { workspace = true }
 forebay-manifest = { workspace = true }
 forebay-index = { workspace = true, features = ["libav"] }
 forebay-audio = { workspace = true }
-forebay-lane = { workspace = true }
+forebay-source = { workspace = true }
 rayon = "1"
 arrow = "58"
 fast_image_resize = "6"

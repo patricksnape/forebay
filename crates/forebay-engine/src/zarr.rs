@@ -9,7 +9,7 @@
 //! IO thread in step order, so the pool's hits are a function of the plan and the pool's size; the windows never
 //! depend on the pool. Decode threads decode the step's chunks (Zstandard or Blosc, then the byte order) and cut
 //! each window from them. A window whose chunk cannot be read or decoded fails its example, which is replaced whole
-//! ([`crate::example`]). A chunk the store does not hold is the array's fill value.
+//! ([`forebay_source::example`]). A chunk the store does not hold is the array's fill value.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -295,7 +295,7 @@ pub struct ZarrConfig {
     pub steps_in_flight: usize,
     /// The decoded pool's bytes (0: off).
     pub pool_bytes: u64,
-    pub failures: crate::example::Policy,
+    pub failures: forebay_source::example::Policy,
 }
 
 /// One delivered step.
@@ -581,7 +581,7 @@ type Chunk = std::result::Result<Option<Arc<Vec<u8>>>, String>;
 fn cut_step(
     sh: &Shared,
     pool: &rayon::ThreadPool,
-    policy: crate::example::Policy,
+    policy: forebay_source::example::Policy,
     r: ReadStep,
 ) -> Result<WindowStep> {
     use rayon::prelude::*;
@@ -658,24 +658,25 @@ fn cut_step(
             })
             .collect()
     });
-    let failures = crate::example::failed_examples(&failed, n);
+    let failures = forebay_source::example::failed_examples(&failed, n);
     let mut uses = uses;
-    match crate::example::settle(&failed, n, policy, "zarr", step)? {
-        crate::example::Resolution::Intact | crate::example::Resolution::Lost => {}
-        crate::example::Resolution::Zeroed => {
+    match forebay_source::example::settle(&failed, n, policy, "zarr", step)? {
+        forebay_source::example::Resolution::Intact | forebay_source::example::Resolution::Lost => {
+        }
+        forebay_source::example::Resolution::Zeroed => {
             for (i, f) in failed.iter().enumerate() {
                 if *f {
                     data[i * wbytes..(i + 1) * wbytes].fill(0);
                 }
             }
         }
-        crate::example::Resolution::Substituted(src) => {
+        forebay_source::example::Resolution::Substituted(src) => {
             for (i, &j) in src.iter().enumerate() {
                 if i != j {
                     data.copy_within(j * wbytes..(j + 1) * wbytes, i * wbytes);
                 }
             }
-            uses = crate::example::gather(&uses, Some(&src));
+            uses = forebay_source::example::gather(&uses, Some(&src));
         }
     }
     for (counter, v) in [

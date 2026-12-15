@@ -100,7 +100,7 @@ forcing a port.
 | `python/forebay/` | the Python package (API, planner front end, priming, explain, tuning) |
 | `python/src/` | the PyO3 extension module `forebay._forebay` (its types: `python/forebay/_forebay.pyi`) |
 | `python/tests/` | the Python suite; GPU tests run with `FOREBAY_GPU_TESTS=1` |
-| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-engine`, `-cuda`, `-cpu`, `-image`, `-audio`, `-codec`, `-encode`, `-columns`, `-explain`; `forebay-lane` (the CPU decoder extension point) and `forebay-pointcloud` (a decoder built on it) |
+| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-engine`, `-cuda`, `-cpu`, `-image`, `-audio`, `-codec`, `-encode`, `-columns`, `-explain`; `forebay-source` (the neutral source interface: engines, feeds, joins, failed examples and the CPU decoder extension point) and `forebay-pointcloud` (a decoder built on it) |
 | `docs/` | the MkDocs site; `docs/snippets/*.py` are the code examples, run by the test suite |
 | `zoo/` | canonical loaders from other projects next to their forebay versions, each with a parity check and a benchmark |
 | `bench/` | benchmarks and experiments (`bench/train/multigpu.py`, `bench/modal/` for cloud GPU runs) |
@@ -127,7 +127,7 @@ Run what CI runs; a red `main` blocks everyone.
 
 | CI job | Commands |
 |---|---|
-| rust | `cargo fmt --all --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` |
+| rust | `cargo fmt --all --check`; `python3 ci/crate_deps.py` (the crate dependency rules); `cargo clippy --all-targets -- -D warnings`; `cargo test` |
 | engine | `cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode -p forebay-python --all-targets -- -D warnings`; `cargo test` of those crates; `mypy.stubtest forebay._forebay` |
 | python | `cd python && mypy` (strict); `cd python && ty check` (both configured in `python/pyproject.toml`) |
 | docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |

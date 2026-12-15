@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use forebay_engine::zarr::{ArraySpec, Codec, KeyEncoding, WindowSpec, ZarrConfig};
-use forebay_lane::Values;
+use forebay_source::decoder::Values;
 
 use crate::decode::Column;
 use crate::engine::{err, kwarg, row_config};
@@ -88,7 +88,7 @@ impl WindowLane {
             lookahead: kwarg(kw, "lookahead", 4usize)?,
             steps_in_flight: kwarg(kw, "steps_in_flight", 2usize)?,
             pool_bytes: kwarg(kw, "pool_mb", 0u64)? << 20,
-            failures: forebay_engine::example::Policy::parse(
+            failures: forebay_source::example::Policy::parse(
                 &kwarg(kw, "failed_step", "raise".to_string())?,
                 false,
             )

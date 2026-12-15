@@ -1,6 +1,6 @@
 [package]
 name = "forebay-pointcloud"
-description = "A forebay lane for point clouds (binary PLY), built only on forebay-lane: the extension example."
+description = "A forebay lane for point clouds (binary PLY), built only on forebay-source: the extension example."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,4 +11,4 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-forebay-lane = { workspace = true }
+forebay-source = { workspace = true }

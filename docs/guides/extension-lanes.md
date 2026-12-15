@@ -6,8 +6,9 @@ decode, and resumes and previews the batches as for every built-in lane. This pa
 `crates/forebay-pointcloud` as the worked example.
 
 !!! warning "Unstable until forebay 0.1"
-    The extension point (`forebay-lane`) and `forebay.Decoder` may change in any release before 0.1. Decoders are
-    linked into forebay's own build and registered by name; separately built plugins are not supported.
+    The extension point (the `decoder` module of `forebay-source`) and `forebay.Decoder` may change in any release
+    before 0.1. Decoders are linked into forebay's own build and registered by name; separately built plugins are not
+    supported.
 
 ## Use a decoder from Python
 
@@ -40,11 +41,11 @@ error lists the names or options there are.
 
 ## What a decoder provides
 
-A decoder implements one trait from the `forebay-lane` crate. Its extension crate depends on `forebay-lane` alone,
-never on the engine:
+A decoder implements one trait from the `decoder` module of the `forebay-source` crate, forebay's neutral source
+interface. Its extension crate depends on `forebay-source` alone, never on the engine:
 
 ```rust
---8<-- "crates/forebay-lane/src/lib.rs:trait"
+--8<-- "crates/forebay-source/src/decoder.rs:trait"
 ```
 
 - `outputs` declares the batch keys, fixed when the decoder is opened. Each `Output` has a dtype, a shape per sample
@@ -91,7 +92,7 @@ none. The `npy` decoder marks a row with no bytes null.
 
 ## Test a decoder without the engine
 
-`forebay_lane::decode_batch` runs the batch step on bytes a test makes, with no dataset, files or threads:
+`forebay_source::decoder::decode_batch` runs the batch step on bytes a test makes, with no dataset, files or threads:
 
 ```rust
 --8<-- "crates/forebay-pointcloud/src/lib.rs:test"

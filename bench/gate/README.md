@@ -169,7 +169,7 @@ starts with `image`, and so on.
 | `forebay-cuda` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
 | engine `px_resize.rs`, `forebay-image` CPU decode (CPU image lane) | `image-cpu` |
 | engine `pack.rs`; `forebay.Pack` | `image-pack` |
-| `Pipeline._iter_joined`, `_lane_subs`; engine `join.rs`, `source.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
+| `Pipeline._iter_joined`, `_lane_subs`; engine `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
 | `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
 | `forebay.augment.Augment`, `fused`; engine `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
@@ -185,15 +185,16 @@ starts with `image`, and so on.
 | engine `video_cpu.rs` (libavcodec decode) | `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (engine `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | engine `rows.rs` helpers (`open_manifest`, `open_store`, `Locs`, `sample_rows`) | every workload |
+| `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | engine `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
-| `forebay._decode`; `DecodeLane`; engine `decode.rs`; `forebay-lane` | `npy*`, `pointcloud`, `vlm` |
+| `forebay._decode`; `DecodeLane`; engine `decode.rs`; `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
 | engine `decode/npy.rs` / `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
 | engine `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
 | engine `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
-| engine `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
-| replacement of failed examples (`example.rs` policy applied) | `*-replace` |
+| `forebay-source` `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
+| replacement of failed examples (`forebay-source` `example.rs` policy applied) | `*-replace` |
 | `forebay._forebay.inject_failures` (`engine/debug.rs`) | `patches-replace`, `video-replace` |
 | engine `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
 | engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |

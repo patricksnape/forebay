@@ -6,8 +6,8 @@ use std::sync::Mutex;
 
 use forebay_engine::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_engine::join::{Join as Coordinator, RECOVERY_BYTES};
-use forebay_engine::source::{Branch, BranchOf, Export, Feed, Group, Recovery, Tap, fanout};
 use forebay_engine::{Error, ImageBatch, ImageLane as Lane, TensorBatch, TensorLane as TLane};
+use forebay_source::{Branch, BranchOf, Export, Feed, Group, Recovery, Tap, fanout};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -182,7 +182,7 @@ impl Join {
                 }
             })
             .collect::<PyResult<Vec<_>>>()?;
-        let fs = forebay_engine::example::FailedStep::parse(failed_step).map_err(err)?;
+        let fs = forebay_source::example::FailedStep::parse(failed_step).map_err(err)?;
         Ok(Join {
             members,
             join: Mutex::new(Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES))),

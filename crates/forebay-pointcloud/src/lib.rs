@@ -1,7 +1,8 @@
 //! A forebay lane for point clouds stored as binary little-endian PLY files, one cloud per row.
 //!
-//! It depends only on `forebay-lane`, the extension point, and is the worked example of the guide "Writing a lane
-//! for a new data type". Each cloud has its own number of points, so its outputs are ragged:
+//! It depends only on `forebay-source`, whose `decoder` module is the extension point, and is the worked example of
+//! the guide "Writing a lane for a new data type". Each cloud has its own number of points, so its outputs are
+//! ragged:
 //!
 //! - `points`: float32 `(N, 3)` per cloud (the vertices' `x`, `y`, `z`);
 //! - `intensity`: float32 `(N,)` per cloud, with the option `intensity=True` (the vertices' `intensity`).
@@ -9,7 +10,7 @@
 //! The vertex element comes first in the file; its properties can be any PLY scalar type, read as float32, and
 //! properties other than these are skipped.
 
-use forebay_lane::{
+use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
 
@@ -252,7 +253,7 @@ pub fn encode(points: &[[f32; 3]], intensity: Option<&[f32]>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forebay_lane::{Sequential, Value, Values, decode_batch};
+    use forebay_source::decoder::{Sequential, Value, Values, decode_batch};
 
     fn item(b: &[u8]) -> Option<Item<'_>> {
         Some(Item {

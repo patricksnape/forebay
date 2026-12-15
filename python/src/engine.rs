@@ -1,8 +1,6 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack; host
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
-use forebay_engine::example::{FailedStep, Policy};
 use forebay_engine::image::PreparedImage;
-use forebay_engine::source::{Engine, Start, Stop};
 use forebay_engine::{
     Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
     ImageLane as Lane, PreparedTensor, Rank, Resize, Short, Source, SourceKind, Spacing,
@@ -10,6 +8,8 @@ use forebay_engine::{
     VideoUnits,
 };
 use forebay_plan::Shuffle;
+use forebay_source::example::{FailedStep, Policy};
+use forebay_source::{Engine, Start, Stop};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyCapsule, PyDict};
@@ -1119,7 +1119,7 @@ pub(crate) fn close_lane<L: Engine<Error = forebay_engine::Error> + Send>(
 /// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
 /// ([`Settled`])); labels, positions, rows, units, epochs and sizes as int64 buffers.
 /// A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered zeroed with their
-/// planned identity (see `forebay_engine::example`).
+/// planned identity (see `forebay_source::example`).
 type Settled = (Vec<(usize, usize)>, Vec<usize>);
 
 pub(crate) type NextBatch<'py> = (
@@ -4563,7 +4563,7 @@ fn draw_keys<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
-/// How a group's failures resolve (see the engine's whole-example policy, `forebay_engine::example::settle`), as
+/// How a group's failures resolve (see the whole-example policy, `forebay_source::example::settle`), as
 /// (src, zeroed): `src` is `None` when nothing is replaced, else the source slot of every slot; `zeroed` lists the
 /// failed slots delivered zeroed (`failed_step="deliver"` when every example of the valid prefix failed). Raises
 /// when every example of the valid prefix failed under `failed_step="raise"`.
@@ -4575,10 +4575,12 @@ fn substitutes(
     step: u64,
     failed_step: &str,
 ) -> PyResult<(Option<Vec<usize>>, Vec<usize>)> {
-    use forebay_engine::example::{Resolution, settle};
+    use forebay_source::example::{Resolution, settle};
     let policy = Policy::parse(failed_step, false).map_err(err)?;
     Ok(
-        match settle(&failed, valid, policy, "pipeline", step).map_err(err)? {
+        match settle(&failed, valid, policy, "pipeline", step)
+            .map_err(|e| err(forebay_engine::Error::from(e)))?
+        {
             Resolution::Intact | Resolution::Lost => (None, Vec::new()),
             Resolution::Substituted(src) => (Some(src), Vec::new()),
             Resolution::Zeroed => (None, (0..failed.len()).filter(|&i| failed[i]).collect()),

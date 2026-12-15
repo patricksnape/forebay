@@ -1,14 +1,14 @@
 //! The join of several engines over one plan: one step of every engine becomes one delivered step.
 //!
-//! Every branch takes the same groups (a [`crate::source::fanout`]) and reports its failed slots without replacing
-//! them ([`crate::source::Reports`]). Per step the coordinator:
+//! Every branch takes the same groups (a [`forebay_source::fanout`]) and reports its failed slots without replacing
+//! them ([`forebay_source::Reports`]). Per step the coordinator:
 //!
 //! 1. stages one part from every branch and checks that their keys, valid prefixes, slot counts and slot
 //!    positions agree (a misaligned step is never delivered);
 //! 2. folds each branch's failures into one union before anything is replaced: padding is ignored, and an example
 //!    that failed in several branches counts once;
-//! 3. settles the union once ([`crate::example::resolve`]): no real failure keeps the parts, a failed example takes
-//!    another example of the step in every branch ([`Decision::Gather`]), and a step whose every example failed
+//! 3. settles the union once ([`forebay_source::example::resolve`]): no real failure keeps the parts, a failed example
+//!    takes another example of the step in every branch ([`Decision::Gather`]), and a step whose every example failed
 //!    raises or is delivered zeroed ([`FailedStep`], [`Decision::ZeroAll`]);
 //! 4. resolves every part with that one decision and exports it.
 //!
@@ -18,9 +18,9 @@
 //! The coordinator drives any [`Branches`]: a runtime list of [`Branch`] objects (two virtual calls per branch per
 //! step), or a caller's own statically typed list.
 
-use crate::example::{FailedStep, Resolution, lost, resolve};
-use crate::source::{Branch, Decision, GroupKey, Recovery, Staged};
 use crate::{Error, Result};
+use forebay_source::example::{FailedStep, Resolution, lost, resolve};
+use forebay_source::{Branch, Decision, GroupKey, Recovery, Staged};
 
 /// The recovery allowance of a join: what a step's replacements may allocate beside the engines' own buffers.
 pub const RECOVERY_BYTES: usize = 64 << 20;
@@ -275,7 +275,7 @@ impl Join {
                 Ok(Kind::Gather)
             }
             Resolution::Lost | Resolution::Zeroed => match self.failed_step {
-                FailedStep::Raise => Err(lost("join", step)),
+                FailedStep::Raise => Err(lost("join", step).into()),
                 FailedStep::Deliver => Ok(Kind::Zero),
             },
         }
@@ -299,7 +299,7 @@ pub fn finish_all<O>(branches: &mut [&mut dyn Branch<O, Error = Error>]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{Batch, BranchOf, Engine, Export, JoinPart, Reports, Stop};
+    use forebay_source::{Batch, BranchOf, Engine, Export, JoinPart, Reports, Stop};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -695,7 +695,7 @@ mod tests {
 
     #[test]
     fn a_shared_feed_computes_each_group_once_and_frees_it_when_every_branch_took_it() {
-        use crate::source::{Feed, Group, fanout};
+        use forebay_source::{Feed, Group, fanout};
         struct Count(Arc<Mutex<u64>>);
         impl Feed for Count {
             type Selection = u64;

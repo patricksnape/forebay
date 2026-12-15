@@ -16,7 +16,7 @@
 //! `width height u32` (stored), `width height u32` (first resize), `width height u32` (second resize), `rows cols
 //! u32` (the grid; 0 0: no grid), then the images' bytes end to end.
 use fast_image_resize as fir;
-use forebay_lane::{
+use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
 
@@ -237,7 +237,7 @@ impl CpuDecoder for Tiles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forebay_lane::{Sequential, Values, decode_batch};
+    use forebay_source::decoder::{Sequential, Values, decode_batch};
 
     /// An image of a test container: encoded bytes, stored size, first size, second size, grid.
     type Image = (Vec<u8>, (u32, u32), (u32, u32), (u32, u32), (u32, u32));
@@ -267,7 +267,8 @@ mod tests {
 
     #[test]
     fn frames_are_tiles_then_the_whole_image() {
-        let dec = open(&Spec::new("images").with("tile", forebay_lane::Value::Int(4))).unwrap();
+        let dec = open(&Spec::new("images").with("tile", forebay_source::decoder::Value::Int(4)))
+            .unwrap();
         // (8x4 stored, no resize, a 1x2 grid: two tiles and the whole image resized to 4x4; then a 4x4 image alone)
         let a = container(
             4,
@@ -305,7 +306,8 @@ mod tests {
 
     #[test]
     fn a_grid_that_does_not_cover_the_image_is_corrupt_and_a_tile_mismatch_is_fatal() {
-        let dec = open(&Spec::new("images").with("tile", forebay_lane::Value::Int(4))).unwrap();
+        let dec = open(&Spec::new("images").with("tile", forebay_source::decoder::Value::Int(4)))
+            .unwrap();
         let bad = container(4, &[(png(8, 4), (8, 4), (8, 4), (8, 4), (2, 2))]);
         let item = Item {
             bytes: &bad,

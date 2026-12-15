@@ -29,7 +29,7 @@ forebay-image = { workspace = true }
 forebay-codec = { workspace = true }
 forebay-core = { workspace = true }
 forebay-cpu = { workspace = true }
-forebay-lane = { workspace = true }
+forebay-source = { workspace = true }
 forebay-pointcloud = { workspace = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }

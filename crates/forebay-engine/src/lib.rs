@@ -10,8 +10,6 @@ pub mod debug;
 pub mod decode;
 pub mod decoded_pool;
 pub mod device;
-#[doc(hidden)]
-pub mod example;
 mod exec_buf;
 pub mod footprint;
 pub mod geometric_exec;
@@ -27,7 +25,6 @@ pub mod patch;
 pub mod plan_cache;
 mod px_resize;
 pub mod rows;
-pub mod source;
 pub mod tensor;
 pub mod tokens;
 pub mod trace;
@@ -217,6 +214,9 @@ pub enum Error {
     Read(String),
     #[error("{0}")]
     Other(String),
+    /// The source interface's error; a lost step reads as a read error.
+    #[error("{}{}", if matches!(.0, forebay_source::Error::Lost { .. }) { "read: " } else { "" }, .0)]
+    Source(#[from] forebay_source::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

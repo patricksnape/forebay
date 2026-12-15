@@ -86,8 +86,8 @@ pub struct PatchConfig {
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
     /// What a step whose every real patch failed does. A failed patch is replaced, whole, by another patch of its
-    /// batch ([`crate::example`]).
-    pub failed_step: crate::example::FailedStep,
+    /// batch ([`forebay_source::example`]).
+    pub failed_step: forebay_source::example::FailedStep,
     /// Decompress volume chunks on the GPU (nvCOMP zstd) and assemble patches there (a gather
     /// kernel); the CPU workers only copy compressed chunks into staging.
     pub gpu_decompress: bool,
@@ -2034,8 +2034,8 @@ impl PatchLane {
         );
         let step = self.next;
         let valid = self.epochs.valid(step);
-        // A failed patch is replaced, whole, by another patch of the batch (crate::example): its image and label
-        // voxels are copied from the substitute's slot once the batch is assembled, and its row, position, class,
+        // A failed patch is replaced, whole, by another patch of the batch (forebay_source::example): its image and
+        // label voxels are copied from the substitute's slot once the batch is assembled, and its row, position, class,
         // centre and start are the substitute's.
         let settled: Result<Option<Vec<usize>>>;
         let (image, label) = match self.cuda.clone() {
@@ -2187,8 +2187,9 @@ impl PatchLane {
         self.epochs.delivered(step);
         let src = settled?;
         let src = src.as_deref();
-        let failures = crate::example::failed_examples(&bt.failed.lock().unwrap(), valid as usize);
-        use crate::example::gather;
+        let failures =
+            forebay_source::example::failed_examples(&bt.failed.lock().unwrap(), valid as usize);
+        use forebay_source::example::gather;
         let positions = gather(
             &bt.slots.iter().map(|s| s.position).collect::<Vec<_>>(),
             src,
@@ -2216,11 +2217,11 @@ impl PatchLane {
         })
     }
 
-    /// The step's failures under the lane's policy ([`crate::example::settle`]): each slot's source slot when a
-    /// patch is replaced, None when the batch is delivered as assembled (no failure, or a lost step under
+    /// The step's failures under the lane's policy ([`forebay_source::example::settle`]): each slot's source slot when
+    /// a patch is replaced, None when the batch is delivered as assembled (no failure, or a lost step under
     /// `FailedStep::Deliver`: its failed patches stay padding).
     fn settle(&self, bt: &Staged, valid: u64) -> Result<Option<Vec<usize>>> {
-        use crate::example::{Policy, Resolution, settle};
+        use forebay_source::example::{Policy, Resolution, settle};
         let failed = bt.failed.lock().unwrap();
         let policy = Policy::Replace(self.cfg.failed_step);
         Ok(

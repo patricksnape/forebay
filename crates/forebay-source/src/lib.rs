@@ -1,6 +1,10 @@
-//! The neutral interface between a pipeline and the sources it reads: groups, batches, engines, feeds and the
-//! stop handle. Nothing here names a format, a device or a planner, so a format can implement it without depending
-//! on the others.
+//! The neutral interface between a pipeline and the sources it reads: groups, batches, engines, feeds, joins and the
+//! stop handle at the crate root, how a step's failed examples resolve ([`example`]) and the extension point for a
+//! source that decodes each item on the CPU ([`decoder`]). Nothing here names a format, a device or a planner, so a
+//! format implements it without depending on the others: this crate depends on no other forebay crate but
+//! forebay-core.
+//!
+//! **Unstable.** This interface may change in any release until forebay 0.1 freezes it.
 //!
 //! - A [`Group`] is one rank's selection for one step: what the step's batch holds, decided by one planner.
 //! - A [`Feed`] hands a started engine its groups in order. [`ReadyFeed`] marks the feeds whose `take_group`
@@ -27,10 +31,42 @@
 //! steps needs an indexed provider instead; a sequential cursor (a budget planner's) must never replay earlier
 //! groups to simulate random access.
 
+pub mod decoder;
+pub mod example;
+
 use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// An error of this crate's neutral code; a format's own error type wraps it (`From`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// Every real example of step `step` of source `what` failed, so none can replace them, and the policy raises
+    /// ([`example::FailedStep::Raise`]).
+    Lost { what: &'static str, step: u64 },
+    /// A `failed_step` that is neither `"raise"` nor `"deliver"` ([`example::FailedStep::parse`]).
+    FailedStep(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Lost { what, step } => write!(
+                f,
+                "{what}: every example of step {step} failed, so none can replace them (a failed example is \
+                 replaced, whole, by another example of its batch); \
+                 to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step with its failed examples \
+                 zeroed; the step's items: pipe.plan_view(steps=1, start={step})"
+            ),
+            Error::FailedStep(s) => {
+                write!(f, "failed_step={s:?}: expected \"raise\" or \"deliver\"")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// The examples of one rank in one step.
 #[derive(Debug, Clone)]

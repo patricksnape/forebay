@@ -86,8 +86,8 @@ pub struct AudioConfig {
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
     /// What a step whose every real clip failed does. A failed clip is replaced, whole, by another clip of its
-    /// batch ([`crate::example`]).
-    pub failed_step: crate::example::FailedStep,
+    /// batch ([`forebay_source::example`]).
+    pub failed_step: forebay_source::example::FailedStep,
 }
 
 /// Lhotse DynamicBucketingSampler-style batch budget, in seconds.
@@ -1567,10 +1567,10 @@ impl AudioLane {
         } else {
             self.epochs.valid(b.step)
         };
-        // A failed clip is replaced, whole, by another clip of the batch (crate::example): its samples are copied
-        // from the substitute's staging, and its length, row, position, epoch and fields are the substitute's.
+        // A failed clip is replaced, whole, by another clip of the batch (forebay_source::example): its samples are
+        // copied from the substitute's staging, and its length, row, position, epoch and fields are the substitute's.
         let (failures, src) = {
-            use crate::example::{Policy, Resolution, failed_examples, settle};
+            use forebay_source::example::{Policy, Resolution, failed_examples, settle};
             let failed = b.failed.lock().unwrap().clone();
             let policy = Policy::Replace(self.cfg.failed_step);
             match settle(&failed, valid as usize, policy, "audio lane", b.step) {
@@ -1581,20 +1581,18 @@ impl AudioLane {
                 Err(e) => {
                     // (no upload reads this staging: it goes back to the IO task)
                     let _ = self.free_tx.send(b.staging.clone());
-                    return Err(match (&b.read_err, e) {
-                        (Some(r), Error::Read(m)) => {
-                            Error::Read(format!("{m} (its reads failed, e.g. {r})"))
-                        }
-                        (_, e) => e,
+                    return Err(match &b.read_err {
+                        Some(r) => Error::Read(format!("{e} (its reads failed, e.g. {r})")),
+                        None => e.into(),
                     });
                 }
             }
         };
         let src = src.as_deref();
         let from = |slot: usize| src.map_or(slot, |s| s[slot]);
-        let lengths = crate::example::gather(&b.lengths.lock().unwrap(), src);
-        let rows_b = crate::example::gather(&b.rows, src);
-        let positions = crate::example::gather(&b.positions, src);
+        let lengths = forebay_source::example::gather(&b.lengths.lock().unwrap(), src);
+        let rows_b = forebay_source::example::gather(&b.rows, src);
+        let positions = forebay_source::example::gather(&b.positions, src);
         let replaced: Vec<(usize, usize)> = src.map_or_else(Vec::new, |s| {
             s.iter()
                 .enumerate()

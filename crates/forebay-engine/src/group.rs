@@ -11,9 +11,8 @@ use std::sync::Arc;
 use forebay_plan::{PerSample, Plan, WindowBatch, WindowPlan};
 
 use crate::rows::RowUse;
-pub use crate::source::Group;
-use crate::source::{Feed, ReadyFeed};
 use crate::{Error, Rank, Result};
+use forebay_source::{Feed, Group, ReadyFeed};
 
 /// A planner of groups: the rank layout, the data and the plan are fixed when it is built, and `next_group`
 /// returns the group at `cursor` and advances it.

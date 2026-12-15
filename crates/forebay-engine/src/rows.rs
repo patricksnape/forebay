@@ -503,7 +503,7 @@ impl RowSource {
     }
 
     /// This rank's group of step `s`, for previews: unlike `step`, it leaves the disk cache as it is.
-    pub fn group(&self, s: u64) -> crate::group::Group<crate::group::RowSelection> {
+    pub fn group(&self, s: u64) -> forebay_source::Group<crate::group::RowSelection> {
         self.groups.group(s)
     }
 

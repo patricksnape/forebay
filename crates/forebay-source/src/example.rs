@@ -20,6 +20,8 @@
 //! carries no payload: every fixed-shape output of the slot is zeros and every ragged one is empty. Beside other
 //! lanes, each lane reports its failures this way ([`Policy::Report`]) and the join resolves them across lanes.
 
+use crate::Error;
+
 /// What a group whose every real example failed does (`to_torch(failed_step=)`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FailedStep {
@@ -32,13 +34,11 @@ pub enum FailedStep {
 
 impl FailedStep {
     /// `"raise"` or `"deliver"` (the values of `forebay.FailedStep`).
-    pub fn parse(s: &str) -> crate::Result<Self> {
+    pub fn parse(s: &str) -> Result<Self, Error> {
         match s {
             "raise" => Ok(FailedStep::Raise),
             "deliver" => Ok(FailedStep::Deliver),
-            _ => Err(crate::Error::Other(format!(
-                "failed_step={s:?}: expected \"raise\" or \"deliver\""
-            ))),
+            _ => Err(Error::FailedStep(s.to_string())),
         }
     }
 }
@@ -62,7 +62,7 @@ impl Default for Policy {
 impl Policy {
     /// The policy of a lane opened with `failed_step` (`"raise"` / `"deliver"`), reporting its failures to a join
     /// when `report`.
-    pub fn parse(failed_step: &str, report: bool) -> crate::Result<Self> {
+    pub fn parse(failed_step: &str, report: bool) -> Result<Self, Error> {
         let f = FailedStep::parse(failed_step)?;
         Ok(if report {
             Policy::Report
@@ -120,9 +120,9 @@ pub fn settle(
     failed: &[bool],
     valid: usize,
     policy: Policy,
-    what: &str,
+    what: &'static str,
     step: u64,
-) -> crate::Result<Resolution> {
+) -> Result<Resolution, Error> {
     match (policy, resolve(failed, valid)) {
         (_, Resolution::Intact) => Ok(Resolution::Intact),
         (Policy::Report, _) => Ok(Resolution::Zeroed),
@@ -149,12 +149,8 @@ pub fn gather<T: Clone>(v: &[T], src: Option<&[usize]>) -> Vec<T> {
 }
 
 /// The error of a group that lost every example.
-pub fn lost(what: &str, step: u64) -> crate::Error {
-    crate::Error::Read(format!(
-        "{what}: every example of step {step} failed, so none can replace them (a failed example is replaced, \
-         whole, by another example of its batch); to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a \
-         step with its failed examples zeroed; the step's items: pipe.plan_view(steps=1, start={step})"
-    ))
+pub fn lost(what: &'static str, step: u64) -> Error {
+    Error::Lost { what, step }
 }
 
 #[cfg(test)]
@@ -196,6 +192,12 @@ mod tests {
             .to_string();
         assert!(e.contains("failed_step="), "{e}");
         assert_eq!(
+            e,
+            "lane: every example of step 3 failed, so none can replace them (a failed example is replaced, whole, by \
+             another example of its batch); to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step \
+             with its failed examples zeroed; the step's items: pipe.plan_view(steps=1, start=3)"
+        );
+        assert_eq!(
             settle(&[true, true], 2, deliver, "lane", 3).unwrap(),
             Resolution::Zeroed
         );
@@ -216,7 +218,10 @@ mod tests {
         );
         assert_eq!(Policy::parse("deliver", false).unwrap(), deliver);
         assert_eq!(Policy::parse("raise", true).unwrap(), Policy::Report);
-        assert!(Policy::parse("zero", false).is_err());
+        assert_eq!(
+            Policy::parse("zero", false).unwrap_err().to_string(),
+            "failed_step=\"zero\": expected \"raise\" or \"deliver\""
+        );
     }
 
     #[test]

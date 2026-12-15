@@ -1,6 +1,6 @@
 [package]
-name = "forebay-lane"
-description = "forebay's extension point for lanes that decode each item on the CPU (unstable until 0.1)."
+name = "forebay-source"
+description = "forebay's neutral source interface: engines, feeds, joins, whole-example failures and CPU decoders (unstable until 0.1)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -5,13 +5,13 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use forebay_engine::example::FailedStep;
 use forebay_engine::join::{Branches, Join};
-use forebay_engine::source::{
+use forebay_engine::{Error, Result};
+use forebay_source::example::FailedStep;
+use forebay_source::{
     Batch, Branch, BranchOf, Decision, Engine, Export, GroupKey, JoinPart, Recovery, Reports,
     Staged, Stop,
 };
-use forebay_engine::{Error, Result};
 
 const SLOTS: usize = 128;
 

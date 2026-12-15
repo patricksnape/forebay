@@ -219,7 +219,7 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-cuda`, `crates/forebay-cpu` | GPU decode and transforms, and their CPU counterparts |
 | `crates/forebay-image`, `crates/forebay-audio`, `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
 | `crates/forebay-columns`, `crates/forebay-explain` | Arrow columns without pyarrow, and the performance model |
-| `crates/forebay-lane`, `crates/forebay-pointcloud` | the extension point for CPU decoders (unstable), and a point-cloud decoder built on it |
+| `crates/forebay-source`, `crates/forebay-pointcloud` | the neutral source interface (engines, feeds, joins, failed examples) with the extension point for CPU decoders (unstable), and a point-cloud decoder built on it |
 | `zoo/` | reproduced training recipes, each with a parity check and a benchmark |
 | `plugins/forebay` | the Claude Code plugin: skills that convert loaders to forebay and optimize them |
 | `docs/` | the documentation site (MkDocs) |

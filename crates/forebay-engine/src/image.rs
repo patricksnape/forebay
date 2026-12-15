@@ -35,13 +35,13 @@ use futures::StreamExt;
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{Group, PlanFeed, RowGroups, RowSelection};
+use crate::group::{PlanFeed, RowGroups, RowSelection};
 use crate::pack::{Entry, parse_index};
 use crate::rows::RowUse;
-use crate::source::{
-    Decision, Engine, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
-};
 use crate::{Error, Result};
+use forebay_source::{
+    Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
+};
 
 /// Where the images live.
 #[derive(Debug, Clone)]
@@ -654,8 +654,8 @@ pub struct ImageConfig {
     pub tuning: crate::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
-    /// What a failed example becomes (see [`crate::example`]).
-    pub failures: crate::example::Policy,
+    /// What a failed example becomes (see [`forebay_source::example`]).
+    pub failures: forebay_source::example::Policy,
 }
 
 impl ImageConfig {
@@ -868,7 +868,7 @@ pub struct ImageBatch {
     /// frames are not listed).
     pub replaced: Vec<(usize, usize)>,
     /// Failed examples delivered zeroed, with their planned identity (slots of examples: images or clips; see
-    /// [`crate::example`]).
+    /// [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
     /// Unreadable items skipped before / within this batch (filled from the following items: later
     /// steps shift).
@@ -3215,7 +3215,7 @@ pub struct ImageLane {
     stop: Stop,
     /// `finish` has run.
     finished: bool,
-    /// The run of the feed it started with ([`crate::source::Feed::generation`]): its joined parts' keys.
+    /// The run of the feed it started with ([`forebay_source::Feed::generation`]): its joined parts' keys.
     generation: u64,
 }
 
@@ -5114,7 +5114,7 @@ where
                 // are dropped and batches are filled from the following positions (skip + shift,
                 // deterministic for the same failures), except beside other sources, where an
                 // unreadable item keeps its slot and is reported as failed.
-                let report = matches!(failures, crate::example::Policy::Report);
+                let report = matches!(failures, forebay_source::example::Policy::Report);
                 let span = (group * batch) as u64;
                 // Stage 1 (sequential): plan each group and reserve its read bytes in order, one
                 // permit per item (returned when that item's batch has decoded). Concurrent
@@ -5584,12 +5584,12 @@ impl ImageLane {
         r
     }
 
-    /// Where the batch's failed slots take their example from ([`crate::example::settle`]), per image slot:
+    /// Where the batch's failed slots take their example from ([`forebay_source::example::settle`]), per image slot:
     /// None when no slot is replaced. A clip is one example: a clip with a failed frame takes another clip, every
     /// frame (and its extra), so `src[c * frames + f] = src_clip[c] * frames + f`. Zeroed examples are recorded
     /// in `b.zeroed` instead (every frame of a zeroed clip).
     fn substitutes(&self, b: &Batch, failed: &[bool]) -> Result<Option<Vec<usize>>> {
-        use crate::example::{Resolution, settle};
+        use forebay_source::example::{Resolution, settle};
         let valid = self.planner.valid(b.step) as usize;
         let t = self.clip_frames(b);
         let per_example: Vec<bool> = failed.chunks(t).map(|f| f.iter().any(|&x| x)).collect();
@@ -5644,7 +5644,7 @@ impl ImageLane {
 
     /// Each example's label, under the substitutes `ex`: an image's, or a clip's (its first frame's).
     fn example_labels(&self, b: &Batch, ex: Option<&[usize]>) -> Vec<i64> {
-        let labels = crate::example::gather(&b.labels, ex);
+        let labels = forebay_source::example::gather(&b.labels, ex);
         match self.clip_frames(b) {
             1 => labels,
             t => labels.into_iter().step_by(t).collect(),
@@ -5753,7 +5753,7 @@ impl ImageLane {
         self.next += 1;
         let mut r = self.batch_of(&b, BatchTensor::Host(images), subs);
         r.extra = extra;
-        let rows = crate::example::gather(&b.rows, subs);
+        let rows = forebay_source::example::gather(&b.rows, subs);
         let shape = self.field_shape(rows.len());
         r.fields.extend(crate::device::field_batch(
             crate::device::field_tensors(
@@ -6160,7 +6160,7 @@ impl ImageLane {
         // (a failed example's label and fields are its substitute's, as its pixels are)
         let ex = subs;
         let labels = self.example_labels(&b, ex);
-        let rows = crate::example::gather(&b.rows, ex);
+        let rows = forebay_source::example::gather(&b.rows, ex);
         let n_labels = labels.len();
         let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
         let fields = crate::device::field_tensors(
@@ -6223,11 +6223,11 @@ impl ImageLane {
     fn batch_of(&self, b: &Batch, images: BatchTensor, subs: Option<&[usize]>) -> ImageBatch {
         // A failed example delivers its substitute's: row, position, epoch, label, draw and crop.
         let ex = subs;
-        let rows = crate::example::gather(&b.rows, ex);
-        let positions = crate::example::gather(&b.positions, ex);
-        let draws = crate::example::gather(&b.draws, ex);
+        let rows = forebay_source::example::gather(&b.rows, ex);
+        let positions = forebay_source::example::gather(&b.positions, ex);
+        let draws = forebay_source::example::gather(&b.draws, ex);
         let loaded: Vec<u64> = b.sizes.iter().map(|s| s.load(Relaxed)).collect();
-        let loaded = crate::example::gather(&loaded, ex);
+        let loaded = forebay_source::example::gather(&loaded, ex);
         self.planner.delivered(b.step);
         let valid = self.planner.valid(b.step);
         // Items: the crop and flip each image drew, replayed from its size and draw key (the decode threads drew the
@@ -6259,7 +6259,7 @@ impl ImageLane {
                     })
                     .unzip()
             } else {
-                (crate::example::gather(&b.crops, ex), Vec::new())
+                (forebay_source::example::gather(&b.crops, ex), Vec::new())
             };
         ImageBatch {
             step: b.step,
@@ -6287,7 +6287,7 @@ impl ImageLane {
             units: if b.units.is_empty() {
                 rows.clone()
             } else {
-                crate::example::gather(&b.units, ex)
+                forebay_source::example::gather(&b.units, ex)
             },
             rows,
             extra: None,
@@ -6311,7 +6311,7 @@ impl ImageLane {
                 let t = self.clip_frames(b);
                 let f = b.failed.lock().unwrap();
                 let per: Vec<bool> = f.chunks(t).map(|c| c.iter().any(|&x| x)).collect();
-                crate::example::failed_examples(&per, valid as usize)
+                forebay_source::example::failed_examples(&per, valid as usize)
             },
             skipped: b.skipped,
             end_position: b.end_position,
@@ -6476,7 +6476,7 @@ impl LaneCuda {
     }
 }
 
-impl crate::source::Batch for ImageBatch {
+impl forebay_source::Batch for ImageBatch {
     fn step(&self) -> u64 {
         self.step
     }
@@ -6535,8 +6535,8 @@ impl Drop for ImageLane {
         let _ = self.finish();
     }
 }
-/// A batch of an image lane started beside other sources ([`crate::example::Policy::Report`]): its failed items
-/// keep their slots, zeroed, and are reported to the join, which resolves them in every source at once.
+/// A batch of an image lane started beside other sources ([`forebay_source::example::Policy::Report`]): its failed
+/// items keep their slots, zeroed, and are reported to the join, which resolves them in every source at once.
 pub struct ReportedImage {
     key: GroupKey,
     batch: ImageBatch,
@@ -6549,7 +6549,7 @@ impl ReportedImage {
     }
 }
 
-impl crate::source::Batch for ReportedImage {
+impl forebay_source::Batch for ReportedImage {
     fn step(&self) -> u64 {
         self.batch.step
     }
@@ -6639,9 +6639,10 @@ impl Reports for ImageLane {
     type Part = ReportedImage;
 
     /// The next batch as a join's part: only for a lane of items (not clips) opened with
-    /// [`crate::example::Policy::Report`].
+    /// [`forebay_source::example::Policy::Report`].
     fn next_part(&mut self) -> Result<ReportedImage> {
-        if self.cfg.failures != crate::example::Policy::Report || self.cfg.clips.is_some() {
+        if self.cfg.failures != forebay_source::example::Policy::Report || self.cfg.clips.is_some()
+        {
             return Err(Error::Other(
                 "image lane: a join takes a lane of items that reports its failures".into(),
             ));

@@ -1881,9 +1881,9 @@ dependencies = [
  "forebay-image",
  "forebay-index",
  "forebay-io",
- "forebay-lane",
  "forebay-manifest",
  "forebay-plan",
+ "forebay-source",
  "futures",
  "libc",
  "object_store 0.14.2",
@@ -1953,10 +1953,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forebay-lane"
-version = "0.1.0-rc.3"
-
-[[package]]
 name = "forebay-manifest"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1980,7 +1976,7 @@ dependencies = [
 name = "forebay-pointcloud"
 version = "0.1.0-rc.3"
 dependencies = [
- "forebay-lane",
+ "forebay-source",
 ]
 
 [[package]]
@@ -2002,10 +1998,10 @@ dependencies = [
  "forebay-image",
  "forebay-index",
  "forebay-io",
- "forebay-lane",
  "forebay-manifest",
  "forebay-plan",
  "forebay-pointcloud",
+ "forebay-source",
  "futures",
  "libc",
  "object_store 0.13.2",
@@ -2017,6 +2013,10 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "forebay-source"
+version = "0.1.0-rc.3"
 
 [[package]]
 name = "form_urlencoded"

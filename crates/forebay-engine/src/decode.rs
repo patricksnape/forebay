@@ -1,20 +1,20 @@
-//! The runner of lanes that decode each item on the CPU ([`forebay_lane::CpuDecoder`]).
+//! The runner of lanes that decode each item on the CPU ([`forebay_source::decoder::CpuDecoder`]).
 //!
 //! The runner owns everything but the decode: the plan (the row source's [`crate::group::RowGroups`], so previews
 //! and plan views walk the same groups), the reads of each step's items (coalesced, several steps in flight, a
 //! window plan's from its resident window), a pool of decode threads, the whole-example failure policy
-//! ([`crate::example`]) and ordered delivery. A decoder sees one item at a time and writes into the item's slots of
-//! the batch's outputs ([`forebay_lane::decode_batch`]).
+//! ([`forebay_source::example`]) and ordered delivery. A decoder sees one item at a time and writes into the item's
+//! slots of the batch's outputs ([`forebay_source::decoder::decode_batch`]).
 //!
 //! The interface is unstable: decoders are listed by name in forebay's own build.
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
-use forebay_lane::{CpuDecoder, Decoded, Item, Parallel, Registration, Spec};
+use forebay_source::decoder::{CpuDecoder, Decoded, Item, Parallel, Registration, Spec};
 
 use crate::rows::{RowConfig, RowSource, RowUse};
-use crate::source::{Decision, GroupKey, JoinPart, Recovery};
 use crate::{Error, Result};
+use forebay_source::{Decision, GroupKey, JoinPart, Recovery};
 
 mod npy;
 mod tiles;
@@ -63,8 +63,8 @@ pub struct DecodeConfig {
     pub lookahead: usize,
     /// Steps read at once.
     pub steps_in_flight: usize,
-    /// What a failed example becomes (see [`crate::example`]).
-    pub failures: crate::example::Policy,
+    /// What a failed example becomes (see [`forebay_source::example`]).
+    pub failures: forebay_source::example::Policy,
 }
 
 /// One delivered step: the slots' examples (after any replacement) and the decoded outputs.
@@ -76,7 +76,7 @@ pub struct DecodedStep {
     pub draws: Vec<u64>,
     /// Examples that failed (replaced, or zeroed).
     pub failures: usize,
-    /// Failed examples delivered zeroed, with their planned identity (slots; see [`crate::example`]).
+    /// Failed examples delivered zeroed, with their planned identity (slots; see [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
     pub decoded: Decoded,
 }
@@ -84,7 +84,7 @@ pub struct DecodedStep {
 /// A step's real uses and their bytes (None: unreadable).
 type ReadStep = (u64, Vec<RowUse>, Vec<Option<forebay_core::Buf>>);
 
-/// The decode threads, as [`forebay_lane::decode_batch`] spreads items over them.
+/// The decode threads, as [`forebay_source::decoder::decode_batch`] spreads items over them.
 struct Pool(rayon::ThreadPool);
 
 impl Parallel for Pool {
@@ -100,7 +100,7 @@ impl Parallel for Pool {
 pub fn decode_step(
     dec: &dyn CpuDecoder,
     par: &dyn Parallel,
-    policy: crate::example::Policy,
+    policy: forebay_source::example::Policy,
     step: u64,
     uses: &[RowUse],
     bufs: &[Option<impl AsRef<[u8]>>],
@@ -116,29 +116,27 @@ pub fn decode_step(
             })
         })
         .collect();
-    let mut decoded = forebay_lane::decode_batch(dec, &items, par)
+    let mut decoded = forebay_source::decoder::decode_batch(dec, &items, par)
         .map_err(|e| Error::Other(format!("decoder: {e}")))?;
     let failed = decoded.failures();
     let n = uses.len();
     let mut uses = uses.to_vec();
-    let failures = crate::example::failed_examples(&failed, n);
+    let failures = forebay_source::example::failed_examples(&failed, n);
     let mut zeroed = Vec::new();
-    let settled = crate::example::settle(&failed, n, policy, "decoder", step).map_err(|e| {
-        let why = decoded.failed.iter().flatten().next().cloned();
-        let e = match e {
-            Error::Read(m) => m,
-            e => e.to_string(),
-        };
-        Error::Read(format!("{e} ({})", why.unwrap_or_default()))
-    })?;
+    let settled =
+        forebay_source::example::settle(&failed, n, policy, "decoder", step).map_err(|e| {
+            let why = decoded.failed.iter().flatten().next().cloned();
+            Error::Read(format!("{e} ({})", why.unwrap_or_default()))
+        })?;
     match settled {
-        crate::example::Resolution::Intact | crate::example::Resolution::Lost => {}
-        crate::example::Resolution::Zeroed => {
+        forebay_source::example::Resolution::Intact | forebay_source::example::Resolution::Lost => {
+        }
+        forebay_source::example::Resolution::Zeroed => {
             zeroed = (0..n).filter(|&i| failed[i]).collect();
         }
-        crate::example::Resolution::Substituted(src) => {
+        forebay_source::example::Resolution::Substituted(src) => {
             decoded.substitute(dec.outputs(), &src);
-            uses = crate::example::gather(&uses, Some(&src));
+            uses = forebay_source::example::gather(&uses, Some(&src));
         }
     }
     Ok(DecodedStep {
@@ -153,16 +151,16 @@ pub fn decode_step(
     })
 }
 
-/// A step decoded under [`crate::example::Policy::Report`], as a join's part: its failed items keep their slots
-/// (zeros, no rows) until the join decides. A gather rebuilds each output from the donors, so a ragged output can
+/// A step decoded under [`forebay_source::example::Policy::Report`], as a join's part: its failed items keep their
+/// slots (zeros, no rows) until the join decides. A gather rebuilds each output from the donors, so a ragged output can
 /// grow: its new buffer is charged to the join's [`Recovery`] before it is allocated.
 pub struct ReportedStep {
     pub key: GroupKey,
     pub step: DecodedStep,
-    pub outputs: Vec<forebay_lane::Output>,
+    pub outputs: Vec<forebay_source::decoder::Output>,
 }
 
-impl crate::source::Batch for ReportedStep {
+impl forebay_source::Batch for ReportedStep {
     fn step(&self) -> u64 {
         self.step.step
     }
@@ -193,7 +191,7 @@ impl JoinPart for ReportedStep {
     }
 
     fn resolve(self, d: Decision<'_>, cx: &mut Recovery) -> Result<DecodedStep> {
-        use crate::example::gather;
+        use forebay_source::example::gather;
         let ReportedStep {
             mut step, outputs, ..
         } = self;
@@ -204,10 +202,10 @@ impl JoinPart for ReportedStep {
                 // (a step holds its real items only: every slot is zeroed)
                 for (c, o) in step.decoded.columns.iter_mut().zip(&outputs) {
                     if o.is_ragged() {
-                        c.values = forebay_lane::Values::zeros(o.dtype, 0);
+                        c.values = forebay_source::decoder::Values::zeros(o.dtype, 0);
                         c.rows.iter_mut().for_each(|r| *r = 0);
                     } else {
-                        c.values = forebay_lane::Values::zeros(o.dtype, c.values.len());
+                        c.values = forebay_source::decoder::Values::zeros(o.dtype, c.values.len());
                     }
                 }
                 step.zeroed = (0..step.rows.len()).collect();
@@ -339,8 +337,8 @@ fn read_steps(src: &RowSource, first: u64, every: u64, tx: &SyncSender<Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::example::{FailedStep, Policy};
-    use forebay_lane::{DType, DecodeError, Outcome, Output, Sequential, Slots, Values};
+    use forebay_source::decoder::{DType, DecodeError, Outcome, Output, Sequential, Slots, Values};
+    use forebay_source::example::{FailedStep, Policy};
 
     /// One i64 per item: its first byte; a first byte of 0 is corrupt.
     struct First(Vec<Output>);
@@ -414,7 +412,7 @@ mod tests {
 
     /// A ragged npy step of four items: rows [1, 2, 0, 4] (7 values) with item 2 corrupt.
     fn npy_step() -> (DecodedStep, Vec<Output>) {
-        use forebay_lane::{Spec, Value};
+        use forebay_source::decoder::{Spec, Value};
         let spec = Spec::new("emb").with("dtype", Value::Str("float32".into()));
         let dec = (NPY.open)(&spec).unwrap();
         let arr = |n: usize, v: f32| {

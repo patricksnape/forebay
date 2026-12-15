@@ -1,10 +1,10 @@
 //! The `npy` decoder: one NumPy `.npy` array per row, its first axis ragged.
 //!
-//! A built-in decoder on the same extension point as any other (`forebay_lane`): options `dtype` (a NumPy name,
-//! required) and `row` (the shape of one row along the first axis, default `[]`). Each array must be
+//! A built-in decoder on the same extension point as any other (`forebay_source::decoder`): options `dtype` (a NumPy
+//! name, required) and `row` (the shape of one row along the first axis, default `[]`). Each array must be
 //! little-endian, C-ordered, of that dtype, with that row shape; its first axis is the sample's rows. A row with no
 //! bytes is a null sample.
-use forebay_lane::{
+use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
 
@@ -186,7 +186,7 @@ impl CpuDecoder for Npy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forebay_lane::{Sequential, Value, Values, decode_batch};
+    use forebay_source::decoder::{Sequential, Value, Values, decode_batch};
 
     /// A version 1 `.npy` file.
     fn npy(descr: &str, shape: &str, data: &[u8]) -> Vec<u8> {

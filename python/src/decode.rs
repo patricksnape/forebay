@@ -6,7 +6,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use forebay_lane::{Registration, Shape, Spec, Value, Values};
+use forebay_source::decoder::{Registration, Shape, Spec, Value, Values};
 
 use crate::engine::{err, kwarg, row_config};
 
@@ -167,7 +167,7 @@ impl DecodeLane {
             threads: kwarg(kw, "threads", 8usize)?,
             lookahead: kwarg(kw, "lookahead", 4usize)?,
             steps_in_flight: kwarg(kw, "steps_in_flight", 2usize)?,
-            failures: forebay_engine::example::Policy::parse(
+            failures: forebay_source::example::Policy::parse(
                 &kwarg(kw, "failed_step", "raise".to_string())?,
                 false,
             )

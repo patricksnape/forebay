@@ -21,8 +21,9 @@ All notable changes to forebay are recorded here. The format follows
   end to end beside `forebay.keys.offsets_of(name)` (`B + 1` offsets) and `forebay.keys.length_of(name)`.
   `forebay.Decoder.available()` lists the build's decoders: `pointcloud` (binary little-endian PLY, ragged float32
   points) and `npy` (NumPy arrays, the first axis ragged). Unstable until 0.1.
-- The guide "Writing a lane for a new data type" shows how to add a decoder: the `forebay-lane` crate's `CpuDecoder`
-  trait, with the `forebay-pointcloud` crate as the worked example. Unstable until 0.1.
+- The guide "Writing a lane for a new data type" shows how to add a decoder: the `CpuDecoder` trait of the
+  `forebay-source` crate (forebay's neutral source interface), with the `forebay-pointcloud` crate as the worked
+  example. Unstable until 0.1.
 - `.fields(name)` delivers a column of lists of numbers (a recommender's item history) ragged: the samples' lists
   end to end in their stored dtype, beside `forebay.keys.offsets_of(name)` and `forebay.keys.length_of(name)`, with
   every lane. The lanes gather them natively with the batch, on the output device, after any replacement; a

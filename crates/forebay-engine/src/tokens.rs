@@ -23,10 +23,10 @@ use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{Group, GroupPlan, PlanFeed};
+use crate::group::{GroupPlan, PlanFeed};
 use crate::rows::Locs;
-use crate::source::{Engine, ReadyFeed, Start, Stop};
 use crate::{Error, Result};
+use forebay_source::{Engine, Group, ReadyFeed, Start, Stop};
 
 /// A token lane's settings.
 #[derive(Debug, Clone)]
@@ -1482,7 +1482,7 @@ impl TokenLane {
     }
 }
 
-impl crate::source::Batch for TokenBatch {
+impl forebay_source::Batch for TokenBatch {
     fn step(&self) -> u64 {
         self.step
     }
@@ -2335,7 +2335,7 @@ mod tests {
         open: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     }
 
-    impl crate::source::Feed for Stalling {
+    impl forebay_source::Feed for Stalling {
         type Selection = Vec<(u64, Item)>;
         type Handle = Group<Vec<(u64, Item)>>;
         type Error = Error;
