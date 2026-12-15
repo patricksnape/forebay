@@ -27,6 +27,9 @@ build), and runs each measurement in a fresh process of that interpreter. A run 
 - the CPU time of the process (every thread, user and system) per sample over the timed window;
 - the failed samples the batches of the timed window report (`batch["failures"]`).
 
+Every run is confined to the CPUs that share CPU 0's last-level cache (`gate_cpus`; part of the machine's
+fingerprint): spread over several caches, the host-bound workloads move by up to 15% from run to run.
+
 `reference` measures one build: per workload a discarded warm run, then `--runs` runs. It stores the runs
 (`runs.jsonl`) and `summary.json`: per workload the median throughput, a bootstrap 95% interval of that median, the
 run-to-run coefficient of variation and the medians of the other measures, with the machine's fingerprint (GPU and
@@ -946,7 +949,37 @@ def machine() -> dict[str, Any]:
     with open("/proc/meminfo") as f:
         kb = next(int(ln.split()[1]) for ln in f if ln.startswith("MemTotal:"))
     out["memory_gb"] = round(kb / 2**20)
+    out["cpus"] = _cpu_list(gate_cpus())
     return out
+
+
+def gate_cpus() -> list[int]:
+    """The CPUs every measured run is confined to: those sharing CPU 0's last-level cache.
+
+    A run whose threads spread over several last-level caches (the two core complexes of a Ryzen 5 3600) moves
+    by up to 15% from run to run with where its threads land, on the host-bound workloads; confined to one cache
+    it repeats within about 1%."""
+    caches = sorted(Path("/sys/devices/system/cpu/cpu0/cache").glob("index[0-9]*"))
+    levels = [(int((c / "level").read_text()), c) for c in caches if (c / "shared_cpu_list").exists()]
+    if not levels:
+        return sorted(os.sched_getaffinity(0))
+    shared = max(levels, key=lambda x: x[0])[1] / "shared_cpu_list"
+    cpus: list[int] = []
+    for part in shared.read_text().strip().split(","):
+        lo, _, hi = part.partition("-")
+        cpus.extend(range(int(lo), int(hi or lo) + 1))
+    return cpus
+
+
+def _cpu_list(cpus: list[int]) -> str:
+    """`cpus` as ranges: 0-2,6-8."""
+    out: list[str] = []
+    for c in sorted(cpus):
+        if out and int(out[-1].rpartition("-")[2]) == c - 1:
+            out[-1] = f"{out[-1].partition('-')[0]}-{c}"
+        else:
+            out.append(str(c))
+    return ",".join(out)
 
 
 def measurement_hash() -> str:
@@ -966,7 +999,9 @@ def workload_hash(name: str) -> str:
 def _spawn(python: str, name: str, a: argparse.Namespace) -> dict[str, Any]:
     cmd = [python, str(HERE), "one", name, "--data", str(a.data), "--tokens", str(a.tokens),
            "--tokens-small", str(a.tokens_small), "--seconds", str(a.seconds)]
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.home()), timeout=600, check=False)
+    cpus = gate_cpus()
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.home()), timeout=600, check=False,
+                       preexec_fn=lambda: os.sched_setaffinity(0, cpus))
     if r.returncode != 0:
         raise RuntimeError(f"{python} {name}: {r.stderr[-3000:]}")
     out: dict[str, Any] = json.loads(r.stdout.strip().splitlines()[-1])

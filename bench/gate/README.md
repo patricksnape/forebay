@@ -32,13 +32,18 @@ delivery after a warm-up. It writes:
 - `runs.jsonl`: every run's measures;
 - `summary.json`: per workload the median throughput, a bootstrap 95% interval of that median, the run-to-run
   coefficient of variation (CV), and the medians of the other measures; the machine's fingerprint (GPU and driver,
-  kernel, CPU model and governor, memory); the build's identity (a hash of its installed package); and the
+  kernel, CPU model and governor, memory, the CPUs the runs use); the build's identity (a hash of its installed package); and the
   harness's identity (a hash of the measurement code, and a hash of each workload's pipeline).
 
 A reference of the default workloads is 34 workloads × 16 runs of about half a minute each. A rerun into the same
 directory completes the workloads that have fewer runs, so an interrupted sweep resumes, and `--workloads` adds a
 workload to an existing reference. A rerun refuses a directory that was measured on another machine, build or
 harness.
+
+Every measured run (`reference`, `check` and `run`) is confined to the CPUs that share CPU 0's last-level cache:
+CPUs 0-2 and 6-8 of a Ryzen 5 3600, one of its two core complexes. Spread over both caches, the host-bound
+workloads move with where their threads land: on that machine tensor-raw ranged 88,700 to 111,000 samples/s over
+8 runs on every CPU, and 128,600 to 130,200 confined to one cache.
 
 Make the reference again when `check` reports DRIFT, after a driver, kernel or BIOS change, or after a change to
 the harness or a workload's pipeline.
