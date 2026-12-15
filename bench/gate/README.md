@@ -132,7 +132,7 @@ several directories pool with `report OUT MORE ...`.
 | `image-kernel` | `Resize` and `CenterCrop`, then a user `forebay.Kernel` (`gate_kernels.py`) |
 | `image-pack` | `image` from a local `forebay.Pack` |
 | `image-cpu` | `image` on a CPU pipeline (`to_numpy()`) |
-| `image-replace` | `image` over the labelled table with every 100th JPEG corrupt (the failed ones replaced whole); not in the default list (`NEW` in `paired.py`: the baseline build fails it; check it with `run` or `one`) |
+| `image-replace` | `image` over the labelled table with every 100th JPEG corrupt (the failed ones replaced whole); not in the default list (`NEW` in `paired.py`: the baseline build fails it or never returns: measure it on the candidate alone with `one`) |
 | `audio-budget` | `.audio` with duration buckets and `forebay.Budget(seconds=60)` |
 | `audio-replace` | `audio-budget` with every 50th clip undecodable, replaced whole; failed steps delivered |
 | `audio-cpu` | `audio-budget` on a CPU pipeline |
