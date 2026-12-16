@@ -4,10 +4,14 @@ The spec works over any attribute (annotations or the dataset's own columns). Ev
 arrays the deterministic planner consumes: expected uses per epoch (0 = excluded) and group codes.
 
 ```python
-plan = forebay.Plan(ds, global_batch_size=256,
+plan = forebay.Plan(
+    ds,
+    global_batch_size=256,
     where="split == 'train' and quality > 0.3",
-    weights=forebay.Balance("subject") * forebay.Mixture("source", repeat={"internal": 3}),
-    rule=forebay.Distinct("video"))
+    weights=forebay.Balance("subject")
+    * forebay.Mixture("source", repeat={"internal": 3}),
+    rule=forebay.Distinct("video"),
+)
 ```
 
 Weight terms multiply. Their semantics are explicit:
@@ -306,7 +310,9 @@ def _code_of(attrs: AttrsLike, attr: str, name: object) -> int:
 
 
 class Term:
-    """A weight term. Terms combine by multiplication, as in `a * b`."""
+    """A rule that turns a dataset's columns into sampling weights, for `Plan(weights=)`.
+
+    Multiply terms to combine them: `forebay.Balance("species") * forebay.Weight("quality")`."""
 
     @property
     def absolute(self) -> bool:
@@ -356,24 +362,30 @@ class Product(Term):
 
 @dataclass
 class Balance(Term):
-    """Weight rows by the size of their group, so that groups are drawn more evenly.
+    """Draw rare groups more often, so that batches are more even.
 
-    A row in a group of `n_g` rows gets weight `n_g ** (alpha - 1)`, so the group's share of the uses is about
-    `n_g ** alpha`. For a tags attribute, where a sample can belong to several groups, `multi` decides the weight.
-    With `forebay.Multi.RAREST`, the sample's rarest tag is used. With `forebay.Multi.SUM`, the weights of all of its
-    tags are added, as in mmdet3d's `CBGSDataset`: every class gets an equal share of the draws, spread over the
-    samples that contain it, so a sample counts once for each class it holds, and a sample without tags gets
-    weight 0.
+    ```python
+    # Every class equally often, whatever its size.
+    plan = forebay.Plan(ds, global_batch_size=256, weights=forebay.Balance("label"))
+
+    # Halfway between the stored proportions and equal classes.
+    plan = forebay.Plan(
+        ds, global_batch_size=256, weights=forebay.Balance("label", alpha=0.5)
+    )
+    ```
+
+    A group of `n` rows gets a share of the epoch proportional to `n ** alpha`.
 
     Args:
-        attr: The attribute to balance over: a category, tags, or an integer-valued number.
-        alpha: The exponent on group size. 0 draws every group equally often, 1 keeps the stored proportions, and
-            0.5 is temperature sampling.
-        multi: How a tags attribute gives each sample one weight: a [`forebay.Multi`][forebay.Multi].
+        attr: The column to balance: a category, tags, or whole numbers.
+        alpha: How much of the original imbalance to keep. 0 draws all groups equally often, and 1 keeps the stored
+            proportions.
+        multi: For tags, how a sample with several of them is weighted. `Multi.RAREST` uses its rarest tag.
+            `Multi.SUM` adds up the weights of all its tags, as mmdet3d's `CBGSDataset` does, and never draws a
+            sample without tags.
 
     Raises:
-        TypeError: `multi` is not a `forebay.Multi` member.
-    """
+        TypeError: `multi` is not a `forebay.Multi`."""
     attr: str
     alpha: float = 0.0
     multi: Multi = Multi.RAREST
@@ -403,20 +415,36 @@ class Balance(Term):
 
 @dataclass
 class Mixture(Term):
-    """Set how often named groups of a category are used.
+    """Set how often each group of a category is drawn.
 
-    Give exactly one of `proportion`, `repeat` and `count`. Group names are the attribute's category names.
+    ```python
+    # 30% of the samples come from "code". The other corpora share the rest by size.
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=256,
+        weights=forebay.Mixture("corpus", proportion={"code": 0.3}),
+    )
+
+    # Use every "rare" row three times per epoch, and the others once.
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=256,
+        weights=forebay.Mixture("tier", repeat={"rare": 3}),
+    )
+    ```
+
+    Give exactly one of `proportion`, `repeat` and `count`.
 
     Args:
-        attr: The category attribute to mix over (tags are ambiguous and raise).
-        proportion: Shares of the epoch per group (normalised if they sum above 1; groups not named keep
-            their natural share of the rest). Redistributes uses: not absolute.
-        repeat: Expected uses of each row of a group per epoch (unnamed groups: 1). Absolute.
-        count: Uses per epoch for the whole group. Absolute.
+        attr: The column that names each row's group. It must be a category, not tags.
+        proportion: The share of the epoch for each group, from 0 to 1. Groups that you do not name divide the
+            remainder by their size. The epoch keeps its length, so more of one group means less of the others.
+        repeat: How many times each row of a group is used per epoch. Rows of other groups are used once. The epoch
+            becomes longer or shorter accordingly.
+        count: How many samples to draw from each group per epoch, in total.
 
     Raises:
-        ValueError: Not exactly one of `proportion`, `repeat` and `count` is given.
-    """
+        ValueError: None, or more than one, of `proportion`, `repeat` and `count` is given."""
     attr: str
     proportion: Mapping[str, float] | None = None
     repeat: Mapping[str, float] | None = None
@@ -468,17 +496,23 @@ class Mixture(Term):
 
 @dataclass
 class RepeatFactor(Term):
-    """Repeat rows that contain rare categories, as LVIS repeat-factor sampling does (Gupta et al.).
+    """Repeat images that contain rare categories, as is standard for LVIS.
 
-    This matches detectron2's `RepeatFactorTrainingSampler`. A row is used `r` times per epoch, where `r` is the
-    largest, over the row's categories `c`, of `max(1, sqrt(thresh / f(c)))`, and `f(c)` is the share of rows that
-    contain category `c`. The repeats are added, not traded against other rows, so an epoch holds `sum(r)` uses, as
-    in detectron2.
+    ```python
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=16,
+        weights=forebay.RepeatFactor("categories", thresh=0.001),
+    )
+    ```
+
+    A category that appears in a fraction `f` of the images has a repeat factor of `max(1, sqrt(thresh / f))`. Each image
+    is used as often as its rarest category asks for. No image is used less than once, so epochs become longer. This
+    matches detectron2's `RepeatFactorTrainingSampler`.
 
     Args:
-        attr: The category or tags attribute.
-        thresh: The frequency threshold. Categories rarer than this are repeated.
-    """
+        attr: The column with each row's category, or its tags.
+        thresh: Categories that appear in a smaller fraction of rows than this are repeated."""
     attr: str
     thresh: float = 0.001
     absolute = True
@@ -505,14 +539,21 @@ class RepeatFactor(Term):
 
 @dataclass
 class Weight(Term):
-    """A numeric attribute used as each row's weight (NaN counts as 0).
+    """Use a numeric column as each row's weight.
+
+    ```python
+    plan = forebay.Plan(
+        ds, global_batch_size=256, weights=forebay.Weight("quality")
+    )
+    ```
+
+    A row with twice the weight is drawn twice as often. A row with weight 0, or with no value, is never drawn.
 
     Args:
-        attr: The numeric attribute.
+        attr: The column.
 
     Raises:
-        ValueError: The attribute is not numeric, or has negative values (when the weights are compiled).
-    """
+        ValueError: The column is not numeric or has negative values. Raised when the plan is first used."""
     attr: str
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
@@ -562,22 +603,20 @@ def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, e
 
 @dataclass
 class Rule:
-    """A batch rule (`Plan.rule`; window plans) over an attribute.
+    """The base class of batch rules, for `Plan(rule=)`.
 
-    Use a subclass: [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
-    [`PerBatch`][forebay.PerBatch].
+    Use [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or [`PerBatch`][forebay.PerBatch]. Rules need a
+    window plan (`Plan(window=)`), which composes each batch from a pool of rows.
 
     Args:
-        attr: The attribute the rule groups rows by. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
-        min_share: The share of planned batches that must meet the rule. `Pipeline.check()` reports a plan
-            below it as an error (and raises). Lower it to accept a plan that often breaks the rule, for
-            example with `RulePolicy.RELAX`; 0 never fails.
+        attr: The column that the rule looks at. `None` uses the label.
+        policy: What to do with a sample that fits no batch. `RulePolicy.CARRY` keeps it for a later batch.
+        min_share: The fraction of batches that must satisfy the rule. Below it,
+            [`Pipeline.check`][forebay.Pipeline.check] reports an error. 0 accepts any plan.
 
     Raises:
-        TypeError: `attr` is not a string or `None`, or `policy` is not an `forebay.RulePolicy` member.
-        ValueError: `min_share` is outside [0, 1].
-    """
+        TypeError: `attr` is not a string, or `policy` is not a `forebay.RulePolicy`.
+        ValueError: `min_share` is outside `[0, 1]`."""
 
     attr: str | None = None
     policy: RulePolicy = field(default=RulePolicy.CARRY, kw_only=True)
@@ -600,43 +639,70 @@ class Rule:
 
 @dataclass
 class Distinct(Rule):
-    """At most one row per value of `attr` in a batch (e.g. one clip per video).
+    """Put at most one row of each group in a batch, such as one clip per video.
+
+    ```python
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=64,
+        rule=forebay.Distinct("subject"),
+        window=forebay.StorageWindow(),
+    )
+    ```
+
+    Contrastive training uses this to avoid false negatives.
 
     Args:
-        attr: The attribute rows must differ in. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
-        min_share: The share of planned batches that must meet the rule (see `Rule`).
-    """
+        attr: The column whose values must all differ within a batch. `None` uses the label.
+        policy: What to do with a sample that fits no batch. See [`RulePolicy`][forebay.RulePolicy].
+        min_share: The fraction of batches that must satisfy the rule, checked by `Pipeline.check`."""
 
     _wire = "distinct"
 
 
 @dataclass
 class Homogeneous(Rule):
-    """Every batch from one value of `attr` (buckets: shape, duration, task).
+    """Fill each batch from a single group, such as images of one orientation.
+
+    ```python
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=16,
+        rule=forebay.Homogeneous("orientation"),
+        window=forebay.StorageWindow(),
+    )
+    ```
 
     Args:
-        attr: The attribute that is constant within a batch. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
-        min_share: The share of planned batches that must meet the rule (see `Rule`).
-    """
+        attr: The column that is the same for all rows of a batch. `None` uses the label.
+        policy: What to do with a sample that fits no batch. See [`RulePolicy`][forebay.RulePolicy].
+        min_share: The fraction of batches that must satisfy the rule, checked by `Pipeline.check`."""
 
     _wire = "homogeneous"
 
 
 @dataclass
 class PerBatch(Rule):
-    """`batch / k` values of `attr` with `k` rows each (P x K for metric learning).
+    """Fill each batch with several rows from each of several groups, as metric learning needs.
+
+    ```python
+    # 64 samples: 16 identities with 4 images each.
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=64,
+        rule=forebay.PerBatch("identity", k=4),
+        window=forebay.StorageWindow(),
+    )
+    ```
 
     Args:
-        attr: The attribute whose values form the groups. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
-        min_share: The share of planned batches that must meet the rule (see `Rule`).
-        k: Rows per value; must divide the batch.
+        attr: The column that names each row's group. `None` uses the label.
+        policy: What to do with a sample that fits no batch. See [`RulePolicy`][forebay.RulePolicy].
+        min_share: The fraction of batches that must satisfy the rule, checked by `Pipeline.check`.
+        k: The number of rows from each group. It must divide the batch size.
 
     Raises:
-        ValueError: `k` is below 1.
-    """
+        ValueError: `k` is below 1."""
 
     k: int = 4
 
@@ -675,31 +741,47 @@ def rule_groups(attrs: AttrsLike, rule: Rule) -> NDArray:
 
 @dataclass(frozen=True)
 class Intervals:
-    """Units that are the intervals of an annotation set (scenes, actions, captions...).
+    """Sample the annotated spans of videos, such as scenes or actions, instead of whole videos.
 
-    See `Annotator.from_table(start=, end=)`. A unit has its video's attributes plus the interval's own
-    columns, so where / weights / rules / fields can use both.
+    ```python
+    # One clip from each annotated "walk" action.
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=8,
+        units=forebay.Intervals("actions"),
+        where="action == 'walk'",
+    )
+    ```
+
+    The spans come from an annotation set added with `Annotator.from_table(start=, end=)`. Each span has the columns of its
+    annotation and those of its video, so filters, weights and rules can use both. See
+    [Annotations](../guides/annotations.md).
 
     Args:
-        set: The name of the interval annotation set.
-    """
+        set: The name of the annotation set."""
 
     set: str
 
 
 @dataclass(frozen=True)
 class TimeWindows:
-    """Fixed-length units over each video or interval.
+    """Cut videos, or annotated spans, into windows of equal length, and sample the windows.
 
-    A remainder of at least `min_tail` seconds gets a last window ending at the span's end; a span shorter
-    than `seconds` is one unit. Units carry their span's attributes (as [`Intervals`][forebay.Intervals]).
+    ```python
+    # 5-second windows of each annotated scene.
+    plan = forebay.Plan(
+        ds, global_batch_size=8, units=forebay.TimeWindows(5.0, within="scenes")
+    )
+    ```
+
+    Each window has the columns of its video or span. A video or span shorter than `seconds` is one window.
 
     Args:
-        seconds: Length of a unit, in seconds.
-        stride: Seconds between unit starts. `None`: `seconds` (back to back).
-        within: The interval annotation set to cut. `None`: each whole video, from its `duration_s`.
-        min_tail: Shortest remainder that gets a last window, in seconds. `None`: `seconds / 2`.
-    """
+        seconds: The length of a window, in seconds.
+        stride: The time between the starts of two windows, in seconds. `None` places them back to back.
+        within: The annotation set whose spans to cut. `None` cuts whole videos.
+        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window ends at the end of the
+            video or span. `None` means half of `seconds`."""
 
     seconds: float
     stride: float | None = None
@@ -709,21 +791,20 @@ class TimeWindows:
 
 @dataclass
 class UnitAttributes:
-    """Per-unit attributes (numpy arrays in unit order) with the unit table they describe.
+    """The columns of each unit of a plan over videos, as NumPy arrays.
 
-    The same interface as `annotations.Attributes`.
+    [`Pipeline.unit_attributes`][forebay.Pipeline.unit_attributes] returns it. It works like
+    [`Attributes`][forebay.annotations.Attributes], with one entry per unit instead of per row.
 
     Args:
-        values: Attribute name to array, in unit order.
-        kinds: Attribute name to [`AttrKind`][forebay.options.AttrKind].
-        names: Category names by code, per category or tags attribute.
-        row: The video (dataset row) of each unit.
-        start: Each unit's start, in seconds.
-        end: Each unit's end, in seconds.
-        intervals: Interval tables of the dataset's annotation sets.
-        stored: The units' values of the dataset's own number and bool columns, in the dtypes they were written
-            with (see `annotations.Attributes.stored`).
-    """
+        values: Each column's values, in unit order.
+        kinds: Each column's [`AttrKind`][forebay.options.AttrKind].
+        names: The values that the codes of each category or tags column stand for.
+        row: The dataset row of each unit's video.
+        start: The start of each unit, in seconds.
+        end: The end of each unit, in seconds.
+        intervals: The dataset's interval annotations, by set name.
+        stored: The dataset's own number and bool columns, in the types they were written with."""
 
     values: dict[str, NDArray]
     kinds: dict[str, AttrKind]

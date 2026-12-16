@@ -892,7 +892,9 @@ class UnitTable:
 
     ```python
     # Two scenes of video 0 and one of video 1.
-    units = forebay.UnitTable(video=[0, 0, 1], start=[0.0, 3.0, 1.0], end=[2.5, 6.0, 4.0])
+    units = forebay.UnitTable(
+        video=[0, 0, 1], start=[0.0, 3.0, 1.0], end=[2.5, 6.0, 4.0]
+    )
     plan = forebay.Plan(ds, global_batch_size=8, units=units)
     ```
 
@@ -1139,7 +1141,12 @@ class Plan:
     plan = forebay.Plan(ds, global_batch_size=256, seed=0, world_size=8, rank=rank)
 
     # Evaluation: every sample once, in storage order, with a short last batch.
-    val = forebay.Plan(ds, global_batch_size=256, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
+    val = forebay.Plan(
+        ds,
+        global_batch_size=256,
+        shuffle=forebay.Shuffle.NONE,
+        last=forebay.Last.PARTIAL,
+    )
     ```
 
     See [Dataset, Plan, Pipeline](../concepts/model.md) for resuming and epochs,
@@ -1340,8 +1347,12 @@ class StorageWindow:
     a larger pool mixes better and uses more host memory.
 
     ```python
-    plan = forebay.Plan(ds, global_batch_size=256, seed=0,
-                        window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8))
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=256,
+        seed=0,
+        window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8),
+    )
     ```
 
     With weights above 1, `reuse` lets one read serve several uses of a row, each with its own augmentation.
@@ -1465,7 +1476,9 @@ class Budget:
     `DynamicBucketingSampler`.
 
     ```python
-    pipe = forebay.Pipeline(plan).audio(buckets=[2, 4, 6], budget=forebay.Budget(seconds=12))
+    pipe = forebay.Pipeline(plan).audio(
+        buckets=[2, 4, 6], budget=forebay.Budget(seconds=12)
+    )
     ```
 
     The batch size differs between steps and between ranks, and never exceeds `Plan.local_batch_size`. Because
@@ -1602,9 +1615,9 @@ class Pipeline:
     ```python
     pipe = (
         forebay.Pipeline(plan)
-        .image()                                                        # read and decode
-        .transform(forebay.RandomResizedCrop(224), forebay.HFlip())     # transform
-        .to_torch("cuda:0")                                             # deliver
+        .image()  # read and decode
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip())  # transform
+        .to_torch("cuda:0")  # deliver
     )
     for step, batch in pipe.epoch(0):
         images, labels = batch["image"], batch["label"]
@@ -1714,7 +1727,9 @@ class Pipeline:
         pipe = (
             forebay.Pipeline(plan)
             .image()
-            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize())
+            .transform(
+                forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()
+            )
         )
         ```
 
@@ -2316,7 +2331,9 @@ class Pipeline:
 
         ```python
         # Four 96^3 patches per CT volume, half of them centred on foreground.
-        pipe = forebay.Pipeline(plan).patches(size=96, samples=4, pos=1, neg=1, intensity=(-57, 164, 0, 1))
+        pipe = forebay.Pipeline(plan).patches(
+            size=96, samples=4, pos=1, neg=1, intensity=(-57, 164, 0, 1)
+        )
         ```
 
         The sampling follows MONAI's `RandCropByPosNegLabel`. Each patch is centred on a foreground voxel (any
@@ -2367,17 +2384,18 @@ class Pipeline:
 
         ```python
         def load(sample):
-            image = decode(sample["image"])                         # the column's bytes
-            rng = forebay.random.Random(sample["draw"])             # this sample's own random draws
+            image = decode(sample["image"])  # the column's bytes
+            # this sample's own random draws
+            rng = forebay.random.Random(sample["draw"])
             return {"image": augment(image, rng), "row": sample["row"]}
+
 
         pipe = forebay.Pipeline(plan).python(load, columns=["image"], device="cuda:0")
         ```
 
         `sample` is a dict. It holds the bytes of each requested column, any
         [`fields`][forebay.Pipeline.fields], and the sample's `row`, `position`, `epoch` and `draw`.
-        `sample["read"](rows, columns)` reads
-        other rows.
+        `sample["read"](rows, columns)` reads other rows.
 
         Use `worker_init` for objects that are expensive to build or not safe to share between threads. Each
         thread calls it once, and passes what it returns to `fn` as a second argument:
@@ -2386,11 +2404,15 @@ class Pipeline:
         def make_aug(worker):
             return A.Compose([A.RandomResizedCrop((224, 224)), A.HorizontalFlip()])
 
+
         def load(sample, aug):
             aug.set_random_seed(forebay.random.Random(sample["draw"]).seed())
             return {"image": aug(image=decode(sample["image"]))["image"]}
 
-        pipe = forebay.Pipeline(plan).python(load, worker_init=make_aug, columns=["image"])
+
+        pipe = forebay.Pipeline(plan).python(
+            load, worker_init=make_aug, columns=["image"]
+        )
         ```
 
         See [Bring your own loader](../guides/custom-loaders.md). `forebay.tuning.Python` sets the number of
@@ -2475,7 +2497,12 @@ class Pipeline:
         batch at a time.
 
         ```python
-        pipe = forebay.Pipeline(plan).image().raw_bytes("annotation").map(parse_annotations)
+        pipe = (
+            forebay.Pipeline(plan)
+            .image()
+            .raw_bytes("annotation")
+            .map(parse_annotations)
+        )
         ```
 
         Args:
@@ -2540,11 +2567,17 @@ class Pipeline:
         Adds one entry named after the array, of shape `(B, *window)`.
 
         ```python
-        indexed = forebay.index.zarr("data/t2m-windows", "data/era5.zarr", "t2m",
-                                     forebay.Window(dims={"time": 24, "lat": 64, "lon": 64}))
-        pipe = forebay.Pipeline(forebay.Plan(indexed.dataset, global_batch_size=16, seed=0)).windows()
+        indexed = forebay.index.zarr(
+            "data/t2m-windows",
+            "data/era5.zarr",
+            "t2m",
+            forebay.Window(dims={"time": 24, "lat": 64, "lon": 64}),
+        )
+        pipe = forebay.Pipeline(
+            forebay.Plan(indexed.dataset, global_batch_size=16, seed=0)
+        ).windows()
         for step, batch in pipe.to_torch("cuda").epoch(0):
-            x = batch["t2m"]                                        # (16, 24, 64, 64) float32
+            x = batch["t2m"]  # (16, 24, 64, 64) float32
         ```
 
         Each chunk is read and decoded once per step, however many windows overlap it. To keep decoded chunks for
@@ -2576,10 +2609,15 @@ class Pipeline:
         The decoder declares its outputs, and each becomes an entry of the batch.
 
         ```python
-        pipe = forebay.Pipeline(plan).lane(forebay.Decoder("pointcloud", column="cloud")).fields("label")
+        pipe = (
+            forebay.Pipeline(plan)
+            .lane(forebay.Decoder("pointcloud", column="cloud"))
+            .fields("label")
+        )
         for step, batch in pipe.epoch(0):
-            points = batch["points"]                                # all samples' points, end to end
-            offsets = batch[forebay.keys.offsets_of("points")]      # sample i is points[offsets[i]:offsets[i + 1]]
+            points = batch["points"]  # all samples' points, end to end
+            # sample i is points[offsets[i]:offsets[i + 1]]
+            offsets = batch[forebay.keys.offsets_of("points")]
         ```
 
         `forebay.Decoder.available()` lists the decoders in this build, and
@@ -2626,7 +2664,12 @@ class Pipeline:
 
         ```python
         indexed = forebay.index.tokens("data/corpus", "data/tokens/*.bin")
-        plan = forebay.Plan(indexed.dataset, global_batch_size=32, seed=0, shuffle=forebay.Blocks(256, 64))
+        plan = forebay.Plan(
+            indexed.dataset,
+            global_batch_size=32,
+            seed=0,
+            shuffle=forebay.Blocks(256, 64),
+        )
         pipe = forebay.Pipeline(plan).tokens(seq_len=1024).to_torch("cuda")
         for step, batch in pipe:
             inputs, targets = batch["tokens"][:, :-1], batch["tokens"][:, 1:]
@@ -2692,7 +2735,9 @@ class Pipeline:
         Adds `batch[column]`, of shape `(B, *shape)`. Call it once per column.
 
         ```python
-        pipe = forebay.Pipeline(plan).tensor("latent", dtype=forebay.DType.FLOAT32, shape=(4, 64, 64))
+        pipe = forebay.Pipeline(plan).tensor(
+            "latent", dtype=forebay.DType.FLOAT32, shape=(4, 64, 64)
+        )
         ```
 
         For tensors with a different number of rows per sample, set `ragged=True` and give the largest row count
@@ -2706,8 +2751,9 @@ class Pipeline:
         pipe = (
             forebay.Pipeline(plan)
             .video(frames=16, fps=8)
-            .tensor("caption", shape=(77, 768))                     # one per video
-            .tensor("wav2vec", shape=(1024,), rate=50)              # (B, 100, 1024): 2 s at 50 rows per second
+            .tensor("caption", shape=(77, 768))  # one per video
+            # (B, 100, 1024): 2 s at 50 rows per second
+            .tensor("wav2vec", shape=(1024,), rate=50)
         )
         ```
 
@@ -2764,7 +2810,8 @@ class Pipeline:
 
         ```python
         train = pipe.to_torch("cuda:0")
-        val = val_pipe.to_torch("cuda:0", max_failures=0)           # stop at the first unreadable sample
+        # stop at the first unreadable sample
+        val = val_pipe.to_torch("cuda:0", max_failures=0)
         cpu = pipe.to_torch("cpu")
         ```
 
@@ -2805,7 +2852,8 @@ class Pipeline:
 
         ```python
         for step, batch in pipe.to_jax().epoch(0):
-            state, loss = train_step(state, batch["image"], batch["label"])     # a jitted function
+            # a jitted function
+            state, loss = train_step(state, batch["image"], batch["label"])
         ```
 
         The arrays are passed to JAX without a copy. Metadata such as `batch["row"]` stays on the host as NumPy
@@ -3159,7 +3207,11 @@ class Pipeline:
             forebay.Pipeline(plan)
             .image()
             .tensor("boxes", dtype=forebay.DType.FLOAT32, shape=(1, 4))
-            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), targets={"boxes": forebay.Role.BOXES})
+            .transform(
+                forebay.RandomResizedCrop(224),
+                forebay.HFlip(),
+                targets={"boxes": forebay.Role.BOXES},
+            )
         )
         ```
 
@@ -3279,7 +3331,7 @@ class Pipeline:
             forebay.Pipeline(plan)
             .image()
             .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
-            .map(attach_boxes)                                      # adds batch["boxes"] and batch["cls"]
+            .map(attach_boxes)  # adds batch["boxes"] and batch["cls"]
             .mosaic(m)
         )
         ```
@@ -3324,7 +3376,9 @@ class Pipeline:
             forebay.Pipeline(plan)
             .image()
             .tensor("points", dtype=forebay.DType.FLOAT32, shape=(98, 2))
-            .transform(forebay.RandomResizedCrop(256), targets={"points": forebay.Role.POINTS})
+            .transform(
+                forebay.RandomResizedCrop(256), targets={"points": forebay.Role.POINTS}
+            )
             .heatmaps(forebay.Heatmaps(sigma=1.5, stride=4, column="points"))
         )
         ```
@@ -3929,7 +3983,7 @@ class Pipeline:
         checkpoint = torch.load(path)
         pipe.load_state_dict(checkpoint["data"])
         for epoch in range(start_epoch, epochs):
-            for step, batch in pipe.epoch(epoch):                   # the first epoch continues mid-way
+            for step, batch in pipe.epoch(epoch):  # the first epoch continues mid-way
                 train(batch)
         ```
 
@@ -4009,7 +4063,7 @@ class Pipeline:
 
         ```python
         position = pipe.positions_of(row=5, epochs=[89])[0]
-        sample = pipe.item_at(position)                             # cropped and augmented as in epoch 89
+        sample = pipe.item_at(position)  # cropped and augmented as in epoch 89
         ```
 
         A position is a sample's index in the plan's whole stream, over all epochs and ranks. It is the value in
@@ -4116,7 +4170,9 @@ class Pipeline:
         by one. To reproduce a run after that, pass the step and position of a state saved shortly before:
 
         ```python
-        sample = pipe.item_at(position, start_step=state["step"], start_position=state["position"])
+        sample = pipe.item_at(
+            position, start_step=state["step"], start_position=state["position"]
+        )
         ```
 
         Args:
@@ -4536,7 +4592,7 @@ class Pipeline:
         """Look for mistakes in the plan and pipeline, before training.
 
         ```python
-        pipe.check()                                                # prints a report; raises on an error
+        pipe.check()  # prints a report; raises on an error
         ```
 
         It reports, for example, batch rules that the data cannot satisfy, oversampling that repeats reads, high
@@ -4590,7 +4646,7 @@ class Pipeline:
         """Compare ways to shuffle: what each costs in reads, and how well it mixes batches.
 
         ```python
-        pipe.tradeoffs()                                            # prints a table; nothing is read
+        pipe.tradeoffs()  # prints a table; nothing is read
         ```
 
         For each candidate, the table gives the estimated samples/s and what limits it, requests and MB per sample,
@@ -5898,7 +5954,9 @@ class Pipeline:
         ```python
         view = pipe.plan_view(steps=500)
         print(view.summary())
-        view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC")
+        view.sql(
+            "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC"
+        )
         ```
 
         The [`PlanView`][forebay.plan_view.PlanView] has two tables: one row per sample, with its dataset row and

@@ -4,7 +4,9 @@ Every fixed set of choices is an enum here (re-exported as `fb.<Name>`), and par
 frozen specs (`forebay.Runs(64)`, `forebay.Blocks(8, 64)`).
 
 ```python
-forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64))).image(jpeg=forebay.Jpeg.HARDWARE)
+forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64))).image(
+    jpeg=forebay.Jpeg.HARDWARE
+)
 ```
 
 Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `forebay.Shuffle.GLOBAL`. A member's
@@ -55,13 +57,15 @@ def public_name(t: type) -> str:
 
 
 class Option(Enum):
-    """Base of forebay's option enums.
+    """The base class of forebay's options.
 
-    Every fixed set of choices in forebay is a subclass. Parameters taking one accept only its members:
-    a string raises a `TypeError` naming the member to pass (see [`of`][forebay.options.Option.of]). A member's
-    `.value` is its wire name, what the Rust lanes, manifests and saved JSON use; `repr` is the
-    spelling to write (`forebay.Crop.CENTER`).
-    """
+    Options are enum members, never strings: write `jpeg=forebay.Jpeg.GPU`, not `jpeg="gpu"`. Passing a string
+    raises a `TypeError` that names the member to use. To read an option from a configuration file, call the class
+    with the member's value:
+
+    ```python
+    jpeg = forebay.Jpeg(config["jpeg"])  # "gpu" becomes forebay.Jpeg.GPU
+    ```"""
 
     def __repr__(self) -> str:
         return f"{public_name(type(self))}.{self.name}"
@@ -151,40 +155,49 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
 
 
 class Shuffle(Option):
-    """How `Plan.shuffle` orders each epoch.
+    """Choose how each epoch is ordered, for `Plan(shuffle=)`.
 
-    Besides these members it takes a spec: [`forebay.Runs`][forebay.Runs] or [`forebay.Blocks`][forebay.Blocks].
-    """
+    `Plan(shuffle=)` also accepts [`Runs`][forebay.Runs] and [`Blocks`][forebay.Blocks], which keep neighbouring
+    rows together to make reads larger."""
     GLOBAL = "global"
-    """Every item anywhere in the dataset (a uniform permutation per epoch)."""
+    """A new random permutation of all rows every epoch."""
     NONE = "none"
-    """Storage order every epoch (evaluation)."""
+    """The stored order, the same every epoch. Use it for evaluation."""
 
 
 class Last(Option):
-    """Choose how to finish an epoch when fewer than a full batch of samples remain."""
+    """Choose what happens when an epoch's samples do not fill its last batch, for `Plan(last=)`.
+
+    Use `WRAP` for training and `PARTIAL` for evaluation."""
     WRAP = "wrap"
-    """Fill the last batch with the first items of the next epoch. With a window plan, fill it by
-    repeating recently read items from the current epoch."""
+    """Fill the batch with the first samples of the next epoch. A window plan repeats recently read samples of the
+    current epoch instead."""
     DROP = "drop"
-    """Drop the incomplete batch. This can omit up to `batch - 1` sample occurrences per epoch."""
+    """Skip the incomplete batch, so up to `global_batch_size - 1` samples are left out of each epoch."""
     PARTIAL = "partial"
-    """Deliver the remaining samples in a smaller batch. In a data-parallel plan, a rank can receive
-    zero samples in this final step."""
+    """Deliver a smaller batch with the samples that remain. With several ranks, some may get an empty batch."""
 
 
 @dataclass(frozen=True)
 class Runs:
-    """`Plan.shuffle` spec: each batch is `batch / k` runs of `k` storage-adjacent items.
+    """Shuffle runs of neighbouring rows, instead of single rows, for `Plan(shuffle=)`.
 
-    Adjacent ranges within one storage object can share a read.
+    Each batch is made of several runs of `k` rows that are stored next to each other. A run takes one read instead
+    of `k`.
+
+    ```python
+    # 256 samples per batch, in 4 reads of 64 neighbouring rows.
+    plan = forebay.Plan(ds, global_batch_size=256, shuffle=forebay.Runs(64))
+    ```
+
+    Rows of one run always share a batch. If the dataset is stored by class or by video, they are similar, and
+    [`Blocks`][forebay.Blocks] mixes better. [Shuffling and IO cost](../concepts/shuffle.md) compares the two.
 
     Args:
-        k: Items per run; at least 1.
+        k: The number of rows in a run.
 
     Raises:
-        ValueError: `k` is below 1.
-    """
+        ValueError: `k` is below 1."""
     k: int
 
     def __repr__(self) -> str:
@@ -202,15 +215,26 @@ class Runs:
 
 @dataclass(frozen=True)
 class Blocks:
-    """`Plan.shuffle` spec: blocks of storage-adjacent items, mixed in windows of blocks.
+    """Read blocks of neighbouring rows, and mix the rows of several blocks, for `Plan(shuffle=)`.
+
+    Blocks are visited in random order. The rows of `window` blocks are shuffled together, so each batch holds rows
+    from many blocks, while each block still takes few reads.
+
+    ```python
+    # Blocks of 64 rows; batches mix rows from 16 blocks at a time.
+    plan = forebay.Plan(
+        ds, global_batch_size=256, shuffle=forebay.Blocks(64, window=16)
+    )
+    ```
+
+    Larger blocks need fewer reads. More blocks per window mix better and use more memory.
 
     Args:
-        block: Items per block; at least 1.
-        window: Blocks per mixing window; at least 1. `None`: the lane's default.
+        block: The number of rows in a block.
+        window: The number of blocks to mix. `None` uses the lane's default.
 
     Raises:
-        ValueError: `block` or `window` is below 1.
-    """
+        ValueError: `block` or `window` is below 1."""
     block: int
     window: int | None = None
 
@@ -229,25 +253,33 @@ class Blocks:
 
 @dataclass(frozen=True)
 class Documents:
-    """`Pipeline.tokens` spec: the document boundaries each batch carries, for attention within documents.
+    """Deliver where documents start and end in each window of tokens, for `Pipeline.tokens(documents=)`.
 
-    Documents end at each file's end, at the ends a Megatron `.idx` or datatrove `.ds.index` records, and after
-    every `eos` id when one is given. The boundaries cover the inputs, `tokens[:, :-1]`; each window also starts a
-    new segment.
+    Attention can then stay within a document. Choose the form your model takes:
+
+    ```python
+    pipe = forebay.Pipeline(plan).tokens(
+        1024, documents=forebay.Documents(position_ids=True, eos=50256)
+    )
+    for step, batch in pipe:
+        logits = model(batch["tokens"][:, :-1], position_ids=batch["position_ids"])
+    ```
+
+    A document ends at the end of its file, where the dataset's document index says so (Megatron `.idx` or datatrove
+    `.ds.index`), and after every `eos` token if you give one. A new window always starts a new segment. The outputs
+    describe the inputs, `tokens[:, :-1]`.
 
     Args:
-        cu_seqlens: Deliver `batch["cu_seqlens"]`, the int32 segment offsets in the flattened `(B * seq_len)`
-            inputs (0 first, `B * seq_len` last), and `batch["max_seqlen"]`, the longest segment: the arguments
-            of FlashAttention's variable-length kernels.
-        segment_ids: Deliver `batch["segment_ids"]`, int32 `(B, seq_len)`: each input's segment within its
-            window, from 0.
-        position_ids: Deliver `batch["position_ids"]`, int32 `(B, seq_len)`: each input's position within its
-            segment, from 0.
-        eos: The end-of-document id, if documents in the token stream end with one.
+        cu_seqlens: Deliver `batch["cu_seqlens"]`, the int32 start of each segment in the flattened batch followed
+            by its total length, and `batch["max_seqlen"]`, the length of the longest. FlashAttention takes these.
+        segment_ids: Deliver `batch["segment_ids"]`, int32 `(B, seq_len)`: the number of each token's segment within
+            its sample.
+        position_ids: Deliver `batch["position_ids"]`, int32 `(B, seq_len)`: each token's position, counted from the
+            start of its segment.
+        eos: The token that ends a document. `None` uses only the files and the document index.
 
     Raises:
-        ValueError: None of the outputs is asked for.
-    """
+        ValueError: None of the three outputs is chosen."""
 
     cu_seqlens: bool = False
     segment_ids: bool = False
@@ -294,31 +326,39 @@ class FIM:
 
 
 class DocumentOrder(Option):
-    """`Pipeline.tokens(document_order=)`: the order of a source's documents in the stream that windows are cut from."""
+    """Choose the order of documents before they are cut into windows, for `Pipeline.tokens(document_order=)`."""
     STORAGE = "storage"
-    """The documents as stored, the same stream every epoch: the plan's shuffle permutes its windows."""
+    """Keep the stored order. Documents that share a window share it in every epoch."""
     SHUFFLED = "shuffled"
-    """A fresh order of the documents every epoch, from the seed, the source and the source's epoch, as Megatron-LM's
-    GPT dataset shuffles them: the documents that share a window change from epoch to epoch. The plan's shuffle then
-    permutes the windows of that stream."""
+    """Shuffle the documents every epoch, as Megatron-LM does, so that different documents share a window each time.
+    Each document then takes a read of its own."""
 
 
 @dataclass(frozen=True)
 class DocumentPacking:
-    """`Pipeline.tokens` spec: whole documents packed into each sample, as supervised fine-tuning wants them.
+    """Fill each sample with whole documents and pad the rest, for `Pipeline.tokens(packing=)`.
 
-    Each sample holds whole documents, packed into its `seq_len + 1` ids best fit and longest first, then padded
-    with `pad_id`. A document longer than a sample fills one of its own and is cut to it. Every document is in one
-    sample per epoch. The documents are those the dataset's document index records (Megatron `.idx`, datatrove
-    `.ds.index`, `forebay.index.tokenize`), and each file ends one.
+    This is the usual layout for supervised fine-tuning, where each document is a prompt and its response.
 
-    The plan's shuffle sets which documents are packed together: `Shuffle.GLOBAL` packs a whole epoch at once and
-    reads each document on its own, `Blocks(block, window)` packs the documents of `window` blocks of `block`
-    consecutive documents and reads a block at once, and `Shuffle.NONE` packs the whole epoch in storage order.
+    ```python
+    pipe = forebay.Pipeline(plan).tokens(
+        2048,
+        packing=forebay.DocumentPacking(pad_id=0),
+        documents=forebay.Documents(cu_seqlens=True),
+        loss_mask=True,
+    )
+    ```
+
+    Documents are packed longest first, each where it leaves the least space. Every document appears once per epoch. A
+    document longer than a sample is cut to fit; [`Pipeline.check`][forebay.Pipeline.check] counts these.
+
+    The plan's shuffle decides which documents can share a sample. `Shuffle.GLOBAL` packs the whole epoch together and
+    reads each document separately. `Blocks(block, window)` packs `window` blocks at a time and reads each block at
+    once, which is faster on slow storage. The dataset needs a document index, which
+    [`forebay.index.tokenize`][forebay.index.tokenize] writes.
 
     Args:
-        pad_id: The id that pads each sample after its documents.
-    """
+        pad_id: The token that fills the rest of a sample."""
 
     pad_id: int = 0
 
@@ -376,34 +416,35 @@ def shuffle_from_wire(s: str) -> ShuffleSpec:
 
 
 class RulePolicy(Option):
-    """Choose how to handle a sample occurrence that would break a window plan's batch rule.
+    """Choose what happens to a sample that would break a batch rule, for `policy=` of the rules.
 
-    Passed as `policy=` to a rule ([`forebay.Distinct`][forebay.Distinct] and the others).
-    """
+    The rules are [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] and
+    [`PerBatch`][forebay.PerBatch]."""
     CARRY = "carry"
-    """Defer the sample occurrence to a later batch."""
+    """Keep the sample for a later batch."""
     RELAX = "relax"
-    """Allow the batch to break the rule to include the pending sample."""
+    """Put the sample in a batch even though it breaks the rule."""
     STRICT = "strict"
-    """Omit sample occurrences that cannot satisfy the rule."""
+    """Leave the sample out of the epoch."""
 
 
 class Multi(Option):
-    """How `forebay.Balance` weighs a sample over tags (several groups per sample)."""
+    """Choose how `Balance(multi=)` weighs a sample that has several tags."""
     RAREST = "rarest"
-    """The sample's rarest tag decides its weight."""
+    """Use the weight of the sample's rarest tag."""
     SUM = "sum"
-    """Summed over the sample's tags (mmdet3d CBGSDataset)."""
+    """Add up the weights of all the sample's tags, as mmdet3d's `CBGSDataset` does."""
 
 
 class SourceKind(Option):
-    """What a data source is (`Dataset.kind`, `Pack.kind`)."""
+    """Choose how forebay opens a dataset, for `Dataset(kind=)`."""
     MANIFEST = "manifest"
-    """A dataset with a forebay manifest: indexed in place, written, primed or a Lance dataset (`Dataset.kind`)."""
+    """A dataset with a forebay manifest. This covers all datasets made with `forebay.index`, `forebay.writer`,
+    `forebay.prime` or `forebay.lance`."""
     FOLDER = "folder"
-    """A plain folder of videos, local or `s3://`, with no ingest step (`Dataset.kind`)."""
+    """A plain folder of videos, local or on S3, that has not been indexed."""
     PACK = "pack"
-    """An image pack (`Pack.kind`)."""
+    """An image pack. [`Pack`][forebay.Pack] sets this itself."""
 
 
 # --- image lane
@@ -428,106 +469,108 @@ class Crop(Option):
 
 
 class ResizeOn(Option):
-    """Where the image decoder resamples (`Pipeline.image(resize_on=)`)."""
+    """Choose where images are resized, for `Pipeline.image(resize_on=)`."""
     AUTO = "auto"
-    """`GPU` when the pipeline delivers to a CUDA device, `CPU` on the CPU (`to_numpy()`, `to_torch("cpu")`)."""
+    """Resize on the output device: `GPU` for a CUDA output, otherwise `CPU`."""
     GPU = "gpu"
-    """A kernel resizes on the lane stream; the decode threads only decode the crop."""
+    """Resize on the GPU. The CPU threads only decode the crop."""
     CPU = "cpu"
-    """The decode threads also resize, flip and lay out; the GPU only receives a copy."""
+    """Resize on the CPU threads, before the batch is copied to the GPU."""
 
 
 class ImageFormat(Option):
-    """How the images read by `Pipeline.image` are stored (`format=`)."""
+    """Say how images are stored, for `Pipeline.image(format=)`."""
     AUTO = "auto"
-    """Each image is JPEG or PNG, detected per image."""
+    """Detect the format of each image: JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000."""
     FBZC = "fbzc"
-    """Every image is an FBZC blob (written with `forebay.writer.encode_blob`): exact like PNG, smaller, decodable on the GPU."""
+    """forebay's own lossless format, written by `forebay.writer`. Smaller than PNG, and decodable on the GPU."""
 
 
 class Decompress(Option):
-    """Where FBZC images, volume chunks and compressed tensor items decompress."""
+    """Choose where data that forebay compressed is decompressed: FBZC images, volumes and tensors."""
     AUTO = "auto"
-    """GPU when nvCOMP is installed, else CPU."""
+    """Use the GPU when nvCOMP is installed, otherwise the CPU."""
     GPU = "gpu"
-    """nvCOMP: the decode threads only copy compressed chunks, so PCIe carries compressed bytes."""
+    """Decompress on the GPU with nvCOMP. Only compressed bytes cross PCIe."""
     CPU = "cpu"
-    """The decode threads decompress."""
+    """Decompress on the CPU threads."""
 
 
 class Jpeg(Option):
-    """Where `Pipeline.image` decodes JPEGs (`jpeg=`)."""
+    """Choose the JPEG decoder, for `Pipeline.image(jpeg=)`."""
     CPU = "cpu"
-    """The decode threads decode only the crop's region, DCT-scaled toward the output size."""
+    """Decode on the CPU threads, reading only the crop's region at close to the output resolution."""
     GPU = "gpu"
-    """nvJPEG per image: the decode threads run the Huffman decode, the GPU the IDCT and colour conversion."""
+    """Share each image between the two: CPU threads do the entropy decoding, and the GPU the rest, with nvJPEG."""
     HARDWARE = "hardware"
-    """Batched nvJPEG (the GPU's JPEG engine where there is one) for a fixed `jpeg_share` of the items, the CPU
-    for the rest."""
+    """Send a fraction `jpeg_share` of the images to the GPU's JPEG engine, through nvJPEG, and decode the rest on
+    the CPU."""
 
 
 class Jpeg2000(Option):
-    """Where `Pipeline.image` decodes JPEG 2000 images (`jpeg2000=`)."""
+    """Choose the JPEG 2000 decoder, for `Pipeline.image(jpeg2000=)`.
+
+    `GPU` needs `pip install nvidia-nvjpeg2k-cu13`."""
     CPU = "cpu"
-    """The decode threads decode the whole image (openjp2)."""
+    """Decode whole images on the CPU threads."""
     GPU = "gpu"
-    """nvJPEG2000 per image, straight into the lane's sample layout and only a random resized crop's region; images
-    it cannot write in that layout are decoded on the CPU."""
+    """Decode on the GPU with nvJPEG2000. For a random resized crop, only the crop's region is decoded. Images it does
+    not support are decoded on the CPU."""
 
 
 class Tiff(Option):
-    """Where `Pipeline.image` decodes TIFF images (`tiff=`)."""
+    """Choose the TIFF decoder, for `Pipeline.image(tiff=)`.
+
+    `GPU` needs `pip install nvidia-nvtiff-cu13 nvidia-libnvcomp-cu13`."""
     CPU = "cpu"
-    """The decode threads decode the whole image (the tiff crate)."""
+    """Decode whole images on the CPU threads."""
     GPU = "gpu"
-    """nvTIFF per image (LZW, deflate, PackBits or uncompressed strips and tiles), straight into the lane's sample
-    layout and only a random resized crop's region; images it cannot write in that layout are decoded on the
-    CPU."""
+    """Decode on the GPU with nvTIFF, for LZW, deflate, PackBits and uncompressed images. For a random resized crop,
+    only the crop's region is decoded. Images it does not support are decoded on the CPU."""
 
 
 class Interpolation(Option):
-    """The resampling filter of the sizing transforms (`forebay.Resize(interpolation=)` and the others)."""
+    """Choose the resampling filter of a sizing transform, such as `forebay.Resize(interpolation=)`."""
     BILINEAR = "bilinear"
-    """forebay's footprint-averaged bilinear."""
+    """Bilinear, averaged over the source area of each output pixel, so downscaled images do not alias."""
     BICUBIC = "bicubic"
-    """PIL / torchvision antialiased bicubic (OpenCLIP's and torchvision's default)."""
+    """Antialiased bicubic, as in PIL and torchvision. OpenCLIP uses it."""
     AREA = "area"
-    """Area averaging (OpenCV's INTER_AREA): every source pixel under the output pixel, weighted by its overlap.
-    The resize forebay.prime uses, and albumentations' and many OpenCV pipelines' downscale."""
+    """Area averaging, as OpenCV's `INTER_AREA`. `forebay.prime` resizes with it."""
     NEAREST = "nearest"
-    """The source pixel under the output pixel's centre (PIL's NEAREST, torch's `nearest-exact`): values never blend,
-    so masks and label maps keep their labels. A sizing transform uses it for image columns that are masks."""
+    """The nearest source pixel, as torch's `nearest-exact`. Values never blend, so masks keep their labels. Mask
+    columns always use it."""
 
 
 # --- video lane
 
 
 class Align(Option):
-    """Where `Pipeline.video` starts a clip (`align=`)."""
+    """Choose where clips may start, for `Pipeline.video(align=)`."""
     RANDOM = "random"
-    """Anywhere in the video."""
+    """Clips start anywhere in the video."""
     KEYFRAME = "keyframe"
-    """On a keyframe."""
+    """Clips start only on keyframes, which needs less decoding but gives fewer distinct clips."""
 
 
 class Short(Option):
-    """What `Pipeline.video` does with a video shorter than the clip (`short=`)."""
+    """Choose what to do with videos shorter than the clip, for `Pipeline.video(short=)`."""
     PAD = "pad"
-    """Pad it with its last frame."""
+    """Repeat the last frame to fill the clip."""
     SKIP = "skip"
-    """Skip it."""
+    """Leave the video out, and fill the batch with the next sample."""
 
 
 class VideoDecode(Option):
-    """Which decoder `Pipeline.video` uses (`decode=`)."""
+    """Choose the video decoder, for `Pipeline.video(decode=)`."""
     AUTO = "auto"
-    """`HYBRID` when the pipeline delivers to a CUDA device, `CPU` on the CPU (`to_numpy()`, `to_torch("cpu")`)."""
+    """`HYBRID` for a CUDA output, otherwise `CPU`."""
     NVDEC = "nvdec"
-    """The GPU's NVDEC engine."""
+    """The GPU's video decoder, NVDEC."""
     CPU = "cpu"
-    """libavcodec on the CPU threads."""
+    """FFmpeg's decoders, on CPU threads."""
     HYBRID = "hybrid"
-    """NVDEC and the CPU threads both, taking clips from one queue."""
+    """NVDEC and CPU threads at the same time, taking clips from one queue."""
 
 
 class Fit(Option):
@@ -541,13 +584,15 @@ class Fit(Option):
 
 
 class VideoCrop(Option):
-    """The enum value of `Pipeline.video(crop=)`; otherwise it takes `None` or a box per video."""
+    """Choose where crop boxes come from, for `Pipeline.video(crop=)`.
+
+    The argument also accepts one box per video, or `None` for the whole frame."""
     UNITS = "units"
-    """Crop each clip to its unit's box (the UnitTable's boxes)."""
+    """Crop each clip to its unit's box, from `UnitTable(box=)`."""
 
 
 class VideoOutput(Option):
-    """The frame layout `forebay.VideoDecoder` outputs (`output=`)."""
+    """Choose the frame layout that `forebay.VideoDecoder` returns, for `output=`."""
     RGB = "rgb"
     """Interleaved RGB, `[H, W, 3]`."""
     RGB_PLANAR = "rgb_planar"
@@ -560,43 +605,38 @@ class VideoOutput(Option):
 
 
 class OnError(Option):
-    """What `Pipeline.python` does when the function fails on a sample (`on_error=`)."""
+    """Choose what happens when your function raises, for `Pipeline.python(on_error=)`."""
     RAISE = "raise"
-    """Raise the error."""
+    """Stop the run with the function's error."""
     REPLACE = "replace"
-    """Replace the failing sample with another of its batch (counted in `batch["failures"]`; the slot's `row` and
-    `position` are the sample it holds)."""
+    """Put another sample of the batch in its place, and count the failure in `batch["failures"]`."""
 
 
 class FailedStep(Option):
-    """What a step whose every real sample failed to read or decode does (`to_torch(failed_step=)`).
+    """Choose what happens when every sample of a step failed to read, for `to_torch(failed_step=)`.
 
-    A failed sample is replaced, whole, by another sample of its batch; a step with no sample left to copy follows
-    this setting. Either way the step keeps its number, so every rank delivers the same steps, and resume is
-    unchanged.
-    """
+    When only some samples of a step fail, each is replaced by another sample of the same batch. This option applies when
+    there is none left to copy. The step keeps its number either way, so all ranks stay in step."""
     RAISE = "raise"
     """Raise a `RuntimeError` at that step."""
     DELIVER = "deliver"
-    """Deliver the step: every output keeps its shape, each failed sample's payload is zeros (ragged and list
-    outputs: empty; patches: the pad value; audio: length 0), its slot keeps the identity of its planned sample
-    (`row`, `position`, `epoch`, `draw`, `label` and fields), and `batch["failures"]` counts it. The failure
-    limits (`max_failures`, `max_failure_rate`) still apply."""
+    """Deliver the step with its data set to zero. Patches hold the pad value, and lists are empty. `row`, `label`
+    and the other columns keep the values of the planned samples. The failures count towards `max_failures` and
+    `max_failure_rate`."""
 
 
 class Blobs(Option):
-    """How `Pipeline.python` hands blob columns to the function (`blobs=`)."""
+    """Choose how your function receives a column's bytes, for `Pipeline.python(blobs=)`."""
     VIEW = "view"
-    """Zero-copy read-only views."""
+    """Read-only views, without a copy. They are valid only while your function handles the sample."""
     BYTES = "bytes"
     """Copies, as `bytes`."""
 
 
 class DType(Option):
-    """Element types (tensor columns, kernel outputs and variants).
+    """A data type, for tensor columns and kernel outputs.
 
-    Parameters taking a dtype also accept NumPy / torch / JAX dtypes.
-    """
+    Arguments that take a `DType` also accept the types of NumPy, PyTorch and JAX, such as `np.float32`."""
     BOOL = "bool"
     """Boolean, one byte per element."""
     UINT8 = "uint8"
@@ -660,7 +700,7 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
 
 
 class BlobFilter(Option):
-    """The pre-compression filter of `forebay.writer.encode_blob(filter=)`."""
+    """Choose how bytes are rearranged before compression, for `forebay.writer.encode_blob(filter=)`."""
     RGB8 = "rgb8"
     """For `uint8 [H, W, 3]` images."""
     SHUFFLE = "shuffle"
@@ -673,7 +713,7 @@ class BlobFilter(Option):
 
 
 class Dist(Option):
-    """The distribution an augmentation draws its parameters from, for `RandomAffine(dist=)` and `RandomNoise(dist=)`."""
+    """Choose the distribution of random parameters, for `RandomAffine(dist=)` and `RandomNoise(dist=)`."""
     UNIFORM = "uniform"
     """Uniform over the op's ranges."""
     NORMAL = "normal"
@@ -681,7 +721,7 @@ class Dist(Option):
 
 
 class EraseMode(Option):
-    """What `forebay.RandomErasing(mode=)` fills the erased box with."""
+    """Choose what fills an erased box, for `RandomErasing(mode=)`."""
     CONST = "const"
     """The constant `value` (a number, or one per channel)."""
     RAND = "rand"
@@ -691,7 +731,9 @@ class EraseMode(Option):
 
 
 class MixupMode(Option):
-    """How often `forebay.Mixup(mode=)` draws its mixing parameters (timm's Mixup modes)."""
+    """Choose how often mixing parameters are drawn, for `Mixup(mode=)`.
+
+    The modes are timm's. In each, sample `i` is mixed with sample `B - 1 - i`."""
     BATCH = "batch"
     """One draw per batch: the batch is mixed with its flip."""
     PAIR = "pair"
@@ -701,7 +743,7 @@ class MixupMode(Option):
 
 
 class Coords(Option):
-    """The pixel-coordinate convention of points, for `forebay.Heatmaps(coords=)` and `crop_points(coords=)`."""
+    """Say where a pixel's centre is, for points given as `Heatmaps(coords=)` or `crop_points(coords=)`."""
     INDEX = "index"
     """Pixel indices: an integer is a pixel centre (300W, WFLW, STAR, COCO keypoints)."""
     CONTINUOUS = "continuous"
@@ -712,7 +754,7 @@ class Coords(Option):
 
 
 class Codec(Option):
-    """How a column's bytes decode (`forebay.kinds.Kind.codec`, the codecs of `forebay.writer.Image`, `forebay.VideoDecoder`)."""
+    """The format that a column's bytes are stored in."""
     OPAQUE = "opaque"
     """Unknown data: bytes for `.python()`."""
     AUTO = "auto"
@@ -752,7 +794,10 @@ class Codec(Option):
 
 
 class Role(Option):
-    """How a column behaves under joint geometric transforms (`forebay.kinds.Kind.role`; `forebay.geometric` targets)."""
+    """Say how a column follows the image's crops, flips and other geometric transforms.
+
+    Pass roles as `Pipeline.transform(targets={"mask": forebay.Role.MASK})`, or record them with the dataset using
+    [`set_kinds`][forebay.kinds.set_kinds]."""
     IMAGE = "image"
     """Resampled."""
     MASK = "mask"
@@ -777,7 +822,9 @@ class Role(Option):
 
 
 class PrimeOrder(Option):
-    """A row order for `forebay.prime(order=)`. `order` also accepts a `Pipeline`, whose read order is used."""
+    """Choose the row order of a primed dataset, for `forebay.prime(order=)`.
+
+    The argument also accepts a pipeline, whose read order is then used, a column to group by, or a list of rows."""
     STORAGE = "storage"
     """The dataset's storage order."""
     PLAN = "plan"
@@ -785,7 +832,7 @@ class PrimeOrder(Option):
 
 
 class PrimeStore(Option):
-    """What `forebay.priming.prime_for(store=)` stores."""
+    """Choose what `forebay.priming.prime_for(store=)` writes."""
     COMPACT = "compact"
     """FBZC / JPEG at the lane's sizes."""
     OUTPUT = "output"
@@ -793,7 +840,7 @@ class PrimeStore(Option):
 
 
 class Reads(Option):
-    """How a primed pipeline reads the primed dataset (`primed_pipeline(reads=)`)."""
+    """Choose how a pipeline reads its primed dataset."""
     AUTO = "auto"
     """Object storage: blocks. Local: whichever measures faster here."""
     ITEMS = "items"
@@ -803,7 +850,7 @@ class Reads(Option):
 
 
 class EpochLength(Option):
-    """What `len()` of a `forebay.Epochs` counts after `load_state_dict` (`Epochs(length=)`)."""
+    """Choose what `len()` returns after resuming in the middle of an epoch, for `Epochs(length=)`."""
     WHOLE = "whole"
     """The whole epoch's steps, as a torch `DataLoader`'s length: for trainers that count the steps they already ran
     in the epoch they resume (PyTorch Lightning)."""
@@ -813,9 +860,10 @@ class EpochLength(Option):
 
 
 class Draws(Option):
-    """What a sample's random draws are keyed on (`Plan(draws=)`), and so which uses of a row look the same.
+    """Choose which uses of a row look the same, for `Plan(draws=)`.
 
-    The draws are the crop, flip, augmentation parameters and clip start of every built-in stage and lane."""
+    This covers every built-in random choice: crops, flips, augmentation parameters and the starts of clips. See
+    [Randomness](../concepts/randomness.md#which-uses-look-the-same)."""
     PER_USE = "per-use"
     """Every use draws afresh: each repeat within an epoch, and each epoch, is augmented anew."""
     PER_EPOCH = "per-epoch"
@@ -826,7 +874,7 @@ class Draws(Option):
 
 
 class CacheStore(Option):
-    """Where the cache of a remote dataset's reads keeps them (`forebay.tuning.IO(cache_store=)`)."""
+    """Choose where the local cache of a remote dataset is kept, for `forebay.tuning.IO(cache_store=)`."""
     DISK = "disk"
     """Files on local disk, under `cache_dir`. Later runs find them again."""
     RAM = "ram"
@@ -840,7 +888,9 @@ class CacheStore(Option):
 
 
 class Gop(Option):
-    """How `forebay.writer.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
+    """Let forebay choose the keyframe interval of re-encoded videos, for `forebay.writer.Video(gop=)`.
+
+    The argument also accepts a number of seconds, or `{source row: seconds}`."""
     AUTO = "auto"
     """One GOP for the dataset (`forebay.gop.choose_gop`)."""
     PER_VIDEO = "per-video"
@@ -848,7 +898,7 @@ class Gop(Option):
 
 
 class Encoder(Option):
-    """The H.264 encoder of `forebay.writer.Video(encoder=)`."""
+    """Choose the H.264 encoder, for `forebay.writer.Video(encoder=)`."""
     X264 = "x264"
     """libx264, on the CPU (in an ffmpeg program: `forebay.writer.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
@@ -856,7 +906,9 @@ class Encoder(Option):
 
 
 class X264Preset(Option):
-    """libx264's trade between encoding speed and file size, for `forebay.writer.Video(preset=)`, from fastest and largest to slowest and smallest."""
+    """Choose between encoding speed and file size, for `forebay.writer.Video(preset=)`.
+
+    The presets are libx264's, from the fastest, with the largest files, to the slowest, with the smallest."""
     ULTRAFAST = "ultrafast"
     """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"
@@ -881,10 +933,7 @@ class X264Preset(Option):
 
 
 class AttrKind(Option):
-    """The kind of an attribute, as reported in `Attributes.kinds`.
-
-    Annotations declare it with `forebay.annotations.Category()`, `forebay.annotations.Numeric()` or `forebay.annotations.Tags()`.
-    """
+    """The kind of an attribute, as reported by [`Attributes.kinds`][forebay.annotations.Attributes]."""
     CATEGORY = "category"
     """Int codes with names."""
     NUMERIC = "numeric"
@@ -894,7 +943,7 @@ class AttrKind(Option):
 
 
 class Match(Option):
-    """How `Annotator.from_table(match=)` joins table values to dataset rows."""
+    """Choose how a table's rows are matched to the dataset's, for `Annotator.from_table(match=)`."""
     EXACT = "exact"
     """Equal to the row key."""
     BASENAME = "basename"
@@ -905,7 +954,7 @@ class Match(Option):
 
 
 class Lane(Option):
-    """What a plan view describes (`PlanView.kind`): the pipeline's lane."""
+    """The kind of data that a [`PlanView`][forebay.plan_view.PlanView] describes."""
     IMAGE = "image"
     """The image lane (`Pipeline.image`)."""
     VIDEO = "video"
@@ -923,7 +972,7 @@ class Lane(Option):
 
 
 class FindingKind(Option):
-    """The category of an `explain()` finding."""
+    """What a finding of [`Pipeline.explain`][forebay.Pipeline.explain] would improve."""
     SPEED = "speed"
     """Loader throughput."""
     COST = "cost"
@@ -933,7 +982,7 @@ class FindingKind(Option):
 
 
 class Severity(Option):
-    """How serious a `check()` issue is."""
+    """How serious an issue found by [`Pipeline.check`][forebay.Pipeline.check] is."""
     ERROR = "error"
     """The spec cannot do what it says."""
     WARNING = "warning"
