@@ -65,17 +65,20 @@ normal case rather than the exception.
 
 ## When planning helps
 
-Planning removes waiting for data when reading or decoding is what holds training back: many small reads
-against an object store, a request rate the store caps, decode that saturates the CPU cores, or batches that
-cross PCIe larger than they need to. It cannot speed up a step that the GPU limits. On a Modal machine with 4
-A100-SXM4-40GB GPUs and 32 cores, training
-ResNet-18, forebay delivered 39,154 images/s against the torch DataLoader's 14,403, and priming the data added
-nothing more, because the GPUs and DDP's gradient exchange set the pace
-([measured on 4 A100s](concepts/performance.md#measured-on-4-a100s)). [`pipe.explain()`](concepts/explain.md)
-says which case a run is in, and `pipe.ceiling(train_step)` how fast its step could go with free data. On one
-Ryzen 5 3600 with an RTX 2060 SUPER, forebay delivered timm's ImageNet augmentation 12 times faster than a torch
-`DataLoader` at its best worker count, but trained ResNet-18 only 12% faster, because the GPU set the pace
-([measured in the migration guide](guides/migrate-pytorch.md#worker-processes-against-forebay-measured)).
+Planning removes waiting for data when reading or decoding holds training back: many small reads from an object
+store, decoding that keeps every CPU core busy, or batches that cross PCIe larger than they need to be. It cannot
+speed up a step that the GPU limits.
+
+How much you gain depends on which case you are in. Two measurements of ResNet-18 training show both:
+
+| machine | torch `DataLoader` | forebay | what sets the pace with forebay |
+|---|---|---|---|
+| [4 A100s, 32 cores](concepts/performance.md#measured-on-4-a100s) | 14,403 images/s | 39,154 images/s | the GPUs |
+| [RTX 2060 SUPER, Ryzen 5 3600](guides/migrate-pytorch.md#worker-processes-against-forebay-measured) | 1,116 images/s | 1,252 images/s | the GPU |
+
+On the second machine, forebay delivers the same augmented images 12 times faster than the `DataLoader`, but the GPU cannot
+use them that fast. To find out which case a run is in, call [`pipe.explain()`](concepts/explain.md).
+`pipe.ceiling(train_step)` says how fast training could go if data took no time.
 
 ## So plan ahead
 
@@ -93,8 +96,8 @@ of the design follows from knowing the future.
   [`forebay.tune`](concepts/tuning.md) sizes how far ahead to run for your machine.
 - **The sampling distribution, up front.** [`plan_view`](guides/plan-view.md) answers SQL questions about
   any future step from the manifest and media indexes, without decoding a sample or touching a GPU. It
-  covers class balance, repeats, curriculum, and the requests and bytes of every step. `check()` finds plans that the data cannot satisfy before a
-  training run finds them for you.
+  covers class balance, repeats, curriculum, and the requests and bytes of every step. `check()` finds plans that the
+  data cannot satisfy before a training run does.
 - **Any sample, before training reaches it.** `positions_of(row)` says where a row is delivered, and
   `item_at(position)` shows that sample exactly as training will see it, crop and augmentation included, even in
   the last epoch. `batch_at(step)` rebuilds the batch a log names, on any machine

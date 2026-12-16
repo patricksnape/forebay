@@ -111,38 +111,64 @@ on the desktop (12 cores, RTX 2060 SUPER, other jobs running), at batch 256 with
 Every shape kept the batch mix of a global shuffle (the largest class held 1.2% of a batch), because the stored
 order is random.
 
-The levers, in order:
+Work through these in order:
 
-1. **Fewer, larger reads.** If the stored order is random, as `build_pack` and `prime_for` write it, a window
-   plan reads the fewest requests: `Plan(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8))`.
-   `forebay.Runs(k)` and `forebay.Blocks(b, w)` are a smaller step. A block shuffle merges the reads of the
-   batches that share its window, up to a quarter of the read arena: keep `b x w x` the mean item size under
-   `read_arena_mb / 4` (256 MiB by default), or raise `forebay.tuning.IO(read_arena_mb=)`. A dataset
-   ingested in source order has a meaningful stored order (by class, speaker or video), and runs would batch
-   near-duplicates. Prime it instead, which keeps the shuffle.
-2. **Prime onto the store.** `forebay.priming.prime_for(pipe, "s3://...")` writes a copy in the order the plan reads it
-   and measures its codec on the store itself. Read it with `reads=forebay.Reads.BLOCKS`: item reads keep one
-   request per sample. `group_rows` from 16 to 256 made no difference.
-3. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Write the data
-   as a packed dataset or index WebDataset shards ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)).
-4. **See the cost before paying it.** `pipe.tradeoffs()` lists each candidate plan's GETs per sample, its
-   estimated rate, its `$/epoch` at S3 request prices, and the diversity you give up. It ranked the shapes above
-   in the measured order but estimated rates 1.1 to 2 times too high; measure the best few with the training
-   step. S3 sustains about 5,500 GETs per prefix per second before throttling, and `explain` warns when the
-   rate nears that.
-5. **IO knobs for the store.** These are `io.io_limit` (concurrent requests), `tensor.remote_window` and
-   `tensor.remote_staged_mb` (tensor lane; size them to latency x bandwidth), `io.part_mb`, and
-   `io.max_inflight_mb` (about bandwidth x round trip). Over a 20 ms store, `forebay.tune` found +3 to
-   +23 % on the tensor lane, from `remote_window`, the part size and one IO thread. Tune against the real
-   store: by default the model assumes 25 ms and 64 streams for `s3://`.
-6. **Tensors and many small values** are read item by item, and runs, blocks and priming do not merge them.
-   Store several items per row, so that one GET serves several.
-7. **Keep the data locally after the first epoch.** `forebay.tuning.IO(cache_mb=, cache_store=)` keeps the
-   fetched items on local disk, in RAM, or in files the tensor lane reads straight into GPU memory
-   ([Reuse](https://forebay.readthedocs.io/en/latest/concepts/reuse/#the-cache-remote-data-kept-locally)). The plan decides what stays, so a cache smaller than
-   the dataset serves about its share of each later epoch, and it fetches the coming items ahead while the store
-   is idle. The batches never change. `pipe.resources()` suggests a size and a store before a run, and `explain`
-   suggests one when the loop waits; neither turns it on, since it takes disk or RAM.
+**1. Make reads fewer and larger.** If the stored order is random, as `prime_for` and `build_pack` write it, use a window
+plan. It was the fastest shape without a copy:
+
+```python
+plan = forebay.Plan(
+    ds,
+    global_batch_size=256,
+    window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8),
+)
+```
+
+`forebay.Runs(k)` and `forebay.Blocks(b, w)` are a smaller step. Blocks merge their reads only while a window of them fits
+in a quarter of the read arena, which is why `Blocks(256, 16)` needed `read_arena_mb=1024` above. Keep `b * w` times the mean
+sample size below `read_arena_mb / 4`.
+
+If the data is stored by class, speaker or video, neighbouring rows are alike, and large reads would fill batches with near
+duplicates. Prime it instead.
+
+**2. Prime onto the store.** The copy holds the samples in the order that the plan reads them:
+
+```python
+report = forebay.priming.prime_for(pipe, "s3://bucket/primed")
+train = report.pipeline
+```
+
+On an object store, this pipeline reads the copy in blocks. Reading it item by item would keep one request per sample.
+
+**3. Pack small objects.** With one object per image, every image costs a request, whatever the shuffle. Write a packed
+dataset, or index WebDataset shards ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)).
+
+**4. Compare plans before paying for them.** `pipe.tradeoffs()` estimates each plan's requests, speed, cost at S3 prices and
+diversity. It ranked the shapes above correctly, but its speeds were 1.1 to 2 times too high, so measure the best few. S3
+sustains about 5,500 requests per second per prefix, and `explain` warns when you come close.
+
+**5. Adjust the IO settings to the store.** `forebay.tune` gained 3 to 23 % on tensors over a store with 20 ms latency. Run it
+against the real store. The settings that matter are:
+
+| setting | start from |
+|---|---|
+| `io.io_limit` | the requests you need in flight: latency x requests per second |
+| `io.max_inflight_mb` | bandwidth x round-trip time |
+| `io.part_mb` | the default, 8 |
+| `tensor.remote_window`, `tensor.remote_staged_mb` | latency x bandwidth, for tensor columns |
+
+**6. Store several small values per row.** Small tensors and values are read row by row, and runs, blocks and priming do not
+merge them.
+
+**7. Keep the data locally.** From the second epoch on, a cache on disk, in memory or read directly into the GPU replaces the
+store:
+
+```python
+tuning = forebay.Tuning(io=forebay.tuning.IO(cache_mb=200_000))
+```
+
+A cache smaller than the dataset serves about its share of each epoch. `pipe.resources()` suggests a size. forebay never
+turns the cache on by itself, because it takes disk or memory ([Reuse](https://forebay.readthedocs.io/en/latest/concepts/reuse/#the-cache-remote-data-kept-locally)).
 
 These numbers come only from a local S3-compatible store with added latency. They leave out the CPU cost of
 TLS and real S3's per-prefix limits. A folder of videos on S3 is indexed by downloading each object whole
@@ -150,50 +176,39 @@ the first time, and `explain` says so. Ingest such folders once ([Video](https:/
 
 ## One GPU
 
-Start with the defaults, run `pipe.explain()`, and change what its first finding says. The usual path is:
+Start with the defaults, run `pipe.explain()`, and change what its first finding says. Usually that means, in order:
 
-- run `forebay.tune` once per machine and pipeline shape, and pass the result with
-  `pipe.to_torch(..., tuning=forebay.Tuning.load(path))` or `pipe.tuned(t)`;
-- run `forebay.priming.prime_for` when the loader is decode-bound;
-- run `ceiling(step)` to see how far a faster loader could go.
+1. Run `forebay.tune` once, and load its result in training.
+2. Prime the dataset, if decoding is the limit. Then tune again, because a tuning fits one machine and one pipeline.
+3. Run `pipe.ceiling(step)` to see how much faster training could still get.
 
-A tuning belongs to one machine and one pipeline shape, so tune again after priming or after changing GPU.
+```python
+tuning = forebay.Tuning.load("tuning.json")
+pipe = pipe.to_torch("cuda:0", tuning=tuning)
+```
 
-The batches in flight are set by `loader.lookahead` (default 4, swept by `forebay.tune`) and
-`loader.max_batches_out` (default 4). Batches your loop keeps alive, such as a list of tensors, hold their
-buffers, and the lane makes more when your loop holds them all ([Memory](https://forebay.readthedocs.io/en/latest/concepts/memory/#what-holding-batches-costs)).
+Batches that your loop keeps alive, such as a list of tensors, hold their buffers, and forebay then allocates more
+([Memory](https://forebay.readthedocs.io/en/latest/concepts/memory/#what-holding-batches-costs)).
 
 ## Several GPUs, one process per GPU (torchrun)
 
-Every rank builds the same `Plan` with `world_size=world_size, rank=rank` and reads its slice of each global batch
-([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)); `batch` is the global batch size. The ranks' pipelines share
-nothing, so what they compete for is the machine's cores.
+Every process builds the same plan with its own rank, and reads its share of each global batch
+([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)). The processes share nothing else, so they compete for the machine's cores. How
+forebay divides these depends on how the processes are started:
 
-By default a data-parallel GPU pipeline takes its share of them: `forebay.host.cores()` divided by the
-number of ranks on the node. forebay counts those ranks as the GPUs the process sees, up to the world size.
-Under `torchrun`, where every rank sees every GPU of its node, eight ranks on a 32-core, 8-GPU node take 4
-decode threads each.
+| each process sees | decode threads by default | what to do |
+|---|---|---|
+| all GPUs of the machine, as under `torchrun` | the machine's cores divided by the number of ranks on it | nothing |
+| only its own GPU (`CUDA_VISIBLE_DEVICES` per rank) | **all** cores, because forebay cannot count the ranks | set the threads |
+| only its own GPU, pinned to its own cores, as by SLURM's `--cpu-bind` | its own cores | nothing |
+| all GPUs, but pinned to its own cores | its own cores, divided again | set the threads |
 
-When each rank sees only its own GPU (`CUDA_VISIBLE_DEVICES` set per rank), forebay cannot count the ranks,
-and each rank takes every core. Give each rank its cores with `forebay.tuning.Loader(threads=)`, or state them
-with `forebay.host.limits(cores=)`: stated cores are the process's own share, and forebay does not divide them
-again. A scheduler that pins each rank to its cores, such as SLURM with `--cpu-bind`, is a special case.
-`forebay.host.cores()` reads the pinned affinity mask, and a rank that sees only its own GPU then takes
-exactly its cores. A pinned rank that still sees every GPU of the node has its share divided again among
-them, so state its cores or threads.
+To set the threads, pass them in the tuning, or tell forebay which cores the process owns with
+`forebay.host.limits(cores=...)`:
 
 ```python
-pipe = (
-    forebay.Pipeline(plan)
-    .image()
-    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-    .to_torch(
-        local,
-        tuning=forebay.Tuning(
-            loader=forebay.tuning.Loader(threads=cores_for_this_rank)
-        ),
-    )
-)
+loader = forebay.tuning.Loader(threads=cores_for_this_rank)
+pipe = pipe.to_torch(local_rank, tuning=forebay.Tuning(loader=loader))
 ```
 
 Pinning each rank to its own cores was the fastest layout measured (below). Under torchrun, a rank can pin itself
