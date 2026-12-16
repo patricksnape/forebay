@@ -1,11 +1,13 @@
 """One conformance suite for every executor, the fused ones included.
 
 Each executor (image on the CPU and the GPU, image with fields, image with tensors, raw and compressed tensors,
-fields, list fields alone and beside tensors, tokens, the Python stage, a decode lane (point clouds), audio, video
-with its audio, 3-D patches) runs the same checks on a small dataset:
+fields, list fields alone and beside tensors, tokens, the Python stage, the decode lanes (point clouds, npy arrays,
+a conversation's image tiles beside its token fields), Zarr windows with their origins, audio, video with its audio,
+3-D patches) runs the same checks on a small dataset:
 
 - slot alignment: every per-sample output has one entry per delivered sample, as its declaration says, and where the
-  payload encodes its row (images, tensors, fields) slot i of every output is row `batch["row"][i]`;
+  payload encodes its row (images, tensors, fields, decoded arrays, image tiles, windows) slot i of every output is
+  row `batch["row"][i]`;
 - valid prefix: under `Last.PARTIAL` an epoch delivers each planned sample once, the last step only its real ones,
   and every rank delivers the same number of steps;
 - preview equals delivery: `batch_at` makes the batches the loop delivers, the epoch's tail included;
@@ -27,6 +29,7 @@ import forebay
 from forebay import writer
 from forebay.options import Codec, DType
 
+VLM = "HuggingFaceTB/SmolVLM-256M-Instruct"
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
 media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 ROWS = 10
@@ -101,6 +104,56 @@ class Data:
         writer.write(str(d), {"cloud": writer.Blob(), "uid": np.int64},
                      [{"cloud": [ply(cloud(i)) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
         return str(d)
+
+    @staticmethod
+    def _arrays(d: Path) -> str:
+        """Row i: a .npy blob of `_array_of(i)` and a uid of 2**53 + i."""
+        from test_decoders import npy
+
+        writer.write(str(d), {"emb": writer.Blob(), "uid": np.int64},
+                     [{"emb": [npy(_array_of(i)) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
+        return str(d)
+
+    @staticmethod
+    def _chats(d: Path) -> str:
+        """Row i: a conversation with i % 3 solid 10 * i images, tokenized by SmolVLM's processor (skipped without
+        transformers or the processor)."""
+        import json
+
+        transformers = pytest.importorskip("transformers")
+        try:
+            processor = transformers.AutoProcessor.from_pretrained(VLM)
+        except OSError as e:  # (no network and not in the cache)
+            pytest.skip(f"{VLM}: {e}")
+        with open(d / "chat.jsonl", "w") as f:
+            for i in range(ROWS):
+                paths = []
+                for j in range(i % 3):
+                    p = d / f"{i}-{j}.png"
+                    Image.fromarray(np.full((20 + 7 * j, 24 + 5 * i, 3), 10 * i, np.uint8)).save(p)
+                    paths.append(str(p))
+                content = [{"type": "image"}] * len(paths) + [{"type": "text", "text": f"Row {i}."}]
+                f.write(json.dumps({"messages": [{"role": "user", "content": content},
+                                                 {"role": "assistant", "content": [{"type": "text", "text": "Ok."}]}],
+                                    "images": paths}) + "\n")
+        forebay.index.tokenize(str(d / "ds"), str(d / "chat.jsonl"), processor,
+                               column=forebay.index.Chat(images="images"))
+        return str(d / "ds")
+
+    @staticmethod
+    def _windows(d: Path) -> str:
+        """A Zarr v3 array whose value at (t, la, lo) is `_at(t, la, lo)`, in chunks the windows straddle; ROWS
+        windows (5 along time, 2 along lat, 1 along lon, row-major)."""
+        zarr = pytest.importorskip("zarr")
+
+        store = str(d / "store.zarr")
+        root = zarr.open_group(store, mode="w", zarr_format=3)
+        a = root.create_array("v", shape=(8, 6, 4), chunks=(4, 4, 4), dtype="float32",
+                              dimension_names=("time", "lat", "lon"))
+        a[:] = _at(*np.meshgrid(np.arange(8), np.arange(6), np.arange(4), indexing="ij"))
+        forebay.index.zarr(str(d / "w"), store, "v",
+                           forebay.Window({"time": 4, "lat": 3, "lon": 4}, {"time": 1, "lat": 3, "lon": 4}))
+        return str(d / "w")
 
     @staticmethod
     def _tokens(d: Path) -> str:
@@ -190,6 +243,41 @@ def _clouds(b: dict[str, Any]) -> None:
         np.testing.assert_array_equal(np.asarray(b["points"])[off[i]:off[i + 1]], cloud(r))
 
 
+def _array_of(i: int) -> np.ndarray:
+    """Row i's array: i % 3 rows of 4 float32 values, 100 * i + k at flat index k."""
+    return (np.arange(4 * (i % 3), dtype=np.float32) + 100 * i).reshape(-1, 4)
+
+
+def _arrays(b: dict[str, Any]) -> None:
+    off = np.asarray(b[forebay.keys.offsets_of("emb")])
+    for i, r in enumerate(np.asarray(b["row"]).tolist()):
+        np.testing.assert_array_equal(np.asarray(b["emb"])[off[i]:off[i + 1]], _array_of(r))
+
+
+def _tiles(b: dict[str, Any]) -> None:
+    """Row r's slot: r % 3 images, its frames (each image's tiles) all of the solid 10 * r."""
+    frames = np.asarray(b[forebay.keys.offsets_of("images")])
+    tiles = np.asarray(b[forebay.keys.offsets_of("image_tiles")])
+    for i, r in enumerate(np.asarray(b["row"]).tolist()):
+        assert tiles[i + 1] - tiles[i] == r % 3, (i, r)
+        assert int(np.asarray(b["image_tiles"])[tiles[i]:tiles[i + 1]].sum()) == frames[i + 1] - frames[i], (i, r)
+        assert (np.asarray(b["images"])[frames[i]:frames[i + 1]] == 10 * r).all(), (i, r)
+
+
+def _at(t: Any, la: Any, lo: Any) -> Any:
+    return (10000 * t + 100 * la + lo).astype(np.float32)
+
+
+def _window(b: dict[str, Any]) -> None:
+    """Row r's slot: the window at (r // 2, 3 * (r % 2), 0), its origin fields and its values from it."""
+    v = np.asarray(b["v"])
+    for i, r in enumerate(np.asarray(b["row"]).tolist()):
+        t, la = r // 2, 3 * (r % 2)
+        assert (int(b["time"][i]), int(b["lat"][i]), int(b["lon"][i])) == (t, la, 0), (i, r)
+        np.testing.assert_array_equal(v[i], _at(*np.meshgrid(np.arange(t, t + 4), np.arange(la, la + 3),
+                                                              np.arange(4), indexing="ij")))
+
+
 def _image(p: forebay.Plan) -> forebay.Pipeline:
     return forebay.Pipeline(p).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
 
@@ -208,6 +296,11 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
                      [_tensor, _hist], 4),
     "pointcloud": ("clouds", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("pointcloud", column="cloud"))
                    .fields("uid"), [_clouds, _uid], 4),
+    "npy": ("arrays", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("npy", column="emb", options={
+        "dtype": "float32", "row": [4]})).fields("uid"), [_arrays, _uid], 4),
+    "image_tiles": ("chats", lambda p: forebay.Pipeline(p).lane(forebay.Decoder(
+        "image_tiles", column=forebay.index.Chat.IMAGES)).fields(*forebay.index.Chat.COLUMNS), [_tiles], 4),
+    "zarr": ("windows", lambda p: forebay.Pipeline(p).windows().fields("time", "lat", "lon"), [_window], 4),
     "python": ("images", lambda p: forebay.Pipeline(p).python(lambda s: {"r": np.int64(s["row"])}, columns=()),
                [lambda b: np.testing.assert_array_equal(np.asarray(b["r"]), np.asarray(b["row"]))], 4),
     "tokens": ("tokens", lambda p: forebay.Pipeline(p).tokens(16), [], 4),
