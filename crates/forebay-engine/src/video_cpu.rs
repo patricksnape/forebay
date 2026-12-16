@@ -7,7 +7,7 @@
 //! decoders, so a clip comes out byte-identical whichever decoder handled it.
 //!
 //! Without CUDA (the video lane on [`Device::Cpu`](crate::Device::Cpu)) the worker converts and
-//! resizes on its own thread instead ([`forebay_cuda::color::convert_host`], the kernel's maths)
+//! resizes on its own thread instead ([`crate::video_color::convert_host`], the kernel's maths)
 //! straight from the decoded picture into the host batch.
 use std::collections::HashMap;
 use std::ptr;
@@ -16,8 +16,8 @@ use std::sync::Arc;
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream};
 use ffmpeg_sys_next as ff;
 use forebay_core::arena::Region;
-use forebay_cuda::pinned::PinnedRegion;
-use forebay_cuda::{ColorParams, Matrix};
+use forebay_gpu::pinned::PinnedRegion;
+use forebay_gpu::{ColorParams, Matrix};
 use forebay_index::VideoCodec;
 
 /// An item's decode runs: Annex-B parameter sets, then (access unit, pts) in decode order.
@@ -176,7 +176,7 @@ struct WorkerCuda {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
     /// NV12 / 4:4:4 -> RGB (forebay.kernels.color: the decoders' conversion).
-    convert: forebay_cuda::color::ColorConvert,
+    convert: forebay_gpu::color::ColorConvert,
     ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
     slot: usize,
 }
@@ -197,7 +197,7 @@ impl CpuWorker {
             Some(ctx) => {
                 let stream = ctx.new_stream().map_err(|e| e.to_string())?;
                 let convert =
-                    forebay_cuda::color::ColorConvert::load(&ctx).map_err(|e| e.to_string())?;
+                    forebay_gpu::color::ColorConvert::load(&ctx).map_err(|e| e.to_string())?;
                 Some(WorkerCuda {
                     ctx,
                     stream,
@@ -362,14 +362,14 @@ impl CpuWorker {
                     data: d,
                     width: w as u32,
                     height: h as u32,
-                    format: forebay_cuda::FrameFormat::Yuv444,
+                    format: forebay_gpu::FrameFormat::Yuv444,
                     color,
                 },
             );
         }
         let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &cu.stream);
         let (pu, pv) = (py + (w * h) as u64, py + (2 * w * h) as u64);
-        let planes = forebay_cuda::color::Planes::Yuv444 {
+        let planes = forebay_gpu::color::Planes::Yuv444 {
             y: py,
             u: pu,
             v: pv,
@@ -402,7 +402,7 @@ impl CpuWorker {
     }
 
     /// A worker without CUDA: convert + resize the decoded picture on this thread straight into
-    /// its host output frames (the GPU kernel's maths: [`forebay_cuda::color::convert_host`]).
+    /// its host output frames (the GPU kernel's maths: [`crate::video_color::convert_host`]).
     #[allow(clippy::too_many_arguments)]
     fn convert_host(
         &mut self,
@@ -423,7 +423,7 @@ impl CpuWorker {
             let pitch = f.linesize[p] as usize;
             (std::slice::from_raw_parts(f.data[p], pitch * rows), pitch)
         };
-        let planes = forebay_cuda::color::HostPlanes {
+        let planes = crate::video_color::HostPlanes {
             y: plane(0, h),
             u: plane(1, ch),
             v: plane(2, ch),
@@ -443,7 +443,7 @@ impl CpuWorker {
         // SAFETY: each dst is an output frame (3 x oh x ow bytes) of the host batch, this item's
         // slot alone (no other worker writes it); the frames of one target are distinct.
         let out = unsafe { std::slice::from_raw_parts_mut(first as *mut u8, n) };
-        forebay_cuda::color::convert_host(
+        crate::video_color::convert_host(
             planes,
             w,
             h,
@@ -558,14 +558,14 @@ impl CpuWorker {
                     data: d,
                     width: w as u32,
                     height: h as u32,
-                    format: forebay_cuda::FrameFormat::Nv12Even,
+                    format: forebay_gpu::FrameFormat::Nv12Even,
                     color,
                 },
             );
         }
         let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &cu.stream);
         let chroma = src + (pw * he) as u64;
-        let planes = forebay_cuda::color::Planes::Nv12 { luma: src, chroma };
+        let planes = forebay_gpu::color::Planes::Nv12 { luma: src, chroma };
         for &dst in &t.dst {
             // SAFETY: src / chroma hold the NV12 frame (pitch pw, he rows + he / 2 chroma rows); dst
             // is a 3 x oh x ow output frame inside the batch buffer; both on this worker's stream.

@@ -1,5 +1,5 @@
 //! Run-time selection of the per-image bodies' instruction set ([`multiversion!`]), also used by
-//! other crates' CPU code (forebay_cuda's host colour conversion).
+//! other crates' CPU code (forebay_engine's host colour conversion of video frames).
 
 /// Whether this CPU runs the AVX2 + FMA bodies (x86-64; detected once, then cached by std).
 #[cfg(target_arch = "x86_64")]

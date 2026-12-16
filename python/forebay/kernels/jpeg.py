@@ -1,6 +1,6 @@
 """JPEG planes (nvJPEG NVJPEG_OUTPUT_YUV: Y, Cb, Cr at their sampled sizes) -> interleaved RGB.
 
-With libjpeg-turbo's default arithmetic (the Triton port of forebay-cuda's jpeg_ycc.cu): jdsample.c's
+With libjpeg-turbo's default arithmetic (the Triton port of forebay-gpu's jpeg_ycc.cu): jdsample.c's
 upsamplers (h2v1 / h2v2 / h1v2 fancy, replication otherwise, fullsize for 4:4:4) and jdcolor.c's
 integer YCbCr -> RGB. Every layout then differs from the CPU decoder only by nvJPEG's IDCT."""
 import triton

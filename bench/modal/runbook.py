@@ -725,7 +725,7 @@ def step_gpu_alone():
 
 def step_engine_bench():
     """Is the JPEG engine limited per image or per pixel? The same 1,536 in500 cells (256^2) as singles and as
-    2x2 / 4x4 / 8x8 tiles, decoded by forebay_cuda's BatchDecoder (examples/nvjpeg_batch_bench)."""
+    2x2 / 4x4 / 8x8 tiles, decoded by forebay_gpu's BatchDecoder (examples/nvjpeg_batch_bench)."""
     link()
     tiles = ROOT + "/local/tiles"
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/make_tiles.py",

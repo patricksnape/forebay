@@ -1,5 +1,5 @@
 //! The fused augment stage run from Rust: per batch, the draws (forebay_plan::augment), one packed
-//! parameter upload and the Triton kernels (forebay.kernels.augment through forebay_cuda::triton),
+//! parameter upload and the Triton kernels (forebay.kernels.augment through forebay_gpu::triton),
 //! all on the caller's stream (PyTorch's current stream) with no Python in between. The Python
 //! stage makes one call per batch and column (forebay.augment.fused uses it on CUDA; the
 //! Triton-from-Python path stays as the reference).
@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use cudarc::driver::CudaContext;
-use forebay_cuda::triton;
+use forebay_gpu::triton;
 use forebay_plan::augment::{
     AugFlag, AugSpec, GeoOp, RaKind, RaSpec, augment_params, geometric_params, ra_geo_matrix,
     randaugment_draws,

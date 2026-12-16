@@ -32,7 +32,7 @@
 use cudarc::driver::{CudaContext, sys};
 use forebay_core::stats::process_cpu_seconds;
 use forebay_core::{Arena, Buf};
-use forebay_cuda::pinned::pinned_arena;
+use forebay_gpu::pinned::pinned_arena;
 use forebay_io::sim::fill_expected;
 use forebay_io::{
     Config, FileTransport, ObjectStoreTransport, Read, Scheduler, StreamOpts, Transport, s3_store,

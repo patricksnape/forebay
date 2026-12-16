@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use forebay_core::Region;
 use forebay_cpu::half::{bf16, f16};
 use forebay_cpu::{Planes, Pool};
-use forebay_cuda::pinned::PinnedRegion;
 use forebay_engine::{DType, Imported, Memory};
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_plan::augment::{
     GeoOp, Role, dense, intrinsics_maps, point_maps, point_perm, warp_flags, warp_params,
 };

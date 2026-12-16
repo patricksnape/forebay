@@ -6,7 +6,7 @@ licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Third-party notices are listed below as dependencies or borrowed code are added.
 
-crates/forebay-cuda/vendor/ffnvcodec/
+crates/forebay-gpu/vendor/ffnvcodec/
   NVIDIA Video Codec SDK interface headers as packaged by FFmpeg's nv-codec-headers
   (https://github.com/FFmpeg/nv-codec-headers, tag n13.1.15.0).
   Copyright (c) 2010-2026 NVIDIA Corporation. MIT licence (see the notice in each header).

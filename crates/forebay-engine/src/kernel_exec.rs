@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use cudarc::driver::{CudaContext, CudaSlice, DevicePtr, sys};
-use forebay_cuda::triton::{self, Arg};
+use forebay_gpu::triton::{self, Arg};
 use forebay_plan::kernel::{BindKind, KernelSpec, eval, shape};
 
 use crate::device::{DType, DeviceTensor, Imported, Memory, View};

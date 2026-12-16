@@ -21,7 +21,7 @@ use std::time::Duration;
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::BufMut;
 use forebay_core::arena::Region;
-use forebay_cuda::{Codec, Decoder, DecoderConfig, Output};
+use forebay_gpu::{Codec, Decoder, DecoderConfig, Output};
 use forebay_index::{FrameGroup, MediaIndex, VideoCodec, VideoTrack, plan_frames};
 use forebay_io::{
     Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport,
@@ -37,7 +37,7 @@ use crate::device::{
 };
 use crate::video_source::{IndexStats, Indexes, VideoRows, folder_rows, s3_folder_rows};
 use crate::{Error, Result};
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_runtime::dataset::Dataset;
 
 /// How the T frames of a clip are spaced.
@@ -1030,9 +1030,9 @@ struct Batch {
     skipped: AtomicUsize,
     end_position: std::sync::atomic::AtomicU64,
     /// Pinned float32 [B, C, S] audio for the batch (when configured).
-    audio: Option<Arc<forebay_cuda::pinned::PinnedRegion>>,
+    audio: Option<Arc<forebay_gpu::pinned::PinnedRegion>>,
     /// The feature windows, [B, rows, row_bytes], and the rows each slot really holds (when configured).
-    feats: Vec<Arc<forebay_cuda::pinned::PinnedRegion>>,
+    feats: Vec<Arc<forebay_gpu::pinned::PinnedRegion>>,
     feat_len: Mutex<Vec<Vec<i64>>>,
     /// Slots served from the decoded pool (by next_batch, on the lane stream).
     hits: Mutex<Vec<PoolHit>>,
@@ -1129,7 +1129,7 @@ impl Session {
                 stream.wait(ev).map_err(|e| e.to_string())?;
             }
             // Frames by pts as they come out (display order within each run).
-            let mut got: HashMap<i64, forebay_cuda::Frame> = HashMap::new();
+            let mut got: HashMap<i64, forebay_gpu::Frame> = HashMap::new();
             for (g, buf) in groups.iter().zip(bufs.iter_mut()) {
                 let lo = *g.keep.first().ok_or("empty group")?;
                 let hi = *g.keep.last().ok_or("empty group")? + 1;
@@ -1301,7 +1301,7 @@ fn verify(
     groups: &[FrameGroup],
     bufs: &[BufMut],
     shown: &[i64],
-    got: &HashMap<i64, forebay_cuda::Frame>,
+    got: &HashMap<i64, forebay_gpu::Frame>,
     stream: &Arc<CudaStream>,
 ) -> std::result::Result<(), String> {
     stream.synchronize().map_err(|e| e.to_string())?;

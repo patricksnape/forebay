@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use cudarc::driver::CudaContext;
-use forebay_cuda::triton;
+use forebay_gpu::triton;
 use forebay_plan::augment::{GeoOp, GeoParams, M3, Role, WarpFlag, geometric_params, inv3, matmul};
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 

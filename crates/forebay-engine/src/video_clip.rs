@@ -1,5 +1,5 @@
 //! Decode one planned clip from the bytes of its byte range (no demuxer at read time).
-use crate::{DecodeError, Decoder, Frame};
+use forebay_gpu::{DecodeError, Decoder, Frame};
 use forebay_index::{ClipPlan, VideoTrack, annexb};
 
 #[derive(Debug, thiserror::Error)]

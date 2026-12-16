@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # GPU tests (no GPU runner in CI): run on a CUDA machine before pushing GPU-path changes.
 #   ci/gpu-tests.sh PYTHON   (a venv with torch; the forebay wheel is built and installed into it)
-# Runs: forebay-cuda / engine tests with FOREBAY_GPU_TESTS=1 (NVDEC bit-exactness, A/V sync, RGB
+# Runs: forebay-gpu / engine tests with FOREBAY_GPU_TESTS=1 (NVDEC bit-exactness, A/V sync, RGB
 # kernels), the Python tests with the GPU ones enabled, the Triton flow augmentation check, and the
 # FBZC GPU-vs-CPU equivalence on Sintel when those datasets exist.
 set -euo pipefail
 PY=${1:?usage: ci/gpu-tests.sh PYTHON}
 cd "$(dirname "$0")/.."
 export FOREBAY_GPU_TESTS=1
-cargo test --release -p forebay-cuda -p forebay-runtime -p forebay-engine -p forebay-codec
+cargo test --release -p forebay-gpu -p forebay-runtime -p forebay-engine -p forebay-codec
 (cd python && touch src/lib.rs && maturin build --release --features cuda -i "$PY" -o ../target/wheels-gpu)
 "$PY" -m pip install -q --force-reinstall --no-deps "$(ls -t target/wheels-gpu/*.whl | head -1)" 2>/dev/null \
   || ${UV:-uv} pip install -q --python "$PY" --force-reinstall --no-deps "$(ls -t target/wheels-gpu/*.whl | head -1)"

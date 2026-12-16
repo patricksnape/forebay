@@ -4,7 +4,7 @@
 //!   decode_clips <file.h264> <pkts.csv: size,pos,flags> --fps 24 --clip-frames 24 --n 500
 //!                [--aligned] [--seed 0]
 //! Assumes no B-frames (decode order == display order), true for the NVENC test variants.
-use forebay_cuda::{Codec, Decoder, DecoderConfig};
+use forebay_gpu::{Codec, Decoder, DecoderConfig};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

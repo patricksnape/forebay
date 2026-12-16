@@ -33,7 +33,7 @@ fn state() -> u8 {
         return s;
     }
     let mut s = 1;
-    if forebay_cuda::nvtx::enabled() {
+    if forebay_gpu::nvtx::enabled() {
         s |= NVTX;
     }
     STATE.store(s, Relaxed);
@@ -151,7 +151,7 @@ pub struct Span {
 pub fn span(name: &'static CStr) -> Span {
     let st = state();
     if st & NVTX != 0 {
-        forebay_cuda::nvtx::push(name);
+        forebay_gpu::nvtx::push(name);
     }
     Span {
         name,
@@ -172,7 +172,7 @@ impl Span {
 impl Drop for Span {
     fn drop(&mut self) {
         if self.st & NVTX != 0 {
-            forebay_cuda::nvtx::pop();
+            forebay_gpu::nvtx::pop();
         }
         if self.st & RECORD != 0 {
             push_event(Event {

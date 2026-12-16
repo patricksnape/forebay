@@ -21,6 +21,8 @@ mod px_resize;
 pub mod tensor;
 pub mod tokens;
 pub mod video;
+pub mod video_clip;
+pub mod video_color;
 mod video_cpu;
 #[doc(hidden)]
 pub mod zarr;

@@ -1,0 +1,24 @@
+[package]
+name = "forebay-gpu"
+description = "forebay's GPU services: device and pinned memory, NVDEC, nvJPEG, nvJPEG2000, nvTIFF and nvCOMP wrappers, the Triton kernel launcher, DLPack, NVTX."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
+libloading = "0.9"
+thiserror = "2"
+forebay-core = { workspace = true }
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+md-5 = "0.10"

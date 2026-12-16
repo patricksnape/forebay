@@ -28,7 +28,7 @@ use crate::device::{
 };
 use crate::{Error, Result};
 use forebay_core::arena::Region;
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_runtime::dataset::Dataset;
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{
@@ -975,9 +975,9 @@ struct Queued {
 /// in one call), then the byte unshuffle kernel the image lane uses for FBZC extras. Items that
 /// need no unshuffle decompress straight into their slot.
 struct GpuDecode {
-    nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
-    zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
-    unshuffle: forebay_cuda::triton::Kernel,
+    nvcomp: Arc<forebay_gpu::nvcomp::Nvcomp>,
+    zstd: Option<forebay_gpu::nvcomp::ZstdBatch>,
+    unshuffle: forebay_gpu::triton::Kernel,
     /// Host copy of a call's device bytes: [nvCOMP tables | statuses | compressed chunks].
     host: Vec<u8>,
     /// Device copy of `host`.
@@ -1059,7 +1059,7 @@ impl Copier {
 
     /// Decompress `items` into their slots: per item its decoded bytes, None when a chunk failed.
     fn decode_gpu(&mut self, items: &[Queued]) -> Result<Vec<Option<usize>>> {
-        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+        use forebay_gpu::triton::Arg::{I32, I64, Ptr};
         let Some(cuda) = self.cuda.clone() else {
             return Err(Error::Other("GPU decompression without a CUDA lane".into()));
         };
@@ -1179,12 +1179,12 @@ impl Copier {
                 put += f.len().next_multiple_of(in_align);
             }
         }
-        for (k, w) in forebay_cuda::nvcomp::table_words(&table).iter().enumerate() {
+        for (k, w) in forebay_gpu::nvcomp::table_words(&table).iter().enumerate() {
             g.host[8 * k..8 * k + 8].copy_from_slice(&w.to_le_bytes());
         }
         if g.zstd.as_ref().is_none_or(|z| z.max_chunks() < chunks) {
             g.zstd = Some(
-                forebay_cuda::nvcomp::ZstdBatch::new(
+                forebay_gpu::nvcomp::ZstdBatch::new(
                     g.nvcomp.clone(),
                     stream,
                     chunks + chunks / 4,
@@ -1861,7 +1861,7 @@ where
         let lane_locs = locs.clone();
         let arena_bytes = arena_size(&cfg);
         let arena = match &ctx {
-            Some(c) => forebay_cuda::pinned::local_pinned_arena(c, arena_bytes)?,
+            Some(c) => forebay_gpu::pinned::local_pinned_arena(c, arena_bytes)?,
             None => forebay_core::Arena::heap(arena_bytes),
         };
         let io_cfg = cfg.tuning.io(IoConfig {
@@ -1901,10 +1901,10 @@ where
         let gpu_decode = match (&ctx, &stream) {
             (Some(ctx), Some(stream)) if cfg.tensors.iter().any(|s| s.gpu_decompress) => {
                 Some(GpuDecode {
-                    nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
+                    nvcomp: forebay_gpu::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                         .map_err(Error::Other)?,
                     zstd: None,
-                    unshuffle: forebay_cuda::triton::load(ctx, "blob_unshuffle")?,
+                    unshuffle: forebay_gpu::triton::load(ctx, "blob_unshuffle")?,
                     host: Vec::new(),
                     stage: stream.alloc_zeros::<u8>(1)?,
                     region: stream.alloc_zeros::<u8>(1)?,

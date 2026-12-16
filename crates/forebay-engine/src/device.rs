@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Region;
-use forebay_cuda::dlpack::{DLDataType, DLDevice, DLManagedTensor, DLTensor};
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::dlpack::{DLDataType, DLDevice, DLManagedTensor, DLTensor};
+use forebay_gpu::pinned::PinnedRegion;
 
 use crate::{Error, Result};
 

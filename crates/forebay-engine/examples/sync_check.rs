@@ -5,7 +5,7 @@
 //!   (2) sync: beep onset in forebay's audio vs the flash frame's pts in forebay's video.
 //!
 //!   sync_check <files...>
-use forebay_cuda::{Codec, Decoder, DecoderConfig};
+use forebay_gpu::{Codec, Decoder, DecoderConfig};
 use forebay_index::{VideoCodec, plan_clip};
 use std::process::Command;
 
@@ -145,7 +145,7 @@ pub fn run(files: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
                 .iter()
                 .position(|x| x.abs() > 0.4)
                 .map(|i| t0 + i as f64 / sr - bias);
-            let frames = forebay_cuda::clip::decode_clip(&mut vd, v, &plan, &mut buf)?;
+            let frames = forebay_engine::video_clip::decode_clip(&mut vd, v, &plan, &mut buf)?;
             let mut flash = None;
             for f in &frames {
                 let mut y = vec![0u8; (f.width * f.height) as usize];

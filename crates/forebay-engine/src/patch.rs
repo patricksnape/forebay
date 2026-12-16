@@ -24,7 +24,7 @@ use std::time::Duration;
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Arena;
 use forebay_core::{Buf, Region};
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{
     Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle,
@@ -1418,9 +1418,9 @@ fn stage_slot(
 /// GPU-mode device state: nvCOMP, its batch decompressor, the gather kernel, the device copy of
 /// staging and the decompressed-chunk region.
 struct PatchGpu {
-    nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
-    zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
-    gather: forebay_cuda::triton::Kernel,
+    nvcomp: Arc<forebay_gpu::nvcomp::Nvcomp>,
+    zstd: Option<forebay_gpu::nvcomp::ZstdBatch>,
+    gather: forebay_gpu::triton::Kernel,
     dstage: cudarc::driver::CudaSlice<u8>,
     dec: Option<cudarc::driver::CudaSlice<u8>>,
 }
@@ -1488,7 +1488,7 @@ struct PatchCuda {
     stream: Arc<CudaStream>,
     pools: (BufferPool, BufferPool),
     /// With intensity: the batch in the stored dtype (read by the kernel into the float32 image), and the kernel.
-    intensity: Option<Arc<(CudaSlice<u8>, forebay_cuda::triton::Kernel)>>,
+    intensity: Option<Arc<(CudaSlice<u8>, forebay_gpu::triton::Kernel)>>,
 }
 
 impl PatchLane {
@@ -1611,7 +1611,7 @@ impl PatchLane {
                 );
                 let intensity = match cfg.intensity {
                     Some(_) => {
-                        let k = forebay_cuda::triton::load(
+                        let k = forebay_gpu::triton::load(
                             &ctx,
                             &format!("patch_intensity_{}", dtype.short()),
                         )?;
@@ -1638,10 +1638,10 @@ impl PatchLane {
         let free = HostFree::of(regions, stage_bytes, ctx.as_ref(), &waiting);
         let gpu = if let (true, Some(PatchCuda { ctx, stream, .. })) = (cfg.gpu_decompress, &cuda) {
             Some(PatchGpu {
-                nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
+                nvcomp: forebay_gpu::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                     .map_err(Error::Other)?,
                 zstd: None,
-                gather: forebay_cuda::triton::load(ctx, "patch_gather")?,
+                gather: forebay_gpu::triton::load(ctx, "patch_gather")?,
                 // SAFETY: written by the H2D of each step before any kernel reads it.
                 dstage: unsafe { stream.alloc::<u8>(stage_bytes) }?,
                 dec: None,
@@ -2099,7 +2099,7 @@ impl PatchLane {
                 if let (Some(sk), Some(it)) = (&intensity, &self.cfg.intensity) {
                     let n = (b * self.channels as usize * vox) as i64;
                     let (a0, scale, b0, lo, hi) = it.coefficients();
-                    use forebay_cuda::triton::Arg::{F32, I32, I64, Ptr};
+                    use forebay_gpu::triton::Arg::{F32, I32, I64, Ptr};
                     let k = &sk.1;
                     // SAFETY: forebay.kernels.patch.patch_intensity; the scratch holds the batch's n stored values
                     // (written above on this stream) and `img` n float32 values.
@@ -2252,7 +2252,7 @@ impl PatchLane {
         pi: u64,
         pl: u64,
     ) -> Result<(usize, usize)> {
-        use forebay_cuda::kernels::{PatchChunkDesc, PatchSlotDesc};
+        use forebay_gpu::kernels::{PatchChunkDesc, PatchSlotDesc};
 
         let _s = forebay_runtime::trace::span(c"patch.gpu").arg("step", bt.step);
         let g = self.gpu.as_mut().unwrap();
@@ -2354,7 +2354,7 @@ impl PatchLane {
         drop(slots);
         bt.fails.fetch_add(fails, Relaxed);
         // Tables, statuses and descriptors after the staged chunks, uploaded with them.
-        let words = forebay_cuda::nvcomp::table_words(&frames);
+        let words = forebay_gpu::nvcomp::table_words(&frames);
         let mut at = bt.gpu_used.load(Relaxed).next_multiple_of(64);
         let mut put = |bytes: &[u8], align: usize| -> Result<usize> {
             let o = at.next_multiple_of(align);
@@ -2402,7 +2402,7 @@ impl PatchLane {
             .is_none_or(|z| z.max_chunks() < frames.len())
         {
             g.zstd = Some(
-                forebay_cuda::nvcomp::ZstdBatch::new(
+                forebay_gpu::nvcomp::ZstdBatch::new(
                     g.nvcomp.clone(),
                     stream,
                     frames.len() + frames.len() / 4 + 16,
@@ -2441,7 +2441,7 @@ impl PatchLane {
             padv |= (*b as u64) << (8 * k);
         }
         let (sp, cp) = (dbase + s_off as u64, dbase + c_off as u64);
-        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+        use forebay_gpu::triton::Arg::{I32, I64, Ptr};
         let grid = (
             (pw as u32).div_ceil(g.gather.meta.block.max(1)),
             ph as u32,

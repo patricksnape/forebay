@@ -3,7 +3,7 @@
 //! against FFmpeg's decode of the whole file (NV12 MD5, matched by display order).
 //!
 //!   decode_index <file> --n 200 --clip 1.0 [--verify] [--aligned] [--seed 1]
-use forebay_cuda::{Codec, Decoder, DecoderConfig};
+use forebay_gpu::{Codec, Decoder, DecoderConfig};
 use forebay_index::{VideoCodec, plan_clip};
 use md5::{Digest, Md5};
 use std::collections::HashMap;
@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         f.seek(SeekFrom::Start(plan.range.start))?;
         f.read_exact(&mut buf)?;
         bytes += buf.len() as u64;
-        let kept = forebay_cuda::clip::decode_clip(&mut dec, v, &plan, &mut buf)?;
+        let kept = forebay_engine::video_clip::decode_clip(&mut dec, v, &plan, &mut buf)?;
         fed += plan.video.len();
         let got = kept.len();
         for fr in kept {

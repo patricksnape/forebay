@@ -50,9 +50,24 @@ RULES = (
         allow=frozenset({"forebay-core"}),
     ),
     Rule(
-        why="the runtime services sit below the formats, the engines and the pipeline",
+        why="forebay-gpu knows nothing of plans, indexes or manifests: it depends on no forebay crate but forebay-core",
+        crates=("forebay-gpu",),
+        allow=frozenset({"forebay-core"}),
+    ),
+    Rule(
+        why="the runtime services sit below the formats, the engines and the pipeline, on the planning and service"
+        " crates",
         crates=("forebay-runtime",),
-        deny=frozenset({"forebay-engine", "forebay-pointcloud", "forebay-python"}),
+        allow=frozenset(
+            {
+                "forebay-core",
+                "forebay-io",
+                "forebay-gpu",
+                "forebay-plan",
+                "forebay-manifest",
+                "forebay-source",
+            }
+        ),
     ),
 )
 

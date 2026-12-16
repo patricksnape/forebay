@@ -3,11 +3,11 @@
 //! `python -m forebay.kernels.aot DIR`), both launched from Rust on the same synthetic batch:
 //! outputs compared, throughput timed with CUDA events.
 //!
-//!     cargo run --release -p forebay-cuda --example triton_vs_cuda -- DIR [batch] [iters]
+//!     cargo run --release -p forebay-gpu --example triton_vs_cuda -- DIR [batch] [iters]
 use std::sync::Arc;
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use forebay_cuda::kernels::{CropDesc, crop_resize};
+use forebay_gpu::kernels::{CropDesc, crop_resize};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: triton_vs_cuda DIR [batch] [iters]")?;
     let batch: usize = args.get(2).map_or(Ok(256), |s| s.parse())?;
     let iters: usize = args.get(3).map_or(Ok(200), |s| s.parse())?;
-    let meta = forebay_cuda::triton::Meta::parse(&std::fs::read_to_string(format!(
+    let meta = forebay_gpu::triton::Meta::parse(&std::fs::read_to_string(format!(
         "{dir}/image_crop_resize.json"
     ))?)?;
 

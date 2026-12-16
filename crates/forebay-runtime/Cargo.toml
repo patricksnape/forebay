@@ -16,8 +16,8 @@ forebay-io = { workspace = true }
 forebay-plan = { workspace = true }
 forebay-manifest = { workspace = true }
 forebay-source = { workspace = true }
-# NVTX ranges of the trace spans (forebay_cuda::nvtx).
-forebay-cuda = { workspace = true }
+# NVTX ranges of the trace spans (forebay_gpu::nvtx).
+forebay-gpu = { workspace = true }
 # cuFile reads of the GPU-direct cache store (plan_cache).
 cudarc = { version = "0.19", default-features = false, features = ["std", "cufile", "dynamic-loading", "cuda-12000"] }
 rayon = "1"

@@ -8,8 +8,8 @@ use std::sync::{Condvar, Mutex};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Region;
-use forebay_cuda::pinned::PinnedRegion;
-use forebay_cuda::triton::{self, Arg};
+use forebay_gpu::pinned::PinnedRegion;
+use forebay_gpu::triton::{self, Arg};
 
 use crate::device::{DType, DeviceTensor, Imported, View};
 use crate::{Error, Result};

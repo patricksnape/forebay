@@ -1,6 +1,6 @@
 //! NVDEC video decoding with zero-copy DLPack frames.
-use forebay_cuda::dlpack::KDL_CUDA;
-use forebay_cuda::{Codec, Decoder, DecoderConfig, Output};
+use forebay_gpu::dlpack::KDL_CUDA;
+use forebay_gpu::{Codec, Decoder, DecoderConfig, Output};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
@@ -221,23 +221,23 @@ fn cuda_probe<'py>(
         ),
     )?;
     d.set_item("memory_bytes", ctx.total_mem().map_err(e)?)?;
-    match forebay_cuda::nvcuvid::api() {
+    match forebay_gpu::nvcuvid::api() {
         Ok(_) => d.set_item("nvdec", true)?,
         Err(err) => d.set_item("nvdec", format!("error: {err}"))?,
     }
     let jpeg =
-        forebay_cuda::nvjpeg::Nvjpeg::load_backend(nvjpeg_lib.as_deref().map(std::path::Path::new));
+        forebay_gpu::nvjpeg::Nvjpeg::load_backend(nvjpeg_lib.as_deref().map(std::path::Path::new));
     match jpeg {
         Ok(n) => d.set_item(
             "nvjpeg",
             match n.backend() {
-                forebay_cuda::nvjpeg::Backend::Hardware => "hardware",
+                forebay_gpu::nvjpeg::Backend::Hardware => "hardware",
                 _ => "gpu",
             },
         )?,
         Err(err) => d.set_item("nvjpeg", format!("error: {err}"))?,
     }
-    match forebay_cuda::nvcomp::Nvcomp::load(nvcomp_lib.as_deref().map(std::path::Path::new)) {
+    match forebay_gpu::nvcomp::Nvcomp::load(nvcomp_lib.as_deref().map(std::path::Path::new)) {
         Ok(_) => d.set_item("nvcomp", true)?,
         Err(err) => d.set_item("nvcomp", format!("error: {err}"))?,
     }
@@ -258,8 +258,8 @@ fn cuda_synchronize(py: Python<'_>, device: usize) -> PyResult<()> {
 #[pyfunction]
 fn register_triton_kernel(name: &str, cubin: Vec<u8>, meta: &str) -> PyResult<()> {
     let m =
-        forebay_cuda::triton::Meta::parse(meta).map_err(pyo3::exceptions::PyValueError::new_err)?;
-    forebay_cuda::triton::register(name, cubin, m);
+        forebay_gpu::triton::Meta::parse(meta).map_err(pyo3::exceptions::PyValueError::new_err)?;
+    forebay_gpu::triton::register(name, cubin, m);
     Ok(())
 }
 
@@ -268,11 +268,11 @@ fn register_triton_kernel(name: &str, cubin: Vec<u8>, meta: &str) -> PyResult<()
 #[pyfunction]
 fn triton_kernel_source(name: &str) -> PyResult<&'static str> {
     let ctx = context(0)?;
-    let k = forebay_cuda::triton::load(&ctx, name)
+    let k = forebay_gpu::triton::load(&ctx, name)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
     Ok(match k.source {
-        forebay_cuda::triton::Source::Runtime => "runtime",
-        forebay_cuda::triton::Source::Baseline => "baseline",
+        forebay_gpu::triton::Source::Runtime => "runtime",
+        forebay_gpu::triton::Source::Baseline => "baseline",
     })
 }
 

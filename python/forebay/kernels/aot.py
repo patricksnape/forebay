@@ -1,4 +1,4 @@
-"""Compile forebay's Triton kernels ahead of time for Rust's launcher (forebay-cuda's triton module).
+"""Compile forebay's Triton kernels ahead of time for Rust's launcher (forebay-gpu's triton module).
 
 Outputs cubin / PTX plus the launch metadata (name, num_warps, shared memory, the parameter count
 including Triton's scratch pointers, the source's sha256).

@@ -27,8 +27,8 @@ use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
 use forebay_core::stats::process_cpu_seconds;
 use forebay_core::{Arena, Buf};
-use forebay_cuda::kernels::{CropDesc, crop_resize};
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::kernels::{CropDesc, crop_resize};
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{
     Config, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
 };

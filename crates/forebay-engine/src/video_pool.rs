@@ -16,7 +16,7 @@
 use std::sync::{Arc, Mutex};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr};
-use forebay_cuda::{ColorParams, FrameFormat};
+use forebay_gpu::{ColorParams, FrameFormat};
 
 /// A raw decoded frame (FrameFormat::Nv12Even or Yuv444) and the conversion it needs.
 pub(crate) struct PooledFrame {
@@ -63,13 +63,13 @@ pub(crate) fn clip_bytes(frames: usize, w: u32, h: u32) -> u64 {
 
 /// The NV12 / 4:4:4 -> RGB conversion (the decoders' own: forebay.kernels.color).
 pub(crate) struct Kernels {
-    convert: forebay_cuda::color::ColorConvert,
+    convert: forebay_gpu::color::ColorConvert,
 }
 
 impl Kernels {
     pub fn new(ctx: &Arc<CudaContext>) -> Result<Self, String> {
         Ok(Kernels {
-            convert: forebay_cuda::color::ColorConvert::load(ctx).map_err(|e| e.to_string())?,
+            convert: forebay_gpu::color::ColorConvert::load(ctx).map_err(|e| e.to_string())?,
         })
     }
 
@@ -89,13 +89,13 @@ impl Kernels {
         let planes = match f.format {
             FrameFormat::Yuv444 => {
                 let plane = (f.width * f.height) as u64;
-                forebay_cuda::color::Planes::Yuv444 {
+                forebay_gpu::color::Planes::Yuv444 {
                     y: src,
                     u: src + plane,
                     v: src + 2 * plane,
                 }
             }
-            FrameFormat::Nv12Even => forebay_cuda::color::Planes::Nv12 {
+            FrameFormat::Nv12Even => forebay_gpu::color::Planes::Nv12 {
                 luma: src,
                 chroma: src + co,
             },

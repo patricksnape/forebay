@@ -2,7 +2,7 @@
 //! engine limited per image or per pixel? Decodes every JPEG in DIR (tiles of k x k cells, all the same
 //! size) in batches of BATCH on WORKERS threads (each its own BatchDecoder + stream) for SECS seconds.
 //!
-//!   cargo run --release -p forebay-cuda --example nvjpeg_batch_bench -- LIBNVJPEG|- DIR CELLS BATCH WORKERS SECS
+//!   cargo run --release -p forebay-gpu --example nvjpeg_batch_bench -- LIBNVJPEG|- DIR CELLS BATCH WORKERS SECS
 //!
 //! CELLS: images per JPEG (k x k), for the cells/s column. One JSON line: ENGINEBENCH {...}.
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use cudarc::driver::{CudaContext, DevicePtr};
-use forebay_cuda::nvjpeg::{BatchDecoder, Nvjpeg};
+use forebay_gpu::nvjpeg::{BatchDecoder, Nvjpeg};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();

@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Region;
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Read, Scheduler};
 use forebay_plan::Last;
 use forebay_plan::packing::{Bin, DocConfig, DocPlan};
@@ -1293,7 +1293,7 @@ where
         };
         let batch_bytes = batch_bytes(&cfg);
         let arena = match &ctx {
-            Some(c) => forebay_cuda::pinned::local_pinned_arena(c, READ_ARENA)?,
+            Some(c) => forebay_gpu::pinned::local_pinned_arena(c, READ_ARENA)?,
             None => forebay_core::Arena::heap(READ_ARENA),
         };
         let io_cfg = cfg.tuning.io(forebay_io::Config {

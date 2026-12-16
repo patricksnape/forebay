@@ -6,7 +6,7 @@
 //!               [--clip 1.0] [--lookahead 8] [--arena-mb 256] [--seed 1] [--verify-dir <dir>]
 use arrow::array::AsArray;
 use forebay_core::BufMut;
-use forebay_cuda::{Codec, Decoder, DecoderConfig};
+use forebay_gpu::{Codec, Decoder, DecoderConfig};
 use forebay_index::{ClipPlan, MediaIndex, VideoCodec, plan_clip};
 use forebay_io::{ObjectStoreTransport, Read, Scheduler, s3_store};
 use futures::StreamExt;
@@ -72,7 +72,7 @@ fn main() -> R<()> {
         m.blob("media_index").ok_or("no media_index blob")?,
     );
     let ctx = cudarc::driver::CudaContext::new(0)?;
-    let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, arena_mb << 20)?;
+    let arena = forebay_gpu::pinned::local_pinned_arena(&ctx, arena_mb << 20)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -196,7 +196,7 @@ fn main() -> R<()> {
                 e.insert(Decoder::new(ctx.clone(), codec, DecoderConfig::default())?)
             }
         };
-        let kept = forebay_cuda::clip::decode_clip(dec, v, &plan, &mut buf)?;
+        let kept = forebay_engine::video_clip::decode_clip(dec, v, &plan, &mut buf)?;
         drop(buf); // back to the arena
         t_dec += t.elapsed().as_secs_f64();
         frames += kept.len();

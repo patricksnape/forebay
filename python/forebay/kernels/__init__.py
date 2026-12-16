@@ -2,7 +2,7 @@
 
 Compiled ahead of time (a baseline PTX
 embedded in the wheel) or for the actual GPU when a pipeline is built, and launched from Rust
-(forebay-cuda's Triton launcher), never from Python per batch. Neither path needs PyTorch or JAX:
+(forebay-gpu's Triton launcher), never from Python per batch. Neither path needs PyTorch or JAX:
 Triton compiles for the GPU the driver reports, and without Triton (or when it fails) the
 embedded baseline runs, with a warning."""
 import os

@@ -1,8 +1,9 @@
-//! NVDEC decode fed with our own packets, GPU colour conversion and resize, DLPack export.
+//! forebay's GPU services: pinned host memory, NVDEC decode fed with our own packets, the nvJPEG, nvJPEG2000,
+//! nvTIFF and nvCOMP wrappers, GPU colour conversion and the Triton kernel launcher, DLPack, NVTX. It knows nothing of
+//! plans, indexes or manifests.
 //!
 //! `libnvcuvid` is loaded at runtime from the NVIDIA driver; the interface headers are vendored from
 //! FFmpeg's nv-codec-headers (MIT).
-pub mod clip;
 pub mod color;
 pub mod decoder;
 pub mod dlpack;

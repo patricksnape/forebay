@@ -1,4 +1,4 @@
-"""FBZC blob filters on the GPU (Triton ports of forebay-cuda's unshuffle.cu).
+"""FBZC blob filters on the GPU (Triton ports of forebay-gpu's unshuffle.cu).
 
 Launched from Rust
 after nvCOMP's batched zstd decompression:

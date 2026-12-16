@@ -22,7 +22,7 @@ use std::time::Duration;
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
 use forebay_core::arena::Region;
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;

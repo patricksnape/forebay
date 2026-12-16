@@ -1,6 +1,6 @@
 //! GPU test: forebay's NVDEC output must be bit-identical to FFmpeg's NVDEC output.
 //! Runs only with FOREBAY_GPU_TESTS=1 (needs an NVIDIA GPU, ffmpeg with h264_nvenc and cuda hwaccel).
-use forebay_cuda::{Codec, Decoder, DecoderConfig};
+use forebay_gpu::{Codec, Decoder, DecoderConfig};
 use md5::{Digest, Md5};
 use std::process::Command;
 

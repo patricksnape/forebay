@@ -1,4 +1,4 @@
-"""Decoded video frames -> RGB uint8 (the Triton port of forebay-cuda's nv12_to_rgb.cu).
+"""Decoded video frames -> RGB uint8 (the Triton port of forebay-gpu's nv12_to_rgb.cu).
 
 Launched
 from Rust by the NVDEC / CPU decoders and the video pool. One kernel for every former variant:

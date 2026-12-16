@@ -166,7 +166,7 @@ starts with `image`, and so on.
 | plan `packing.rs` | `tokens-packed` |
 | `Pipeline._iter_tensors`; `TensorLane`; engine `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric`; `tensor::manifest_locs`: `tokens`, `tokens-packed` too |
 | `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
-| `forebay-cuda` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
+| `forebay-gpu` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
 | `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images) | `image*` |
 | engine `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
 | `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
@@ -182,8 +182,8 @@ starts with `image`, and so on.
 | `Pipeline._iter_audio`; `AudioLane`; engine `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
 | `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
 | `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
-| `forebay-cuda` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
-| engine `video_cpu.rs` (libavcodec decode) | `video-cpu` |
+| `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
+| engine `video_cpu.rs` (libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
 | `forebay-runtime` `lib.rs` (`Rank`, the plan helpers), `tuning.rs`, `trace.rs` (spans) | every workload |

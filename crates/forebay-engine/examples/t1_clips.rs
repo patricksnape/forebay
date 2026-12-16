@@ -4,7 +4,7 @@
 //!   t1_clips <manifest dir> --endpoint http://localhost:9000 --bucket bench --n 100 --clip 1.0
 //!            [--verify-dir <local dir with the source files>] [--seed 1]
 use arrow::array::AsArray;
-use forebay_cuda::{Codec, Decoder, DecoderConfig};
+use forebay_gpu::{Codec, Decoder, DecoderConfig};
 use forebay_index::{MediaIndex, VideoCodec, plan_clip};
 use md5::{Digest, Md5};
 use object_store::{ObjectStoreExt, aws::AmazonS3Builder, path::Path};
@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         t_audio += ta.elapsed().as_secs_f64();
-        let kept = forebay_cuda::clip::decode_clip(dec, v, &plan, &mut buf)?;
+        let kept = forebay_engine::video_clip::decode_clip(dec, v, &plan, &mut buf)?;
         t_dec += t.elapsed().as_secs_f64();
         frames += kept.len();
         if let Some(dir) = &verify_dir {

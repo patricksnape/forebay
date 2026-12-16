@@ -217,7 +217,7 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-manifest`, `crates/forebay-index` | the manifest format, and the media index of video and audio packets |
 | `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, the decoded pool, the cache of remote reads, the dataset handle |
 | `crates/forebay-engine` | the lanes: planned reads to decoded GPU batches |
-| `crates/forebay-cuda`, `crates/forebay-cpu` | GPU decode and transforms, and their CPU counterparts |
+| `crates/forebay-gpu`, `crates/forebay-cpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes; and the CPU counterparts of the transforms |
 | `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
 | `crates/forebay-columns`, `crates/forebay-explain` | Arrow columns without pyarrow, and the performance model |
 | `crates/forebay-source`, `crates/forebay-pointcloud` | the neutral source interface (engines, feeds, joins, failed examples) with the extension point for CPU decoders (unstable), and a point-cloud decoder built on it |

@@ -24,8 +24,8 @@ use forebay_codec::image::native::{Depth, Pixels};
 use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
 use forebay_core::{Arena, Buf};
-use forebay_cuda::kernels::CropDesc;
-use forebay_cuda::pinned::PinnedRegion;
+use forebay_gpu::kernels::CropDesc;
+use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{
     Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
 };
@@ -995,11 +995,11 @@ struct Staged {
 /// GPU decompression state of a lane: nvCOMP, its batched decompressor (sized at first use), the
 /// filter kernels and the device-only region blobs decompress into.
 struct GpuDecode {
-    nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
-    zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
-    /// (Triton kernels: forebay.kernels.blob through forebay_cuda::triton.)
-    unshuffle: forebay_cuda::triton::Kernel,
-    unfilter: forebay_cuda::triton::Kernel,
+    nvcomp: Arc<forebay_gpu::nvcomp::Nvcomp>,
+    zstd: Option<forebay_gpu::nvcomp::ZstdBatch>,
+    /// (Triton kernels: forebay.kernels.blob through forebay_gpu::triton.)
+    unshuffle: forebay_gpu::triton::Kernel,
+    unfilter: forebay_gpu::triton::Kernel,
     /// Decompressed blobs; the first REGION_PAD bytes stay zero (failed frames sample them).
     region: CudaSlice<u8>,
 }
@@ -1048,7 +1048,7 @@ fn desc_tail(slots: usize) -> usize {
 /// Tail bytes per FBZC blob for its GPU tables: nvCOMP words (5 u64 per chunk), a status (u32)
 /// per chunk, an Rgb8 image descriptor, alignment.
 fn blob_tail(chunks: usize) -> usize {
-    chunks * (5 * 8 + 4) + std::mem::size_of::<forebay_cuda::kernels::Rgb8Image>() + 3 * 16
+    chunks * (5 * 8 + 4) + std::mem::size_of::<forebay_gpu::kernels::Rgb8Image>() + 3 * 16
 }
 
 /// A reservation of a batch's staging: `off` is its staging offset (device staging too). Inside
@@ -1596,32 +1596,32 @@ fn decode_one(
 struct GpuJpeg {
     ctx: Arc<CudaContext>,
     /// nvJPEG (JpegDecode::Gpu) and nvJPEG2000 (J2kDecode::Gpu), whichever the lane decodes with.
-    lib: Option<Arc<forebay_cuda::nvjpeg::Nvjpeg>>,
-    j2k_lib: Option<Arc<forebay_cuda::nvjpeg2k::Nvjpeg2k>>,
-    tiff_lib: Option<Arc<forebay_cuda::nvtiff::Nvtiff>>,
+    lib: Option<Arc<forebay_gpu::nvjpeg::Nvjpeg>>,
+    j2k_lib: Option<Arc<forebay_gpu::nvjpeg2k::Nvjpeg2k>>,
+    tiff_lib: Option<Arc<forebay_gpu::nvtiff::Nvtiff>>,
     /// The thread's stream (created on the first GPU decode).
     stream: Option<Arc<CudaStream>>,
     dec: Option<(
-        forebay_cuda::nvjpeg::JpegDecoder,
-        forebay_cuda::triton::Kernel,
+        forebay_gpu::nvjpeg::JpegDecoder,
+        forebay_gpu::triton::Kernel,
     )>,
-    j2k: Option<forebay_cuda::nvjpeg2k::J2kDecoder>,
-    tiff: Option<forebay_cuda::nvtiff::TiffDecoder>,
+    j2k: Option<forebay_gpu::nvjpeg2k::J2kDecoder>,
+    tiff: Option<forebay_gpu::nvtiff::TiffDecoder>,
     planes: Option<(DevBlock, usize)>,
     outs: Vec<BatchOut>,
     evs: Vec<(std::sync::Weak<Batch>, Arc<CudaEvent>)>,
     /// Images above this many pixels decode with the Huffman stage on the GPU (`gpu`, created on the first).
     gpu_huffman_px: u64,
-    gpu: Option<forebay_cuda::nvjpeg::JpegDecoder>,
+    gpu: Option<forebay_gpu::nvjpeg::JpegDecoder>,
 }
 
 /// What a decode thread decodes on the GPU with: its context, nvJPEG and nvJPEG2000 (each when the lane uses it),
 /// and the size above which nvJPEG runs the Huffman decode on the GPU.
 struct GpuLibs {
     ctx: Arc<CudaContext>,
-    nvjpeg: Option<Arc<forebay_cuda::nvjpeg::Nvjpeg>>,
-    nvjpeg2k: Option<Arc<forebay_cuda::nvjpeg2k::Nvjpeg2k>>,
-    nvtiff: Option<Arc<forebay_cuda::nvtiff::Nvtiff>>,
+    nvjpeg: Option<Arc<forebay_gpu::nvjpeg::Nvjpeg>>,
+    nvjpeg2k: Option<Arc<forebay_gpu::nvjpeg2k::Nvjpeg2k>>,
+    nvtiff: Option<Arc<forebay_gpu::nvtiff::Nvtiff>>,
     gpu_huffman_px: u64,
 }
 
@@ -1725,7 +1725,7 @@ struct Planes {
 }
 
 impl Planes {
-    fn of(info: &forebay_cuda::nvjpeg::JpegInfo) -> Option<Planes> {
+    fn of(info: &forebay_gpu::nvjpeg::JpegInfo) -> Option<Planes> {
         let gray = info.subsampling == 6;
         if !(gray && info.components == 1 || info.components == 3) {
             return None;
@@ -1774,13 +1774,13 @@ impl Planes {
 /// Launch libjpeg-turbo's upsampling and colour conversion of decoded planes (forebay.kernels.jpeg.jpeg_ycc_to_rgb)
 /// into `out` (w x h x 3 bytes of device memory) on `stream`.
 fn ycc_launch(
-    kernel: &forebay_cuda::triton::Kernel,
+    kernel: &forebay_gpu::triton::Kernel,
     stream: &Arc<CudaStream>,
     at: PlaneAddrs,
     p: &Planes,
     out: u64,
 ) -> Option<()> {
-    use forebay_cuda::triton::Arg::{I32, Ptr};
+    use forebay_gpu::triton::Arg::{I32, Ptr};
     let (w, h) = (p.w, p.h);
     let grid = ((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1);
     // SAFETY: forebay.kernels.jpeg.jpeg_ycc_to_rgb; the planes hold w x h and 2 x cw x ch bytes at pitches
@@ -1824,7 +1824,7 @@ fn mark_gpu_slot(b: &Batch, slot: usize) {
 /// cuts it. (The batched workers convert a whole chunk into one buffer per batch, with one event: hw_decode_worker.)
 #[allow(clippy::too_many_arguments)]
 fn planes_to_rgb(
-    kernel: &forebay_cuda::triton::Kernel,
+    kernel: &forebay_gpu::triton::Kernel,
     stream: &Arc<CudaStream>,
     at: PlaneAddrs,
     p: &Planes,
@@ -1875,9 +1875,9 @@ fn decode_gpu_jpeg(
     let stream = gpu_stream(g)?;
     if g.dec.is_none() {
         let d =
-            forebay_cuda::nvjpeg::JpegDecoder::new(lib.clone(), forebay_cuda::nvjpeg::Huffman::Cpu)
+            forebay_gpu::nvjpeg::JpegDecoder::new(lib.clone(), forebay_gpu::nvjpeg::Huffman::Cpu)
                 .ok()?;
-        let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
+        let k = forebay_gpu::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
         g.dec = Some((d, k));
     }
     let (dec, kernel) = g.dec.as_mut().unwrap();
@@ -1890,8 +1890,8 @@ fn decode_gpu_jpeg(
     let at = p.place(stream, &mut g.planes)?;
     let dec = if u64::from(whole.w) * u64::from(whole.h) > g.gpu_huffman_px {
         if g.gpu.is_none() {
-            let huffman = forebay_cuda::nvjpeg::Huffman::Gpu;
-            g.gpu = forebay_cuda::nvjpeg::JpegDecoder::new(lib.clone(), huffman).ok();
+            let huffman = forebay_gpu::nvjpeg::Huffman::Gpu;
+            g.gpu = forebay_gpu::nvjpeg::JpegDecoder::new(lib.clone(), huffman).ok();
         }
         g.gpu.as_mut().unwrap_or(dec)
     } else {
@@ -2007,7 +2007,7 @@ fn decode_gpu_j2k(
     let _in_flight = GpuDecodeGuard::enter()?;
     let stream = gpu_stream(g)?;
     if g.j2k.is_none() {
-        g.j2k = Some(forebay_cuda::nvjpeg2k::J2kDecoder::new(lib).ok()?);
+        g.j2k = Some(forebay_gpu::nvjpeg2k::J2kDecoder::new(lib).ok()?);
     }
     let px = aug.px;
     let (outs, dec) = (&mut g.outs, g.j2k.as_mut().unwrap());
@@ -2060,12 +2060,12 @@ fn decode_gpu_tiff(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    use forebay_cuda::nvtiff::Samples;
+    use forebay_gpu::nvtiff::Samples;
     let lib = g.tiff_lib.clone()?;
     let _in_flight = GpuDecodeGuard::enter()?;
     let stream = gpu_stream(g)?;
     if g.tiff.is_none() {
-        g.tiff = Some(forebay_cuda::nvtiff::TiffDecoder::new(lib, stream.clone()).ok()?);
+        g.tiff = Some(forebay_gpu::nvtiff::TiffDecoder::new(lib, stream.clone()).ok()?);
     }
     let px = aug.px;
     let (outs, dec) = (&mut g.outs, g.tiff.as_mut().unwrap());
@@ -2744,7 +2744,7 @@ fn hw_decode_worker(
     extra: Option<Extra>,
     stats: Arc<ImageStats>,
     ctx: Arc<CudaContext>,
-    lib: Arc<forebay_cuda::nvjpeg::Nvjpeg>,
+    lib: Arc<forebay_gpu::nvjpeg::Nvjpeg>,
     batch: usize,
 ) {
     if ctx.bind_to_thread().is_err() {
@@ -2752,8 +2752,8 @@ fn hw_decode_worker(
     }
     let (Ok(stream), Ok(mut bd), Ok(kernel), Ok(mut dec)) = (
         ctx.new_stream(),
-        forebay_cuda::nvjpeg::BatchDecoder::new(lib),
-        forebay_cuda::triton::load(&ctx, "jpeg_ycc_to_rgb_batch"),
+        forebay_gpu::nvjpeg::BatchDecoder::new(lib),
+        forebay_gpu::triton::load(&ctx, "jpeg_ycc_to_rgb_batch"),
         Decoder::new(),
     ) else {
         return;
@@ -2764,7 +2764,7 @@ fn hw_decode_worker(
     const ROW: usize = 64;
     let half = batch * ROW;
     let (Ok(table_h), Ok(table_d)) = (
-        forebay_cuda::pinned::PinnedRegion::alloc(&ctx, 2 * half),
+        forebay_gpu::pinned::PinnedRegion::alloc(&ctx, 2 * half),
         // SAFETY: written by the async copies below before the kernel reads it.
         unsafe { stream.alloc::<u8>(2 * half) },
     ) else {
@@ -2816,7 +2816,7 @@ fn hw_decode_worker(
                 continue;
             }
             if let Ok(info) = bd.info(j)
-                && forebay_cuda::nvjpeg::hw_decodable(j, &info)
+                && forebay_gpu::nvjpeg::hw_decodable(j, &info)
                 && let Some(p) = Planes::of(&info)
             {
                 hw.push((i, p));
@@ -2966,7 +2966,7 @@ fn hw_decode_worker(
                 }
                 let dev = table_d0 + (hh * half) as u64;
                 let launched = rows > 0 && {
-                    use forebay_cuda::triton::Arg::Ptr;
+                    use forebay_gpu::triton::Arg::Ptr;
                     // SAFETY: both halves of the table (t64 rows, then t32 rows at batch * 32) are copied in one
                     // stream-ordered transfer from pinned memory before the kernel; the kernel reads `rows` rows.
                     let copied = unsafe {
@@ -3244,7 +3244,7 @@ pub struct PreparedImage {
 struct LaneCuda {
     stream: Arc<CudaStream>,
     ctx: Arc<CudaContext>,
-    kernel: forebay_cuda::triton::Kernel,
+    kernel: forebay_gpu::triton::Kernel,
     pool: BufferPool,
     dstage: CudaSlice<u8>,
     /// GPU decoded pool (cfg.gpu_pool_bytes): whole decoded images, cut by the kernel.
@@ -4356,7 +4356,7 @@ where
                 let ctx = CudaContext::new(d)?;
                 ctx.bind_to_thread()?;
                 let stream = ctx.new_stream()?;
-                let kernel = forebay_cuda::triton::load(&ctx, &crop_kernel(cfg.pixels))?;
+                let kernel = forebay_gpu::triton::load(&ctx, &crop_kernel(cfg.pixels))?;
                 Some((ctx, stream, kernel))
             }
         };
@@ -4444,7 +4444,7 @@ where
         }
         let nvjpeg = if cfg.jpeg == JpegDecode::Gpu {
             Some(
-                forebay_cuda::nvjpeg::Nvjpeg::load(cfg.nvjpeg_lib.as_deref())
+                forebay_gpu::nvjpeg::Nvjpeg::load(cfg.nvjpeg_lib.as_deref())
                     .map_err(Error::Other)?,
             )
         } else {
@@ -4456,7 +4456,7 @@ where
             ));
         }
         let nvjpeg2k = if cfg.jpeg2000 == J2kDecode::Gpu {
-            let lib = forebay_cuda::nvjpeg2k::Nvjpeg2k::load(cfg.nvjpeg2k_lib.as_deref())
+            let lib = forebay_gpu::nvjpeg2k::Nvjpeg2k::load(cfg.nvjpeg2k_lib.as_deref())
                 .map_err(Error::Other)?;
             Some(lib)
         } else {
@@ -4469,7 +4469,7 @@ where
         }
         let nvtiff = if cfg.tiff == TiffDecode::Gpu {
             Some(
-                forebay_cuda::nvtiff::Nvtiff::load(cfg.nvtiff_lib.as_deref())
+                forebay_gpu::nvtiff::Nvtiff::load(cfg.nvtiff_lib.as_deref())
                     .map_err(Error::Other)?,
             )
         } else {
@@ -4498,11 +4498,11 @@ where
             let hw_ctx = ctx
                 .clone()
                 .ok_or_else(|| Error::Other("hardware JPEG decode needs a CUDA device".into()))?;
-            let lib = forebay_cuda::nvjpeg::Nvjpeg::load_backend(cfg.nvjpeg_lib.as_deref())
+            let lib = forebay_gpu::nvjpeg::Nvjpeg::load_backend(cfg.nvjpeg_lib.as_deref())
                 .map_err(Error::Other)?;
             stats.hw_backend.store(
                 match lib.backend() {
-                    forebay_cuda::nvjpeg::Backend::Hardware => 1,
+                    forebay_gpu::nvjpeg::Backend::Hardware => 1,
                     _ => 2,
                 },
                 Relaxed,
@@ -5330,11 +5330,11 @@ where
                 });
                 let gpu = if cfg.gpu_decompress {
                     Some(GpuDecode {
-                        nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
+                        nvcomp: forebay_gpu::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                             .map_err(Error::Other)?,
                         zstd: None,
-                        unshuffle: forebay_cuda::triton::load(&ctx, "blob_unshuffle")?,
-                        unfilter: forebay_cuda::triton::load(&ctx, "blob_unfilter_rgb8")?,
+                        unshuffle: forebay_gpu::triton::load(&ctx, "blob_unshuffle")?,
+                        unfilter: forebay_gpu::triton::load(&ctx, "blob_unfilter_rgb8")?,
                         region: stream.alloc_zeros::<u8>(REGION_PAD)?,
                     })
                 } else {
@@ -6017,7 +6017,7 @@ impl ImageLane {
             _ => cu.dstage.device_ptr(&cu.stream).0,
         };
         {
-            use forebay_cuda::triton::Arg::{I32, Ptr};
+            use forebay_gpu::triton::Arg::{I32, Ptr};
             let (op, _w) = out.device_ptr_mut(&cu.stream);
             // (The descriptors three times: the kernel reads them as int64 / int32 / float32.)
             let mut args = vec![
@@ -6056,7 +6056,7 @@ impl ImageLane {
                 match filter {
                     forebay_codec::Filter::Shuffle { elem } => {
                         let n = (x.bytes / elem) as u64;
-                        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+                        use forebay_gpu::triton::Arg::{I32, I64, Ptr};
                         let grid = (
                             (n as u32).div_ceil(g.unshuffle.meta.block.max(1)),
                             rows.len() as u32,
@@ -6390,7 +6390,7 @@ impl LaneCuda {
                     && let forebay_codec::Filter::Rgb8 { width, height } = f.header.filter
                 {
                     blobs.push((at, f));
-                    images.push(forebay_cuda::kernels::Rgb8Image {
+                    images.push(forebay_gpu::kernels::Rgb8Image {
                         offset: at as u64,
                         width: width as i32,
                         height: height as i32,
@@ -6424,7 +6424,7 @@ impl LaneCuda {
             .is_none_or(|z| z.max_chunks() < chunks.len())
         {
             g.zstd = Some(
-                forebay_cuda::nvcomp::ZstdBatch::new(
+                forebay_gpu::nvcomp::ZstdBatch::new(
                     g.nvcomp.clone(),
                     &self.stream,
                     chunks.len() + chunks.len() / 4,
@@ -6434,7 +6434,7 @@ impl LaneCuda {
             );
         }
         let full = || Error::Other("staging full for GPU decode tables: raise staging_mb".into());
-        let words = forebay_cuda::nvcomp::table_words(&chunks);
+        let words = forebay_gpu::nvcomp::table_words(&chunks);
         out.tables = stage_bytes(b, as_bytes(&words), 8).ok_or_else(full)?;
         out.statuses = stage_bytes(b, &vec![0u8; 4 * chunks.len()], 8).ok_or_else(full)?;
         out.chunks = chunks.len();
@@ -6484,7 +6484,7 @@ impl LaneCuda {
         if plan.n_images > 0 {
             let dst = g.region.device_ptr(&self.stream).0;
             let imgs = base + plan.images as u64;
-            use forebay_cuda::triton::Arg::Ptr;
+            use forebay_gpu::triton::Arg::Ptr;
             let grid = (
                 plan.max_width.div_ceil(g.unfilter.meta.block.max(1)),
                 plan.n_images as u32,

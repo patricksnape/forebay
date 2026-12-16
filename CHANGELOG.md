@@ -500,6 +500,12 @@ All notable changes to forebay are recorded here. The format follows
   under the same names. The built-in decoders stay in `forebay_engine::decode` (`NPY`, `IMAGE_TILES`). A dataset is
   opened as a `forebay_runtime::dataset::Dataset`, which holds its transport and the manifest version it was
   opened at.
+- The `forebay-cuda` crate is now `forebay-gpu`, which depends on no forebay crate but `forebay-core`:
+  `forebay_cuda::X` is `forebay_gpu::X`, except clip decoding from an index (`forebay_cuda::clip`), now
+  `forebay_engine::video_clip`, and the CPU colour conversion of video frames (`forebay_cuda::color::{HostPlanes,
+  convert_host, convert_host_reference, nv12_to_rgb_reference}`), now `forebay_engine::video_color`. `forebay-cuda`
+  gets no new versions on crates.io. `forebay-gpu` and `forebay-runtime` build without the CUDA toolkit or FFmpeg
+  and are in the workspace's default members.
 
 ### Removed
 

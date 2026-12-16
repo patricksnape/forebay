@@ -270,7 +270,7 @@ impl HostTensor {
 #[pymethods]
 impl HostTensor {
     fn __dlpack_device__(&self) -> (i32, i32) {
-        (forebay_cuda::dlpack::KDL_CPU, 0)
+        (forebay_gpu::dlpack::KDL_CPU, 0)
     }
 
     /// DLPack export (once, kDLCPU). `stream` must be None or -1 (host memory has no stream).
@@ -294,7 +294,7 @@ impl HostTensor {
                 "HostTensor: host memory takes no stream (stream=None)",
             ));
         }
-        if dl_device.is_some_and(|d| d.0 != forebay_cuda::dlpack::KDL_CPU) {
+        if dl_device.is_some_and(|d| d.0 != forebay_gpu::dlpack::KDL_CPU) {
             return Err(PyValueError::new_err(
                 "HostTensor: in host memory (kDLCPU); copy it to a device with your array library",
             ));
@@ -537,7 +537,7 @@ pub(crate) fn import_array(
 #[pymethods]
 impl GpuTensor {
     fn __dlpack_device__(&self) -> (i32, i32) {
-        (forebay_cuda::dlpack::KDL_CUDA, self.device)
+        (forebay_gpu::dlpack::KDL_CUDA, self.device)
     }
 
     /// DLPack export (once). `stream` is the consumer's CUDA stream (an int); it is made to wait on
@@ -685,7 +685,7 @@ pub(crate) fn export_dlpack<'py>(
 /// A "dltensor" capsule owning `mt` (forebay's device and host tensors alike).
 fn capsule<'py>(
     py: Python<'py>,
-    mt: *mut forebay_cuda::dlpack::DLManagedTensor,
+    mt: *mut forebay_gpu::dlpack::DLManagedTensor,
 ) -> PyResult<Bound<'py, PyCapsule>> {
     // SAFETY: `mt` is a valid DLManagedTensor; the capsule destructor calls its deleter only if the
     // consumer never took ownership (it renames the capsule to "used_dltensor" when it does).
@@ -707,7 +707,7 @@ unsafe extern "C" fn capsule_destructor(cap: *mut pyo3::ffi::PyObject) {
     unsafe {
         if pyo3::ffi::PyCapsule_IsValid(cap, c"dltensor".as_ptr()) == 1 {
             let mt = pyo3::ffi::PyCapsule_GetPointer(cap, c"dltensor".as_ptr())
-                .cast::<forebay_cuda::dlpack::DLManagedTensor>();
+                .cast::<forebay_gpu::dlpack::DLManagedTensor>();
             if let Some(d) = (*mt).deleter {
                 d(mt);
             }
@@ -4523,20 +4523,20 @@ fn trace_record(name: &str, t0_ns: u64, t1_ns: u64) {
 /// Whether Nsight Systems' NVTX injection is attached (forebay's ranges are then recorded).
 #[pyfunction]
 fn nvtx_enabled() -> bool {
-    forebay_cuda::nvtx::enabled()
+    forebay_gpu::nvtx::enabled()
 }
 
 /// Open an NVTX range (domain "forebay") on the calling thread; nvtx_pop closes it.
 #[pyfunction]
 fn nvtx_push(name: &str) -> PyResult<()> {
     let c = std::ffi::CString::new(name).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    forebay_cuda::nvtx::push(&c);
+    forebay_gpu::nvtx::push(&c);
     Ok(())
 }
 
 #[pyfunction]
 fn nvtx_pop() {
-    forebay_cuda::nvtx::pop()
+    forebay_gpu::nvtx::pop()
 }
 
 /// Each sample's draw key (forebay_plan::draw_key) from the plan `seed`, its unit, epoch and position

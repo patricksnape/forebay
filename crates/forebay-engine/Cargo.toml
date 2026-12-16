@@ -10,12 +10,17 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# tensor_h2d --crt (AWS CRT S3 client; needs a C toolchain, built by mountpoint-s3-crt-sys).
+crt = ["forebay-io/crt"]
+
 [dependencies]
 forebay-core = { workspace = true }
 forebay-io = { workspace = true }
 forebay-plan = { workspace = true }
 forebay-codec = { workspace = true, features = ["image"] }
-forebay-cuda = { workspace = true }
+forebay-gpu = { workspace = true }
+forebay-cpu = { workspace = true }
 forebay-manifest = { workspace = true }
 forebay-index = { workspace = true, features = ["libav"] }
 forebay-source = { workspace = true }
@@ -31,6 +36,9 @@ futures = "0.3"
 thiserror = "2"
 libc = "0.2"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
+
+[dev-dependencies]
+md-5 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # Thread priorities.

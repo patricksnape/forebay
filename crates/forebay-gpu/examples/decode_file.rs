@@ -4,7 +4,7 @@
 //!
 //! `--md5` writes one MD5 per frame of the packed NV12 data, comparable with
 //! `ffmpeg -hwaccel cuda -hwaccel_output_format cuda -i X -vf hwdownload,format=nv12 -f framemd5 -`.
-use forebay_cuda::{Codec, Decoder, DecoderConfig, Output};
+use forebay_gpu::{Codec, Decoder, DecoderConfig, Output};
 use md5::{Digest, Md5};
 use std::io::Write;
 use std::time::Instant;

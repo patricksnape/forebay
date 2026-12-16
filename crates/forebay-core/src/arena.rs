@@ -1,4 +1,4 @@
-//! Host memory arena: one large region (pinned when it comes from `forebay-cuda`), carved into
+//! Host memory arena: one large region (pinned when it comes from `forebay-gpu`), carved into
 //! variable-size allocations with a best-fit, coalescing allocator.
 //!
 //! The arena's capacity *is* the byte budget of everything in flight: allocation waits (FIFO, so a

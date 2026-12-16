@@ -1,4 +1,4 @@
-"""Patch assembly from GPU-decompressed volume chunks (the Triton port of forebay-cuda's patch_gather.cu).
+"""Patch assembly from GPU-decompressed volume chunks (the Triton port of forebay-gpu's patch_gather.cu).
 
 For the patch lane, decompress=forebay.Decompress.GPU. nvCOMP decompressed each chunk's image / label
 FBZC blob into `dec`, still byte-shuffled (img_elem > 1: byte k of element i at k * n + i); the

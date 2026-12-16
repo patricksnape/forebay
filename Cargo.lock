@@ -1836,30 +1836,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forebay-cuda"
-version = "0.1.0-rc.3"
-dependencies = [
- "arrow",
- "cc",
- "cudarc",
- "fast_image_resize",
- "forebay-codec",
- "forebay-core",
- "forebay-cpu",
- "forebay-index",
- "forebay-io",
- "forebay-manifest",
- "forebay-plan",
- "futures",
- "libc",
- "libloading 0.9.1",
- "md-5 0.10.6",
- "object_store 0.14.2",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "forebay-encode"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1876,7 +1852,8 @@ dependencies = [
  "ffmpeg-sys-next",
  "forebay-codec",
  "forebay-core",
- "forebay-cuda",
+ "forebay-cpu",
+ "forebay-gpu",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",
@@ -1885,6 +1862,7 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "md-5 0.10.6",
  "object_store 0.14.2",
  "rayon",
  "thiserror 2.0.21",
@@ -1907,6 +1885,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "forebay-gpu"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cc",
+ "cudarc",
+ "forebay-core",
+ "libc",
+ "libloading 0.9.1",
+ "md-5 0.10.6",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1973,9 +1964,9 @@ dependencies = [
  "forebay-columns",
  "forebay-core",
  "forebay-cpu",
- "forebay-cuda",
  "forebay-encode",
  "forebay-engine",
+ "forebay-gpu",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",
@@ -2001,7 +1992,7 @@ version = "0.1.0-rc.3"
 dependencies = [
  "cudarc",
  "forebay-core",
- "forebay-cuda",
+ "forebay-gpu",
  "forebay-io",
  "forebay-manifest",
  "forebay-plan",
