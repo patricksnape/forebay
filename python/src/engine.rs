@@ -3471,7 +3471,7 @@ impl PatchLane {
 /// it) is alive: keep bytes(blob), not the Blob, beyond the sample.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct Blob {
-    buf: forebay_engine::Buf,
+    buf: forebay_core::Buf,
 }
 
 #[pymethods]
@@ -4589,7 +4589,7 @@ fn substitutes(
     let policy = Policy::parse(failed_step, false).map_err(err)?;
     Ok(
         match settle(&failed, valid, policy, "pipeline", step)
-            .map_err(|e| err(forebay_engine::Error::from(e)))?
+            .map_err(|e| err(forebay_image::Error::from(e)))?
         {
             Resolution::Intact | Resolution::Lost => (None, Vec::new()),
             Resolution::Substituted(src) => (Some(src), Vec::new()),

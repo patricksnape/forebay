@@ -1867,24 +1867,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forebay-engine"
-version = "0.1.0-rc.3"
-dependencies = [
- "cudarc",
- "forebay-core",
- "forebay-gpu",
- "forebay-io",
- "forebay-plan",
- "forebay-runtime",
- "forebay-source",
- "futures",
- "libc",
- "object_store 0.14.2",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "forebay-explain"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -2009,7 +1991,6 @@ dependencies = [
  "forebay-columns",
  "forebay-core",
  "forebay-encode",
- "forebay-engine",
  "forebay-gpu",
  "forebay-image",
  "forebay-index",
@@ -2075,6 +2056,7 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "object_store 0.14.2",
  "thiserror 2.0.21",
  "tokio",
 ]

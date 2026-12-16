@@ -22,7 +22,6 @@ pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 forebay-index = { workspace = true, features = ["libav"] }
 forebay-manifest = { workspace = true }
 forebay-gpu = { workspace = true }
-forebay-engine = { workspace = true }
 forebay-image = { workspace = true }
 forebay-video = { workspace = true }
 forebay-runtime = { workspace = true }

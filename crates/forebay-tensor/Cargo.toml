@@ -10,6 +10,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# tensor_h2d --crt (AWS CRT S3 client; needs a C toolchain, built by mountpoint-s3-crt-sys).
+crt = ["forebay-io/crt"]
+
 [dependencies]
 forebay-core = { workspace = true }
 forebay-io = { workspace = true }
@@ -26,3 +30,4 @@ thiserror = "2"
 
 [dev-dependencies]
 libc = "0.2"
+object_store = { version = "0.14.2", features = ["aws", "http"] }

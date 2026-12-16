@@ -128,7 +128,7 @@ Run what CI runs; a red `main` blocks everyone.
 | CI job | Commands |
 |---|---|
 | rust | `cargo fmt --all --check`; `python3 ci/crate_deps.py` (the crate dependency rules); `cargo clippy --all-targets -- -D warnings`; `cargo test` |
-| engine | `cargo clippy -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-engine -p forebay-image -p forebay-video -p forebay-encode -p forebay-python --all-targets -- -D warnings`; `cargo test` of those crates; `mypy.stubtest forebay._forebay` |
+| engine | `cargo clippy -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-image -p forebay-video -p forebay-encode -p forebay-python --all-targets -- -D warnings`; `cargo test` of those crates; `mypy.stubtest forebay._forebay` |
 | python | `cd python && mypy` (strict); `cd python && ty check` (both configured in `python/pyproject.toml`) |
 | docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
 | python-versions | the engine job's abi3 wheel and the Python suite on CPython 3.13 and 3.14 |
