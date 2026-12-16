@@ -94,4 +94,6 @@ When a format is common enough that converting it costs real time, a native lane
 Rust, planned reads, no Python per sample. A format whose rows decode one at a time on the CPU needs only a decoder:
 [Writing a lane for a new data type](extension-lanes.md) shows one, a point-cloud lane, end to end. For anything
 more (GPU decoding, joins with other lanes), the design notes in [Design](../concepts/design.md) and the existing
-lanes under `crates/forebay-engine/src/` and `crates/forebay-tensor/src/` are the starting point; open an issue first to agree on the shape.
+lanes are the starting point: the image, video and patch lanes under `crates/forebay-engine/src/`, and the format
+crates `crates/forebay-tensor`, `crates/forebay-tokens`, `crates/forebay-audio` and `crates/forebay-zarr`. Open an
+issue first to agree on the shape.

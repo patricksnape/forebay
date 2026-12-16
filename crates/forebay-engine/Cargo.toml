@@ -25,7 +25,6 @@ forebay-manifest = { workspace = true }
 forebay-index = { workspace = true, features = ["libav"] }
 forebay-source = { workspace = true }
 forebay-runtime = { workspace = true }
-rayon = "1"
 arrow = "58"
 fast_image_resize = "6"
 zstd = "0.13"

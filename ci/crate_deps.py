@@ -34,7 +34,7 @@ class Rule:
 
 
 # The format crates (each an engine or a decoder with its prepared spec). A new format crate joins this list.
-FORMATS = ("forebay-engine", "forebay-tensor", "forebay-tokens", "forebay-audio", "forebay-pointcloud")
+FORMATS = ("forebay-engine", "forebay-tensor", "forebay-tokens", "forebay-audio", "forebay-zarr", "forebay-pointcloud")
 
 RULES = (
     Rule(

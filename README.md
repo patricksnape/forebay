@@ -220,6 +220,7 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-tensor` | the tensor formats: the tensor lane (precomputed tensors) and the `npy` decoder |
 | `crates/forebay-tokens` | the token format: the token lane (windows of token shards, packed documents) |
 | `crates/forebay-audio` | the audio format: the audio lane (audio clips as padded waveform batches) |
+| `crates/forebay-zarr` | the chunked-array format: the window lane over Zarr v3 stores |
 | `crates/forebay-pipeline` | the join of several engines over one plan, settling every step's failures once across them |
 | `crates/forebay-gpu`, `crates/forebay-cpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes; and the CPU counterparts of the transforms |
 | `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |

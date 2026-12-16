@@ -34,6 +34,7 @@ forebay-pointcloud = { workspace = true }
 forebay-tensor = { workspace = true }
 forebay-tokens = { workspace = true }
 forebay-audio = { workspace = true }
+forebay-zarr = { workspace = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"

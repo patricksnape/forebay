@@ -1882,7 +1882,6 @@ dependencies = [
  "libc",
  "md-5 0.10.6",
  "object_store 0.14.2",
- "rayon",
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
@@ -2003,6 +2002,7 @@ dependencies = [
  "forebay-source",
  "forebay-tensor",
  "forebay-tokens",
+ "forebay-zarr",
  "futures",
  "libc",
  "object_store 0.13.2",
@@ -2074,6 +2074,20 @@ dependencies = [
  "futures",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "forebay-zarr"
+version = "0.1.0-rc.3"
+dependencies = [
+ "forebay-codec",
+ "forebay-core",
+ "forebay-io",
+ "forebay-runtime",
+ "forebay-source",
+ "rayon",
+ "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]

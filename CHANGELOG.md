@@ -539,6 +539,9 @@ All notable changes to forebay are recorded here. The format follows
   `forebay_audio::audio::X`, and its errors are `forebay_audio::Error`. `forebay-audio` builds without the CUDA toolkit
   or FFmpeg and is in the workspace's default members. The plan helper that reports a batch's epochs and real items
   is `forebay_runtime::BatchEpochs`.
+- The Zarr window lane moves from `forebay-engine` to the new `forebay-zarr` crate: `forebay_engine::zarr::X` is
+  `forebay_zarr::zarr::X`, and its errors are `forebay_zarr::Error`. `forebay-zarr` builds without the CUDA toolkit
+  or FFmpeg and is in the workspace's default members.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

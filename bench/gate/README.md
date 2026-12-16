@@ -192,7 +192,7 @@ starts with `image`, and so on.
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
 | `forebay-tensor` `npy.rs` / engine `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
-| `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
+| `forebay.windows`; `WindowLane`; `forebay-zarr` `zarr.rs` | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
 | `forebay-runtime` `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |

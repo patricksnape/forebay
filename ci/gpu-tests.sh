@@ -8,7 +8,7 @@ set -euo pipefail
 PY=${1:?usage: ci/gpu-tests.sh PYTHON}
 cd "$(dirname "$0")/.."
 export FOREBAY_GPU_TESTS=1
-cargo test --release -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-engine -p forebay-codec
+cargo test --release -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-engine -p forebay-codec
 (cd python && touch src/lib.rs && maturin build --release --features cuda -i "$PY" -o ../target/wheels-gpu)
 "$PY" -m pip install -q --force-reinstall --no-deps "$(ls -t target/wheels-gpu/*.whl | head -1)" 2>/dev/null \
   || ${UV:-uv} pip install -q --python "$PY" --force-reinstall --no-deps "$(ls -t target/wheels-gpu/*.whl | head -1)"
