@@ -1,22 +1,15 @@
-"""Index a Lance dataset in place: a forebay manifest over its media, read by byte range.
+"""Read a Lance dataset in place, without copying it.
 
 ```python
-# writes s3://bucket/train.lance/_forebay
-forebay.lance.index("s3://bucket/train.lance", endpoint=E)
-pipe = forebay.Pipeline(
-    forebay.Plan(
-        forebay.Dataset("s3://bucket/train.lance", endpoint=E),
-        global_batch_size=256,
-    )
-)
+forebay.lance.index("s3://bucket/train.lance")
+ds = forebay.Dataset("s3://bucket/train.lance")
 ```
 
-Blob columns (`lance.blob.v2`) are located from their descriptors: inline values in the data files, packed and
-dedicated blob files beside them, external URIs. Plain binary columns of legacy (0.x, "v1") data files are
-located from the files' position arrays, which pylance does not expose, so forebay reads them itself; plain
-binary columns of newer files are encoded in pages and cannot be read by byte range (re-write them as blob
-columns, or `forebay.prime` the dataset). Every other column of numbers, booleans or strings, and lists of
-numbers or strings, goes into the manifest, where plans, attributes and `Pipeline.text` read them.
+Indexing adds a `_forebay` directory to the dataset, which records where each value is stored. Blob columns
+(`lance.blob.v2`) can be read in place, and so can plain binary columns of files in the legacy format (version 0.x).
+Plain binary columns of newer files cannot, because Lance encodes them in pages: store them as blob columns, or copy the
+dataset with [`forebay.prime`][forebay.prime]. Columns of numbers, booleans and strings, and lists of them, become
+attributes.
 
 Needs pylance: `pip install 'forebay[lance]'`.
 """

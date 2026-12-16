@@ -1,60 +1,133 @@
 # Diagnostics
 
+The methods that inspect a pipeline are on the [Pipeline](pipeline.md#inspect-a-run) page. This page describes what they
+return, and the functions that are not tied to one pipeline. See [Explain and check](../concepts/explain.md).
+
+## Before training
+
+What `batch_schema`, `resources`, `token_budget` and `check` return.
+
 ::: forebay.schema.BatchSchema
+    options:
+      heading_level: 3
 
 ::: forebay.schema.BatchField
-
-::: forebay.PipelineStats
+    options:
+      heading_level: 3
 
 ::: forebay.resources.Resources
+    options:
+      heading_level: 3
 
 ::: forebay.resources.Use
+    options:
+      heading_level: 3
 
 ::: forebay.resources.Place
+    options:
+      heading_level: 3
 
 ::: forebay.resources.CacheModel
+    options:
+      heading_level: 3
 
 ::: forebay.token_budget.TokenBudget
+    options:
+      heading_level: 3
 
 ::: forebay.token_budget.SourceBudget
-
-::: forebay.explain.Report
-
-::: forebay.explain.Finding
-
-::: forebay.explain.HwJpeg
+    options:
+      heading_level: 3
 
 ::: forebay.check.CheckReport
-
-::: forebay.check.CheckFailed
+    options:
+      heading_level: 3
 
 ::: forebay.check.Issue
+    options:
+      heading_level: 3
 
-::: forebay.tradeoffs.Tradeoffs
+::: forebay.check.CheckFailed
+    options:
+      heading_level: 3
 
-::: forebay.tools.plan_metrics.Across
+## The plan
 
-::: forebay.tools.plan_metrics.Window
+What `plan_view`, `tradeoffs`, `diversity` and `ceiling` return.
 
 ::: forebay.plan_view.PlanView
+    options:
+      heading_level: 3
 
 ::: forebay.plan_view.Estimate
+    options:
+      heading_level: 3
 
 ::: forebay.plan_view.Ceiling
+    options:
+      heading_level: 3
+
+::: forebay.tradeoffs.Tradeoffs
+    options:
+      heading_level: 3
+
+::: forebay.tools.plan_metrics.Across
+    options:
+      heading_level: 3
+
+::: forebay.tools.plan_metrics.Window
+    options:
+      heading_level: 3
+
+## During and after training
+
+What `explain` and `stats` return, and a timeline of a run.
+
+::: forebay.explain.Report
+    options:
+      heading_level: 3
+
+::: forebay.explain.Finding
+    options:
+      heading_level: 3
+
+::: forebay.explain.HwJpeg
+    options:
+      heading_level: 3
+
+::: forebay.PipelineStats
+    options:
+      heading_level: 3
 
 ::: forebay.trace
+    options:
+      heading_level: 3
 
 ::: forebay.debug
+    options:
+      heading_level: 3
 
+## The machine
+
+What forebay can use on this machine.
 
 ::: forebay.capabilities.capabilities
+    options:
+      heading_level: 3
 
 ::: forebay.capabilities.gpu_available
+    options:
+      heading_level: 3
 
 ::: forebay.capabilities.Capabilities
+    options:
+      heading_level: 3
 
 ::: forebay.capabilities.Gpu
+    options:
+      heading_level: 3
 
 ::: forebay.host
     options:
+      heading_level: 3
       members: [limits, cores, available_ram_bytes, rss_bytes]

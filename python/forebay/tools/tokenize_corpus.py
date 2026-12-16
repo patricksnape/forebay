@@ -76,12 +76,12 @@ class Chat:
 
     Args:
         column: The field holding each record's messages.
-        template: A Jinja chat template to render with. `None`: the tokenizer's own.
+        template: A Jinja chat template to render with. `None` uses the tokenizer's own.
         images: The field holding each record's images: paths (relative to the record's file), bytes or
-            `{"bytes": ..., "path": ...}` dicts. `None`: text conversations, written as token shards for
+            `{"bytes": ..., "path": ...}` dicts. `None` means text conversations, written as token shards for
             `Pipeline.tokens`.
         max_length: With `images`, the most ids a conversation keeps: it is cut there, or at the start of an image
-            the cut would split, which is dropped with its pixels. `None`: whole conversations.
+            the cut would split, which is dropped with its pixels. `None` keeps whole conversations.
     """
 
     column: str = "messages"
@@ -120,7 +120,7 @@ class Preference:
         prompt: The field holding each record's prompt.
         chosen: The field holding the chosen response.
         rejected: The field holding the rejected response.
-        eos_token: The end-of-sequence token text that ends each text response. `None`: the tokenizer's.
+        eos_token: The end-of-sequence token text that ends each text response. `None` uses the tokenizer's.
     """
 
     prompt: str = "prompt"
@@ -372,8 +372,8 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
             template, with a loss mask that counts the assistant turns' ids only, or a
             [`forebay.index.Preference`][forebay.index.Preference] spec: preference pairs, one table row each.
         prompt: The field holding each record's prompt, for supervised fine-tuning: the loss mask counts the
-            response's ids only. `None`: pretraining text, every id counts.
-        eos: The id appended to every document. `None`: none. Not with `Chat`: the template ends each turn.
+            response's ids only. `None` means pretraining text, in which every id counts.
+        eos: The id appended to every document. `None` appends nothing. Not allowed with `Chat`, whose template ends each turn.
         shard_mb: The size of each shard, in MiB of ids.
         threads: Tokenizer threads for text columns. 0: one per core.
 

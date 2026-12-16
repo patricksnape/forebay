@@ -143,14 +143,14 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
     Args:
         dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
         files: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
-        format: How the files store ids. `None`: by extension (`.bin` Megatron, `.npy` NumPy, `.ds` datatrove).
+        format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy` NumPy, `.ds` datatrove).
         dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files and for
             datatrove files without a `.metadata`, checked against the header otherwise.
         path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,
             for `forebay.Mixture` and `where`.
         piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
-        out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
-        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+        out: Where to write the manifest for `http(s)://` datasets. `None` writes it to the dataset.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version written as

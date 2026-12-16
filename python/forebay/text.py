@@ -174,7 +174,7 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
     Args:
         ds: The dataset or pack.
         column: The string column.
-        cache_dir: Where to cache the decompressed text. `None`: [`CACHE_DIR`][forebay.text.CACHE_DIR].
+        cache_dir: Where to cache the decompressed text. `None` uses [`CACHE_DIR`][forebay.text.CACHE_DIR].
 
     Returns:
         The column, memory-mapped where the manifest keeps it compressed.
@@ -334,27 +334,29 @@ def _tokenizer_json(source: object) -> str:
 
 
 class Tokenizer:
-    """A Hugging Face tokenizer (any tokenizer.json) run in Rust for the text stage.
-
-    Whole batches are encoded with the GIL released (on the calling thread: a pipeline maps the text stage a
-    batch ahead on a helper thread; `threads` > 1: a pool of its own for standalone batches). Calling it
-    returns int64 `[len(texts), max_length]`, truncated keeping the special tokens and padded with `pad_id`.
+    """Tokenize text in Rust, with any Hugging Face tokenizer. Pass it to [`Pipeline.text`][forebay.Pipeline.text].
 
     ```python
-    .text("txt", tokenizer=forebay.text.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
+    tokenizer = forebay.text.Tokenizer("bert-base-cased", max_length=77)
+    ids = tokenizer(["a photo of a cat"])  # int64, (1, 77)
+
+    # the same tokens as open_clip's ViT models
+    tokenizer = forebay.text.Tokenizer.clip()
     ```
 
+    It does not hold Python's GIL, so a pipeline tokenizes the next batch while your loop runs. Longer texts are cut, keeping
+    the special tokens, and shorter ones are padded.
+
     Args:
-        source: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or directory,
-            or a Hugging Face hub id (downloaded with `huggingface_hub`).
-        max_length: Tokens per text.
-        pad_id: The token id that pads short texts.
-        threads: Threads of the tokenizer's own pool. 1: encode on the calling thread.
+        source: A fast tokenizer from transformers, a `tokenizers.Tokenizer`, a `tokenizer.json` file or its directory, or
+            the name of a model on the Hugging Face Hub.
+        max_length: The number of tokens per text.
+        pad_id: The token that pads short texts.
+        threads: The number of threads to use for one batch.
 
     Raises:
-        TypeError: `source` is none of the above.
-        ValueError: `source` is no local file and `huggingface_hub` is not installed.
-    """
+        TypeError: `source` has an unsupported type.
+        ValueError: `source` is not a local file, and `huggingface_hub` is not installed."""
 
     def __init__(self, source: object, max_length: int, pad_id: int = 0, threads: int = 1) -> None:
         from forebay import _forebay

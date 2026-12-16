@@ -1,18 +1,22 @@
 # API reference
 
-Everything public is under `import forebay`. The pages group the API by job.
+Everything public is available after `import forebay`. Most programs need three classes:
+[`Dataset`][forebay.Dataset] says where the data is, [`Plan`][forebay.Plan] which samples each step gets, and
+[`Pipeline`][forebay.Pipeline] how to decode, transform and deliver them.
 
-| page | contents |
+| page | look here for |
 |---|---|
-| [Pipeline](pipeline.md) | `forebay.Pipeline`, its lanes (`.image`, `.video`, `.audio`, `.patches`, `.tensor`), stages and outputs |
-| [Data](data.md) | datasets, packs, unit tables, blobs, kinds, annotations, indexing tools |
-| [Plan and sampling](plan.md) | `forebay.Plan`, shuffle modes, balance, mixtures, rules |
-| [Transforms](augment.md) | sizing transforms, geometric and photometric ops, RandAugment, Mixup, Mosaic, heatmaps, clips |
-| [Text](text.md) | tokenizer and caption ops |
-| [Prime and tuning](priming.md) | `forebay.prime`, `forebay.priming.prime_for`, `forebay.Tuning`, `forebay.tune` |
-| [Lance datasets](lance.md) | `forebay.lance`: indexing a Lance dataset in place (pylance) |
-| [SQL](sql.md) | query dataset labels and inspect planned samples and steps |
-| [Diagnostics](diagnostics.md) | `explain()`, `check()`, `tradeoffs()`, the plan view |
-| [Options](options.md) | every option enum |
-| [Kernels](kernels.md) | custom Triton kernels as stages |
-| [Native types](native.md) | `GpuTensor`, `DeviceView` |
+| [Pipeline](pipeline.md) | reading columns, adding transforms, choosing an output, iterating and resuming |
+| [Data](data.md) | indexing existing files, writing new datasets, annotations |
+| [Plan and sampling](plan.md) | shuffling, weights and batch rules |
+| [Transforms](augment.md) | resizing, augmentation, Mixup, Mosaic and heatmaps |
+| [Text](text.md) | the tokenizer, and changes to captions |
+| [Priming and tuning](priming.md) | rewriting a dataset for speed, and settings for threads, memory and IO |
+| [Lance datasets](lance.md) | reading a Lance dataset in place |
+| [SQL](sql.md) | queries over a dataset's columns or a plan |
+| [Diagnostics](diagnostics.md) | reports on batches, memory, plans and speed |
+| [Options](options.md) | every enum, such as `forebay.Jpeg` |
+| [Kernels](kernels.md) | your own Triton kernels, and reproducible random numbers |
+| [Native types](native.md) | the tensors that `to_dlpack` delivers |
+
+The same text is available in Python, for example with `help(forebay.Pipeline.image)`.

@@ -1,16 +1,18 @@
-"""The keys forebay writes into batches and samples, by what they describe.
+"""The names of the entries that forebay writes into batches.
 
-Every batch carries forebay's bookkeeping ([`Meta`][forebay.keys.Meta]); each lane adds the keys of its own
-([`ImageKey`][forebay.keys.ImageKey], [`VideoKey`][forebay.keys.VideoKey], ...), and a `.python` function's samples
-carry [`SampleKey`][forebay.keys.SampleKey]. A pipeline reserves the keys of the lanes it runs: a dataset column,
-a `.fields(...)` name or a stage output of the same name is refused when the pipeline is built, and a `.map` that
-removes or replaces one fails on the first batch. The members are strings, so `batch["row"]` and
-`batch[forebay.keys.Meta.ROW]` are the same key.
+Every batch has the entries in [`Meta`][forebay.keys.Meta], and each lane adds its own, such as those in
+[`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and `batch[forebay.keys.Meta.ROW]` are the
+same.
 
-Keys derived from a column's name come from functions: [`length_of`][forebay.keys.length_of] (`<column>_len`),
-[`is_pad_of`][forebay.keys.is_pad_of] (`<out>_is_pad`), [`is_null_of`][forebay.keys.is_null_of]
-(`<column>_is_null`), [`offsets_of`][forebay.keys.offsets_of] (`<column>_offsets`) and
-[`camera_key`][forebay.keys.camera_key] (`<camera>.<key>`).
+Entries that belong to one of your columns are named after it. Functions such as
+[`length_of`][forebay.keys.length_of] return these names:
+
+```python
+offsets = batch[forebay.keys.offsets_of("history")]  # batch["history_offsets"]
+```
+
+Your own columns and stages cannot use a name that the pipeline's lanes write. A `.map` function must keep these entries
+as they are.
 """
 
 from __future__ import annotations

@@ -1,19 +1,25 @@
-"""Keyed randomness: every random draw of a stage is a pure function of one 64-bit draw key per sample.
+"""Random numbers that depend only on the sample, so that a run can be reproduced and resumed.
 
-A draw key folds the plan seed and the sample's use into one 64-bit value: `batch["draw"]` holds it, as an int64
-bit pattern. It is the same for any rank layout, thread count or resume, and it differs between plan seeds. With
-`Plan(draws=)` it is the same for every use of a row, or of a row in an epoch.
+Every sample has a draw key, `batch["draw"]` or `sample["draw"]`. The same key always gives the same numbers, whatever
+the number of threads or GPUs. Use it in your own functions, in place of a global random generator:
 
-`uniform(draws, op, k)` is the `k`-th draw of operation `op` for each key:
+```python
+def add_noise(sample):
+    rng = forebay.random.Random(sample["draw"])
+    x = decode(sample["x"])
+    return {"x": x + 0.1 * rng.normal(size=x.shape)}
+```
+
+For whole batches, `uniform(draws, op, k)` gives one number per sample. `op` tells your operations apart: use numbers from
+256, since forebay uses those below. `k` tells apart the draws of one operation, from 0 to 255.
+[Randomness](../concepts/randomness.md) explains which uses of a row share a key.
+
+The Rust engine and the Triton kernels compute exactly the same numbers:
 
     uniform(draw, op, k) = (mix(draw ^ mix(opkey)) >> 11) / 2^53
     opkey                = ((op << 8) | k) * 0x632BE59BD9B4E019      (mod 2^64)
     mix(x)               = splitmix64's finaliser: x += 0x9E3779B97F4A7C15, then two xor-shift-multiply
                            rounds (30, 0xBF58476D1CE4E5B9; 27, 0x94D049BB133111EB) and a final x ^ x >> 31
-
-The built-in stages (`forebay._forebay.DrawOp`) use op ids below 256. Code of your own uses ids from 256 up,
-and `k` below 256. The Rust engine (`forebay_plan::augment::uniform`) and the Triton kernels
-(`forebay.kernels.rand.uniform`) compute the same values bit for bit.
 """
 from __future__ import annotations
 
@@ -114,9 +120,6 @@ def uniform(draws: Sequence[int] | NDArray, op: int, k: int) -> F64: ...
 def uniform(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: int) -> float | F64:
     """Draw `U[0, 1)` per draw key, keyed by `(draw key, op, k)` (splitmix64).
 
-    Called ~80 times per batch by the augment stages: constants are prebuilt and no errstate context is
-    entered, which took it from 59 to a few us per call.
-
     Args:
         draws: The draw key(s) of the sample(s): `batch["draw"]`, or a Python int (negative values are int64 bit patterns).
         op: Draw op id (`DrawOp`; ids from 256 up are yours).
@@ -172,30 +175,26 @@ def _bits(keys: npt.NDArray[np.uint64], start: int, count: int) -> npt.NDArray[n
 
 
 class Random:
-    """A sample's random draws, or a batch's (one row per sample), from its draw key.
-
-    `Random(batch["draw"])` in a `.map`, or `Random(sample["draw"])` in a `.python` function: the draws are a pure
-    function of the draw key and of how many draws came before on this object, so a sample draws the same values on
-    any machine, thread count or rank layout, after a resume, and in `item_at`. Each call takes the next draws:
-    two calls give different values.
+    """Random numbers for one sample or for a batch, from its draw key.
 
     ```python
-    def jitter(batch):
-        r = forebay.random.Random(batch["draw"])
-        # one factor per sample
-        batch["image"] = batch["image"] * r.uniform(0.8, 1.2)[:, None, None, None]
+    def jitter(batch):  # a .map function
+        rng = forebay.random.Random(batch["draw"])
+        brightness = rng.uniform(0.8, 1.2)  # one number per sample
+        batch["image"] = batch["image"] * brightness[:, None, None, None]
         return batch
     ```
 
-    For other libraries: [`seed`][forebay.random.Random.seed] gives an integer seed (Albumentations'
-    `set_random_seed`), [`numpy`][forebay.random.Random.numpy], [`torch`][forebay.random.Random.torch] and
-    [`jax`][forebay.random.Random.jax] give that library's generator or key, and
-    [`seeded`][forebay.random.Random.seeded] seeds the global generators (torchvision's transforms, `torch.rand`,
-    `numpy.random`, `random`) for one block.
+    Each call returns new numbers. A sample gets the same sequence on every machine, with any number of threads or GPUs, after
+    a resume, and in [`Pipeline.item_at`][forebay.Pipeline.item_at].
+
+    To make another library reproducible in the same way, pass it [`seed`][forebay.random.Random.seed],
+    [`numpy`][forebay.random.Random.numpy], [`torch`][forebay.random.Random.torch] or [`jax`][forebay.random.Random.jax].
+    For code that uses a global generator, such as torchvision's transforms, use
+    [`seeded`][forebay.random.Random.seeded].
 
     Args:
-        draw: A draw key (an int: `sample["draw"]`) or the batch's keys (`batch["draw"]`).
-    """
+        draw: One sample's key, `sample["draw"]`, or a batch's keys, `batch["draw"]`."""
 
     def __init__(self, draw: int | np.integer[Any] | Sequence[int] | NDArray) -> None:
         self._one = isinstance(draw, (int, np.integer)) or not np.ndim(draw)
@@ -225,7 +224,7 @@ class Random:
         Args:
             low: The lower bound.
             high: The upper bound (excluded).
-            size: The shape drawn per sample. `None`: one value.
+            size: The shape drawn per sample. `None` draws one value.
 
         Returns:
             A float for one sample and `size=None`, else a float64 array: `size`, with a leading batch axis for a
@@ -238,7 +237,7 @@ class Random:
         Args:
             loc: The mean.
             scale: The standard deviation.
-            size: The shape drawn per sample. `None`: one value.
+            size: The shape drawn per sample. `None` draws one value.
 
         Returns:
             As [`uniform`][forebay.random.Random.uniform]."""
@@ -253,7 +252,7 @@ class Random:
         Args:
             low: The lower bound, or the upper bound without `high`.
             high: The upper bound (excluded).
-            size: The shape drawn per sample. `None`: one value.
+            size: The shape drawn per sample. `None` draws one value.
 
         Returns:
             An int for one sample and `size=None`, else an int64 array shaped as `uniform`'s.
@@ -271,7 +270,7 @@ class Random:
 
         Args:
             n: The number of items.
-            size: The shape drawn per sample. `None`: one index.
+            size: The shape drawn per sample. `None` draws one index.
 
         Returns:
             As [`integers`][forebay.random.Random.integers]."""

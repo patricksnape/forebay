@@ -33,8 +33,8 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
 
     Args:
         cores: CPU cores this process may use, its own share when several processes share the machine: a
-            data-parallel pipeline does not divide it again among the GPUs. `None`: detect.
-        ram_gb: RAM in GB this process may use. `None`: detect.
+            data-parallel pipeline does not divide it again among the GPUs. `None` detects it.
+        ram_gb: RAM in GB this process may use. `None` detects it.
 
     Raises:
         ValueError: `cores` is below 1 or `ram_gb` is not positive.

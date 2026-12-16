@@ -1,31 +1,23 @@
-"""Write a dataset from values: blob columns into Arrow media files, everything else into the manifest.
+"""Write a new dataset from values in memory, such as decoded frames, embeddings or generated data.
 
-This is the format `forebay.prime` writes, for data that is not in files yet: decoded frames, encoded tensors,
-videos re-encoded on ingest. Rows go in the order they are written, `group_rows` per record batch, so a
-group's values of one column are one contiguous range.
+To use files that already exist, index them with `forebay.index` instead, which copies nothing.
 
 ```python
-from forebay import writer
-
 schema = {
-    "image": writer.Blob(),
+    "image": forebay.writer.Blob(),  # encoded bytes, such as JPEG files
     "label": np.int64,
-    "speaker": writer.Category(),
-    "caption": writer.Text(),
-    "boxes": writer.List(np.float32),
+    "speaker": forebay.writer.Category(),
+    "caption": forebay.writer.Text(),
+    "boxes": forebay.writer.List(np.float32),
 }
-with writer.Writer("data/ds", schema) as w:
-    w.write(
-        {
-            "image": jpegs,
-            "label": labels,
-            "speaker": speakers,
-            "caption": captions,
-            "boxes": boxes,
-        }
-    )
+with forebay.writer.Writer("data/ds", schema) as writer:
+    for batch in source:  # a dict with a list of values per column
+        writer.write(batch)
 ds = forebay.Dataset("data/ds")
 ```
+
+Rows are stored in the order you write them. Columns of encoded or large data go into media files, and the others into
+the manifest, where plans can filter and weight by them.
 """
 from __future__ import annotations
 

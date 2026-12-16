@@ -1,6 +1,7 @@
-"""SQL over forebay's tables, answered by DataFusion, forebay's one SQL engine.
+"""Run SQL on forebay's tables, or on your own.
 
-It serves `PlanView.sql`, `Dataset.sql` and the `where` filters of plans.
+[`Dataset.sql`][forebay.Dataset.sql] and [`PlanView.sql`][forebay.plan_view.PlanView.sql] use this engine, as do the
+`where` filters of plans. Call `query` to use other tables:
 
 ```python
 rows = forebay.sql.query(
@@ -9,9 +10,8 @@ rows = forebay.sql.query(
 )
 ```
 
-Tables are column dicts (NumPy arrays, lists of strings) handed to the engine as Arrow; a float NaN (forebay's
-missing number) becomes NULL, which no comparison matches. The dialect is DataFusion's (close to PostgreSQL's).
-`?` placeholders take values as SQL literals.
+A table is a dict of columns. The engine is DataFusion, whose SQL is close to PostgreSQL's. Use `?` for values and pass
+them as arguments. A NaN in a floating-point column counts as NULL, which matches no comparison.
 """
 from __future__ import annotations
 

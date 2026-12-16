@@ -1,38 +1,32 @@
-"""Getting data in: index data where it is.
+"""Make a dataset from data you already have, without copying it.
 
-Indexing writes a forebay manifest (`<dataset>/_forebay/`) that records, for every sample, which object holds
-its bytes and at which byte range, plus its labels and metadata. It reads no pixels and copies nothing: the
-files, shards or records stay where they are (a local directory, `s3://` or `http(s)://`), and every later
-read of a sample is one ranged read. `fb.Dataset(uri)` then opens the dataset.
+Indexing records where each sample is stored, as a file or a range of bytes in one, together with its labels and
+metadata. The files stay where they are: on a local disk, on S3 or behind HTTP.
 
 ```python
-import forebay as fb
-
-# an ImageFolder tree
-fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.IMAGE_FOLDER)
-fb.index.files(
-    "data/ds",
-    "data/raw/**/*.jpg",
-    # fields from paths
-    path=fb.index.Template("{class}/{session}/{frame:d}.jpg", label="class"),
+# Images, with one folder per class.
+indexed = forebay.index.files(
+    "data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
 )
-# a table of paths and labels
-fb.index.table("data/ds", rows, files={"image": fb.index.File()})
-fb.index.shards("s3://bucket/wds")  # WebDataset tar shards
-fb.index.tfrecord(
-    "data/ds",
-    "data/*.tfrecord",
-    features={"image": fb.index.Bytes("image"), "label": fb.index.Int("label")},
-)
-# JSONL or text, one row per line
-fb.index.lines("data/caps", "data/*.jsonl", fields=["caption"])
-# tokenized corpora (Megatron, .npy, datatrove)
-fb.index.tokens("data/web", "data/web/*.bin")
-# windows of a Zarr v3 array
-fb.index.zarr("data/w", "data/era5.zarr", "t2m", fb.Window(dims={"time": 24}))
+plan = forebay.Plan(indexed.dataset, global_batch_size=256)
 ```
 
-Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `index_records`, `index_tokens`).
+Choose the function by how the data is stored:
+
+| data | function |
+|---|---|
+| one file per sample | [`forebay.index.files`][forebay.index.files] |
+| several files per sample, parts of files, or labels in a table | [`forebay.index.table`][forebay.index.table] |
+| WebDataset tar shards | [`forebay.index.shards`][forebay.index.shards] |
+| TFRecord files | [`forebay.index.tfrecord`][forebay.index.tfrecord] |
+| JSONL or text files, one sample per line | [`forebay.index.lines`][forebay.index.lines] |
+| tokenized text (Megatron, NumPy, datatrove) | [`forebay.index.tokens`][forebay.index.tokens] |
+| text to tokenize | [`forebay.index.tokenize`][forebay.index.tokenize] |
+| a Zarr v3 array | [`forebay.index.zarr`][forebay.index.zarr] |
+| any Python dataset or loader (this one writes a copy) | [`forebay.index.from_loader`][forebay.index.from_loader] |
+
+See [Getting data in](../guides/ingest.md). Some of these also run from the command line, such as
+`python -m forebay.tools.index_files`.
 """
 from __future__ import annotations
 

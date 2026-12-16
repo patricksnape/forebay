@@ -47,7 +47,7 @@ class Window:
     Args:
         dims: The window's size along each dimension it cuts, by dimension name. A dimension not named is taken
             whole.
-        stride: The step between origins: one for every named dimension, or one per name. `None`: the window's size
+        stride: The step between origins: one for every named dimension, or one per name. `None` means the window's size
             (windows that tile the array without overlap). A stride smaller than the size makes windows overlap.
     """
 

@@ -92,8 +92,8 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
     Args:
         out: Where to write the manifest, in the same store as the datasets.
         datasets: The datasets, as URIs or [`forebay.Dataset`][forebay.Dataset].
-        names: One name per dataset, the values of the `dataset` column. `None`: each URI's last path component.
-        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+        names: One name per dataset, the values of the `dataset` column. `None` uses each URI's last path component.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
         The manifest's location.

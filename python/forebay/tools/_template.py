@@ -36,7 +36,7 @@ class Template:
             `ImageFolder` gives them. Codes follow `classes`, else the sorted names.
         classes: The class names in code order, for example another split's (`forebay.Dataset(train).classes`), so
             a validation split's codes match training's. A name outside them raises an error.
-        root: What paths are relative to. `None`: the glob's fixed prefix, or the common directory of a list of
+        root: What paths are relative to. `None` uses the glob's fixed prefix, or the common directory of a list of
             paths. `""`: the whole path.
     """
     pattern: str

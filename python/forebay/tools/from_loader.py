@@ -180,7 +180,7 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
     Args:
         dataset_uri: Where to write the dataset (a directory or `s3://` prefix).
         loader: The samples.
-        schema: Each column's type ([`forebay.writer`][forebay.writer]): `writer.Tensor(dtype, shape)`,
+        schema: Each column's type ([`forebay.writer`](data.md#forebay.writer)): `writer.Tensor(dtype, shape)`,
             `writer.Image()`, `writer.Video(fps=)`, `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`,
             a NumPy dtype, or a string column: `writer.Category()`, `writer.Text()` or `str` (see
             [`forebay.writer.Writer`][forebay.writer.Writer]). Values that do not fit their column raise, naming the

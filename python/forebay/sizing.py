@@ -1,27 +1,21 @@
-"""The transforms that size images: `Resize`, `CenterCrop`, `RandomResizedCrop` and `ResizeShortestEdge`.
+"""The transforms that set the size of images. They come first in a [`transform`][forebay.Pipeline.transform] chain.
 
-They open a [`Pipeline.transform`][forebay.Pipeline.transform] chain. Forebay runs them, with an `HFlip` that follows
-them, inside the image decoder: the decoder reads only the part of the image the crop keeps (a JPEG can be decoded at
-a reduced scale) and resamples it straight to the output size, so no full-size image is ever written out. The rest of
-the chain runs on the decoded batch.
-
-Every image in a batch must end up the same size, so a chain over an image column starts with a sizing transform that
-fixes it, unless the images are all stored at one size. The chains the decoder runs:
+All images of a batch must have the same size, so a chain starts with one of these unless the images are stored at one
+size. They run inside the decoder, which reads only the part of the image that the crop keeps, and at a reduced
+resolution where the format allows it. These chains are possible:
 
 | chain | result |
 |---|---|
-| `RandomResizedCrop(s)` | torchvision's `RandomResizedCrop(s)` |
-| `Resize(n)`, `CenterCrop(s)` | the short side resized to `n`, then the centre `s` (torchvision's ImageNet evaluation) |
-| `Resize((h, w))`, `CenterCrop(s)` | the image stretched to `(h, w)`, then the centre `s` |
-| `Resize((h, w), fit=Fit.CONTAIN)`, `CenterCrop(s)` | fitted inside `(h, w)` with black bars, then the centre `s` |
-| `Resize((h, w))` | the whole image stretched to `(h, w)` |
-| `Resize((h, w), fit=Fit.CONTAIN)` | the whole image fitted inside `(h, w)` with black bars (letterbox) |
-| `Resize((h, w), fit=Fit.COVER)` | scaled to cover `(h, w)`, the overflow cropped at the centre (kohya's buckets) |
-| `CenterCrop(s)` | the centre `s` of images stored at one size |
-| `ResizeShortestEdge(sizes)` | detectron2's `ResizeShortestEdge`, padded to a canvas per batch |
+| `RandomResizedCrop(s)` | a random crop, resized to `s`, as in torchvision |
+| `Resize(n)`, `CenterCrop(s)` | the short side resized to `n`, then the centre |
+| `Resize((h, w))` | the whole image, stretched |
+| `Resize((h, w), fit=Fit.CONTAIN)` | the whole image, with black bars |
+| `Resize((h, w), fit=Fit.COVER)` | scaled to cover `(h, w)`, then cropped at the centre |
+| `CenterCrop(s)` | the centre of images that are stored at one size |
+| `ResizeShortestEdge(sizes)` | the short side resized, padded to the largest image of the batch, as in detectron2 |
 
-An `HFlip()` right after `RandomResizedCrop`, `ResizeShortestEdge` or a `fit=Fit.COVER` resize flips in the decoder
-too; elsewhere it runs on the batch.
+A `CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()` right after `RandomResizedCrop`,
+`ResizeShortestEdge` or the `COVER` form also runs in the decoder.
 """
 
 from __future__ import annotations
@@ -48,20 +42,23 @@ def _hw(size: int | Sequence[int], what: str) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class Resize:
-    """Resize each image.
+    """Resize images or video frames.
+
+    ```python
+    forebay.Resize(256)  # the short side to 256; add a CenterCrop
+    forebay.Resize((224, 224))  # stretched to 224 x 224
+    forebay.Resize((640, 640), fit=forebay.Fit.CONTAIN)  # letterboxed
+    ```
 
     Args:
-        size: An int resizes the short side to it and keeps the aspect ratio, as torchvision's `Resize(n)`; follow
-            it with `CenterCrop`, since the images still differ in shape. `(height, width)` gives exactly that size,
-            fitted as `fit` says. `None` with `Pipeline.image(buckets=)`: each batch's bucket shape.
-        fit: For a `(height, width)` size: `Fit.SQUASH` stretches the image to it, `Fit.CONTAIN` keeps the aspect
-            ratio and fills the rest (letterbox), `Fit.COVER` keeps the aspect ratio and crops the overflow at the
-            centre.
+        size: One number resizes the short side to it and keeps the aspect ratio, as in torchvision. Follow it with
+            `CenterCrop`, because the images still differ in shape. `(height, width)` gives exactly that size. `None` uses
+            the shape of each batch's bucket, with `Pipeline.image(buckets=)` or `Pipeline.video(buckets=)`.
+        fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it, and `COVER` crops it.
         interpolation: The resampling filter.
-        fill: Video: the padding colour, a grey level or `(r, g, b)` from 0 to 255, for `Fit.CONTAIN` and for
-            crop boxes that reach past the frame (`None`: black bars, and the frame's edge pixels repeated). Images
-            letterbox in black.
-    """
+        fill: The padding colour for video, as a grey level or `(r, g, b)` from 0 to 255. It also fills the parts of a crop
+            box that lie outside the frame. By default, padding is black, and crop boxes repeat the frame's edge. Images
+            are always padded with black."""
 
     size: int | tuple[int, int] | None
     fit: Fit = Fit.SQUASH
