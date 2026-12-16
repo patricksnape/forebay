@@ -374,7 +374,7 @@ _CPU_EXECS: dict[Mosaic, _forebay.CpuMosaicExec] = {}
 
 
 def _cpu_exec(m: Mosaic) -> _forebay.CpuMosaicExec | None:
-    """The CPU executor of `m` (forebay_cpu; cached per spec), or None when the extension has none."""
+    """The CPU executor of `m` (forebay_augment; cached per spec), or None when the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuMosaicExec"):

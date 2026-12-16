@@ -11,7 +11,7 @@ use forebay_gpu::triton::{self, Arg};
 use forebay_plan::kernel::{BindKind, KernelSpec, eval, shape};
 
 use crate::exec_buf::{DevBuf, ExecStream, Pack, Uploader, ck};
-use crate::{Error, Result};
+use crate::{Error, ExecResult as Result};
 use forebay_runtime::device::{DType, DeviceTensor, Imported, Memory, View};
 
 pub struct KernelExec {

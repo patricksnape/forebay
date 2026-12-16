@@ -1,9 +1,9 @@
 //! Throughput of the CPU stages on a batch of 64 random images (images/s), on 1 and N threads:
-//! `cargo run --release -p forebay-cpu --example bench [STAGE...] [--threads N]`.
+//! `cargo run --release -p forebay-augment --example bench [STAGE...] [--threads N]`.
 use std::time::Instant;
 
-use forebay_cpu::Planes;
-use forebay_cpu::augment::AugmentSpec;
+use forebay_augment::Planes;
+use forebay_augment::augment::AugmentSpec;
 use forebay_plan::augment::{AugSpec, GeoOp, Jitter, Normalize};
 
 const B: usize = 64;
@@ -33,7 +33,7 @@ fn rate(mut f: impl FnMut()) -> f64 {
 fn report(name: &str, threads: &[usize], mut f: impl FnMut() + Send) {
     let mut line = format!("{name:32}");
     for &t in threads {
-        let pool = forebay_cpu::Pool::new(t).unwrap();
+        let pool = forebay_augment::Pool::new(t).unwrap();
         let r = pool.install(|| rate(&mut f));
         line += &format!("  {t:2} thr {r:8.0}");
     }

@@ -1,4 +1,4 @@
-//! Declarative Triton kernel launches (forebay.Kernel; run by forebay_engine::kernel_exec): which
+//! Declarative Triton kernel launches (forebay.Kernel; run by forebay_augment::kernel_exec): which
 //! arrays and numbers a kernel receives, the outputs to allocate and the grid, as data. Shapes,
 //! scalars and grids are small postfix expressions over the inputs' shapes, evaluated per batch in
 //! Rust; built-in executors and user kernels use the same spec.

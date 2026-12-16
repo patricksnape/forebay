@@ -4647,13 +4647,13 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The fused augment stage run from Rust (forebay_engine::augment_exec).
+// The fused augment stage run from Rust (forebay_augment::augment_exec).
 
 /// forebay.augment.fused's work in one call per batch: draws, one parameter upload and the Triton
 /// kernels on the caller's stream (the array library's current stream), the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct AugmentExec {
-    inner: Mutex<forebay_engine::augment_exec::AugmentExec>,
+    inner: Mutex<forebay_augment::augment_exec::AugmentExec>,
 }
 
 #[pymethods]
@@ -4669,7 +4669,7 @@ impl AugmentExec {
         ra: Option<forebay_plan::augment::RaSpec>,
     ) -> PyResult<Self> {
         crate::cuda::require_driver()?;
-        let spec = forebay_engine::augment_exec::AugmentSpec {
+        let spec = forebay_augment::augment_exec::AugmentSpec {
             geo,
             aug,
             out: parse_dtype(out_dtype)?,
@@ -4678,8 +4678,8 @@ impl AugmentExec {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::augment_exec::AugmentExec::new(ctx, spec)
+                    .map_err(forebay_augment::Error::from)?;
+                forebay_augment::augment_exec::AugmentExec::new(ctx, spec)
             })
             .map_err(err)?;
         Ok(AugmentExec {
@@ -4717,7 +4717,7 @@ impl AugmentExec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The geometric targets run from Rust (forebay_engine::geometric_exec).
+// The geometric targets run from Rust (forebay_augment::geometric_exec).
 
 /// An array argument read through the buffer protocol: a NumPy array's values with no Python
 /// object per value, as the per-batch executors take draw keys, labels and crops. A list or tuple
@@ -4786,7 +4786,7 @@ pub(crate) fn crop_maps(
 /// Triton kernel per target on the executor's stream, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct GeometricExec {
-    inner: Mutex<forebay_engine::geometric_exec::GeometricExec>,
+    inner: Mutex<forebay_augment::geometric_exec::GeometricExec>,
 }
 
 #[pymethods]
@@ -4802,8 +4802,8 @@ impl GeometricExec {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::geometric_exec::GeometricExec::new(ctx, geo)
+                    .map_err(forebay_augment::Error::from)?;
+                forebay_augment::geometric_exec::GeometricExec::new(ctx, geo)
             })
             .map_err(err)?;
         Ok(GeometricExec {
@@ -4846,12 +4846,12 @@ impl GeometricExec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Declarative Triton launches run from Rust (forebay_engine::kernel_exec; forebay.Kernel).
+// Declarative Triton launches run from Rust (forebay_augment::kernel_exec; forebay.Kernel).
 
 /// A KernelSpec's launches in one call per batch, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct KernelExec {
-    inner: Mutex<forebay_engine::kernel_exec::KernelExec>,
+    inner: Mutex<forebay_augment::kernel_exec::KernelExec>,
     spec: forebay_plan::kernel::KernelSpec,
 }
 
@@ -4869,8 +4869,8 @@ impl KernelExec {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::kernel_exec::KernelExec::new(ctx, seed)
+                    .map_err(forebay_augment::Error::from)?;
+                forebay_augment::kernel_exec::KernelExec::new(ctx, seed)
             })
             .map_err(err)?;
         Ok(KernelExec {
@@ -4911,7 +4911,7 @@ impl KernelExec {
 #[pyfunction]
 fn quiesce(py: Python<'_>) {
     py.detach(|| {
-        forebay_engine::quiesce();
+        forebay_augment::quiesce();
         forebay_image::image::quiesce_gpu_decodes();
     });
 }

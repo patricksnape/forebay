@@ -1548,7 +1548,7 @@ pub fn mosaic_tables(
 
 // ---------------------------------------------------------------------------------------------
 // The geometric targets' layouts and per-image tables (forebay.kernels.geometric's inputs): one
-// definition for the GPU executor (forebay_engine::geometric_exec) and the CPU one (forebay_cpu).
+// definition for the GPU executor (forebay_augment::geometric_exec) and the CPU one (forebay_augment::geometric).
 
 /// How a dense target's dims read as [images, C, H, W] (forebay.kinds' layouts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

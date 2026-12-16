@@ -16,7 +16,7 @@ members = [
     "crates/forebay-engine",
     "crates/forebay-image",
     "crates/forebay-video",
-    "crates/forebay-cpu",
+    "crates/forebay-augment",
     "crates/forebay-source",
     "crates/forebay-pointcloud",
     "crates/forebay-tensor",
@@ -38,7 +38,7 @@ default-members = [
     "crates/forebay-explain",
     "crates/forebay-gpu",
     "crates/forebay-codec",
-    "crates/forebay-cpu",
+    "crates/forebay-augment",
     "crates/forebay-source",
     "crates/forebay-runtime",
     "crates/forebay-pointcloud",
@@ -59,11 +59,11 @@ rust-version = "1.90"
 # Internal crates: one path + version each (crates.io needs a version on every dependency; all follow the
 # workspace version). Crates use `forebay-x = { workspace = true }`.
 [workspace.dependencies]
+forebay-augment = { path = "crates/forebay-augment", version = "=0.1.0-rc.3" }
 forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.3" }
 forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.3" }
 forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.3" }
 forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.3" }
-forebay-cpu = { path = "crates/forebay-cpu", version = "=0.1.0-rc.3" }
 forebay-engine = { path = "crates/forebay-engine", version = "=0.1.0-rc.3" }
 forebay-explain = { path = "crates/forebay-explain", version = "=0.1.0-rc.3" }
 forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.3" }

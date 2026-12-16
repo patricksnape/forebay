@@ -216,7 +216,6 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-io` | object-store transports and the read scheduler |
 | `crates/forebay-manifest`, `crates/forebay-index` | the manifest format, and the media index of video and audio packets |
 | `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the debug switches |
-| `crates/forebay-engine` | the stage executors (augment, geometric, kernels) |
 | `crates/forebay-image` | the image formats: the image lane, the patch lane (3D patches of volumes) and the `image_tiles` decoder |
 | `crates/forebay-video` | the video format: the video lane (clips decoded on NVDEC or libavcodec, with their audio) |
 | `crates/forebay-tensor` | the tensor formats: the tensor lane (precomputed tensors) and the `npy` decoder |
@@ -224,7 +223,8 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-audio` | the audio format: the audio lane (audio clips as padded waveform batches) |
 | `crates/forebay-zarr` | the chunked-array format: the window lane over Zarr v3 stores |
 | `crates/forebay-pipeline` | the join of several engines over one plan, settling every step's failures once across them |
-| `crates/forebay-gpu`, `crates/forebay-cpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes; and the CPU counterparts of the transforms |
+| `crates/forebay-gpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes |
+| `crates/forebay-augment` | the built-in augment stages: their GPU executors (augment, geometric, kernels) and their CPU counterparts |
 | `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
 | `crates/forebay-columns`, `crates/forebay-explain` | Arrow columns without pyarrow, and the performance model |
 | `crates/forebay-source`, `crates/forebay-pointcloud` | the neutral source interface (engines, feeds, joins, failed examples) with the extension point for CPU decoders (unstable), and a point-cloud decoder built on it |

@@ -154,7 +154,7 @@ The failure workloads fail about 1% of their samples at fixed rows, except `audi
 
 ## Which workloads exercise which code
 
-Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-image/src`, `crates/forebay-video/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
+Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-augment/src`, `crates/forebay-image/src`, `crates/forebay-video/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
 in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
 change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
 starts with `image`, and so on.
@@ -174,12 +174,12 @@ starts with `image`, and so on.
 | `Pipeline._iter_joined`, `_lane_subs`; `forebay-pipeline` `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
 | `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
-| `forebay.augment.Augment`, `fused`; engine `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
-| `forebay.augment` `CpuAugmentExec`; `forebay-cpu` `augment.rs` | `image-cpu` |
-| `forebay.geometric.Geometric`; engine `geometric_exec.rs` | `image-geometric` |
-| `forebay.Kernel`, `Pipeline.kernel`; engine `kernel_exec.rs` | `image-kernel` |
-| engine `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
-| `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
+| `forebay.augment.Augment`, `fused`; `forebay-augment` `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
+| `forebay.augment` `CpuAugmentExec`; `forebay-augment` `augment.rs` | `image-cpu` |
+| `forebay.geometric.Geometric`; `forebay-augment` `geometric_exec.rs` | `image-geometric` |
+| `forebay.Kernel`, `Pipeline.kernel`; `forebay-augment` `kernel_exec.rs` | `image-kernel` |
+| `forebay-augment` `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
+| `forebay.offsets`, `Pipeline.offsets`; `forebay-augment` `offsets.rs` | `tensor-offsets` |
 | `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
 | `Pipeline._iter_patches`; `PatchLane`; `forebay-image` `patch.rs` | `patches*` |
 | `Pipeline._iter_video`; `VideoLane`; `forebay-video` `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |

@@ -1810,6 +1810,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-augment"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cudarc",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-plan",
+ "forebay-runtime",
+ "half",
+ "rayon",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "forebay-codec"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1843,16 +1857,6 @@ name = "forebay-core"
 version = "0.1.0-rc.3"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "forebay-cpu"
-version = "0.1.0-rc.3"
-dependencies = [
- "forebay-core",
- "forebay-plan",
- "half",
- "rayon",
 ]
 
 [[package]]
@@ -2000,10 +2004,10 @@ dependencies = [
  "cudarc",
  "datafusion",
  "forebay-audio",
+ "forebay-augment",
  "forebay-codec",
  "forebay-columns",
  "forebay-core",
- "forebay-cpu",
  "forebay-encode",
  "forebay-engine",
  "forebay-gpu",

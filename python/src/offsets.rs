@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use forebay_engine::offsets::{HostUploads, Rows};
+use forebay_augment::offsets::{HostUploads, Rows};
 use forebay_runtime::device::DType;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -107,7 +107,7 @@ impl OffsetsExec {
         py.detach(|| {
             let (v, pad) = self.gather(&anchors.0)?;
             let (b, k) = (anchors.0.len() as i64, self.deltas.len() as i64);
-            let rt = |e: forebay_engine::Error| PyRuntimeError::new_err(e.to_string());
+            let rt = |e: forebay_augment::Error| PyRuntimeError::new_err(e.to_string());
             let mut ups = self.uploads.lock().unwrap();
             let up = match ups.entry(device) {
                 std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),

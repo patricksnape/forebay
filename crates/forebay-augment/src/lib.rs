@@ -1,7 +1,11 @@
-//! forebay's built-in augment stages on the CPU: the fused augment pass (with RandAugment), the
-//! geometric targets, Mixup / CutMix, Mosaic and the landmark heatmaps, with the GPU kernels'
-//! semantics (forebay.kernels.*) and the same draws (forebay_plan::augment, plus the kernels'
-//! per-pixel hashes in [`rand`]).
+//! forebay's built-in augment stages, on the CPU and their GPU executors.
+//!
+//! On the GPU, run from Rust: the fused augment stage ([`augment_exec`]), the geometric targets
+//! ([`geometric_exec`]) and declarative Triton launches ([`kernel_exec`]), and the offsets' uploads ([`offsets`]).
+//!
+//! On the CPU: the fused augment pass (with RandAugment), the geometric targets, Mixup / CutMix, Mosaic and the
+//! landmark heatmaps, with the GPU kernels' semantics (forebay.kernels.*) and the same draws (forebay_plan::augment,
+//! plus the kernels' per-pixel hashes in [`rand`]).
 //!
 //! Each stage runs over the batch's images with rayon (one image per task) and plain loops over
 //! rows that the compiler vectorises; on x86-64 the per-image bodies are compiled twice, for the
@@ -14,19 +18,42 @@
 //! Arrays are host slices with element strides ([`Planes`]); outputs are written into
 //! caller-provided contiguous slices.
 pub mod augment;
+pub mod augment_exec;
 pub mod elem;
+mod exec_buf;
 pub mod geometric;
+pub mod geometric_exec;
 pub mod heatmap;
+pub mod kernel_exec;
 pub mod mixup;
 pub mod mosaic;
+pub mod offsets;
 pub mod rand;
 pub mod randaugment;
 
 pub use elem::{FloatElem, WarpElem};
+pub use exec_buf::quiesce;
 pub use half;
 
-/// A stage error (the bindings raise it as a Python exception).
+/// A CPU stage error (the bindings raise it as a Python exception).
 pub type Result<T> = std::result::Result<T, String>;
+
+/// A GPU executor's error.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("cuda: {0}")]
+    Cuda(#[from] cudarc::driver::DriverError),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Other(String),
+    /// The runtime services' error (batch delivery).
+    #[error(transparent)]
+    Runtime(#[from] forebay_runtime::Error),
+}
+
+/// A GPU executor's result.
+pub type ExecResult<T> = std::result::Result<T, Error>;
 
 /// A dense host array read as `[N, C, H, W]` through element strides (non-negative); `data`
 /// starts at element `[0, 0, 0, 0]` and holds every element the strides reach.

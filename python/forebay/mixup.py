@@ -281,7 +281,7 @@ _CPU_EXECS: dict[Mixup, _forebay.CpuMixupExec] = {}
 
 
 def _cpu_exec(mx: Mixup) -> _forebay.CpuMixupExec | None:
-    """The CPU executor of `mx` (forebay_cpu; cached per spec), or None when the extension has none."""
+    """The CPU executor of `mx` (forebay_augment; cached per spec), or None when the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuMixupExec"):

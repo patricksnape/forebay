@@ -29,7 +29,7 @@ forebay-runtime = { workspace = true }
 forebay-plan = { workspace = true, features = ["python"] }
 forebay-codec = { workspace = true, features = ["image"] }
 forebay-core = { workspace = true }
-forebay-cpu = { workspace = true }
+forebay-augment = { workspace = true }
 forebay-source = { workspace = true }
 forebay-pipeline = { workspace = true }
 forebay-pointcloud = { workspace = true }

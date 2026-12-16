@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cudarc::driver::CudaContext;
 
 use crate::exec_buf::ExecStream;
-use crate::{Error, Result};
+use crate::{Error, ExecResult as Result};
 use forebay_runtime::device::{DType, DeviceTensor, SmallUploads};
 
 /// The rows of a values array `[N, ...]`, `row_bytes` each, and per row its group's `[start, end)`.

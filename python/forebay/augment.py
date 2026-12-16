@@ -772,7 +772,7 @@ _CPU_EXECS: dict[tuple[tuple[AugOp, ...], str], _forebay.CpuAugmentExec] = {}
 
 
 def _cpu_exec(ops: Sequence[AugOp], dtype: DTypeArg | None) -> _forebay.CpuAugmentExec | None:
-    """Return the CPU executor of `ops` (forebay_cpu), or None when the extension has none.
+    """Return the CPU executor of `ops` (forebay_augment), or None when the extension has none.
 
     Cached per ops and output dtype.
     """

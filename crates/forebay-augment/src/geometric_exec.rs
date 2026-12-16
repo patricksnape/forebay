@@ -16,7 +16,7 @@ use forebay_plan::augment::{GeoOp, GeoParams, M3, Role, WarpFlag, geometric_para
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
 use crate::kernel_exec::KernelExec;
-use crate::{Error, Result};
+use crate::{Error, ExecResult as Result};
 use forebay_runtime::device::DType;
 use forebay_runtime::device::{DeviceTensor, Imported, Memory, View};
 

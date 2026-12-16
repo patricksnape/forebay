@@ -558,7 +558,7 @@ _CPU_EXECS: dict[tuple[GeometricOp, ...], _forebay.CpuGeometricExec] = {}
 
 
 def _cpu_exec(ops: Sequence[GeometricOp]) -> _forebay.CpuGeometricExec | None:
-    """The CPU executor of `ops` (forebay_cpu; cached per ops), or None when the extension has none."""
+    """The CPU executor of `ops` (forebay_augment; cached per ops), or None when the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuGeometricExec"):

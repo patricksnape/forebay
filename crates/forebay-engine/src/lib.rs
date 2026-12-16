@@ -1,13 +1,4 @@
-//! forebay's stage executors: the fused augment stage ([`augment_exec`]), the geometric targets
-//! ([`geometric_exec`]) and declarative Triton launches ([`kernel_exec`]) run from Rust on the GPU, and the
-//! offsets' uploads ([`offsets`]).
-pub mod augment_exec;
-mod exec_buf;
-pub mod geometric_exec;
-pub mod kernel_exec;
-pub mod offsets;
-
-pub use exec_buf::quiesce;
+//! forebay-engine's error type, and the buffer and alignment types under their old paths.
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;
 

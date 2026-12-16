@@ -1,4 +1,4 @@
-//! Run-time selection of CPU code's instruction set ([`multiversion!`]): forebay-cpu's per-image bodies and
+//! Run-time selection of CPU code's instruction set ([`multiversion!`]): forebay-augment's CPU stages and
 //! forebay-video's host colour conversion of video frames.
 
 /// Whether this CPU runs the AVX2 + FMA bodies (x86-64; detected once, then cached by std).

@@ -78,12 +78,18 @@ RULES = (
         crates=("forebay-pipeline",),
         allow=frozenset({"forebay-source", "forebay-core"}),
     ),
+    Rule(
+        why="the augment stages and their executors serve every format: forebay-augment depends on no format and"
+        " not on the pipeline",
+        crates=("forebay-augment",),
+        deny=frozenset({"forebay-pipeline", *FORMATS}),
+    ),
     *(
         Rule(
-            why="a format never depends on the pipeline or on another format: the Python extension wires them"
-            " together",
+            why="a format never depends on the pipeline, the augment stages or another format: the Python extension"
+            " wires them together",
             crates=(fmt,),
-            deny=frozenset({"forebay-pipeline", *FORMATS}) - {fmt},
+            deny=frozenset({"forebay-pipeline", "forebay-augment", *FORMATS}) - {fmt},
         )
         for fmt in FORMATS
     ),

@@ -25,7 +25,7 @@ const CONTRAST: i32 = 1;
 const SATURATION: i32 = 2;
 const HUE: i32 = 3;
 
-/// The augment ops of a stage (normalised by the Python side), as forebay_engine's AugmentSpec
+/// The augment ops of a stage (normalised by the Python side), as [`crate::augment_exec::AugmentSpec`]
 /// minus the device and dtype.
 #[derive(Clone, Debug)]
 pub struct AugmentSpec {

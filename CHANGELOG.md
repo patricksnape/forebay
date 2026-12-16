@@ -562,6 +562,11 @@ All notable changes to forebay are recorded here. The format follows
   and is not in the workspace's default members. The run-time selection of CPU code's instruction set moves from
   `forebay-cpu` to `forebay-core`: `forebay_cpu::simd::X` and `forebay_cpu::multiversion!` are `forebay_core::simd::X`
   and `forebay_core::multiversion!`.
+- `forebay-cpu` is renamed `forebay-augment`, and the stage executors move into it from `forebay-engine`:
+  `forebay_cpu::X` is `forebay_augment::X`, and `forebay_engine::augment_exec`, `geometric_exec`, `kernel_exec`,
+  `offsets` and `quiesce` are `forebay_augment::augment_exec`, `geometric_exec`, `kernel_exec`, `offsets` and
+  `quiesce`. The executors' errors are `forebay_augment::Error`. `forebay-augment` builds without the CUDA toolkit
+  and is in the workspace's default members.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.
