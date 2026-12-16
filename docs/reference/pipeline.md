@@ -92,9 +92,6 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
-options:
-      heading_level: 3
-
 ::: forebay.Pipeline.transform
     options:
       heading_level: 3
