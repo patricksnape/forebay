@@ -78,9 +78,12 @@ Trino, Spark or DuckDB over a primed dataset's Parquet label table, and pass the
 numbers, or a table with a `_row` column, and narrows the plan as `where` does; the two combine.
 
 ```python
-selected = trino.query("SELECT _row FROM lake.labels WHERE quality > 0.8 AND camera IN ('a', 'b')")
+selected = trino.query(
+    "SELECT _row FROM lake.labels WHERE quality > 0.8 AND camera IN ('a', 'b')"
+)
 forebay.Plan(ds, rows=selected, weights=forebay.Balance("species"))
-forebay.Plan(ds, rows=ds.sql("SELECT _row FROM labels WHERE label < 500"))   # the same, in process
+# the same, in process
+forebay.Plan(ds, rows=ds.sql("SELECT _row FROM labels WHERE label < 500"))
 ```
 
 ### The working set
@@ -202,7 +205,11 @@ goes from 117 to 160 uses. The classes end up near equal shares, not at them.
 Terms multiply per row, and the product is then scaled to the epoch size:
 
 ```python
-forebay.Plan(ds, weights=forebay.Balance("kind") * forebay.Mixture("origin", proportion={"internal": 0.5}))
+forebay.Plan(
+    ds,
+    weights=forebay.Balance("kind")
+    * forebay.Mixture("origin", proportion={"internal": 0.5}),
+)
 ```
 
 This is a product of two per-row weights, not a joint constraint. The result balances both attributes

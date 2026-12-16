@@ -3,7 +3,10 @@
 It serves `PlanView.sql`, `Dataset.sql` and the `where` filters of plans.
 
 ```python
-rows = forebay.sql.query("SELECT label, COUNT(*) AS n FROM t GROUP BY label", {"t": {"label": labels}})
+rows = forebay.sql.query(
+    "SELECT label, COUNT(*) AS n FROM t GROUP BY label",
+    {"t": {"label": labels}},
+)
 ```
 
 Tables are column dicts (NumPy arrays, lists of strings) handed to the engine as Arrow; a float NaN (forebay's

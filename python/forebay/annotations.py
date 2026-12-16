@@ -1,14 +1,31 @@
 r"""Annotations: attributes you sample over, stored beside a dataset and bound to its version.
 
 ```python
-ann = forebay.annotations.annotate(ds, "labels")                         # a new version of annotation set "labels"
-ann.from_paths(r"/(?P<subject>\d+)/(?P<take>\w+)\.mp4")  # columns parsed from the row key (a path)
-ann.from_table("meta.csv", on="path", columns={"split": forebay.annotations.Category(), "quality": forebay.annotations.Numeric()})
-ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": forebay.annotations.Category()})
-ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
-ann.commit()                                            # a new manifest version holding annotations/labels/v1
+# a new version of annotation set "labels"
+ann = forebay.annotations.annotate(ds, "labels")
+# columns parsed from the row key (a path)
+ann.from_paths(r"/(?P<subject>\d+)/(?P<take>\w+)\.mp4")
+ann.from_table(
+    "meta.csv",
+    on="path",
+    columns={
+        "split": forebay.annotations.Category(),
+        "quality": forebay.annotations.Numeric(),
+    },
+)
+ann.from_table(
+    "expr.csv",
+    on="path",
+    start="t0",
+    end="t1",
+    columns={"expression": forebay.annotations.Category()},
+)
+# computed from attributes already present
+ann.derive("superclass", lambda a: a["label"] // 50)
+ann.commit()  # a new manifest version holding annotations/labels/v1
 
-attrs = forebay.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
+# every committed set (latest versions) as numpy arrays per row
+attrs = forebay.attributes(ds)
 ```
 
 Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records a fingerprint

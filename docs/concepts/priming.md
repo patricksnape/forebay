@@ -331,10 +331,13 @@ yourself:
 ```python
 from forebay import priming
 
-priming.shard(pipe, "s3://lake/primed", endpoint=E)               # the driver plans the prime
-while todo := priming.pending("s3://lake/primed", endpoint=E):    # the tasks that can run now
-    ray.get([run.remote(s) for s in todo])                        # any scheduler: Ray, Spark, a Slurm array
-priming.commit("s3://lake/primed", endpoint=E)                    # the driver writes the manifest
+# the driver plans the prime
+priming.shard(pipe, "s3://lake/primed", endpoint=E)
+# the tasks that can run now
+while todo := priming.pending("s3://lake/primed", endpoint=E):
+    # any scheduler: Ray, Spark, a Slurm array
+    ray.get([run.remote(s) for s in todo])
+priming.commit("s3://lake/primed", endpoint=E)  # the driver writes the manifest
 ```
 
 Here `run` is a remote function that calls `priming.run(s)` on a worker.
@@ -391,7 +394,9 @@ per attribute, with categories as their names and tags as lists of names.
 
 ```python
 primed = forebay.Dataset("out/")
-primed.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY n DESC LIMIT 5")
+primed.sql(
+    "SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY n DESC LIMIT 5"
+)
 ```
 
 The engine is DataFusion, whose SQL is close to PostgreSQL's. Any Parquet reader, such as DuckDB, Spark,

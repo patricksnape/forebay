@@ -40,7 +40,9 @@ t = forebay.Tuning(
     image=forebay.tuning.Image(staging_buffers=8),
     text={"caption_tokens": forebay.tuning.Text(workers=4)},
 )
-print(t)   # Tuning(loader.threads=12, loader.lookahead=8, image.staging_buffers=8, text.caption_tokens.workers=4)
+# Tuning(loader.threads=12, loader.lookahead=8, image.staging_buffers=8,
+# text.caption_tokens.workers=4)
+print(t)
 ```
 
 | Section | Fields | What they do |
@@ -65,7 +67,9 @@ field's default and when to raise it.
 ## Saving, loading, passing
 
 ```python
-rep.tuning.save("~/.config/forebay/tuning-gpu0.json", note="A100, imagenet primed")
+rep.tuning.save(
+    "~/.config/forebay/tuning-gpu0.json", note="A100, imagenet primed"
+)
 t = forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json")
 ```
 

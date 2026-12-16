@@ -12,8 +12,20 @@ From Python:
 ```python
 import forebay
 
-forebay.index.files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
-forebay.index.table("sintel/", rows, files={"img1": forebay.index.File(), "img2": forebay.index.File(), "flow": forebay.index.File(offset=12)})
+forebay.index.files(
+    "s3://bucket/ds",
+    "s3://bucket/ds/train/**/*.jpg",
+    path=forebay.index.IMAGE_FOLDER,
+)
+forebay.index.table(
+    "sintel/",
+    rows,
+    files={
+        "img1": forebay.index.File(),
+        "img2": forebay.index.File(),
+        "flow": forebay.index.File(offset=12),
+    },
+)
 ```
 
 The manifest (`DATASET/_forebay`; uploaded for `s3://`, written to `out=` for `http(s)://`) points
@@ -82,7 +94,11 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     header, unless the rows give them.
 
     ```python
-    index_table("sintel/", rows, files={"img1": File(), "img2": File(), "flow": File(offset=12)})
+    index_table(
+        "sintel/",
+        rows,
+        files={"img1": File(), "img2": File(), "flow": File(offset=12)},
+    )
     ```
 
     Args:
@@ -249,7 +265,11 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     other labels.
 
     ```python
-    index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
+    index_files(
+        "s3://bucket/ds",
+        "s3://bucket/ds/train/**/*.jpg",
+        path=forebay.index.IMAGE_FOLDER,
+    )
     ```
 
     Args:

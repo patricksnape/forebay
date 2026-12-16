@@ -8,16 +8,28 @@ read of a sample is one ranged read. `fb.Dataset(uri)` then opens the dataset.
 ```python
 import forebay as fb
 
-fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.IMAGE_FOLDER)  # an ImageFolder tree
-fb.index.files("data/ds", "data/raw/**/*.jpg",
-               path=fb.index.Template("{class}/{session}/{frame:d}.jpg", label="class"))  # fields from paths
-fb.index.table("data/ds", rows, files={"image": fb.index.File()})    # a table of paths and labels
-fb.index.shards("s3://bucket/wds")                                   # WebDataset tar shards
-fb.index.tfrecord("data/ds", "data/*.tfrecord", features={"image": fb.index.Bytes("image"),
-                                                           "label": fb.index.Int("label")})
-fb.index.lines("data/caps", "data/*.jsonl", fields=["caption"])     # JSONL or text, one row per line
-fb.index.tokens("data/web", "data/web/*.bin")                       # tokenized corpora (Megatron, .npy, datatrove)
-fb.index.zarr("data/w", "data/era5.zarr", "t2m", fb.Window(dims={"time": 24}))  # windows of a Zarr v3 array
+# an ImageFolder tree
+fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.IMAGE_FOLDER)
+fb.index.files(
+    "data/ds",
+    "data/raw/**/*.jpg",
+    # fields from paths
+    path=fb.index.Template("{class}/{session}/{frame:d}.jpg", label="class"),
+)
+# a table of paths and labels
+fb.index.table("data/ds", rows, files={"image": fb.index.File()})
+fb.index.shards("s3://bucket/wds")  # WebDataset tar shards
+fb.index.tfrecord(
+    "data/ds",
+    "data/*.tfrecord",
+    features={"image": fb.index.Bytes("image"), "label": fb.index.Int("label")},
+)
+# JSONL or text, one row per line
+fb.index.lines("data/caps", "data/*.jsonl", fields=["caption"])
+# tokenized corpora (Megatron, .npy, datatrove)
+fb.index.tokens("data/web", "data/web/*.bin")
+# windows of a Zarr v3 array
+fb.index.zarr("data/w", "data/era5.zarr", "t2m", fb.Window(dims={"time": 24}))
 ```
 
 Each is also a command (`python -m forebay.tools.index_files`, `index_shards`, `index_records`, `index_tokens`).

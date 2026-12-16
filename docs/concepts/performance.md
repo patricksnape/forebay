@@ -313,8 +313,17 @@ exactly its cores. A pinned rank that still sees every GPU of the node has its s
 them, so state its cores or threads.
 
 ```python
-pipe = (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-        .to_torch(local, tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=cores_for_this_rank))))
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+    .to_torch(
+        local,
+        tuning=forebay.Tuning(
+            loader=forebay.tuning.Loader(threads=cores_for_this_rank)
+        ),
+    )
+)
 ```
 
 Pinning each rank to its own cores was the fastest layout measured (below). Under torchrun, a rank can pin itself
@@ -326,8 +335,11 @@ import os
 cpus = sorted(os.sched_getaffinity(0))
 per_rank = len(cpus) // int(os.environ["LOCAL_WORLD_SIZE"])
 local_rank = int(os.environ["LOCAL_RANK"])
-os.sched_setaffinity(0, cpus[local_rank * per_rank:(local_rank + 1) * per_rank])
-forebay.host.limits(cores=per_rank)  # this rank's share: not divided again among the GPUs it sees
+os.sched_setaffinity(
+    0, cpus[local_rank * per_rank : (local_rank + 1) * per_rank]
+)
+# this rank's share: not divided again among the GPUs it sees
+forebay.host.limits(cores=per_rank)
 ```
 
 To find the per-rank value, run `forebay.tune` on one rank with the real thread budget. Every rank can then

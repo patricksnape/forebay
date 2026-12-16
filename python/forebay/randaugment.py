@@ -5,7 +5,11 @@ rounded to uint8, as timm's PIL pipeline), draws keyed by (the sample's draw key
 op) like `forebay.augment`.
 
 ```python
-pipe.transform(forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25))
+pipe.transform(
+    forebay.RandAugment(m=9, mstd=0.5),
+    forebay.Normalize(MEAN, STD),
+    forebay.RandomErasing(0.25),
+)
 ```
 
 Ops (timm _RAND_INCREASING_TRANSFORMS): AutoContrast, Equalize, Invert, Rotate,

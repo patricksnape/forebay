@@ -8,11 +8,26 @@ Everything that carries coordinates, such as masks, boxes, landmarks and flow, f
 GPU, the same stages run natively on the CPU with the same draws ([On the CPU](#on-the-cpu)).
 
 ```python
-train = (forebay.Pipeline(plan).image()
-         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.ColorJitter(0.4, 0.4, 0.4),
-                    forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25)))
-val = forebay.Pipeline(val_plan).image().transform(forebay.Resize(256), forebay.CenterCrop(224),
-                                                   forebay.Normalize(MEAN, STD))
+train = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(
+        forebay.RandomResizedCrop(224),
+        forebay.HFlip(),
+        forebay.ColorJitter(0.4, 0.4, 0.4),
+        forebay.Normalize(MEAN, STD),
+        forebay.RandomErasing(0.25),
+    )
+)
+val = (
+    forebay.Pipeline(val_plan)
+    .image()
+    .transform(
+        forebay.Resize(256),
+        forebay.CenterCrop(224),
+        forebay.Normalize(MEAN, STD),
+    )
+)
 ```
 
 This page covers the batch transforms, the op catalogue, and the batch-level stages: Mixup and CutMix,
@@ -196,11 +211,26 @@ which run in the decoder, as timm does: `transform(forebay.RandomResizedCrop(224
 forebay.RandAugment(), ...)`.
 
 ```python
-pipe = (forebay.Pipeline(plan).image()
-        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),  # in the decoder
-                   forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD),
-                   forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
-        .mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000)))
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    # in the decoder
+    .transform(
+        forebay.RandomResizedCrop(224),
+        forebay.HFlip(),
+        forebay.RandAugment(m=9, mstd=0.5),
+        forebay.Normalize(MEAN, STD),
+        forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL),
+    )
+    .mixup(
+        forebay.Mixup(
+            mixup_alpha=0.8,
+            cutmix_alpha=1.0,
+            label_smoothing=0.1,
+            num_classes=1000,
+        )
+    )
+)
 ```
 
 That is the zoo's `image_cls_timm` pipeline. On the repository's benchmark box (Ryzen 5 3600, RTX 2060
@@ -247,10 +277,14 @@ HSV gains and a horizontal flip. Boxes follow, and ultralytics' `box_candidates`
 images letterboxed by `ResizeShortestEdge` plus your per-image boxes and classes:
 
 ```python
-pipe = (forebay.Pipeline(plan)
-        .image().transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
-        .map(attach_boxes)                        # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
-        .mosaic(forebay.Mosaic(imgsz=640)))
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
+    # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
+    .map(attach_boxes)
+    .mosaic(forebay.Mosaic(imgsz=640))
+)
 ```
 
 `SHORT_EDGE` needs `width` and `height` columns in the dataset, which the toy data has. The last row of the

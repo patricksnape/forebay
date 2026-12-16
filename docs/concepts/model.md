@@ -14,7 +14,12 @@ and 1 GPU or 8 see the same samples in the same order.
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
-pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip()).to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+    .to_torch("cuda:0")
+)
 ```
 
 The [first pipeline](../getting-started/first-pipeline.md) runs this end to end. This page says what

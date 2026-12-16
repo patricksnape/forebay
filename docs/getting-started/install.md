@@ -45,8 +45,10 @@ way, because they never hold the GIL.
 ```python
 import forebay
 
-forebay.gpu_available()          # True: an NVIDIA driver and a GPU of compute 7.5 or newer
-print(forebay.capabilities())    # the driver, each GPU and the decode paths that work on it
+# True: an NVIDIA driver and a GPU of compute 7.5 or newer
+forebay.gpu_available()
+# the driver, each GPU and the decode paths that work on it
+print(forebay.capabilities())
 ```
 
 ```text

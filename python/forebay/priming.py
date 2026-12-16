@@ -3,11 +3,30 @@
 The view is any forebay manifest: Lance, indexed files / shards / records, unions.
 
 ```python
-report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
-                 transcode={"img1": forebay.writer.Image(forebay.Codec.FBZC), "img2": forebay.writer.Image(forebay.Codec.FBZC)})
-report = forebay.prime(src, "s3://bucket/imnet-primed", order=pipe, endpoint=E,
-                 transcode={"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=320, quality=90)}, verify=64)
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("sintel-primed/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)
+report = forebay.prime(
+    "sintel-index/",
+    "sintel-primed/",
+    order="scene",
+    transcode={
+        "img1": forebay.writer.Image(forebay.Codec.FBZC),
+        "img2": forebay.writer.Image(forebay.Codec.FBZC),
+    },
+)
+report = forebay.prime(
+    src,
+    "s3://bucket/imnet-primed",
+    order=pipe,
+    endpoint=E,
+    transcode={
+        "image": forebay.writer.Image(
+            forebay.Codec.JPEG, short_side=320, quality=90
+        )
+    },
+    verify=64,
+)
+pipe = forebay.Pipeline(
+    forebay.Plan(forebay.Dataset("sintel-primed/"), ...)
+).image(column="img1", format=forebay.ImageFormat.FBZC)
 ```
 
 Layout: `OUT/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
@@ -339,8 +358,15 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     and each source object's identity, so a replaced object, even one of the same size, starts a new plan.
 
     ```python
-    report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
-                     transcode={"img1": forebay.writer.Image(forebay.Codec.FBZC), "img2": forebay.writer.Image(forebay.Codec.FBZC)})
+    report = forebay.prime(
+        "sintel-index/",
+        "sintel-primed/",
+        order="scene",
+        transcode={
+            "img1": forebay.writer.Image(forebay.Codec.FBZC),
+            "img2": forebay.writer.Image(forebay.Codec.FBZC),
+        },
+    )
     ```
 
     Args:
@@ -1489,10 +1515,13 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
     """Plan a prime and split it into shards that many machines can run. `commit` finishes the prime.
 
     ```python
-    forebay.priming.shard(pipe, "s3://lake/primed")               # the driver
-    while todo := forebay.priming.pending("s3://lake/primed"):    # one wave, or two with two passes
-        ray.get([run.remote(s) for s in todo])                    # any scheduler: Ray, Spark, a Slurm array
-    forebay.priming.commit("s3://lake/primed")                    # the driver, once every shard has run
+    forebay.priming.shard(pipe, "s3://lake/primed")  # the driver
+    # one wave, or two with two passes
+    while todo := forebay.priming.pending("s3://lake/primed"):
+        # any scheduler: Ray, Spark, a Slurm array
+        ray.get([run.remote(s) for s in todo])
+    # the driver, once every shard has run
+    forebay.priming.commit("s3://lake/primed")
     ```
 
     The plan, with its row order, unique blobs, transcodes and shard boundaries, is saved as Arrow tables under

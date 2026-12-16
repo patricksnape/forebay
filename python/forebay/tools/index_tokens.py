@@ -12,10 +12,15 @@ loss mask beside them (one byte per id: datatrove's `<file>.loss`, or `<stem>.lo
 ```python
 import forebay
 
-forebay.index.tokens("data/web", "data/web/*.bin")                                   # Megatron, read in place
-forebay.index.tokens("data/mix", "data/mix/**/*.npy",
-                     path=forebay.index.Template("{corpus}/**"))                     # a `corpus` field per file
-forebay.index.tokens("data/fw", "data/fw/*.ds", dtype=forebay.DType.UINT16)          # datatrove
+forebay.index.tokens("data/web", "data/web/*.bin")  # Megatron, read in place
+forebay.index.tokens(
+    "data/mix",
+    "data/mix/**/*.npy",
+    # a `corpus` field per file
+    path=forebay.index.Template("{corpus}/**"),
+)
+# datatrove
+forebay.index.tokens("data/fw", "data/fw/*.ds", dtype=forebay.DType.UINT16)
 ```
 
 Also a command: `python -m forebay.tools.index_tokens DATASET PATTERN [--dtype uint16]`.

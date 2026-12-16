@@ -245,7 +245,10 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     longer interval.
 
     ```python
-    report = forebay.gop.choose_gop(pipe, forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe))   # the table, without priming
+    # the table, without priming
+    report = forebay.gop.choose_gop(
+        pipe, forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)
+    )
     print(report.text())
     ```
 

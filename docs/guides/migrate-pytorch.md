@@ -580,7 +580,11 @@ against forebay. Save the pipeline state alongside the model and optimizer.
 
 ```python
 torch.save(
-    {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "data": pipe.state_dict()},
+    {
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "data": pipe.state_dict(),
+    },
     "ckpt.pt",
 )
 

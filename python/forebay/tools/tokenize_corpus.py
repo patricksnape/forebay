@@ -13,7 +13,9 @@ and a rejected response, for DPO or ORPO), written as one row of a table: each s
 ```python
 import forebay
 
-indexed = forebay.index.tokenize("data/web-tok", "data/web/*.jsonl.gz", "gpt2", eos=50256)
+indexed = forebay.index.tokenize(
+    "data/web-tok", "data/web/*.jsonl.gz", "gpt2", eos=50256
+)
 ```
 
 Also a command: `python -m forebay.tools.tokenize_corpus DATASET FILES TOKENIZER [--column text] [--chat] [--eos ID]`.

@@ -7,10 +7,23 @@ group's values of one column are one contiguous range.
 ```python
 from forebay import writer
 
-schema = {"image": writer.Blob(), "label": np.int64, "speaker": writer.Category(), "caption": writer.Text(),
-          "boxes": writer.List(np.float32)}
+schema = {
+    "image": writer.Blob(),
+    "label": np.int64,
+    "speaker": writer.Category(),
+    "caption": writer.Text(),
+    "boxes": writer.List(np.float32),
+}
 with writer.Writer("data/ds", schema) as w:
-    w.write({"image": jpegs, "label": labels, "speaker": speakers, "caption": captions, "boxes": boxes})
+    w.write(
+        {
+            "image": jpegs,
+            "label": labels,
+            "speaker": speakers,
+            "caption": captions,
+            "boxes": boxes,
+        }
+    )
 ds = forebay.Dataset("data/ds")
 ```
 """
@@ -105,9 +118,9 @@ class Image:
     never scaled up. Images are scaled with area interpolation and masks with nearest neighbour.
 
     ```python
-    forebay.writer.Image()                                            # lossless PNG
+    forebay.writer.Image()  # lossless PNG
     forebay.writer.Image(forebay.Codec.JPEG, short_side=320, quality=90)
-    forebay.writer.Image(forebay.Codec.FBZC)                          # lossless, decodable on the GPU
+    forebay.writer.Image(forebay.Codec.FBZC)  # lossless, decodable on the GPU
     ```
 
     Args:
@@ -177,9 +190,11 @@ class Video:
     make the files larger. [`choose_gop`][forebay.gop.choose_gop] measures that trade for a pipeline's clips.
 
     ```python
-    forebay.writer.Video(fps=30, gop=1.0)                                      # frames written with a Writer
-    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)   # or gop=0.5 (seconds), short_side=320
-    forebay.prime(src, out, transcode={"media": spec})           # re-encodes media, rebuilds its media index
+    forebay.writer.Video(fps=30, gop=1.0)  # frames written with a Writer
+    # or gop=0.5 (seconds), short_side=320
+    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)
+    # re-encodes media, rebuilds its media index
+    forebay.prime(src, out, transcode={"media": spec})
     ```
 
     Args:

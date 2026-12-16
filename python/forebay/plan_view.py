@@ -199,13 +199,18 @@ class PlanView:
     | `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` | decoded frames and pixels, GET requests and bytes; 0 unless `resolve=True` |
 
     ```python
-    view = pipe.plan_view(steps=500)              # inspect the plan on the CPU
-    view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
-    view.save("plan")                             # Parquet: samples, steps, meta (+ estimate)
-    view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
-    view.summary()                                # distribution + request numbers
-    view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
-    pipe.plan_view(shuffle=forebay.Runs(64)).summary() # compare another plan
+    view = pipe.plan_view(steps=500)  # inspect the plan on the CPU
+    view.sql(
+        "SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5"
+    )
+    view.save("plan")  # Parquet: samples, steps, meta (+ estimate)
+    # numpy columns (pandas: view.to_pandas())
+    view.samples["label"], view.steps["gets"]
+    view.summary()  # distribution + request numbers
+    view.estimate(
+        latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5
+    )
+    pipe.plan_view(shuffle=forebay.Runs(64)).summary()  # compare another plan
     ```
 
     Args:

@@ -137,8 +137,12 @@ def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Inde
     dimension (`.fields` delivers them). Arrays whose dimensions have no names take `dim_0`, `dim_1`, ...
 
     ```python
-    window = forebay.Window(dims={"time": 24, "lat": 64, "lon": 64}, stride={"time": 12})
-    indexed = forebay.index.zarr("data/era5-windows", "data/era5.zarr", "t2m", window)
+    window = forebay.Window(
+        dims={"time": 24, "lat": 64, "lon": 64}, stride={"time": 12}
+    )
+    indexed = forebay.index.zarr(
+        "data/era5-windows", "data/era5.zarr", "t2m", window
+    )
     ```
 
     Args:

@@ -216,7 +216,12 @@ python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob ima
 
 ```python
 ds = forebay.Dataset("data/pq_ds")
-pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy(0)
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0))
+    .image()
+    .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    .to_numpy(0)
+)
 # image uint8 [4, 3, 32, 32]
 ```
 
@@ -257,9 +262,21 @@ three types:
 ```python
 from forebay import writer
 
-schema = {"image": writer.Blob(), "label": np.int64, "speaker": writer.Category(), "caption": writer.Text()}
+schema = {
+    "image": writer.Blob(),
+    "label": np.int64,
+    "speaker": writer.Category(),
+    "caption": writer.Text(),
+}
 with writer.Writer("data/ds", schema) as w:
-    w.write({"image": jpegs, "label": labels, "speaker": speakers, "caption": captions})
+    w.write(
+        {
+            "image": jpegs,
+            "label": labels,
+            "speaker": speakers,
+            "caption": captions,
+        }
+    )
 ```
 
 A number column keeps the dtype it was written with, which `.fields()` delivers. A
@@ -397,8 +414,15 @@ indexing and opening the dataset.
 ```python
 import forebay
 
-forebay.index.files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", path=forebay.index.IMAGE_FOLDER, endpoint="http://minio:9000")
-ds = forebay.Dataset("s3://bucket/ds", endpoint="http://minio:9000", region="us-east-1")
+forebay.index.files(
+    "s3://bucket/ds",
+    "s3://bucket/ds/train/**/*.jpg",
+    path=forebay.index.IMAGE_FOLDER,
+    endpoint="http://minio:9000",
+)
+ds = forebay.Dataset(
+    "s3://bucket/ds", endpoint="http://minio:9000", region="us-east-1"
+)
 ```
 
 For `http(s)://` datasets, the indexers write the manifest to a local output directory that you then

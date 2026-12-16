@@ -15,15 +15,33 @@ import torch.distributed as dist
 import forebay
 
 dist.init_process_group("nccl")
-size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCAL_RANK"])
+size, rank, local = (
+    dist.get_world_size(),
+    dist.get_rank(),
+    int(os.environ["LOCAL_RANK"]),
+)
 torch.cuda.set_device(local)
 
-plan = forebay.Plan(forebay.Dataset("s3://bucket/train"), global_batch_size=256, seed=0, world_size=size, rank=rank)   # 256 is global: 64 per rank
-pipe = (forebay.Pipeline(plan).image()
-        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
-        .to_torch(local))
+# 256 is global: 64 per rank
+plan = forebay.Plan(
+    forebay.Dataset("s3://bucket/train"),
+    global_batch_size=256,
+    seed=0,
+    world_size=size,
+    rank=rank,
+)
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(
+        forebay.RandomResizedCrop(224),
+        forebay.HFlip(),
+        forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+    )
+    .to_torch(local)
+)
 for step, batch in pipe:
-    ...        # batch["image"]: [64, 3, 224, 224] on this rank's GPU
+    ...  # batch["image"]: [64, 3, 224, 224] on this rank's GPU
 ```
 
 The batch size given to `Plan` is the **global** batch. It must divide by the world size, and
@@ -84,8 +102,13 @@ machine this layout delivered 6 to 12 % less than one pinned process per GPU, an
 about 0.5 GB, per extra GPU ([measured](../concepts/performance.md#measured-on-4-a100s)).
 
 ```python
-pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch([0, 1, 2, 3])
-for step, batches in pipe:            # batches[i]["image"] is [64, 3, 224, 224] on cuda:i
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0))
+    .image()
+    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+    .to_torch([0, 1, 2, 3])
+)
+for step, batches in pipe:  # batches[i]["image"] is [64, 3, 224, 224] on cuda:i
     ...
 ```
 

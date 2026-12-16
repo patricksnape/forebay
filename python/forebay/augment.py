@@ -1,12 +1,20 @@
 """Photometric augmentation on the GPU, fused with the geometric resample in Triton kernels.
 
 ```python
-pipe = (forebay.Pipeline(plan).image()
-        .transform(forebay.Resize((256, 256)), forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)), forebay.HFlip(0.5),
-                 forebay.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), forebay.RandomGrayscale(0.2),
-                 forebay.GaussianBlur(23, (0.1, 2.0), p=0.5),
-                 forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
-                 forebay.RandomErasing(0.25)))
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(
+        forebay.Resize((256, 256)),
+        forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)),
+        forebay.HFlip(0.5),
+        forebay.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8),
+        forebay.RandomGrayscale(0.2),
+        forebay.GaussianBlur(23, (0.1, 2.0), p=0.5),
+        forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+        forebay.RandomErasing(0.25),
+    )
+)
 ```
 
 One pass over `uint8 [B, 3, H, W]` (images) or `[B, T, 3, H, W]` (video: one draw per clip) writes the

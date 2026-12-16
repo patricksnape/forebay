@@ -182,7 +182,8 @@ class Random:
     ```python
     def jitter(batch):
         r = forebay.random.Random(batch["draw"])
-        batch["image"] = batch["image"] * r.uniform(0.8, 1.2)[:, None, None, None]  # one factor per sample
+        # one factor per sample
+        batch["image"] = batch["image"] * r.uniform(0.8, 1.2)[:, None, None, None]
         return batch
     ```
 

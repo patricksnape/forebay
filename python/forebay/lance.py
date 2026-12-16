@@ -1,8 +1,14 @@
 """Index a Lance dataset in place: a forebay manifest over its media, read by byte range.
 
 ```python
-forebay.lance.index("s3://bucket/train.lance", endpoint=E)       # writes s3://bucket/train.lance/_forebay
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/train.lance", endpoint=E), global_batch_size=256))
+# writes s3://bucket/train.lance/_forebay
+forebay.lance.index("s3://bucket/train.lance", endpoint=E)
+pipe = forebay.Pipeline(
+    forebay.Plan(
+        forebay.Dataset("s3://bucket/train.lance", endpoint=E),
+        global_batch_size=256,
+    )
+)
 ```
 
 Blob columns (`lance.blob.v2`) are located from their descriptors: inline values in the data files, packed and

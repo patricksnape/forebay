@@ -2,8 +2,11 @@
 
 ```python
 schema = pipe.batch_schema()
-print(schema)                       # one line per key: kind, dtype, shape, device
-assert schema["image"].shape == (256, 3, 224, 224) and schema["image"].device == "cuda:0"
+print(schema)  # one line per key: kind, dtype, shape, device
+assert (
+    schema["image"].shape == (256, 3, 224, 224)
+    and schema["image"].device == "cuda:0"
+)
 ```
 """
 

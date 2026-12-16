@@ -258,15 +258,51 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 import forebay
 
 dist.init_process_group("nccl")
-size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCAL_RANK"])
+size, rank, local = (
+    dist.get_world_size(),
+    dist.get_rank(),
+    int(os.environ["LOCAL_RANK"]),
+)
 torch.cuda.set_device(local)
 
 # BATCH is global (a multiple of the world size); each rank reads BATCH // size of every step.
-train_plan = forebay.Plan(forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0, world_size=size, rank=rank)
-val_plan = forebay.Plan(forebay.Dataset("data/val_ds"), global_batch_size=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
-                   world_size=size, rank=rank)
-train = forebay.Pipeline(train_plan).image().transform(forebay.RandomResizedCrop(SIZE), forebay.HFlip(), forebay.ColorJitter(0.2, 0.2), forebay.Normalize(*STATS)).to_torch(local)
-val = forebay.Pipeline(val_plan).image().transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(*STATS)).to_torch(local, max_failures=0)
+train_plan = forebay.Plan(
+    forebay.Dataset("data/train_ds"),
+    global_batch_size=BATCH,
+    seed=0,
+    world_size=size,
+    rank=rank,
+)
+val_plan = forebay.Plan(
+    forebay.Dataset("data/val_ds"),
+    global_batch_size=24,
+    seed=0,
+    shuffle=forebay.Shuffle.NONE,
+    last=forebay.Last.PARTIAL,
+    world_size=size,
+    rank=rank,
+)
+train = (
+    forebay.Pipeline(train_plan)
+    .image()
+    .transform(
+        forebay.RandomResizedCrop(SIZE),
+        forebay.HFlip(),
+        forebay.ColorJitter(0.2, 0.2),
+        forebay.Normalize(*STATS),
+    )
+    .to_torch(local)
+)
+val = (
+    forebay.Pipeline(val_plan)
+    .image()
+    .transform(
+        forebay.Resize(RESIZE),
+        forebay.CenterCrop(SIZE),
+        forebay.Normalize(*STATS),
+    )
+    .to_torch(local, max_failures=0)
+)
 
 model = DDP(make_model().cuda(local), device_ids=[local])
 ...
@@ -288,7 +324,14 @@ model.train()
 
 # checkpoint on rank 0 only; every rank can load it (see below)
 if rank == 0:
-    torch.save({"model": model.module.state_dict(), "opt": opt.state_dict(), "data": train.state_dict()}, "ckpt.pt")
+    torch.save(
+        {
+            "model": model.module.state_dict(),
+            "opt": opt.state_dict(),
+            "data": train.state_dict(),
+        },
+        "ckpt.pt",
+    )
 ```
 
 - **Resume** reads the same state on every rank. The saved position belongs to rank 0's slice. A rank

@@ -1,8 +1,12 @@
 """Image clips: video frames stored as image rows in order, read as T-frame clips by `.image(clips=)`.
 
 ```python
-units = forebay.ClipUnits(first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)])
-p.image(clips=forebay.Clips(8, units, jitter=(0.1, 0.05))).transform(forebay.Resize((256, 256)))
+units = forebay.ClipUnits(
+    first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)]
+)
+p.image(clips=forebay.Clips(8, units, jitter=(0.1, 0.05))).transform(
+    forebay.Resize((256, 256))
+)
 ```
 
 The plan's items are then units; each becomes `frames` consecutive rows at a random start, cropped

@@ -275,12 +275,16 @@ class Tuning:
     tuning in effect.
 
     ```python
-    t = forebay.Tuning(loader=forebay.tuning.Loader(threads=12),
-                       image=forebay.tuning.Image(staging_buffers=8),
-                       text={"caption": forebay.tuning.Text(workers=4)})
-    rep = forebay.tune(pipe)                                      # measured on this machine and pipeline
+    t = forebay.Tuning(
+        loader=forebay.tuning.Loader(threads=12),
+        image=forebay.tuning.Image(staging_buffers=8),
+        text={"caption": forebay.tuning.Text(workers=4)},
+    )
+    rep = forebay.tune(pipe)  # measured on this machine and pipeline
     rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
-    pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
+    pipe = pipe.to_torch(
+        "cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json")
+    )
     ```
 
     A knob is named by its section and field, `"loader.threads"` (`"text.caption.workers"` for a text

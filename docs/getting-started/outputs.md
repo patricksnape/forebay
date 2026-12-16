@@ -24,12 +24,16 @@ The same pipeline runs on the CPU, including on machines with no NVIDIA driver. 
 `.to_numpy()`.
 
 ```python
-pipe = (forebay.Pipeline(plan)
-        .image()
-        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize())
-        .to_numpy())
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(
+        forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()
+    )
+    .to_numpy()
+)
 for step, batch in pipe:
-    ...   # batch["image"]: numpy float32 [B, 3, 224, 224]
+    ...  # batch["image"]: numpy float32 [B, 3, 224, 224]
 ```
 
 The arrays are views of the lane's own memory, so nothing is copied, and the memory goes back to the lane

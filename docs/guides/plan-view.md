@@ -33,9 +33,14 @@ IO is the binding stage. `train` and `h2d` are `inf` because no training step or
 
 ```python
 view = pipe.plan_view(steps=500)
-view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC LIMIT 10")
-view.sql("SELECT step, gets, fetched / 1e6 AS mb FROM steps ORDER BY gets DESC LIMIT 5")
-view.save("plan", estimate=view.estimate())   # plan/samples.parquet, steps, meta, estimate
+view.sql(
+    "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC LIMIT 10"
+)
+view.sql(
+    "SELECT step, gets, fetched / 1e6 AS mb FROM steps ORDER BY gets DESC LIMIT 5"
+)
+# plan/samples.parquet, steps, meta, estimate
+view.save("plan", estimate=view.estimate())
 ```
 
 Queries run on DataFusion, whose SQL is close to PostgreSQL's. The `meta` table has one row: kind, source,
@@ -46,16 +51,30 @@ table holds each step's times. The saved Parquet files open in any Parquet reade
 or Polars.
 
 ```python
-pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), global_batch_size=128, shuffle=forebay.Shuffle.GLOBAL))
-        .image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch("cuda:0").map(normalise))
+pipe = (
+    forebay.Pipeline(
+        forebay.Plan(
+            forebay.Dataset("s3://bucket/imagenet"),
+            global_batch_size=128,
+            shuffle=forebay.Shuffle.GLOBAL,
+        )
+    )
+    .image()
+    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+    .to_torch("cuda:0")
+    .map(normalise)
+)
 
-view = pipe.plan_view(steps=500)          # PlanView: numpy columns
-view.samples                              # per image / clip: step, slot, position, epoch, unit, row, rows, label, bytes
-view.steps                                # per step: step, merge_group, samples, reads, bytes, gets, fetched
-view.summary()                            # labels per batch, label entropy, bytes quantiles, GETs/sample, MB/GET
-samples, steps = view.to_pandas()         # for plotting
+view = pipe.plan_view(steps=500)  # PlanView: numpy columns
+# per image / clip: step, slot, position, epoch, unit, row, rows, label, bytes
+view.samples
+view.steps  # per step: step, merge_group, samples, reads, bytes, gets, fetched
+# labels per batch, label entropy, bytes quantiles, GETs/sample, MB/GET
+view.summary()
+samples, steps = view.to_pandas()  # for plotting
 
-pipe.plan_view(shuffle=forebay.Runs(64)).summary()   # compare another plan without changing the pipeline
+# compare another plan without changing the pipeline
+pipe.plan_view(shuffle=forebay.Runs(64)).summary()
 ```
 
 The [`PlanView`][forebay.plan_view.PlanView] reference lists the columns of every lane. Passing another
@@ -97,13 +116,19 @@ defaults.
 ## The ceiling and the estimate
 
 ```python
-pipe.ceiling(train_step)                  # IO-free limit: one cached batch, .map + your step, repeated
-view = pipe.plan_view()                   # now carries the ceiling: view.ceiling["step_ms"], ["samples_per_s"]
-view.estimate()                           # per-step io_ms / decode_ms / bound_ms, samples_per_s, binding stage
-view.estimate(latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, decode_threads=10)
+# IO-free limit: one cached batch, .map + your step, repeated
+pipe.ceiling(train_step)
+# now carries the ceiling: view.ceiling["step_ms"], ["samples_per_s"]
+view = pipe.plan_view()
+# per-step io_ms / decode_ms / bound_ms, samples_per_s, binding stage
+view.estimate()
+view.estimate(
+    latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, decode_threads=10
+)
 
-for _ in pipe: ...                        # train a while, then
-pipe.explain()                            # loader rate vs ceiling; gains capped at the ceiling
+for _ in pipe:
+    ...  # train a while, then
+pipe.explain()  # loader rate vs ceiling; gains capped at the ceiling
 ```
 
 [`Pipeline.ceiling`][forebay.Pipeline.ceiling] and [`Pipeline.explain`][forebay.Pipeline.explain] are

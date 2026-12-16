@@ -11,14 +11,21 @@ def brighten(x, out, n, gain, BLOCK: tl.constexpr):
     m = i < n
     tl.store(out + i, tl.load(x + i, mask=m) * gain, mask=m)
 
-k = forebay.Kernel(brighten,
-              args={"x": forebay.In("image"),                                   # a batch column
-                    "out": forebay.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image")),
-                    "n": forebay.kernel.numel("image"),                         # int32 per batch
-                    "gain": 1.5},                                          # float32 constant
-              grid=(forebay.kernel.cdiv(forebay.kernel.numel("image"), 1024),),
-              constexprs={"BLOCK": 1024})
-pipe = pipe.transform(...).kernel(k)                                         # batch["bright"]
+
+k = forebay.Kernel(
+    brighten,
+    args={
+        "x": forebay.In("image"),  # a batch column
+        "out": forebay.Out(
+            "bright", forebay.DType.FLOAT32, forebay.kernel.like("image")
+        ),
+        "n": forebay.kernel.numel("image"),  # int32 per batch
+        "gain": 1.5,
+    },  # float32 constant
+    grid=(forebay.kernel.cdiv(forebay.kernel.numel("image"), 1024),),
+    constexprs={"BLOCK": 1024},
+)
+pipe = pipe.transform(...).kernel(k)  # batch["bright"]
 ```
 
 The declaration is data (`forebay_plan::kernel::KernelSpec`): which columns a kernel reads, the

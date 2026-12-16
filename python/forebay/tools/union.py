@@ -1,8 +1,15 @@
 """Union several forebay datasets into one (tf.data's `sample_from_datasets` / `choose_from_datasets`).
 
 ```python
-forebay.tools.union.union("s3://bucket/mix", ["s3://bucket/a", "s3://bucket/b"], names=["web", "books"])
-plan = forebay.Plan(forebay.Dataset("s3://bucket/mix"), weights=forebay.Mixture("dataset", proportion={"web": .7, "books": .3}))
+forebay.tools.union.union(
+    "s3://bucket/mix",
+    ["s3://bucket/a", "s3://bucket/b"],
+    names=["web", "books"],
+)
+plan = forebay.Plan(
+    forebay.Dataset("s3://bucket/mix"),
+    weights=forebay.Mixture("dataset", proportion={"web": 0.7, "books": 0.3}),
+)
 ```
 
 The union is a manifest only (nothing copied): rows of every dataset in order, object indices

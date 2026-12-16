@@ -10,10 +10,15 @@ transforms, a `.map` or a `.python` stage drawing from `forebay.random.Random`.
 import forebay
 from forebay import writer
 
-indexed = forebay.index.from_loader("data/scans", MyScans(root), schema={
-    "volume": writer.Tensor(forebay.DType.FLOAT32, (None, 256, 256)),   # a ragged first dimension
-    "label": "int64",
-})
+indexed = forebay.index.from_loader(
+    "data/scans",
+    MyScans(root),
+    schema={
+        # a ragged first dimension
+        "volume": writer.Tensor(forebay.DType.FLOAT32, (None, 256, 256)),
+        "label": "int64",
+    },
+)
 ```
 """
 
