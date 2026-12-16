@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use forebay_engine::device::DType;
 use forebay_engine::offsets::{HostUploads, Rows};
+use forebay_runtime::device::DType;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyByteArray;

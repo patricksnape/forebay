@@ -11,8 +11,8 @@ use forebay_core::Region;
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_gpu::triton::{self, Arg};
 
-use crate::device::{DType, DeviceTensor, Imported, View};
 use crate::{Error, Result};
+use forebay_runtime::device::{DType, DeviceTensor, Imported, View};
 
 /// Pinned slots in flight: a slot is rewritten only once its previous copy completed.
 const RING: usize = 4;

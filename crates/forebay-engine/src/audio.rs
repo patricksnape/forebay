@@ -27,11 +27,11 @@ use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{
-    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
-};
 use crate::{Error, Result};
 use forebay_runtime::dataset::Dataset;
+use forebay_runtime::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
@@ -84,7 +84,7 @@ pub struct AudioConfig {
     /// to at most the budget, from one duration bucket each (with bucket edges). None: `batch` clips.
     pub budget: Option<AudioBudget>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
-    pub fields: Vec<crate::FieldColumn>,
+    pub fields: Vec<forebay_runtime::device::FieldColumn>,
     /// What a step whose every real clip failed does. A failed clip is replaced, whole, by another clip of its
     /// batch ([`forebay_source::example`]).
     pub failed_step: forebay_source::example::FailedStep,
@@ -430,7 +430,7 @@ struct AudioCuda {
     pool: BufferPool,
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
     /// The batches' fields on the GPU.
-    uploads: crate::device::SmallUploads,
+    uploads: forebay_runtime::device::SmallUploads,
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;
@@ -1654,7 +1654,7 @@ impl AudioLane {
                         };
                     }
                 }
-                let fields = crate::device::field_tensors(
+                let fields = forebay_runtime::device::field_tensors(
                     &self.cfg.fields,
                     &rows_b,
                     valid as usize,
@@ -1666,8 +1666,10 @@ impl AudioLane {
                 let done = cu.ctx.new_event(None)?;
                 done.record(&cu.stream)?;
                 cu.inflight.push_back((done, b.staging.clone()));
-                let fields =
-                    crate::device::field_batch(fields, Some((&cu.ctx, &cu.stream, &ready)))?;
+                let fields = forebay_runtime::device::field_batch(
+                    fields,
+                    Some((&cu.ctx, &cu.stream, &ready)),
+                )?;
                 let audio = BatchTensor::Cuda(DeviceTensor::new(
                     out,
                     cu.pool.clone(),
@@ -1700,8 +1702,8 @@ impl AudioLane {
                     }
                 }
                 let _ = self.free_tx.send(b.staging.clone());
-                let fields = crate::device::field_batch(
-                    crate::device::field_tensors(
+                let fields = forebay_runtime::device::field_batch(
+                    forebay_runtime::device::field_tensors(
                         &self.cfg.fields,
                         &rows_b,
                         valid as usize,

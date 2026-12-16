@@ -127,13 +127,13 @@ fn drain(d: &mut Decoder, device: i32) -> Vec<Frame> {
     let mut out = Vec::new();
     while let Some(f) = d.next_frame() {
         let (shape, pts) = (f.shape(), f.pts);
-        let t = forebay_engine::DeviceTensor::owned(
+        let t = forebay_runtime::device::DeviceTensor::owned(
             stream.context().clone(),
             f.data,
             stream.clone(),
             shape.clone(),
             None,
-            forebay_engine::DType::U8,
+            forebay_runtime::device::DType::U8,
             Arc::new(f.ready),
         );
         out.push(Frame {
@@ -149,7 +149,7 @@ fn drain(d: &mut Decoder, device: i32) -> Vec<Frame> {
 /// A decoded frame on the GPU. Consume it with `torch.from_dlpack(frame)` (zero-copy, once).
 #[pyclass(module = "forebay._forebay")]
 pub struct Frame {
-    inner: Mutex<Option<forebay_engine::DeviceTensor>>,
+    inner: Mutex<Option<forebay_runtime::device::DeviceTensor>>,
     #[pyo3(get)]
     shape: Vec<i64>,
     #[pyo3(get)]

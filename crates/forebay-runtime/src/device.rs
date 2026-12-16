@@ -269,7 +269,7 @@ impl BufferPool {
             }
             // (Every buffer out: the consumer holds them, or they are in batches being made.)
             if waiting.is_none() {
-                waiting = Some(forebay_runtime::trace::span(c"pool.wait"));
+                waiting = Some(crate::trace::span(c"pool.wait"));
             }
             g = p.cv.wait_timeout(g, Duration::from_millis(20)).unwrap().0;
         }
@@ -321,7 +321,7 @@ pub struct DeviceTensor {
 unsafe impl Send for DeviceTensor {}
 
 impl DeviceTensor {
-    pub(crate) fn new(
+    pub fn new(
         buf: CudaSlice<u8>,
         pool: BufferPool,
         stream: Arc<CudaStream>,
@@ -699,7 +699,7 @@ pub struct HostTensor {
 /// next batch ([`Waiting`]). A stop flag keeps a lane being dropped from leaving a thread waiting
 /// for a region the consumer still holds.
 #[derive(Clone)]
-pub(crate) struct HostFree(Arc<HostFreeInner>);
+pub struct HostFree(Arc<HostFreeInner>);
 
 struct HostFreeInner {
     tx: Sender<Arc<PinnedRegion>>,
@@ -717,13 +717,13 @@ struct HostFreeInner {
 
 impl HostFree {
     /// `n` free host buffers of `bytes` each.
-    pub(crate) fn new(n: usize, bytes: usize, waiting: &Waiting) -> Self {
+    pub fn new(n: usize, bytes: usize, waiting: &Waiting) -> Self {
         let regions = (0..n).map(|_| PinnedRegion::host(bytes)).collect();
         Self::of(regions, bytes, None, waiting)
     }
 
     /// The free `regions`; it grows by regions of `bytes`, pinned in `ctx` (None: plain host memory).
-    pub(crate) fn of(
+    pub fn of(
         regions: Vec<PinnedRegion>,
         bytes: usize,
         ctx: Option<&Arc<CudaContext>>,
@@ -748,7 +748,7 @@ impl HostFree {
 
     /// The next free region: blocks until one is put back, unless the consumer holds them all and
     /// waits for its next batch (then a new, zeroed one); fails once `close`d.
-    pub(crate) fn take(&self) -> Result<Arc<PinnedRegion>> {
+    pub fn take(&self) -> Result<Arc<PinnedRegion>> {
         let p = &*self.0;
         let rx = p.rx.lock().unwrap();
         loop {
@@ -776,12 +776,12 @@ impl HostFree {
     }
 
     /// A region the lane is done with (one it never handed to the consumer).
-    pub(crate) fn put(&self, r: Arc<PinnedRegion>) {
+    pub fn put(&self, r: Arc<PinnedRegion>) {
         let _ = self.0.tx.send(r);
     }
 
     /// The lane is going: waiting `take`s give up.
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         self.0.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -835,7 +835,7 @@ impl HostTensor {
 
     /// A lane's batch in `region`, one of `free`'s (as [`HostTensor::new`]): the region goes back
     /// to `free` on drop, and counts as held by the consumer until then.
-    pub(crate) fn lane(
+    pub fn lane(
         region: Arc<PinnedRegion>,
         offset: usize,
         free: &HostFree,
@@ -1182,7 +1182,7 @@ impl Drop for Imported {
 /// (not pooled: a consumer may keep a batch's labels), copied from pinned staging that is reused once its copy
 /// completes (a pageable copy would wait for the batch's kernels queued before it).
 #[derive(Default)]
-pub(crate) struct SmallUploads {
+pub struct SmallUploads {
     free: Vec<PinnedRegion>,
     inflight: std::collections::VecDeque<(CudaEvent, PinnedRegion)>,
 }
@@ -1274,7 +1274,7 @@ impl std::fmt::Debug for FieldColumn {
 }
 
 /// One output of a batch's fields: its key, values and shape.
-pub(crate) struct FieldPart {
+pub struct FieldPart {
     pub name: String,
     pub out: FieldOut,
     pub shape: Vec<i64>,
@@ -1352,7 +1352,7 @@ impl FieldColumn {
 /// tensors are ready once `ready`, recorded after this call, completes) or as host tensors. A column's values have
 /// `shape` (whose product is `idx.len()`); a list column gives its values, offsets and lengths (of `shape`), with
 /// the items from `valid` on (a partial batch's padding) as empty lists.
-pub(crate) fn field_tensors(
+pub fn field_tensors(
     cols: &[FieldColumn],
     idx: &[u64],
     valid: usize,
@@ -1408,7 +1408,7 @@ pub fn gather_fields(cols: &[FieldColumn], idx: &[u64], valid: usize) -> Result<
 }
 
 /// The tensors of [`field_tensors`]' parts (device ones ready with `cuda`'s event).
-pub(crate) fn field_batch(
+pub fn field_batch(
     parts: Vec<FieldPart>,
     cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &Arc<CudaEvent>)>,
 ) -> Result<Vec<(String, BatchTensor)>> {
@@ -1419,7 +1419,7 @@ pub(crate) fn field_batch(
 }
 
 /// A field's batch values before they become a [`BatchTensor`] (device ones once the batch's ready event exists).
-pub(crate) enum FieldOut {
+pub enum FieldOut {
     Device(CudaSlice<u8>, DType),
     Host(Vec<u8>, DType),
 }

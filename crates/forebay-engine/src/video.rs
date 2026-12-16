@@ -32,13 +32,13 @@ use forebay_plan::{
 };
 use futures::StreamExt;
 
-use crate::device::{
-    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
-};
 use crate::video_source::{IndexStats, Indexes, VideoRows, folder_rows, s3_folder_rows};
 use crate::{Error, Result};
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_runtime::dataset::Dataset;
+use forebay_runtime::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 
 /// How the T frames of a clip are spaced.
 #[derive(Debug, Clone, PartialEq)]
@@ -211,7 +211,7 @@ pub struct VideoConfig {
     pub gpu_pool_bytes: usize,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the clips' rows, or by their
     /// units when `fields_by_unit` (values per unit: intervals, windows).
-    pub fields: Vec<crate::FieldColumn>,
+    pub fields: Vec<forebay_runtime::device::FieldColumn>,
     pub fields_by_unit: bool,
     /// What a failed clip becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
@@ -1758,7 +1758,7 @@ struct VideoCuda {
     /// Decoded pool: the kernels hits are converted with (on the lane stream).
     pool_kernels: Option<crate::video_pool::Kernels>,
     /// The batches' labels and fields on the GPU.
-    uploads: crate::device::SmallUploads,
+    uploads: forebay_runtime::device::SmallUploads,
 }
 
 /// What the lane is reading (for `explain`).
@@ -4105,7 +4105,7 @@ impl VideoLane {
                     _ => None,
                 };
                 let label_buf = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
-                let fields = crate::device::field_tensors(
+                let fields = forebay_runtime::device::field_tensors(
                     &self.cfg.fields,
                     field_idx,
                     valid as usize,
@@ -4114,8 +4114,10 @@ impl VideoLane {
                 )?;
                 let ready = Arc::new(cu.ctx.new_event(None)?);
                 ready.record(&cu.stream)?;
-                let fields =
-                    crate::device::field_batch(fields, Some((&cu.ctx, &cu.stream, &ready)))?;
+                let fields = forebay_runtime::device::field_batch(
+                    fields,
+                    Some((&cu.ctx, &cu.stream, &ready)),
+                )?;
                 let ordinal = cu.ctx.ordinal() as i32;
                 let label_tensor = BatchTensor::Cuda(DeviceTensor::owned(
                     cu.ctx.clone(),
@@ -4167,8 +4169,8 @@ impl VideoLane {
                     }
                     _ => None,
                 };
-                let fields = crate::device::field_batch(
-                    crate::device::field_tensors(
+                let fields = forebay_runtime::device::field_batch(
+                    forebay_runtime::device::field_tensors(
                         &self.cfg.fields,
                         field_idx,
                         valid as usize,

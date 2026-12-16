@@ -7,8 +7,8 @@
 //! with `gdb -p`, where ptrace is limited to descendants).
 use std::time::{Duration, Instant};
 
-use forebay_engine::device::{DType, Device};
 use forebay_engine::tensor::{PreparedTensor, TensorConfig, TensorSpec};
+use forebay_runtime::device::{DType, Device};
 use forebay_source::{Engine, Start};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

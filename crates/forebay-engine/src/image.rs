@@ -32,12 +32,12 @@ use forebay_io::{
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{
-    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
-};
 use crate::{Error, Result};
 use forebay_codec::pack::{Entry, parse_index};
 use forebay_runtime::dataset::Dataset;
+use forebay_runtime::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_runtime::rows::RowUse;
 use forebay_source::{
@@ -647,7 +647,7 @@ pub struct ImageConfig {
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
-    pub fields: Vec<crate::FieldColumn>,
+    pub fields: Vec<forebay_runtime::device::FieldColumn>,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
 }
@@ -3259,7 +3259,7 @@ struct LaneCuda {
     /// Status location of the batch being assembled (decode_gpu -> finish).
     pending_status: Option<(usize, usize)>,
     /// The batches' labels and fields on the GPU.
-    uploads: crate::device::SmallUploads,
+    uploads: forebay_runtime::device::SmallUploads,
 }
 
 struct ReadModel {
@@ -5785,8 +5785,8 @@ impl ImageLane {
         r.extra = extra;
         let rows = forebay_source::example::gather(&b.rows, subs);
         let shape = self.field_shape(rows.len());
-        r.fields.extend(crate::device::field_batch(
-            crate::device::field_tensors(
+        r.fields.extend(forebay_runtime::device::field_batch(
+            forebay_runtime::device::field_tensors(
                 &self.cfg.fields,
                 &rows,
                 self.field_valid(r.valid),
@@ -6193,7 +6193,7 @@ impl ImageLane {
         let rows = forebay_source::example::gather(&b.rows, ex);
         let n_labels = labels.len();
         let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
-        let fields = crate::device::field_tensors(
+        let fields = forebay_runtime::device::field_tensors(
             &self.cfg.fields,
             &rows,
             self.field_valid(self.planner.valid(b.step)),
@@ -6226,7 +6226,7 @@ impl ImageLane {
             DType::I64,
             ready.clone(),
         )));
-        r.fields.extend(crate::device::field_batch(
+        r.fields.extend(forebay_runtime::device::field_batch(
             fields,
             Some((&cu.ctx, &cu.stream, &ready)),
         )?);

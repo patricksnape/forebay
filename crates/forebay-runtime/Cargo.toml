@@ -1,6 +1,6 @@
 [package]
 name = "forebay-runtime"
-description = "forebay's services for engines: row planning and reads, window reads, the decoded pool, the cache of remote reads, the dataset handle and the engine of a CPU decoder (unstable until 0.1)."
+description = "forebay's services for engines: row planning and reads, window reads, batch delivery on the device or host, the decoded pool, the cache of remote reads, the dataset handle and the engine of a CPU decoder (unstable until 0.1)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,8 +18,9 @@ forebay-manifest = { workspace = true }
 forebay-source = { workspace = true }
 # NVTX ranges of the trace spans (forebay_gpu::nvtx).
 forebay-gpu = { workspace = true }
-# cuFile reads of the GPU-direct cache store (plan_cache).
-cudarc = { version = "0.19", default-features = false, features = ["std", "cufile", "dynamic-loading", "cuda-12000"] }
+# cuFile reads of the GPU-direct cache store (plan_cache); device buffers, streams and events of batch delivery
+# (device).
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "cufile", "dynamic-loading", "cuda-12000"] }
 rayon = "1"
 object_store = { version = "0.14.2", features = ["aws", "http"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }

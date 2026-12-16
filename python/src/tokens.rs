@@ -1,11 +1,11 @@
 //! The token lane and its planner (LLM pretraining windows).
 use std::sync::Mutex;
 
-use forebay_engine::Device;
 use forebay_engine::tokens::{
     PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
 };
 use forebay_runtime::Rank;
+use forebay_runtime::device::Device;
 use forebay_source::{Engine, Start, Stop};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};

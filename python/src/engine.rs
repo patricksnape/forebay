@@ -2,12 +2,13 @@
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
 use forebay_engine::image::PreparedImage;
 use forebay_engine::{
-    Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
-    ImageLane as Lane, PreparedTensor, Resize, Short, Source, SourceKind, Spacing, TensorCodec,
-    TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
+    Align, AudioOut, Crops, Extra, ExtraCodec, ImageClips, ImageConfig, ImageLane as Lane,
+    PreparedTensor, Resize, Short, Source, SourceKind, Spacing, TensorCodec, TensorConfig,
+    TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
 use forebay_runtime::Rank;
+use forebay_runtime::device::{DType, DeviceTensor};
 use forebay_source::example::{FailedStep, Policy};
 use forebay_source::{Engine, Start, Stop};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -190,7 +191,7 @@ impl DeviceView {
 /// The memory goes back to the lane once the tensor and every array viewing it are gone.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct HostTensor {
-    inner: Mutex<Option<forebay_engine::HostTensor>>,
+    inner: Mutex<Option<forebay_runtime::device::HostTensor>>,
     /// Buffer-protocol views alive (the tensor is not handed over while any is).
     views: std::sync::atomic::AtomicUsize,
     #[pyo3(get)]
@@ -210,8 +211,8 @@ pub struct HostTensor {
     buf_strides: Vec<pyo3::ffi::Py_ssize_t>,
 }
 
-impl From<forebay_engine::HostTensor> for HostTensor {
-    fn from(t: forebay_engine::HostTensor) -> Self {
+impl From<forebay_runtime::device::HostTensor> for HostTensor {
+    fn from(t: forebay_runtime::device::HostTensor) -> Self {
         let es = t.dtype.size() as i64;
         HostTensor {
             views: std::sync::atomic::AtomicUsize::new(0),
@@ -254,7 +255,7 @@ fn buffer_format(d: DType) -> Option<&'static std::ffi::CStr> {
 
 impl HostTensor {
     /// The tensor, taken out to hand it over (not while NumPy arrays / memoryviews view it).
-    fn take(&self) -> PyResult<forebay_engine::HostTensor> {
+    fn take(&self) -> PyResult<forebay_runtime::device::HostTensor> {
         let mut g = self.inner.lock().unwrap();
         if self.views.load(std::sync::atomic::Ordering::Acquire) > 0 {
             return Err(PyRuntimeError::new_err(
@@ -493,7 +494,7 @@ impl HostTensor {
 pub(crate) fn import_array(
     obj: &Bound<'_, PyAny>,
     stream: u64,
-) -> PyResult<forebay_engine::Imported> {
+) -> PyResult<forebay_runtime::device::Imported> {
     // forebay's own GPU tensors are read in place, not consumed: a stage reading a batch's labels or fields leaves
     // them in the batch.
     if let Ok(g) = obj.cast::<GpuTensor>() {
@@ -502,7 +503,8 @@ pub(crate) fn import_array(
         let t = inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
-        return forebay_engine::Imported::borrow(t, consumer_stream(stream as isize)?).map_err(err);
+        return forebay_runtime::device::Imported::borrow(t, consumer_stream(stream as isize)?)
+            .map_err(err);
     }
     // forebay's host tensors too: through a NumPy view of their buffer (the view holds the tensor, whose open
     // views keep it from being handed over).
@@ -530,7 +532,7 @@ pub(crate) fn import_array(
         if pyo3::ffi::PyCapsule_SetName(cap.as_ptr(), c"used_dltensor".as_ptr()) != 0 {
             return Err(PyErr::fetch(obj.py()));
         }
-        forebay_engine::Imported::from_raw(p.cast()).map_err(err)
+        forebay_runtime::device::Imported::from_raw(p.cast()).map_err(err)
     }
 }
 
@@ -890,7 +892,7 @@ fn field_buffer(name: &str, values: &Bound<'_, PyAny>) -> PyResult<FieldValues> 
 }
 
 /// `Pipeline.fields` columns of a lane's `fields=` argument ([`FieldArgs`]).
-fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_engine::FieldColumn>> {
+fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_runtime::device::FieldColumn>> {
     fields
         .into_iter()
         .map(|(name, values, dtype, list)| {
@@ -917,14 +919,14 @@ fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_engine::FieldCol
                              values' length"
                         )));
                     }
-                    Some(forebay_engine::FieldList {
+                    Some(forebay_runtime::device::FieldList {
                         offsets: std::sync::Arc::new(offsets),
                         offsets_key,
                         length_key,
                     })
                 }
             };
-            Ok(forebay_engine::FieldColumn {
+            Ok(forebay_runtime::device::FieldColumn {
                 name,
                 values: std::sync::Arc::new(values),
                 dtype,
@@ -941,7 +943,7 @@ type GatheredField<'py> = (String, Bound<'py, PyByteArray>, &'static str, Vec<i6
 /// Python stage, decoders): the engine lanes' gather, run on the caller's thread.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct FieldGather {
-    cols: Vec<forebay_engine::FieldColumn>,
+    cols: Vec<forebay_runtime::device::FieldColumn>,
 }
 
 #[pymethods]
@@ -965,7 +967,7 @@ impl FieldGather {
         let idx: Vec<u64> = rows.slice().iter().map(|&r| r.max(0) as u64).collect();
         // (without the GIL, as NumPy's gathers: the Python stage's reader thread runs meanwhile)
         let got = py
-            .detach(|| forebay_engine::gather_fields(&self.cols, &idx, valid))
+            .detach(|| forebay_runtime::device::gather_fields(&self.cols, &idx, valid))
             .map_err(err)?;
         Ok(got
             .into_iter()
@@ -1151,11 +1153,11 @@ pub enum LaneTensor {
     Host(HostTensor),
 }
 
-impl From<forebay_engine::BatchTensor> for LaneTensor {
-    fn from(t: forebay_engine::BatchTensor) -> Self {
+impl From<forebay_runtime::device::BatchTensor> for LaneTensor {
+    fn from(t: forebay_runtime::device::BatchTensor) -> Self {
         match t {
-            forebay_engine::BatchTensor::Cuda(t) => LaneTensor::Gpu(t.into()),
-            forebay_engine::BatchTensor::Host(t) => LaneTensor::Host(t.into()),
+            forebay_runtime::device::BatchTensor::Cuda(t) => LaneTensor::Gpu(t.into()),
+            forebay_runtime::device::BatchTensor::Host(t) => LaneTensor::Host(t.into()),
         }
     }
 }
@@ -1214,10 +1216,10 @@ fn window_spec(
 }
 
 /// A lane's device from the Python argument: a CUDA ordinal, or None for the CPU.
-fn device_of(device: Option<usize>) -> forebay_engine::Device {
+fn device_of(device: Option<usize>) -> forebay_runtime::device::Device {
     match device {
-        None => forebay_engine::Device::Cpu,
-        Some(d) => forebay_engine::Device::Cuda(d),
+        None => forebay_runtime::device::Device::Cpu,
+        Some(d) => forebay_runtime::device::Device::Cuda(d),
     }
 }
 
@@ -3195,9 +3197,9 @@ fn patch_cfg(
     c.lookahead = kwarg(kw, "lookahead", 4usize)?;
     // (device=None: the CPU; missing: CUDA device 0.)
     c.device = match kw.map(|d| d.get_item("device")).transpose()?.flatten() {
-        Some(v) if v.is_none() => forebay_engine::Device::Cpu,
-        Some(v) => forebay_engine::Device::Cuda(v.extract()?),
-        None => forebay_engine::Device::Cuda(0),
+        Some(v) if v.is_none() => forebay_runtime::device::Device::Cpu,
+        Some(v) => forebay_runtime::device::Device::Cuda(v.extract()?),
+        None => forebay_runtime::device::Device::Cuda(0),
     };
     c.max_batches_out = kwarg(kw, "max_batches_out", 4usize)?;
     c.io_limit = kwarg(kw, "io_limit", 32usize)?;
@@ -3384,7 +3386,7 @@ impl PatchLane {
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
         let cfg = patch_cfg(uri, batch, size, kw)?;
-        if cfg.device != forebay_engine::Device::Cpu {
+        if cfg.device != forebay_runtime::device::Device::Cpu {
             crate::cuda::require_driver()?;
         }
         let lane = py

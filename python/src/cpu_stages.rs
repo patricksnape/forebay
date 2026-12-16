@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use forebay_core::Region;
 use forebay_cpu::half::{bf16, f16};
 use forebay_cpu::{Planes, Pool};
-use forebay_engine::{DType, Imported, Memory};
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_plan::augment::{
     GeoOp, Role, dense, intrinsics_maps, point_maps, point_perm, warp_flags, warp_params,
 };
+use forebay_runtime::device::{DType, Imported, Memory};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -167,8 +167,14 @@ impl Regions {
         }
         .unwrap_or_else(|| Arc::new(PinnedRegion::host(bytes)));
         let ptr = region.as_ptr();
-        let t = forebay_engine::HostTensor::new(region, 0, Some(self.tx.clone()), shape, dtype)
-            .map_err(err)?;
+        let t = forebay_runtime::device::HostTensor::new(
+            region,
+            0,
+            Some(self.tx.clone()),
+            shape,
+            dtype,
+        )
+        .map_err(err)?;
         Ok((HostTensor::from(t), OutBuf { ptr, len: bytes }))
     }
 }

@@ -6,7 +6,7 @@
 //! and resize kernel the NVDEC path uses. H.264 / HEVC decoding is bit-exact across conforming
 //! decoders, so a clip comes out byte-identical whichever decoder handled it.
 //!
-//! Without CUDA (the video lane on [`Device::Cpu`](crate::Device::Cpu)) the worker converts and
+//! Without CUDA (the video lane on [`Device::Cpu`](forebay_runtime::device::Device::Cpu)) the worker converts and
 //! resizes on its own thread instead ([`crate::video_color::convert_host`], the kernel's maths)
 //! straight from the decoded picture into the host batch.
 use std::collections::HashMap;

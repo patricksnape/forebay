@@ -20,10 +20,10 @@ use forebay_plan::Last;
 use forebay_plan::packing::{Bin, DocConfig, DocPlan};
 use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 
-use crate::device::{
+use crate::{Error, Result};
+use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::{Error, Result};
 use forebay_runtime::group::{GroupPlan, PlanFeed};
 use forebay_runtime::rows::Locs;
 use forebay_source::{Engine, Group, ReadyFeed, Start, Stop};

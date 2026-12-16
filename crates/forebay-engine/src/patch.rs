@@ -31,11 +31,11 @@ use forebay_plan::{
 };
 use futures::StreamExt;
 
-use crate::device::{
-    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
-};
 use crate::{Error, Result};
 use forebay_runtime::dataset::Dataset;
+use forebay_runtime::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 
 /// Draws of the patch sampler (class, voxel, background retries).
 const PATCH_OP: Op = Op::User(7);

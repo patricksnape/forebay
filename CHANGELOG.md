@@ -521,6 +521,10 @@ All notable changes to forebay are recorded here. The format follows
   `decode_items_in` decodes into buffers a `Buffers` hands out (the engine's reuse the output buffers of steps the
   consumer has dropped), and leaves a failed item's rows in place for a replacement, which then copies each output
   once (`Decoded::clear_failed` clears them otherwise; `decode_batch` does both).
+- Batch delivery moves from `forebay-engine` to `forebay-runtime`: `forebay_engine::device::X` (`Device`, `DType`,
+  `BufferPool`, `DeviceTensor`, `HostTensor`, `BatchTensor`, `Imported`, `View`, `Memory`, `FieldColumn`,
+  `FieldList`, `gather_fields` and the rest of the module) is `forebay_runtime::device::X`, and `forebay_engine` no
+  longer re-exports these names at its root. Their errors are `forebay_runtime::Error`, which has a `Cuda` variant.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

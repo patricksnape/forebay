@@ -10,9 +10,9 @@ use cudarc::driver::{CudaContext, CudaSlice, DevicePtr, sys};
 use forebay_gpu::triton::{self, Arg};
 use forebay_plan::kernel::{BindKind, KernelSpec, eval, shape};
 
-use crate::device::{DType, DeviceTensor, Imported, Memory, View};
 use crate::exec_buf::{DevBuf, ExecStream, Pack, Uploader, ck};
 use crate::{Error, Result};
+use forebay_runtime::device::{DType, DeviceTensor, Imported, Memory, View};
 
 pub struct KernelExec {
     /// (First: dropped first, draining the stream before the buffers go.)
@@ -88,7 +88,7 @@ impl KernelExec {
             .outputs
             .iter()
             .map(|o| DType::parse(&o.dtype))
-            .collect::<Result<_>>()?;
+            .collect::<forebay_runtime::Result<_>>()?;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
         let views: Vec<&View> = inputs.iter().map(|i| &i.view).collect();
         for (i, v) in views.iter().enumerate() {

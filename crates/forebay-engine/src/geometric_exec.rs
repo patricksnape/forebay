@@ -15,10 +15,10 @@ use forebay_gpu::triton;
 use forebay_plan::augment::{GeoOp, GeoParams, M3, Role, WarpFlag, geometric_params, inv3, matmul};
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
-use crate::device::DType;
-use crate::device::{DeviceTensor, Imported, Memory, View};
 use crate::kernel_exec::KernelExec;
 use crate::{Error, Result};
+use forebay_runtime::device::DType;
+use forebay_runtime::device::{DeviceTensor, Imported, Memory, View};
 
 /// How a dense target's dims read as [images, C, H, W] (forebay.kinds' layouts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

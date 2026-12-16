@@ -198,9 +198,9 @@ starts with `image`, and so on.
 | `forebay-source` `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
 | replacement of failed examples (`forebay-source` `example.rs` policy applied) | `*-replace` |
 | `forebay._forebay.inject_failures` (`forebay-runtime` `debug.rs`) | `patches-replace`, `video-replace` |
-| engine `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
-| engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
-| engine `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
+| `forebay-runtime` `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
+| `forebay-runtime` `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
+| `forebay-runtime` `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
 | `forebay-runtime` `footprint.rs` | `tensor-*`, `image*`, `audio-*`, `patches*`, `video*` |
 | `forebay-codec` root (FBZC) and `blosc` | `tensor-fbzc`, `tensor-cpu`, `patches*`, `zarr` |
 | `forebay-io` scheduler and transport | every workload but `fields` and `fields-lists`, which read no blobs |

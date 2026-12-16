@@ -17,9 +17,9 @@ use forebay_plan::augment::{
 };
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
-use crate::device::{DType, DeviceTensor, Imported, Memory};
 use crate::kernel_exec::KernelExec;
 use crate::{Error, Result};
+use forebay_runtime::device::{DType, DeviceTensor, Imported, Memory};
 
 /// RandAugment's kernels (forebay.kernels.randaugment): histograms, LUTs, means, apply.
 const RA: [&str; 4] = [

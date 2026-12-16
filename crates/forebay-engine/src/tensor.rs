@@ -23,13 +23,13 @@ use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{
-    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
-};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_runtime::dataset::Dataset;
+use forebay_runtime::device::{
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+};
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{
     Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
@@ -131,7 +131,7 @@ pub struct TensorConfig {
     /// libnvcomp to load for GPU decompression (None: the loader's search path).
     pub nvcomp_lib: Option<PathBuf>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
-    pub fields: Vec<crate::FieldColumn>,
+    pub fields: Vec<forebay_runtime::device::FieldColumn>,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
 }
@@ -1761,7 +1761,7 @@ pub struct TensorLane {
     next: u64,
     n: u64,
     /// The batches' fields on the GPU.
-    uploads: crate::device::SmallUploads,
+    uploads: forebay_runtime::device::SmallUploads,
     /// Each row's tensor locations: ragged columns' lengths.
     locs: Arc<Locs>,
     /// Shared with whoever may close the lane (see [`Stop`]).
@@ -2692,7 +2692,7 @@ impl TensorLane {
         }
         let fields = match &self.outs {
             Outs::Cuda { stream, ctx, .. } if !self.cfg.fields.is_empty() => {
-                let f = crate::device::field_tensors(
+                let f = forebay_runtime::device::field_tensors(
                     &self.cfg.fields,
                     &rows,
                     valid as usize,
@@ -2701,10 +2701,10 @@ impl TensorLane {
                 )?;
                 let ready = Arc::new(ctx.new_event(None)?);
                 ready.record(stream)?;
-                crate::device::field_batch(f, Some((ctx, stream, &ready)))?
+                forebay_runtime::device::field_batch(f, Some((ctx, stream, &ready)))?
             }
-            _ => crate::device::field_batch(
-                crate::device::field_tensors(
+            _ => forebay_runtime::device::field_batch(
+                forebay_runtime::device::field_tensors(
                     &self.cfg.fields,
                     &rows,
                     valid as usize,

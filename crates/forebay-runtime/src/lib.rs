@@ -1,13 +1,15 @@
 //! forebay's services for engines: the building blocks an engine reuses rather than writes again. Row planning and
-//! reads ([`rows`], [`group`]), window reads ([`window_io`]), the decoded pool ([`decoded_pool`]), the cache of a
-//! remote dataset's reads ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]),
-//! what a source holds while it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`]),
-//! the debug switches and test fault injection ([`debug`]) and the engine of a CPU decoder ([`decode`]: `ItemEngine<D>`).
+//! reads ([`rows`], [`group`]), window reads ([`window_io`]), batch delivery on the device or host with the batch's
+//! dataset fields ([`device`]), the decoded pool ([`decoded_pool`]), the cache of a remote dataset's reads
+//! ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]), what a source holds while
+//! it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`]), the debug switches and test
+//! fault injection ([`debug`]) and the engine of a CPU decoder ([`decode`]: `ItemEngine<D>`).
 pub mod dataset;
 pub mod debug;
 #[doc(hidden)]
 pub mod decode;
 pub mod decoded_pool;
+pub mod device;
 pub mod footprint;
 #[doc(hidden)]
 pub mod group;
@@ -120,6 +122,8 @@ impl Rank {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("cuda: {0}")]
+    Cuda(#[from] cudarc::driver::DriverError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("read: {0}")]

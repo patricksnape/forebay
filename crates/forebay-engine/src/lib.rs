@@ -7,7 +7,6 @@ pub mod audio;
 pub mod augment_exec;
 #[doc(hidden)]
 pub mod decode;
-pub mod device;
 mod exec_buf;
 pub mod geometric_exec;
 pub mod image;
@@ -27,11 +26,6 @@ pub use video_cpu::{decode_avif_planes_only, decode_avif_rgb};
 pub(crate) mod video_pool;
 mod video_source;
 
-pub use device::gather_fields;
-pub use device::{
-    BatchTensor, DType, Device, DeviceTensor, FieldColumn, FieldList, HostTensor, Imported, Memory,
-    View,
-};
 pub use exec_buf::quiesce;
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;
