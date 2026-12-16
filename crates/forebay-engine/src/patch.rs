@@ -1478,7 +1478,7 @@ pub struct PatchLane {
     /// Chunks served from the decoded pool.
     pool_hits: Arc<AtomicUsize>,
     /// Each batch's epochs and real items.
-    epochs: crate::BatchEpochs<PerSample>,
+    epochs: forebay_runtime::BatchEpochs<PerSample>,
 }
 
 /// A patch lane's CUDA state: context, lane stream, the (image, label) output pools.
@@ -1536,7 +1536,7 @@ impl PatchLane {
             }
         };
         let m = open_patches(&cfg, &rt)?;
-        let epochs = crate::BatchEpochs {
+        let epochs = forebay_runtime::BatchEpochs {
             plan: m.plan.clone(),
             window: m.window.clone(),
             global_batch: cfg.batch as u64 * cfg.rank.size,

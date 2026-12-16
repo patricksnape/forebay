@@ -88,6 +88,43 @@ pub fn epochs_of(
     }
 }
 
+/// A lane's plan and window plan, kept to report each batch's epochs and real items (the batch carries them, so
+/// the consumer asks no planner of its own).
+pub struct BatchEpochs<U: forebay_plan::Units> {
+    pub plan: std::sync::Arc<forebay_plan::Plan<U>>,
+    pub window: Option<std::sync::Arc<forebay_plan::WindowPlan>>,
+    /// Items per step over every rank.
+    pub global_batch: u64,
+    pub rank: Rank,
+}
+
+impl<U: forebay_plan::Units> BatchEpochs<U> {
+    /// The epoch of each stream position.
+    pub fn epochs(&self, positions: &[u64]) -> Vec<u32> {
+        epochs_of(
+            self.window.as_deref(),
+            |p| self.plan.epoch_of(p),
+            self.global_batch,
+            positions,
+        )
+    }
+
+    /// Step `s` was delivered (see [`release_delivered`]).
+    pub fn delivered(&self, s: u64) {
+        release_delivered(self.window.as_deref(), s);
+    }
+
+    /// This rank's real items in step `s`.
+    pub fn valid(&self, s: u64) -> u64 {
+        valid_items(
+            self.window.as_deref(),
+            |s, d, r| self.plan.valid(s, d, r),
+            self.rank,
+            s,
+        )
+    }
+}
+
 /// The plan positions of dataset row `row` in each of `epochs`: the uses of every unit of the row
 /// (the units whose sample it is), in order, as (epoch, position). The inverse of the plan's
 /// position -> item, O(1) per use. None: the plan is not a function of the position (an explicit

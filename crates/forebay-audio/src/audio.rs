@@ -73,7 +73,7 @@ pub struct AudioConfig {
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
-    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// Host decoded pool (bytes; 0: off): a row's decoded, resampled samples kept so its further
     /// uses (window-plan reuse, oversampling, epochs that fit) skip the decode; the window is still
@@ -420,7 +420,7 @@ pub struct AudioLane {
     pool_bytes: usize,
     fatal: Arc<Mutex<Option<String>>>,
     /// Each batch's epochs and real items.
-    epochs: crate::BatchEpochs<Box<dyn forebay_plan::Units>>,
+    epochs: forebay_runtime::BatchEpochs<Box<dyn forebay_plan::Units>>,
 }
 
 /// An audio lane's CUDA state: context, lane stream, output pool, uploads in flight.
@@ -1175,7 +1175,7 @@ impl AudioLane {
             budget: batch_budget,
             ..
         } = model;
-        let epochs = crate::BatchEpochs {
+        let epochs = forebay_runtime::BatchEpochs {
             plan: plan.clone(),
             window: window.clone(),
             global_batch: cfg.batch as u64 * cfg.rank.size,

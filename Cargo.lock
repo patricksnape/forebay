@@ -1792,6 +1792,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "forebay-audio"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "forebay-codec"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1967,6 +1985,7 @@ dependencies = [
  "bytes",
  "cudarc",
  "datafusion",
+ "forebay-audio",
  "forebay-codec",
  "forebay-columns",
  "forebay-core",

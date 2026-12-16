@@ -3957,8 +3957,8 @@ fn audio_cfg(
     draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
-) -> PyResult<forebay_engine::audio::AudioConfig> {
-    let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
+) -> PyResult<forebay_audio::audio::AudioConfig> {
+    let mut cfg = forebay_audio::audio::AudioConfig::new(uri, batch);
     cfg.rate = rate;
     cfg.channels = channels;
     cfg.max_seconds = max_seconds;
@@ -4000,7 +4000,7 @@ type BudgetArgs = (f64, Vec<f64>, Option<f64>, bool, bool);
 /// What an audio lane will read, without reading or a GPU (same arguments as AudioLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioPlanner {
-    planner: forebay_engine::audio::AudioPlanner,
+    planner: forebay_audio::audio::AudioPlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -4114,7 +4114,7 @@ impl AudioPlanner {
         )?;
         cfg.budget = budget.map(
             |(seconds, bucket_seconds, quadratic, flush_epochs, padded)| {
-                forebay_engine::audio::AudioBudget {
+                forebay_audio::audio::AudioBudget {
                     seconds,
                     bucket_seconds,
                     quadratic,
@@ -4126,7 +4126,7 @@ impl AudioPlanner {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.decoded_pool_bytes = decoded_pool_mb << 20;
         let planner = py
-            .detach(|| forebay_engine::audio::AudioPlanner::new(cfg))
+            .detach(|| forebay_audio::audio::AudioPlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(AudioPlanner { planner, len })
@@ -4194,7 +4194,7 @@ impl AudioPlanner {
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<forebay_engine::audio::AudioLane>>>,
+    lane: Unattached<Mutex<Option<forebay_audio::audio::AudioLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -4285,7 +4285,7 @@ impl AudioLane {
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.budget = budget.map(
             |(seconds, bucket_seconds, quadratic, flush_epochs, padded)| {
-                forebay_engine::audio::AudioBudget {
+                forebay_audio::audio::AudioBudget {
                     seconds,
                     bucket_seconds,
                     quadratic,
@@ -4298,7 +4298,7 @@ impl AudioLane {
         cfg.decoded_pool_bytes = decoded_pool_mb << 20;
         cfg.failed_step = FailedStep::parse(failed_step).map_err(err)?;
         let lane = py
-            .detach(|| forebay_engine::audio::AudioLane::new(cfg))
+            .detach(|| forebay_audio::audio::AudioLane::new(cfg))
             .map_err(err)?;
         let len = lane.len();
         Ok(AudioLane {

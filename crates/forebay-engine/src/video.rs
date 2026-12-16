@@ -1740,7 +1740,7 @@ pub struct VideoLane {
     index_stats: Arc<IndexStats>,
     facts: Facts,
     /// Each batch's epochs and real items.
-    epochs: crate::BatchEpochs<Box<dyn Units>>,
+    epochs: forebay_runtime::BatchEpochs<Box<dyn Units>>,
 }
 
 /// A video lane's CUDA state: context, lane stream, output pools, audio uploads, decoded pool.
@@ -3166,7 +3166,7 @@ impl VideoLane {
             arena_bytes,
         } = open_video(&cfg, &rt, &arena_for)?;
         // (the batches' epochs and real items, from the plan the IO stage runs)
-        let epochs = crate::BatchEpochs {
+        let epochs = forebay_runtime::BatchEpochs {
             plan: plan.clone(),
             window: window.as_ref().map(|(w, _)| w.clone()),
             global_batch: cfg.batch as u64 * cfg.rank.size,

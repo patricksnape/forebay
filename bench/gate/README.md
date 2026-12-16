@@ -180,14 +180,14 @@ starts with `image`, and so on.
 | `forebay.Kernel`, `Pipeline.kernel`; engine `kernel_exec.rs` | `image-kernel` |
 | engine `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
 | `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
-| `Pipeline._iter_audio`; `AudioLane`; engine `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
+| `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
 | `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
 | `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
 | engine `video_cpu.rs` (libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
-| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers), `tuning.rs`, `trace.rs` (spans) | every workload |
+| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`), `tuning.rs`, `trace.rs` (spans) | every workload |
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
