@@ -1,11 +1,11 @@
 //! Joins of several lanes over one plan, resolved natively: the lanes share their groups through a [`JoinFeed`],
 //! report their failed examples, and a [`Join`] settles every step's failures once and resolves every lane with the
-//! same decision (`forebay_engine::join`).
+//! same decision (`forebay_pipeline::join`).
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use forebay_engine::join::{Join as Coordinator, RECOVERY_BYTES};
 use forebay_engine::{Error, ImageBatch, ImageLane as Lane, TensorBatch, TensorLane as TLane};
+use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{Branch, BranchOf, Export, Feed, Group, Recovery, Tap, fanout};
 use pyo3::exceptions::PyValueError;
@@ -256,7 +256,7 @@ impl Join {
                     .collect();
                 let mut out = Parts(Vec::with_capacity(list.len()));
                 let joined = join.step(list.as_mut_slice(), &mut out)?;
-                Ok::<_, Error>((joined, out))
+                Ok::<_, forebay_pipeline::join::Error<Error>>((joined, out))
             })
             .map_err(err)?;
         let parts = parts

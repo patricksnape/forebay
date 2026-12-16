@@ -513,5 +513,5 @@ impl Indexes {
 }
 
 fn debug(m: std::fmt::Arguments) {
-    crate::debug::log("video", m);
+    forebay_runtime::debug::log("video", m);
 }

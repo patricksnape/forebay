@@ -504,12 +504,12 @@ fn manifest_rows(
 const BUDGET_UNIT: u64 = 64 << 10;
 
 /// Test hook: rows listed in env var `name` (comma-separated) fail on purpose.
-fn injected(fault: crate::debug::Fault, row: u64) -> bool {
-    crate::debug::injected(fault, row)
+fn injected(fault: forebay_runtime::debug::Fault, row: u64) -> bool {
+    forebay_runtime::debug::injected(fault, row)
 }
 
 fn debug(m: std::fmt::Arguments) {
-    crate::debug::log("video", m);
+    forebay_runtime::debug::log("video", m);
 }
 
 /// Display-order pts, and the frame period in seconds (median gap).
@@ -716,7 +716,7 @@ fn skippable(
     nls: u8,
     hevc_tid: Option<u8>,
 ) -> bool {
-    !crate::debug::no_skip()
+    !forebay_runtime::debug::no_skip()
         && g.keep.binary_search(&v.packets.pts[pi]).is_err()
         && non_reference(v.codec, pkt, nls, hevc_tid)
 }
@@ -1106,7 +1106,7 @@ impl Session {
         };
         let mut filler = filler;
         let ok = (|| -> std::result::Result<(), String> {
-            if injected(crate::debug::Fault::Decode, row) {
+            if injected(forebay_runtime::debug::Fault::Decode, row) {
                 return Err(format!("injected decode failure (row {row})"));
             }
             let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
@@ -1232,7 +1232,7 @@ impl Session {
                     return Err(format!("copy: {r:?}"));
                 }
             }
-            if f.slot == 0 && !filling && crate::debug::verify_enabled() {
+            if f.slot == 0 && !filling && forebay_runtime::debug::verify_enabled() {
                 verify(&ctx, size, v, ix, groups, bufs, shown, &got, &stream)?;
             }
             for (_, fr) in got.drain() {
@@ -1251,7 +1251,7 @@ impl Session {
             Ok(())
         })();
         if let Err(e) = &ok
-            && crate::debug::log_enabled()
+            && forebay_runtime::debug::log_enabled()
         {
             eprintln!("forebay video item failed: {e}");
         }
@@ -1579,7 +1579,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
     let slot_off = f.slot * frames as usize * frame_bytes;
     let row = b.rows.lock().unwrap()[f.slot];
     let r = (|| -> std::result::Result<(), String> {
-        if injected(crate::debug::Fault::Decode, row) {
+        if injected(forebay_runtime::debug::Fault::Decode, row) {
             return Err(format!("injected decode failure (row {row})"));
         }
         let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
@@ -3415,7 +3415,7 @@ impl VideoLane {
                         let frames = shapes[bucket as usize].0;
                         let shape_hw = (shapes[bucket as usize].1, shapes[bucket as usize].2);
                         let ix = indexes.get(row).await;
-                        let ix = ix.filter(|_| !injected(crate::debug::Fault::Io, row));
+                        let ix = ix.filter(|_| !injected(forebay_runtime::debug::Fault::Io, row));
                         let tl = ix.as_ref().and_then(|x| indexes.timeline(row, x));
                         let planned = plan_clip(
                             ix,

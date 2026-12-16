@@ -18,33 +18,177 @@
 //! The coordinator drives any [`Branches`]: a runtime list of [`Branch`] objects (two virtual calls per branch per
 //! step), or a caller's own statically typed list.
 
-use crate::{Error, Result};
 use forebay_source::example::{FailedStep, Resolution, lost, resolve};
 use forebay_source::{Branch, Decision, GroupKey, Recovery, Staged};
 
 /// The recovery allowance of a join: what a step's replacements may allocate beside the engines' own buffers.
 pub const RECOVERY_BYTES: usize = 64 << 20;
 
+/// A joined step that was not delivered. `E` is the branches' own error type.
+#[derive(Debug)]
+pub enum Error<E> {
+    /// An error of the branches' type: one a branch returned, or a step whose every example failed under
+    /// [`FailedStep::Raise`] ([`forebay_source::Error::Lost`], converted as the branches convert it).
+    Branch(E),
+    /// The join refuses steps after an earlier error.
+    Stopped,
+    /// The join was given `given` branches, not the `expected` it was opened with.
+    Count { expected: usize, given: usize },
+    /// A branch's part has a position count unlike its slot count, or more real examples than slots.
+    Malformed {
+        branch: String,
+        positions: usize,
+        slots: usize,
+        valid: usize,
+        step: u64,
+    },
+    /// A branch reported a failed slot beyond its part's slots.
+    FailedSlot {
+        branch: String,
+        slot: usize,
+        slots: usize,
+        step: u64,
+    },
+    /// Branch `branch` staged other examples than the first branch, `first`, at step `step`. (`why` is boxed: it
+    /// holds two keys, and a step's result stays small.)
+    Disagree {
+        step: u64,
+        first: String,
+        branch: String,
+        why: Box<Disagreement>,
+    },
+}
+
+/// How a branch's part differs from the first branch's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disagreement {
+    Key {
+        key: GroupKey,
+        first: GroupKey,
+    },
+    Slots {
+        slots: usize,
+        valid: usize,
+        first_slots: usize,
+        first_valid: usize,
+    },
+    Position {
+        slot: usize,
+        position: u64,
+        first: u64,
+    },
+}
+
+impl<E> From<E> for Error<E> {
+    fn from(e: E) -> Self {
+        Error::Branch(e)
+    }
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Branch(e) => e.fmt(f),
+            Error::Stopped => {
+                f.write_str("join: stopped after an earlier error (open the pipeline again)")
+            }
+            Error::Count { expected, given } => {
+                write!(f, "join of {expected} branches given {given}")
+            }
+            Error::Malformed {
+                branch,
+                positions,
+                slots,
+                valid,
+                step,
+            } => write!(
+                f,
+                "join: the {branch} branch reported {positions} positions for {slots} slots ({valid} real) at step \
+                 {step}"
+            ),
+            Error::FailedSlot {
+                branch,
+                slot,
+                slots,
+                step,
+            } => write!(
+                f,
+                "join: the {branch} branch reported failed slot {slot} of {slots} at step {step}"
+            ),
+            Error::Disagree {
+                step,
+                first,
+                branch,
+                why,
+            } => write!(
+                f,
+                "forebay: the joined sources disagree at step {step} ({first} and {branch}): {why}; a misaligned step \
+                 is never delivered"
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for Disagreement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Disagreement::Key { key, first } => {
+                write!(f, "its key is {key:?}, the first branch's {first:?}")
+            }
+            Disagreement::Slots {
+                slots,
+                valid,
+                first_slots,
+                first_valid,
+            } => write!(
+                f,
+                "it holds {slots} slots ({valid} real), the first branch {first_slots} ({first_valid} real)"
+            ),
+            Disagreement::Position {
+                slot,
+                position,
+                first,
+            } => write!(
+                f,
+                "its slot {slot} holds position {position}, the first branch's position {first}"
+            ),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Branch(e) => e.source(),
+            _ => None,
+        }
+    }
+}
+
 /// The branches of a join, by index: what the coordinator calls per step.
 pub trait Branches<O> {
+    /// The branches' own error type.
+    type Error;
     fn count(&self) -> usize;
-    fn stage(&mut self, i: usize) -> Result<Staged<'_>>;
+    fn stage(&mut self, i: usize) -> Result<Staged<'_>, Self::Error>;
     fn resolve_into(
         &mut self,
         i: usize,
         d: Decision<'_>,
         cx: &mut Recovery,
         out: &mut O,
-    ) -> Result<()>;
+    ) -> Result<(), Self::Error>;
     fn retire(&mut self, i: usize);
 }
 
-impl<O> Branches<O> for [&mut dyn Branch<O, Error = Error>] {
+impl<O, E> Branches<O> for [&mut dyn Branch<O, Error = E>] {
+    type Error = E;
+
     fn count(&self) -> usize {
         self.len()
     }
 
-    fn stage(&mut self, i: usize) -> Result<Staged<'_>> {
+    fn stage(&mut self, i: usize) -> Result<Staged<'_>, E> {
         self[i].stage()
     }
 
@@ -54,7 +198,7 @@ impl<O> Branches<O> for [&mut dyn Branch<O, Error = Error>] {
         d: Decision<'_>,
         cx: &mut Recovery,
         out: &mut O,
-    ) -> Result<()> {
+    ) -> Result<(), E> {
         self[i].resolve_into(d, cx, out)
     }
 
@@ -122,29 +266,27 @@ impl Join {
 
     /// The next joined step: one part of every branch, resolved with one decision and exported into `out` in
     /// branch order. On an error `out` may hold the exports of the branches before the failing one: drop it.
-    pub fn step<O, B: Branches<O> + ?Sized>(
-        &mut self,
-        branches: &mut B,
-        out: &mut O,
-    ) -> Result<Joined> {
+    pub fn step<O, B>(&mut self, branches: &mut B, out: &mut O) -> Result<Joined, Error<B::Error>>
+    where
+        B: Branches<O> + ?Sized,
+        B::Error: From<forebay_source::Error>,
+    {
         if self.broken {
-            return Err(Error::Other(
-                "join: stopped after an earlier error (open the pipeline again)".into(),
-            ));
+            return Err(Error::Stopped);
         }
         let n = branches.count();
         if n != self.names.len() {
-            return Err(Error::Other(format!(
-                "join of {} branches given {n}",
-                self.names.len()
-            )));
+            return Err(Error::Count {
+                expected: self.names.len(),
+                given: n,
+            });
         }
         self.recovery.reset();
         self.first = None;
         for i in 0..n {
             let r = match branches.stage(i) {
                 Ok(s) => self.fold(i, s),
-                Err(e) => Err(e),
+                Err(e) => Err(Error::Branch(e)),
             };
             if let Err(e) = r {
                 (0..=i).for_each(|j| branches.retire(j));
@@ -172,7 +314,7 @@ impl Join {
                 (i + 1..n).for_each(|j| branches.retire(j));
                 self.src = src;
                 self.broken = true;
-                return Err(e);
+                return Err(Error::Branch(e));
             }
         }
         let real = &self.failed[..valid];
@@ -198,16 +340,15 @@ impl Join {
     }
 
     /// Check branch `i`'s staged part against the first branch's and add its real failures to the union.
-    fn fold(&mut self, i: usize, s: Staged<'_>) -> Result<()> {
+    fn fold<E>(&mut self, i: usize, s: Staged<'_>) -> Result<(), Error<E>> {
         if s.positions.len() != s.slots || s.valid > s.slots {
-            return Err(Error::Other(format!(
-                "join: the {} branch reported {} positions for {} slots ({} real) at step {}",
-                self.names[i],
-                s.positions.len(),
-                s.slots,
-                s.valid,
-                s.key.step
-            )));
+            return Err(Error::Malformed {
+                branch: self.names[i].clone(),
+                positions: s.positions.len(),
+                slots: s.slots,
+                valid: s.valid,
+                step: s.key.step,
+            });
         }
         match self.first {
             None => {
@@ -219,41 +360,47 @@ impl Join {
             }
             Some((key, valid, slots)) => {
                 let bad = if s.key != key {
-                    Some(format!(
-                        "its key is {:?}, the first branch's {key:?}",
-                        s.key
-                    ))
+                    Some(Disagreement::Key {
+                        key: s.key,
+                        first: key,
+                    })
                 } else if s.slots != slots || s.valid != valid {
-                    Some(format!(
-                        "it holds {} slots ({} real), the first branch {slots} ({valid} real)",
-                        s.slots, s.valid
-                    ))
+                    Some(Disagreement::Slots {
+                        slots: s.slots,
+                        valid: s.valid,
+                        first_slots: slots,
+                        first_valid: valid,
+                    })
                 } else if s.positions != self.positions.as_slice() {
                     let at = (0..slots)
                         .find(|&k| s.positions[k] != self.positions[k])
                         .unwrap_or(0);
-                    Some(format!(
-                        "its slot {at} holds position {}, the first branch's position {}",
-                        s.positions[at], self.positions[at]
-                    ))
+                    Some(Disagreement::Position {
+                        slot: at,
+                        position: s.positions[at],
+                        first: self.positions[at],
+                    })
                 } else {
                     None
                 };
-                if let Some(bad) = bad {
-                    return Err(Error::Other(format!(
-                        "forebay: the joined sources disagree at step {} ({} and {}): {bad}; a misaligned step is \
-                         never delivered",
-                        key.step, self.names[0], self.names[i]
-                    )));
+                if let Some(why) = bad {
+                    return Err(Error::Disagree {
+                        step: key.step,
+                        first: self.names[0].clone(),
+                        branch: self.names[i].clone(),
+                        why: Box::new(why),
+                    });
                 }
             }
         }
         for &f in s.failed {
             if f >= s.slots {
-                return Err(Error::Other(format!(
-                    "join: the {} branch reported failed slot {f} of {} at step {}",
-                    self.names[i], s.slots, s.key.step
-                )));
+                return Err(Error::FailedSlot {
+                    branch: self.names[i].clone(),
+                    slot: f,
+                    slots: s.slots,
+                    step: s.key.step,
+                });
             }
             // (a padding slot's failure is ignored: the consumer trims padding, and its branch zeroed it)
             if f < s.valid {
@@ -264,7 +411,11 @@ impl Join {
     }
 
     /// Settle the union once.
-    fn decide(&mut self, step: u64, valid: usize) -> Result<Kind> {
+    fn decide<E: From<forebay_source::Error>>(
+        &mut self,
+        step: u64,
+        valid: usize,
+    ) -> Result<Kind, Error<E>> {
         if !self.failed.iter().any(|&f| f) {
             return Ok(Kind::Keep);
         }
@@ -275,7 +426,7 @@ impl Join {
                 Ok(Kind::Gather)
             }
             Resolution::Lost | Resolution::Zeroed => match self.failed_step {
-                FailedStep::Raise => Err(lost("join", step).into()),
+                FailedStep::Raise => Err(Error::Branch(lost("join", step).into())),
                 FailedStep::Deliver => Ok(Kind::Zero),
             },
         }
@@ -283,7 +434,7 @@ impl Join {
 }
 
 /// Signal every branch to stop, then finish each (siblings are signalled before any is joined); the first error.
-pub fn finish_all<O>(branches: &mut [&mut dyn Branch<O, Error = Error>]) -> Result<()> {
+pub fn finish_all<O, E>(branches: &mut [&mut dyn Branch<O, Error = E>]) -> Result<(), E> {
     for b in branches.iter() {
         b.stop_handle().stop();
     }
@@ -303,6 +454,24 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    /// The test branches' error: a message (the source interface's errors as theirs).
+    #[derive(Debug)]
+    struct Msg(String);
+
+    impl std::fmt::Display for Msg {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl From<forebay_source::Error> for Msg {
+        fn from(e: forebay_source::Error) -> Self {
+            Msg(e.to_string())
+        }
+    }
+
+    type Result<T> = std::result::Result<T, Msg>;
 
     /// A CPU branch: each slot's payload is a ragged list of bytes, its row the position.
     struct Part {
@@ -332,7 +501,7 @@ mod tests {
 
     impl JoinPart for Part {
         type Delivered = Out;
-        type Error = Error;
+        type Error = Msg;
         fn key(&self) -> GroupKey {
             self.key
         }
@@ -353,8 +522,8 @@ mod tests {
                     let need = src
                         .iter()
                         .try_fold(0usize, |a, &j| a.checked_add(self.payload[j].len()));
-                    cx.charge(need.ok_or_else(|| Error::Other("overflow".into()))?)
-                        .map_err(|e| Error::Other(e.to_string()))?;
+                    cx.charge(need.ok_or_else(|| Msg("overflow".into()))?)
+                        .map_err(|e| Msg(e.to_string()))?;
                     self.payload = src.iter().map(|&j| self.payload[j].clone()).collect();
                     self.positions = src.iter().map(|&j| self.positions[j]).collect();
                 }
@@ -373,7 +542,7 @@ mod tests {
     }
 
     impl Export<Vec<Out>> for Out {
-        type Error = Error;
+        type Error = Msg;
         fn export(self, out: &mut Vec<Out>) -> Result<()> {
             out.push(self);
             Ok(())
@@ -391,7 +560,7 @@ mod tests {
 
     impl Engine for Fake {
         type Batch = Part;
-        type Error = Error;
+        type Error = Msg;
         fn next_batch(&mut self) -> Result<Part> {
             self.next_part()
         }
@@ -409,12 +578,12 @@ mod tests {
         fn next_part(&mut self) -> Result<Part> {
             let (valid, failed, lens) = loop {
                 if self.stop.is_stopped() {
-                    return Err(Error::Other(format!("{} stopped", self.name)));
+                    return Err(Msg(format!("{} stopped", self.name)));
                 }
                 match self.rx.recv_timeout(Duration::from_millis(5)) {
                     Ok(v) => break v,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(_) => return Err(Error::Other("no more steps".into())),
+                    Err(_) => return Err(Msg("no more steps".into())),
                 }
             };
             let n = lens.len() as u64;
@@ -470,10 +639,15 @@ mod tests {
         )
     }
 
-    fn step3(j: &mut Join, a: &mut Fake, b: &mut Fake, c: &mut Fake) -> Result<(Joined, Vec<Out>)> {
+    fn step3(
+        j: &mut Join,
+        a: &mut Fake,
+        b: &mut Fake,
+        c: &mut Fake,
+    ) -> std::result::Result<(Joined, Vec<Out>), Error<Msg>> {
         let (mut a, mut b, mut c) = (BranchOf::new(a), BranchOf::new(b), BranchOf::new(c));
         let mut out = Vec::new();
-        let list: &mut [&mut dyn Branch<Vec<Out>, Error = Error>] = &mut [&mut a, &mut b, &mut c];
+        let list: &mut [&mut dyn Branch<Vec<Out>, Error = Msg>] = &mut [&mut a, &mut b, &mut c];
         let got = j.step(list, &mut out)?;
         Ok((got, out))
     }
@@ -611,11 +785,87 @@ mod tests {
             BranchOf::new(&mut b),
             BranchOf::new(&mut c),
         );
-        let list: &mut [&mut dyn Branch<Vec<Out>, Error = Error>] =
-            &mut [&mut ba, &mut bb, &mut bc];
+        let list: &mut [&mut dyn Branch<Vec<Out>, Error = Msg>] = &mut [&mut ba, &mut bb, &mut bc];
         finish_all(list).unwrap();
         assert!(b.stop_handle().is_stopped() && c.stop_handle().is_stopped());
         let _ = (tb, tc);
+    }
+
+    #[test]
+    fn the_join_errors_read_as_their_messages() {
+        let key = |step| GroupKey {
+            generation: 7,
+            rank: 0,
+            step,
+            attempt: 0,
+        };
+        let disagree = |why| Error::<Msg>::Disagree {
+            step: 1,
+            first: "image".into(),
+            branch: "tensor".into(),
+            why: Box::new(why),
+        };
+        for (e, want) in [
+            (
+                Error::Stopped,
+                "join: stopped after an earlier error (open the pipeline again)".to_string(),
+            ),
+            (
+                Error::Count {
+                    expected: 3,
+                    given: 2,
+                },
+                "join of 3 branches given 2".into(),
+            ),
+            (
+                Error::Malformed {
+                    branch: "image".into(),
+                    positions: 3,
+                    slots: 4,
+                    valid: 2,
+                    step: 5,
+                },
+                "join: the image branch reported 3 positions for 4 slots (2 real) at step 5".into(),
+            ),
+            (
+                Error::FailedSlot {
+                    branch: "image".into(),
+                    slot: 4,
+                    slots: 4,
+                    step: 5,
+                },
+                "join: the image branch reported failed slot 4 of 4 at step 5".into(),
+            ),
+            (
+                disagree(Disagreement::Key {
+                    key: key(2),
+                    first: key(1),
+                }),
+                format!(
+                    "forebay: the joined sources disagree at step 1 (image and tensor): its key is {:?}, the first \
+                     branch's {:?}; a misaligned step is never delivered",
+                    key(2),
+                    key(1)
+                ),
+            ),
+            (
+                disagree(Disagreement::Slots {
+                    slots: 4,
+                    valid: 3,
+                    first_slots: 4,
+                    first_valid: 4,
+                }),
+                "forebay: the joined sources disagree at step 1 (image and tensor): it holds 4 slots (3 real), the \
+                 first branch 4 (4 real); a misaligned step is never delivered"
+                    .into(),
+            ),
+            (
+                Error::Branch(Msg("a stopped".into())),
+                "a stopped".into(),
+            ),
+        ] {
+            assert_eq!(e.to_string(), want);
+        }
     }
 
     /// A statically typed list: the coordinator's other dispatch.
@@ -623,11 +873,12 @@ mod tests {
 
     impl<A, B> Branches<Vec<Out>> for Pair<'_, A, B>
     where
-        A: Reports<Error = Error>,
-        B: Reports<Error = Error>,
-        <A::Part as JoinPart>::Delivered: Export<Vec<Out>, Error = Error>,
-        <B::Part as JoinPart>::Delivered: Export<Vec<Out>, Error = Error>,
+        A: Reports<Error = Msg>,
+        B: Reports<Error = Msg>,
+        <A::Part as JoinPart>::Delivered: Export<Vec<Out>, Error = Msg>,
+        <B::Part as JoinPart>::Delivered: Export<Vec<Out>, Error = Msg>,
     {
+        type Error = Msg;
         fn count(&self) -> usize {
             2
         }
@@ -678,7 +929,7 @@ mod tests {
                 let joined = if typed {
                     j.step(&mut Pair(ba, bb), &mut out).unwrap()
                 } else {
-                    let list: &mut [&mut dyn Branch<Vec<Out>, Error = Error>] =
+                    let list: &mut [&mut dyn Branch<Vec<Out>, Error = Msg>] =
                         &mut [&mut ba, &mut bb];
                     j.step(list, &mut out).unwrap()
                 };

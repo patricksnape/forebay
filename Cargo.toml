@@ -17,6 +17,7 @@ members = [
     "crates/forebay-cpu",
     "crates/forebay-source",
     "crates/forebay-pointcloud",
+    "crates/forebay-pipeline",
     "python",
 ]
 # The default build/test set needs no native libraries and no CUDA toolkit (forebay-gpu loads CUDA at run time).
@@ -34,6 +35,7 @@ default-members = [
     "crates/forebay-source",
     "crates/forebay-runtime",
     "crates/forebay-pointcloud",
+    "crates/forebay-pipeline",
 ]
 
 [workspace.package]
@@ -57,6 +59,7 @@ forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.3" }
 forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.3" }
 forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.3" }
 forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.3" }
+forebay-pipeline = { path = "crates/forebay-pipeline", version = "=0.1.0-rc.3" }
 forebay-plan = { path = "crates/forebay-plan", version = "=0.1.0-rc.3" }
 forebay-runtime = { path = "crates/forebay-runtime", version = "=0.1.0-rc.3" }
 forebay-pointcloud = { path = "crates/forebay-pointcloud", version = "=0.1.0-rc.3" }

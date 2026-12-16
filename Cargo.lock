@@ -1937,6 +1937,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-pipeline"
+version = "0.1.0-rc.3"
+dependencies = [
+ "forebay-source",
+]
+
+[[package]]
 name = "forebay-plan"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1970,6 +1977,7 @@ dependencies = [
  "forebay-index",
  "forebay-io",
  "forebay-manifest",
+ "forebay-pipeline",
  "forebay-plan",
  "forebay-pointcloud",
  "forebay-runtime",

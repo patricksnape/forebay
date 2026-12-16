@@ -4444,13 +4444,13 @@ fn decode_blob<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::t
 #[pyo3(signature = (log=None, verify=None, no_skip=None))]
 fn set_debug(log: Option<bool>, verify: Option<bool>, no_skip: Option<bool>) {
     if let Some(n) = no_skip {
-        forebay_engine::debug::set_no_skip(n);
+        forebay_runtime::debug::set_no_skip(n);
     }
     if let Some(l) = log {
-        forebay_engine::debug::set_log(l);
+        forebay_runtime::debug::set_log(l);
     }
     if let Some(v) = verify {
-        forebay_engine::debug::set_verify(v);
+        forebay_runtime::debug::set_verify(v);
     }
 }
 
@@ -4458,7 +4458,7 @@ fn set_debug(log: Option<bool>, verify: Option<bool>, no_skip: Option<bool>) {
 #[pyfunction]
 #[pyo3(signature = (io_rows=Vec::new(), decode_rows=Vec::new()))]
 fn inject_failures(io_rows: Vec<u64>, decode_rows: Vec<u64>) {
-    forebay_engine::debug::inject_failures(&io_rows, &decode_rows);
+    forebay_runtime::debug::inject_failures(&io_rows, &decode_rows);
 }
 
 /// Re-encode a PNG (any colour type forebay reads) as an FBZC RGB image.

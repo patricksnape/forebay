@@ -1412,7 +1412,7 @@ impl AudioLane {
                             let mut bufs: Vec<Option<Buf>> = got.into_iter().map(|b| b.ok()).collect();
                             // (test hook: forebay._forebay.inject_failures(io_rows=) fails the rows' reads)
                             for (b, &(row, _, _)) in bufs.iter_mut().zip(&items) {
-                                if crate::debug::injected(crate::debug::Fault::Io, row) {
+                                if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row) {
                                     *b = None;
                                     err.get_or_insert_with(|| "injected read failure".into());
                                 }

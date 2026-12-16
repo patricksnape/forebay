@@ -506,6 +506,12 @@ All notable changes to forebay are recorded here. The format follows
   convert_host, convert_host_reference, nv12_to_rgb_reference}`), now `forebay_engine::video_color`. `forebay-cuda`
   gets no new versions on crates.io. `forebay-gpu` and `forebay-runtime` build without the CUDA toolkit or FFmpeg
   and are in the workspace's default members.
+- The join of several engines over one plan moves from `forebay-engine` to the new `forebay-pipeline` crate, which
+  depends on `forebay-source` alone: `forebay_engine::join::X` is `forebay_pipeline::join::X`. The coordinator is
+  generic over its branches' error type: `Join::step` returns a `forebay_pipeline::join::Error<E>`, the branches'
+  own error `E` or one of the join's (a stopped join, a branch count, a malformed part, a failed slot beyond the
+  slots, branches that disagree), and `finish_all` returns `E`. The debug switches and test fault injection
+  (`forebay_engine::debug`) are `forebay_runtime::debug`. `forebay-pipeline` is in the workspace's default members.
 
 ### Removed
 

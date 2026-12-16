@@ -1092,7 +1092,7 @@ fn reserve(b: &Batch, bytes: usize) -> Option<Res> {
     if off + bytes + headroom > b.staging.len() {
         b.full.fetch_add(1, Relaxed);
         let so = b.spill_used.fetch_add(bytes, Relaxed);
-        crate::debug::log(
+        forebay_runtime::debug::log(
             "image",
             format_args!(
                 "step {}: staging region full ({} of {} bytes): an item of {bytes} spills",
@@ -1301,7 +1301,7 @@ fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut 
 
 /// Test hook (forebay._forebay.inject_failures): rows whose reads fail.
 fn injected_fail(row: u64) -> bool {
-    crate::debug::injected(crate::debug::Fault::Io, row)
+    forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row)
 }
 
 /// Where an item's decode job goes: the CPU decode threads' queue, or (JpegDecode::Hardware) the batched

@@ -1693,7 +1693,10 @@ impl PatchLane {
                         let s = &bt.slots[job.slot];
                         let vi = &index[s.unit as usize];
                         // (test hook: forebay._forebay.inject_failures(decode_rows=) fails the volume's patches)
-                        let injected = crate::debug::injected(crate::debug::Fault::Decode, s.unit);
+                        let injected = forebay_runtime::debug::injected(
+                            forebay_runtime::debug::Fault::Decode,
+                            s.unit,
+                        );
                         if gpu_mode {
                             // Copy the compressed chunks into staging; nvCOMP and the gather kernel do
                             // the rest on the device.

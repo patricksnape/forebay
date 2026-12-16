@@ -154,7 +154,7 @@ The failure workloads fail about 1% of their samples at fixed rows, except `audi
 
 ## Which workloads exercise which code
 
-Derived from the module imports in `crates/forebay-engine/src` and `crates/forebay-runtime/src`, the bindings in `python/src`, the lane dispatch
+Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
 in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
 change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
 starts with `image`, and so on.
@@ -170,7 +170,7 @@ starts with `image`, and so on.
 | `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images) | `image*` |
 | engine `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
 | `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
-| `Pipeline._iter_joined`, `_lane_subs`; engine `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
+| `Pipeline._iter_joined`, `_lane_subs`; `forebay-pipeline` `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
 | `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
 | `forebay.augment.Augment`, `fused`; engine `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
@@ -197,7 +197,7 @@ starts with `image`, and so on.
 | `forebay-runtime` `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
 | `forebay-source` `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
 | replacement of failed examples (`forebay-source` `example.rs` policy applied) | `*-replace` |
-| `forebay._forebay.inject_failures` (`engine/debug.rs`) | `patches-replace`, `video-replace` |
+| `forebay._forebay.inject_failures` (`forebay-runtime` `debug.rs`) | `patches-replace`, `video-replace` |
 | engine `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
 | engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
 | engine `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |

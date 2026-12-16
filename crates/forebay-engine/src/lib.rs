@@ -5,15 +5,12 @@
 //! v0 has the image lane ([`image::ImageLane`]); video and tensor lanes follow the same shape.
 pub mod audio;
 pub mod augment_exec;
-pub mod debug;
 #[doc(hidden)]
 pub mod decode;
 pub mod device;
 mod exec_buf;
 pub mod geometric_exec;
 pub mod image;
-#[doc(hidden)]
-pub mod join;
 pub mod kernel_exec;
 pub mod offsets;
 pub mod patch;

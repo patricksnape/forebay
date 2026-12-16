@@ -1,17 +1,18 @@
 //! The join coordinator's cost per step with two branches whose engines cost nothing: driven as a runtime list of
 //! `Branch` objects (two virtual calls per branch per step) and as a statically typed pair.
 //!
-//! `cargo run --release -p forebay-engine --example join_dispatch`
+//! `cargo run --release -p forebay-pipeline --example join_dispatch`
 use std::hint::black_box;
 use std::time::Instant;
 
-use forebay_engine::join::{Branches, Join};
-use forebay_engine::{Error, Result};
+use forebay_pipeline::join::{Branches, Join};
 use forebay_source::example::FailedStep;
 use forebay_source::{
-    Batch, Branch, BranchOf, Decision, Engine, Export, GroupKey, JoinPart, Recovery, Reports,
-    Staged, Stop,
+    Batch, Branch, BranchOf, Decision, Engine, Error, Export, GroupKey, JoinPart, Recovery,
+    Reports, Staged, Stop,
 };
+
+type Result<T> = std::result::Result<T, Error>;
 
 const SLOTS: usize = 128;
 
@@ -116,6 +117,7 @@ impl Reports for Free {
 struct Pair<'a>(BranchOf<'a, Free>, BranchOf<'a, Free>);
 
 impl Branches<Sink> for Pair<'_> {
+    type Error = Error;
     fn count(&self) -> usize {
         2
     }

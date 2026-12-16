@@ -69,6 +69,17 @@ RULES = (
             }
         ),
     ),
+    Rule(
+        why="the pipeline orchestrates engines through the neutral source interface: it depends on no forebay crate"
+        " but forebay-source and forebay-core",
+        crates=("forebay-pipeline",),
+        allow=frozenset({"forebay-source", "forebay-core"}),
+    ),
+    Rule(
+        why="formats and engines never depend on the pipeline: the Python extension wires them into it",
+        crates=("forebay-engine", "forebay-pointcloud"),
+        deny=frozenset({"forebay-pipeline"}),
+    ),
 )
 
 
