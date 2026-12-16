@@ -107,6 +107,24 @@ pub fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::Manifest
     Ok(m)
 }
 
+/// The objects and each row's locations of the blob columns `names` (the tensor and token lanes).
+pub fn manifest_locs(
+    dir: &std::path::Path,
+    names: &[String],
+    uri: &str,
+) -> Result<(Vec<Arc<str>>, Locs)> {
+    let m = open_manifest(dir)?;
+    let cols: Vec<usize> = names
+        .iter()
+        .map(|n| {
+            m.blob(n)
+                .ok_or_else(|| Error::Other(format!("manifest has no blob column `{n}`")))
+        })
+        .collect::<Result<_>>()?;
+    let objects: Vec<Arc<str>> = m.objects_at(uri);
+    Ok((objects, Locs::of(Arc::new(m), cols)))
+}
+
 /// Each row's locations of a lane's blob columns, `(object index, offset, length)` per column: read from the
 /// manifest when a row is planned or read (its arrays are memory-mapped, shared by every process on the machine), or
 /// held (tests).

@@ -1,15 +1,15 @@
 //! The tensor lane alone (no Python): items/s for fixed-size tensors on the CPU, to see the lane's own cost per item.
 //!
 //!
-//!     cargo run --release -p forebay-engine --example tensor_lane -- DATASET [COLUMN=tokens] [ITEMS=2049] [BATCH=64] [SECONDS=10] [IN_FLIGHT=0] [inline]
+//!     cargo run --release -p forebay-tensor --example tensor_lane -- DATASET [COLUMN=tokens] [ITEMS=2049] [BATCH=64] [SECONDS=10] [IN_FLIGHT=0] [inline]
 //!
 //! The tensor is `ITEMS` int32 values per row. `--attachable` (last) lets any process attach a debugger (stack sampling
 //! with `gdb -p`, where ptrace is limited to descendants).
 use std::time::{Duration, Instant};
 
-use forebay_engine::tensor::{PreparedTensor, TensorConfig, TensorSpec};
 use forebay_runtime::device::{DType, Device};
 use forebay_source::{Engine, Start};
+use forebay_tensor::tensor::{PreparedTensor, TensorConfig, TensorSpec};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();

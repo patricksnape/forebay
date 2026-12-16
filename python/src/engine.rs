@@ -2,15 +2,17 @@
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
 use forebay_engine::image::PreparedImage;
 use forebay_engine::{
-    Align, AudioOut, Crops, Extra, ExtraCodec, ImageClips, ImageConfig, ImageLane as Lane,
-    PreparedTensor, Resize, Short, Source, SourceKind, Spacing, TensorCodec, TensorConfig,
-    TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
+    Align, AudioOut, Crops, Extra, ExtraCodec, ImageClips, ImageConfig, ImageLane as Lane, Resize,
+    Short, Source, SourceKind, Spacing, VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
 use forebay_runtime::Rank;
 use forebay_runtime::device::{DType, DeviceTensor};
 use forebay_source::example::{FailedStep, Policy};
 use forebay_source::{Engine, Start, Stop};
+use forebay_tensor::tensor::{
+    PreparedTensor, TensorCodec, TensorConfig, TensorLane as TLane, TensorSpec,
+};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyCapsule, PyDict};
@@ -1101,7 +1103,7 @@ pub(crate) fn drop_lane<L: Send>(py: Python<'_>, lane: &Mutex<Option<L>>) {
 
 /// Take the lane out (later calls raise [`closed`]), finish it and free it, all with the GIL released; a second
 /// call does nothing.
-pub(crate) fn close_lane<L: Engine<Error = forebay_engine::Error> + Send>(
+pub(crate) fn close_lane<L: Engine<Error: std::fmt::Display + Send> + Send>(
     py: Python<'_>,
     lane: &Mutex<Option<L>>,
 ) -> PyResult<()> {
@@ -2853,7 +2855,7 @@ fn tensor_cfg(
     draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
-) -> PyResult<forebay_engine::tensor::TensorConfig> {
+) -> PyResult<forebay_tensor::tensor::TensorConfig> {
     let specs = tensors
         .into_iter()
         .map(|(name, dt, shape, ragged, codec, gpu_decompress)| {
@@ -2917,7 +2919,7 @@ fn tensor_cfg(
 /// What a tensor lane will read, without reading or a GPU (same arguments as TensorLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorPlanner {
-    planner: forebay_engine::tensor::TensorPlanner,
+    planner: forebay_tensor::tensor::TensorPlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -3034,7 +3036,7 @@ impl TensorPlanner {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
         let planner = py
-            .detach(|| forebay_engine::tensor::TensorPlanner::new(cfg))
+            .detach(|| forebay_tensor::tensor::TensorPlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(TensorPlanner { planner, len })
@@ -3875,7 +3877,10 @@ impl TensorLane {
 }
 
 /// A tensor batch as Python receives it ([`NextTensors`]).
-pub(crate) fn tensor_next(py: Python<'_>, b: forebay_engine::TensorBatch) -> NextTensors<'_> {
+pub(crate) fn tensor_next(
+    py: Python<'_>,
+    b: forebay_tensor::tensor::TensorBatch,
+) -> NextTensors<'_> {
     let ts = b
         .tensors
         .into_iter()

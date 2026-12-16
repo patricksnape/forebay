@@ -1982,6 +1982,7 @@ dependencies = [
  "forebay-pointcloud",
  "forebay-runtime",
  "forebay-source",
+ "forebay-tensor",
  "futures",
  "libc",
  "object_store 0.13.2",
@@ -2017,6 +2018,25 @@ dependencies = [
 [[package]]
 name = "forebay-source"
 version = "0.1.0-rc.3"
+
+[[package]]
+name = "forebay-tensor"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cudarc",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "libc",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "form_urlencoded"

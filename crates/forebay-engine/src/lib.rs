@@ -2,7 +2,7 @@
 //! reads their bytes through the forebay-io scheduler, decodes on its own CPU threads and GPU
 //! stream, and hands out finished device batches that carry a ready event (no host sync).
 //!
-//! v0 has the image lane ([`image::ImageLane`]); video and tensor lanes follow the same shape.
+//! v0 has the image lane ([`image::ImageLane`]); the video lane follows the same shape.
 pub mod audio;
 pub mod augment_exec;
 #[doc(hidden)]
@@ -14,7 +14,6 @@ pub mod kernel_exec;
 pub mod offsets;
 pub mod patch;
 mod px_resize;
-pub mod tensor;
 pub mod tokens;
 pub mod video;
 pub mod video_clip;
@@ -33,7 +32,6 @@ pub use image::{
     CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,
     Interp, JpegDecode, Resize, Source,
 };
-pub use tensor::{PreparedTensor, TensorBatch, TensorCodec, TensorConfig, TensorLane, TensorSpec};
 pub use video::{
     AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
     VideoLane, VideoUnits,

@@ -280,7 +280,7 @@ fn doc_starts(
     let dl = if names.is_empty() {
         None
     } else {
-        Some(crate::tensor::manifest_locs(dir, &names, &cfg.uri)?)
+        Some(forebay_runtime::rows::manifest_locs(dir, &names, &cfg.uri)?)
     };
     let biggest = match &dl {
         Some((_, l)) => (0..l.len() as u64)
@@ -744,8 +744,11 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
         cfg.manifest.as_ref(),
         rt,
     )?;
-    let (objects, locs) =
-        crate::tensor::manifest_locs(&manifest, std::slice::from_ref(&cfg.column), &cfg.uri)?;
+    let (objects, locs) = forebay_runtime::rows::manifest_locs(
+        &manifest,
+        std::slice::from_ref(&cfg.column),
+        &cfg.uri,
+    )?;
     if locs.len() != cfg.sources.len() {
         return Err(Error::Other(format!(
             "{} rows, {} sources given",
@@ -852,8 +855,11 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             .map(|m| m.blob("loss_mask").is_some())
             .unwrap_or(false);
         if has {
-            let (_, l) =
-                crate::tensor::manifest_locs(&manifest, &["loss_mask".to_string()], &cfg.uri)?;
+            let (_, l) = forebay_runtime::rows::manifest_locs(
+                &manifest,
+                &["loss_mask".to_string()],
+                &cfg.uri,
+            )?;
             Some(l)
         } else {
             // (no masks: every target counts, but those of packing's padding and next documents, and with an

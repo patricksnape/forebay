@@ -17,7 +17,7 @@ use crate::engine::{Unattached, err, kwarg, open_lane, row_config};
 // --8<-- [start:registry]
 /// Every decoder of this build, by name.
 const REGISTRY: &[&dyn Registered] = &[
-    &forebay_engine::decode::NPY,
+    &forebay_tensor::npy::NPY,
     &forebay_engine::decode::IMAGE_TILES,
     &forebay_pointcloud::REGISTRATION,
 ];

@@ -164,7 +164,8 @@ starts with `image`, and so on.
 | `Pipeline._timed`, `_pipelined`, `steps()`, the stats and the outer loop | every workload |
 | `Pipeline._iter_tokens`; `python/src/tokens.rs`; engine `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
 | plan `packing.rs` | `tokens-packed` |
-| `Pipeline._iter_tensors`; `TensorLane`; engine `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric`; `tensor::manifest_locs`: `tokens`, `tokens-packed` too |
+| `Pipeline._iter_tensors`; `TensorLane`; `forebay-tensor` `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric` |
+| `forebay-runtime` `rows.rs` `manifest_locs` | `tensor-*`, `image-tensor`, `image-geometric`, `tokens`, `tokens-packed` |
 | `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
 | `forebay-gpu` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
 | `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images) | `image*` |
@@ -190,7 +191,7 @@ starts with `image`, and so on.
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
-| engine `decode/npy.rs` / `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
+| `forebay-tensor` `npy.rs` / engine `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |

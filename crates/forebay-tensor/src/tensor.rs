@@ -124,7 +124,7 @@ pub struct TensorConfig {
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
-    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// CPU threads that decode compressed items at once (0: this machine's cores).
     pub threads: usize,
@@ -194,24 +194,6 @@ pub struct TensorBatch {
 /// (object, offset, len) per tensor column, per row.
 use forebay_runtime::rows::Locs;
 
-/// The objects and each row's locations of the blob columns `names` (the tensor and token lanes).
-pub(crate) fn manifest_locs(
-    dir: &std::path::Path,
-    names: &[String],
-    uri: &str,
-) -> Result<(Vec<Arc<str>>, Locs)> {
-    let m = forebay_runtime::rows::open_manifest(dir)?;
-    let cols: Vec<usize> = names
-        .iter()
-        .map(|n| {
-            m.blob(n)
-                .ok_or_else(|| Error::Other(format!("manifest has no blob column `{n}`")))
-        })
-        .collect::<Result<_>>()?;
-    let objects: Vec<Arc<str>> = m.objects_at(uri);
-    Ok((objects, Locs::of(Arc::new(m), cols)))
-}
-
 /// Open the tensor source: its dataset, object names, per-row tensor locations, and the rows'
 /// `label` column if the manifest has one.
 #[allow(clippy::type_complexity)]
@@ -231,7 +213,7 @@ fn open_tensors(
         cfg.manifest.as_ref(),
         rt,
     )?;
-    let (objects, locs) = manifest_locs(
+    let (objects, locs) = forebay_runtime::rows::manifest_locs(
         &ds.manifest,
         &cfg.tensors
             .iter()

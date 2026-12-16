@@ -525,6 +525,13 @@ All notable changes to forebay are recorded here. The format follows
   `BufferPool`, `DeviceTensor`, `HostTensor`, `BatchTensor`, `Imported`, `View`, `Memory`, `FieldColumn`,
   `FieldList`, `gather_fields` and the rest of the module) is `forebay_runtime::device::X`, and `forebay_engine` no
   longer re-exports these names at its root. Their errors are `forebay_runtime::Error`, which has a `Cuda` variant.
+- The tensor lane and the `npy` decoder move from `forebay-engine` to the new `forebay-tensor` crate:
+  `forebay_engine::tensor::X` (and the root's `TensorLane`, `TensorBatch`, `TensorConfig`, `TensorSpec`,
+  `TensorCodec`, `PreparedTensor`) is `forebay_tensor::tensor::X`, and `forebay_engine::decode::NPY` is
+  `forebay_tensor::npy::NPY`. The tensor lane's errors are `forebay_tensor::Error`. `forebay_engine::decode::BUILT_IN`
+  is gone: a build lists its decoders itself. The blob locations of a lane's columns are
+  `forebay_runtime::rows::manifest_locs`. `forebay-tensor` builds without the CUDA toolkit or FFmpeg and is in the
+  workspace's default members.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

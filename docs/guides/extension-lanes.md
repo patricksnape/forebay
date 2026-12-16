@@ -114,8 +114,8 @@ A decoder joins the build in three places:
 --8<-- "python/src/decode.rs:registry"
 ```
 
-After a rebuild (`pip install -e ./python`), `forebay.Decoder.available()` lists it. The engine's own `npy` decoder is
-registered the same way, through the same trait.
+After a rebuild (`pip install -e ./python`), `forebay.Decoder.available()` lists it. The built-in `npy` decoder
+(`crates/forebay-tensor`) is registered the same way, through the same trait.
 
 ## What the extension point does not cover
 
