@@ -39,9 +39,8 @@ pipe = (
     .to_numpy(tuning=tuning)
 )
 
-reference = xr.open_zarr("data/climate.zarr", chunks={}, consolidated=False)[
-    "t2m"
-]
+climate = xr.open_zarr("data/climate.zarr", chunks={}, consolidated=False)
+reference = climate["t2m"]
 for step, batch in pipe.epoch(0):
     for i in range(len(batch["row"])):
         t, lat, lon = (

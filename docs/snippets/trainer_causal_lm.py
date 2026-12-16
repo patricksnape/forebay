@@ -39,9 +39,8 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
     labels = targets.masked_fill(batch["loss_mask"] == 0, -100)
     out = model(
         input_ids=inputs,
-        position_ids=batch[
-            "position_ids"
-        ].long(),  # (packed documents attend only within themselves)
+        # (packed documents attend only within themselves)
+        position_ids=batch["position_ids"].long(),
         labels=labels,
         shift_labels=labels,
         # (with a cache, the model ignores the documents in position_ids)

@@ -39,29 +39,24 @@ become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
 
 ## Tokenizing a corpus
 
-[`forebay.index.tokenize`][forebay.index.tokenize] turns text into Megatron shards and indexes them. It reads
-JSONL (also gzipped), Parquet and text files, encodes the documents in Rust with any Hugging Face tokenizer, on
-every core, and writes `.bin` / `.idx` shards of `shard_mb` MiB under the dataset's directory. Ids are `uint16`
-when the largest id written fits, the vocabulary's or `eos`, and `int32` otherwise, as Megatron stores them.
-`eos=` appends an end-of-document id to every document. A shard is its `.bin`, `.idx` and, with `prompt=`, its
-`.loss`. Tokenizing again into the same directory replaces them, and a shard written without `prompt=` has no
-`.loss`, so every one of its ids counts. For example, `forebay.index.tokenize("data/web-tok", "data/web/*.jsonl.gz", "gpt2",
-eos=50256)` tokenizes a crawl with GPT-2's tokenizer from the Hugging Face Hub.
+[`forebay.index.tokenize`][forebay.index.tokenize] turns text into token files and indexes them, using all CPU cores. This
+tokenizes a web crawl with GPT-2's tokenizer:
 
-Megatron-LM, NeMo and any other reader of the format can read the shards too.
+```python
+indexed = forebay.index.tokenize(
+    "data/web-tok", "data/web/*.jsonl.gz", "gpt2", eos=50256
+)
+```
+
+It reads JSONL (also gzipped), Parquet and text files, and takes any Hugging Face tokenizer. `eos=` adds an end-of-document
+token to every document.
+
+The output is in Megatron's format, so Megatron-LM and NeMo can read it too. Ids are stored as `uint16` if they all fit,
+and as `int32` otherwise. Tokenizing into the same directory again replaces the files.
 
 ## Supervised fine-tuning
 
-With `prompt=`, each record is a prompt and its response. `tokenize` encodes the prompt with the tokenizer's
-special tokens and the response without them, and writes a loss mask beside each shard (`.loss`, one byte per
-id) that counts the response's ids and the `eos` that follows them. `.tokens(loss_mask=True)` delivers it as
-`batch["loss_mask"]`, float32 `(B, seq_len)`, aligned with the targets `tokens[:, 1:]`.
-
-Fine-tuning examples are usually packed whole rather than cut into windows. With
-`packing=forebay.DocumentPacking(pad_id)`, each sample holds whole documents, packed best fit and longest
-first, and then padding. With `loss_mask=True`, a target in the padding or in the next document counts 0, so a
-packed sample trains as its documents would apart. With `documents=forebay.Documents(cu_seqlens=True)`, each
-document is a segment of its own, and the padding is one more:
+For fine-tuning, only the response counts in the loss, and each sample usually holds several whole examples:
 
 ```python
 --8<-- "snippets/tokens_sft.py"
@@ -73,13 +68,42 @@ targets that count: 0.28, padding: 0.02
 counted ids: ['[EOS]', 'four', 'five']
 ```
 
-The loss is the cross-entropy of the targets, weighted by `loss_mask` and divided by its sum. [Training
-frameworks](trainers.md#causal-language-models) has tested examples that hand these batches to a Hugging Face
-causal LM, in a plain loop, the Transformers `Trainer` and TRL's `SFTTrainer`.
+Four arguments make the difference from pretraining:
 
-With `loss_mask=True`, [`pipe.explain()`](../concepts/explain.md) reports the supervised targets the training
-loop received: how many of the target slots delivered count in the loss, and with a `Mixture` the same per
-source.
+| argument | effect |
+|---|---|
+| `tokenize(prompt=)` | names the field with the prompt, and stores which tokens belong to the response |
+| `tokens(loss_mask=True)` | delivers `batch["loss_mask"]`: 1 for each target that counts |
+| `tokens(packing=forebay.DocumentPacking(pad_id))` | fills each sample with whole documents, then padding |
+| `tokens(documents=...)` | delivers the document boundaries, so that attention stays within each document |
+
+The mask has shape `(B, seq_len)` and matches the targets, `tokens[:, 1:]`. It counts the response and the end-of-document
+token after it. Padding never counts, and neither does the first token of the next document. The loss is the cross-entropy
+multiplied by the mask and divided by the mask's sum.
+
+[Training frameworks](trainers.md#causal-language-models) has tested examples for Hugging Face models, in a plain loop, the
+Transformers `Trainer` and TRL's `SFTTrainer`.
+
+### How documents are packed
+
+Documents are packed longest first, each where it leaves the least space. The plan's shuffle decides which documents can
+share a sample:
+
+| `Plan(shuffle=)` | packed together | reads |
+|---|---|---|
+| `forebay.Shuffle.GLOBAL` | the whole epoch | one per document |
+| `forebay.Blocks(block, window)` | `window` blocks of `block` neighbouring documents | one per block |
+| `forebay.Shuffle.NONE` | the whole epoch, in stored order | one per document |
+
+`Blocks` is faster on a slow disk or an object store, because its reads are larger.
+
+Packing needs to know where documents start and end. `forebay.index.tokenize` records this, and so do Megatron's `.idx`
+and datatrove's `.ds.index` files.
+
+### How much of the data counts
+
+With `loss_mask=True`, [`pipe.explain()`](../concepts/explain.md) reports how many of the delivered targets count, for each
+source of a [mixture](#blending-corpora):
 
 ```text
 supervised: 5051 of 7680 target slots delivered count in the loss (65.8%)
@@ -87,48 +111,16 @@ supervised: 5051 of 7680 target slots delivered count in the loss (65.8%)
   web: 3840 supervised (76.0% of them), 100.0% of its 3840 slots
 ```
 
-These are the first 30 steps of the [token budget](#a-token-budget) example's pipeline.
+These are the first 30 steps of the pipeline under [A token budget](#a-token-budget).
 
-datatrove's loss masks (`<file>.ds.loss`) are read the same way. A row without a mask counts every id, so
-`loss_mask=True` also serves pretraining: with `documents=forebay.Documents(eos=...)`, a target whose input is
-the end-of-document id counts 0, as Megatron-LM's `--eod-mask-loss` does.
-
-Packing needs the documents' bounds, so the dataset needs a document index: Megatron `.idx` files, datatrove
-`.ds.index` files, or shards from `forebay.index.tokenize`. A document longer than a sample fills one of its
-own and is cut to it. The plan's shuffle sets which documents are packed together:
-
-| `Plan(shuffle=)` | Packed together | Reads |
-|---|---|---|
-| `forebay.Shuffle.GLOBAL` | the whole epoch | one per document |
-| `forebay.Blocks(block, window)` | the documents of `window` blocks of `block` consecutive documents | one per block |
-| `forebay.Shuffle.NONE` | the whole epoch, in storage order | one per document |
-
-As with windows, `Blocks` makes the reads large, so it is the faster choice on a slow disk or an object store.
+Data without a mask counts every token, so masked and unmasked sources can be mixed. datatrove's masks
+(`<file>.ds.loss`) are read too. For pretraining, `loss_mask=True` with `documents=forebay.Documents(eos=...)` leaves out
+the targets that follow an end-of-document token, as Megatron-LM's `--eod-mask-loss` does.
 
 ### Chat conversations
 
-`column=forebay.index.Chat(column, template)` reads a column of conversations: lists of `{"role": ..., "content":
-...}` messages, as Hugging Face datasets and TRL store them. `tokenize` renders each conversation through the
-tokenizer's chat template (or `template`, a Jinja chat template) with transformers, and writes it as one document.
-Its loss mask counts the assistant turns only, as TRL's `assistant_only_loss` does: in a conversation of two turns,
-the assistant's two answers and the end-of-turn token after each.
-
-The template decides how the mask is found:
-
-| Template | Mask |
-|---|---|
-| marks the assistant's output with `{% generation %}` ... `{% endgeneration %}` | transformers' `return_assistant_tokens_mask`: the ids rendered inside the blocks |
-| has no markers | each assistant message's ids, found by rendering the conversation up to it: its content and its end-of-turn tokens (whitespace after a special token that ends the turn, such as the newline after ChatML's end-of-turn token, does not count) |
-
-Without markers, each prefix of a conversation has to render as a prefix of the whole. A template that renders
-earlier turns differently from the last, such as one that drops earlier reasoning, raises a `ValueError`; give it
-the markers in `template=`. Rendering needs `transformers`. The tokenizer is a transformers fast tokenizer, a
-Hugging Face hub id or directory, or a `tokenizers.Tokenizer` with `template=`.
-
-A dataset that already holds rendered ids and masks, such as a split that TRL has processed into `input_ids` and
-`assistant_masks`, is written by [`forebay.index.from_loader`][forebay.index.from_loader] with a
-`writer.Tokens()` and a `writer.LossMask()` column. A sample names only the schema's columns, so select those
-columns first (`split.select_columns(["input_ids", "assistant_masks"])`).
+To fine-tune on conversations, pass a [`Chat`][forebay.index.Chat] as the column. Each record holds a list of messages,
+`{"role": ..., "content": ...}`, as in Hugging Face datasets:
 
 ```python
 --8<-- "snippets/tokens_chat.py"
@@ -140,13 +132,27 @@ counted ids: ['hello', '[EOS]', 'goodbye', '[EOS]']
 same targets: True
 ```
 
+Each conversation is rendered with the tokenizer's chat template, or with the one you pass as `template=`, and becomes one
+document. Only the assistant's turns count in the loss, including the token that ends each turn. This matches TRL's
+`assistant_only_loss`.
+
+How forebay finds the assistant's turns depends on the template:
+
+- **A template with `{% generation %}` markers** says itself which parts count.
+- **For other templates**, forebay renders the conversation up to each assistant message, and compares. This works only if
+  the start of a conversation is rendered the same however it continues. A template that, for example, drops the reasoning
+  of earlier turns raises a `ValueError`. Add the markers to such a template and pass it as `template=`.
+
+Rendering needs the `transformers` package.
+
+If your dataset already has token ids and masks, for example from TRL's own preprocessing, write them with
+[`forebay.index.from_loader`][forebay.index.from_loader], using a `writer.Tokens()` and a `writer.LossMask()` column. Select
+those two columns first: `split.select_columns(["input_ids", "assistant_masks"])`.
+
 ### Documents cut by packing
 
-A document longer than a sample is cut to its first `seq_len + 1` ids. When a long prompt pushes the whole answer
-past the cut, no target of that document counts, and its sample trains on nothing. With `packing` and
-`loss_mask=True`, [`pipe.check()`](../concepts/explain.md) counts the documents that are cut and those that lose
-every supervised target, before training starts. It reads the document index and the loss masks of the cut
-documents:
+A document longer than a sample is cut at the end. If a long prompt pushes the whole answer past the cut, nothing is left
+to learn from. [`pipe.check()`](../concepts/explain.md) finds such documents before training:
 
 ```text
 [warning] packing cuts away every supervised target: 2 of 33 documents are longer than a sample (17 ids) and no target they keep counts in the loss (3 documents are cut in all)
@@ -362,16 +368,8 @@ passes.
 
 ### A token budget
 
-[`pipe.token_budget(tokens)`][forebay.Pipeline.token_budget] says, before training, what a budget of training tokens
-holds. The budget counts input tokens over all ranks, `seq_len` per sample, and is a target to reach: its steps
-are the fewest, from step 0 and across epoch boundaries, whose samples hold at least `tokens`. Each step delivers
-`global_batch_size * seq_len` tokens, except an epoch's last step under `Last.PARTIAL`, which delivers what is left
-of the epoch. `token_budget(tokens, epochs=n)` counts a run of `n` epochs instead; when they end first, the budget
-reports its `shortfall`, the tokens they lack. For each source it gives the samples and tokens in those steps, its share, and its
-passes over its own data. A small source weighted up repeats, and a large one may not finish a pass. With
-`loss_mask=True` it also gives each source's supervised targets, since two sources of equal share can carry very
-different amounts of loss. Counting those reads the loss masks once, one byte per id; otherwise nothing is read
-beyond the manifest and the document index.
+Before training, [`pipe.token_budget(tokens)`][forebay.Pipeline.token_budget] shows what a run of that many tokens will see
+of each source:
 
 ```python
 --8<-- "snippets/tokens_budget.py"
@@ -384,9 +382,12 @@ token budget: 500.00K tokens = 1954 steps (10.15 epochs), 500.22K tokens deliver
   web         7816   250.11K   50.0%     5.50   250.11K (100%)
 ```
 
-Here half the samples come from the chat records, but a third of their targets count, so the web text carries
-three quarters of the loss. A source's supervised targets are its passes times those of one pass over it in
-its stored order. The budget is a `forebay.token_budget.TokenBudget`; `as_dict()` gives it as plain values.
+Two columns deserve attention. `passes` says how often the run repeats a source: here it sees the small chat source 66
+times. `supervised`, shown with `loss_mask=True`, counts the tokens that contribute to the loss: half of the samples are
+chat, but the web text carries three quarters of the loss.
+
+The budget counts input tokens over all ranks. If your run stops after a number of epochs, pass `epochs=n`, and the report
+says how many tokens are missing in its `shortfall`.
 
 ## What the plan takes
 
