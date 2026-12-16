@@ -18,7 +18,7 @@ crt = ["forebay-io/crt"]
 forebay-core = { workspace = true }
 forebay-io = { workspace = true }
 forebay-plan = { workspace = true }
-forebay-codec = { workspace = true, features = ["image"] }
+forebay-codec = { workspace = true, features = ["image", "libav"] }
 forebay-gpu = { workspace = true }
 forebay-cpu = { workspace = true }
 forebay-manifest = { workspace = true }

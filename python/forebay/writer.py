@@ -537,7 +537,7 @@ class Writer:
                         and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)]
         # Each image and video column's sizes (as forebay.index.files records them), so that its lane knows them
         # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
-        # `<column>_height` for each (forebay_engine::size_columns finds either).
+        # `<column>_height` for each (forebay_runtime::size_columns finds either).
         sized = [c for c in self._schema_blobs if c in self._videos or (
             (k := self.kinds.get(c)) is not None and k.role is Role.IMAGE
             and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC))]

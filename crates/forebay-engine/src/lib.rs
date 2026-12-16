@@ -17,7 +17,6 @@ pub mod video;
 pub mod video_clip;
 pub mod video_color;
 mod video_cpu;
-pub use video_cpu::{decode_avif_planes_only, decode_avif_rgb};
 pub(crate) mod video_pool;
 mod video_source;
 
@@ -32,17 +31,6 @@ pub use video::{
     AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
     VideoLane, VideoUnits,
 };
-
-/// The two columns that hold blob column `column`'s per-row `(width, height)`: `<column>_width` and
-/// `<column>_height` when the dataset has both, else `width` and `height` when it has both (the names a dataset
-/// with one sized column uses), else `None`. `has` says whether the dataset has a column.
-pub fn size_columns(column: &str, has: impl Fn(&str) -> bool) -> Option<(String, String)> {
-    let own = (format!("{column}_width"), format!("{column}_height"));
-    if has(&own.0) && has(&own.1) {
-        return Some(own);
-    }
-    (has("width") && has("height")).then(|| ("width".to_string(), "height".to_string()))
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

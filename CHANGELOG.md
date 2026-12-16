@@ -542,6 +542,11 @@ All notable changes to forebay are recorded here. The format follows
 - The Zarr window lane moves from `forebay-engine` to the new `forebay-zarr` crate: `forebay_engine::zarr::X` is
   `forebay_zarr::zarr::X`, and its errors are `forebay_zarr::Error`. `forebay-zarr` builds without the CUDA toolkit
   or FFmpeg and is in the workspace's default members.
+- The libavcodec decoder of the video lane's CPU workers and the AVIF still-image decode move from `forebay-engine` to
+  `forebay-codec`, behind its new `libav` feature (FFmpeg's libavcodec): `forebay_engine::decode_avif_rgb` and
+  `decode_avif_planes_only` are `forebay_codec::libav::decode_avif_rgb` and `decode_avif_planes_only` (with the
+  `image` feature too), and the decoder is `forebay_codec::libav::CpuDecoder`. `forebay_engine::size_columns` is
+  `forebay_runtime::size_columns`.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

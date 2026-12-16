@@ -4925,10 +4925,10 @@ fn image_info(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32, u32, bool, &'s
     Ok((i.width, i.height, i.channels, i.alpha, depth))
 }
 
-/// The columns among `columns` that hold blob column `column`'s `(width, height)`: `forebay_engine::size_columns`.
+/// The columns among `columns` that hold blob column `column`'s `(width, height)`: `forebay_runtime::size_columns`.
 #[pyfunction]
 fn size_columns(column: &str, columns: Vec<String>) -> Option<(String, String)> {
-    forebay_engine::size_columns(column, |c| columns.iter().any(|x| x == c))
+    forebay_runtime::size_columns(column, |c| columns.iter().any(|x| x == c))
 }
 
 /// (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image, from its header.

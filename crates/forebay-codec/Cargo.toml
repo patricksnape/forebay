@@ -14,6 +14,9 @@ workspace = true
 # The image codecs (`image`): libjpeg-turbo, found through pkg-config, and the Wuffs PNG shim (C, built by build.rs).
 # Off by default, so the default workspace build needs no native libraries.
 image = ["dep:turbojpeg-sys", "dep:zune-png", "dep:zune-core", "dep:fast_image_resize", "dep:image-webp", "dep:tiff", "dep:jpeg2k"]
+# In-process libavcodec decoding (`libav`): FFmpeg's libraries, found through pkg-config; with `image`, AVIF still
+# images too. Off by default, like `image`.
+libav = ["dep:ffmpeg-sys-next"]
 
 [dependencies]
 zstd = "0.13"
@@ -29,6 +32,7 @@ fast_image_resize = { version = "6", optional = true }
 image-webp = { version = "0.2", optional = true }
 tiff = { version = "0.11", optional = true }
 jpeg2k = { version = "0.11", default-features = false, features = ["threads"], optional = true }
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"], optional = true }
 
 [build-dependencies]
 cc = "1"
@@ -37,6 +41,10 @@ cc = "1"
 zstd = "0.13"
 libc = "0.2"
 lz4_flex = "0.13"
+
+[[example]]
+name = "avif_bench"
+required-features = ["image", "libav"]
 
 [[example]]
 name = "rrc_bench"

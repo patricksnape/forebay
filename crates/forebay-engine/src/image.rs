@@ -83,7 +83,7 @@ enum Items {
         m: Arc<forebay_manifest::Manifest>,
         blob: usize,
         labels: Option<forebay_manifest::IntColumn>,
-        /// The blob column's size columns ([`crate::size_columns`]), when the manifest records them (batches
+        /// The blob column's size columns ([`forebay_runtime::size_columns`]), when the manifest records them (batches
         /// report crop boxes and flips).
         sizes: Option<(forebay_manifest::IntColumn, forebay_manifest::IntColumn)>,
         mean_len: u64,
@@ -93,8 +93,9 @@ enum Items {
 impl Items {
     fn manifest(m: Arc<forebay_manifest::Manifest>, blob: usize, name: &str) -> Self {
         let labels = m.int_column("label");
-        let sizes = crate::size_columns(name, |c| m.meta.scalar_columns.iter().any(|x| x == c))
-            .and_then(|(w, h)| m.int_column(&w).zip(m.int_column(&h)));
+        let sizes =
+            forebay_runtime::size_columns(name, |c| m.meta.scalar_columns.iter().any(|x| x == c))
+                .and_then(|(w, h)| m.int_column(&w).zip(m.int_column(&h)));
         let (sum, k) = forebay_runtime::rows::sample_rows(m.len())
             .fold((0u64, 0u64), |(s, k), r| {
                 (s + m.location_index(r, blob).2 as u64, k + 1)
@@ -1423,7 +1424,7 @@ fn px_decode(
 ) -> Option<()> {
     if forebay_codec::image::avif::is_avif(img) {
         let mut rgb = vec![0u8; w as usize * h as usize * 3];
-        crate::video_cpu::decode_avif_rgb(img, &mut rgb).ok()?;
+        forebay_codec::libav::decode_avif_rgb(img, &mut rgb).ok()?;
         forebay_codec::image::native::convert_rgb8(&rgb, w, h, px, out).ok()?;
     } else {
         forebay_codec::image::native::decode(img, px, out, jpeg).ok()?;
@@ -2217,7 +2218,7 @@ fn decode_png(
     let out = res.buf(b, bytes);
     if aug.format == forebay_codec::image::Format::Auto && forebay_codec::image::avif::is_avif(png)
     {
-        crate::video_cpu::decode_avif_rgb(png, out).ok()?;
+        forebay_codec::libav::decode_avif_rgb(png, out).ok()?;
     } else {
         SCRATCH
             .with(|s| {
@@ -2394,7 +2395,7 @@ fn decode_one_cpu(
         if aug.format == forebay_codec::image::Format::Auto
             && forebay_codec::image::avif::is_avif(jpeg)
         {
-            crate::video_cpu::decode_avif_rgb(jpeg, &mut cr.scratch[..n]).ok()?;
+            forebay_codec::libav::decode_avif_rgb(jpeg, &mut cr.scratch[..n]).ok()?;
         } else {
             forebay_codec::image::lossless_decode_rgb(
                 jpeg,

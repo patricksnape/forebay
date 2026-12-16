@@ -1815,6 +1815,7 @@ version = "0.1.0-rc.3"
 dependencies = [
  "cc",
  "fast_image_resize",
+ "ffmpeg-sys-next",
  "image-webp",
  "jpeg2k",
  "libc",

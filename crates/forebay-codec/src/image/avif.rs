@@ -1,6 +1,6 @@
 //! AVIF still images (HEIF / ISOBMFF with an AV1 image item): the container, parsed in pure Rust.
-//! The AV1 payload is decoded by the engine (libdav1d), then converted to RGB here
-//! ([`yuv_to_rgb`]). Single coded images only (no grids, no alpha items).
+//! The AV1 payload is decoded with libdav1d (`crate::libav::decode_avif_rgb`, feature `libav`), then converted to
+//! RGB here ([`yuv_to_rgb`]). Single coded images only (no grids, no alpha items).
 
 use crate::image::{Error, Result};
 

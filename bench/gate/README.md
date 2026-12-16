@@ -168,7 +168,7 @@ starts with `image`, and so on.
 | `forebay-runtime` `rows.rs` `manifest_locs` | `tensor-*`, `image-tensor`, `image-geometric`, `tokens`, `tokens-packed` |
 | `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
 | `forebay-gpu` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
-| `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images) | `image*` |
+| `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images), `forebay_codec::libav` (`decode_avif_rgb`) | `image*` |
 | engine `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
 | `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
 | `Pipeline._iter_joined`, `_lane_subs`; `forebay-pipeline` `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
@@ -184,10 +184,10 @@ starts with `image`, and so on.
 | `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
 | `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
-| engine `video_cpu.rs` (libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
+| engine `video_cpu.rs` and `forebay_codec::libav` (`CpuDecoder`: libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
-| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`), `tuning.rs`, `trace.rs` (spans) | every workload |
+| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`, `size_columns`), `tuning.rs`, `trace.rs` (spans) | every workload |
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |

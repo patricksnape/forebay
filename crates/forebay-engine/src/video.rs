@@ -472,7 +472,8 @@ fn manifest_rows(
         })
         .collect::<Result<_>>()?;
     // (planning needs every video's duration and frame size; locations and labels are read per row)
-    let sizes = crate::size_columns(blob, |c| m.meta.scalar_columns.iter().any(|x| x == c));
+    let sizes =
+        forebay_runtime::size_columns(blob, |c| m.meta.scalar_columns.iter().any(|x| x == c));
     let size = |r: u64, i: usize| -> u32 {
         sizes
             .as_ref()
