@@ -2,17 +2,13 @@
 //! reads their bytes through the forebay-io scheduler, decodes on its own CPU threads and GPU
 //! stream, and hands out finished device batches that carry a ready event (no host sync).
 //!
-//! v0 has the image lane ([`image::ImageLane`]); the video lane follows the same shape.
+//! It holds the video lane ([`video::VideoLane`]) and the stage executors ([`augment_exec`], [`geometric_exec`],
+//! [`kernel_exec`]); the image lane is forebay-image's.
 pub mod augment_exec;
-#[doc(hidden)]
-pub mod decode;
 mod exec_buf;
 pub mod geometric_exec;
-pub mod image;
 pub mod kernel_exec;
 pub mod offsets;
-pub mod patch;
-mod px_resize;
 pub mod video;
 pub mod video_clip;
 pub mod video_color;
@@ -23,10 +19,6 @@ mod video_source;
 pub use exec_buf::quiesce;
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;
-pub use image::{
-    CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,
-    Interp, JpegDecode, Resize, Source,
-};
 pub use video::{
     AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
     VideoLane, VideoUnits,

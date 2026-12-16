@@ -154,7 +154,7 @@ The failure workloads fail about 1% of their samples at fixed rows, except `audi
 
 ## Which workloads exercise which code
 
-Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
+Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-image/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
 in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
 change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
 starts with `image`, and so on.
@@ -166,10 +166,10 @@ starts with `image`, and so on.
 | plan `packing.rs` | `tokens-packed` |
 | `Pipeline._iter_tensors`; `TensorLane`; `forebay-tensor` `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric` |
 | `forebay-runtime` `rows.rs` `manifest_locs` | `tensor-*`, `image-tensor`, `image-geometric`, `tokens`, `tokens-packed` |
-| `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
+| `Pipeline._iter_image`; `ImageLane`; `forebay-image` `image.rs` | `image*` |
 | `forebay-gpu` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
 | `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images), `forebay_codec::libav` (`decode_avif_rgb`) | `image*` |
-| engine `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
+| `forebay-image` `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
 | `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
 | `Pipeline._iter_joined`, `_lane_subs`; `forebay-pipeline` `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
@@ -181,7 +181,7 @@ starts with `image`, and so on.
 | engine `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
 | `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
 | `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
-| `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
+| `Pipeline._iter_patches`; `PatchLane`; `forebay-image` `patch.rs` | `patches*` |
 | `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
 | engine `video_cpu.rs` and `forebay_codec::libav` (`CpuDecoder`: libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
@@ -191,7 +191,7 @@ starts with `image`, and so on.
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
-| `forebay-tensor` `npy.rs` / engine `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
+| `forebay-tensor` `npy.rs` / `forebay-image` `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows`; `WindowLane`; `forebay-zarr` `zarr.rs` | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |

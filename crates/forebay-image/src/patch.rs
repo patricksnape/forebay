@@ -84,7 +84,7 @@ pub struct PatchConfig {
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
-    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// What a step whose every real patch failed does. A failed patch is replaced, whole, by another patch of its
     /// batch ([`forebay_source::example`]).

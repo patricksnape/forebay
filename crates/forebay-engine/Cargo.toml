@@ -18,7 +18,7 @@ crt = ["forebay-io/crt"]
 forebay-core = { workspace = true }
 forebay-io = { workspace = true }
 forebay-plan = { workspace = true }
-forebay-codec = { workspace = true, features = ["image", "libav"] }
+forebay-codec = { workspace = true, features = ["libav"] }
 forebay-gpu = { workspace = true }
 forebay-cpu = { workspace = true }
 forebay-manifest = { workspace = true }
@@ -26,8 +26,6 @@ forebay-index = { workspace = true, features = ["libav"] }
 forebay-source = { workspace = true }
 forebay-runtime = { workspace = true }
 arrow = "58"
-fast_image_resize = "6"
-zstd = "0.13"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
 object_store = { version = "0.14.2", features = ["aws", "http"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }

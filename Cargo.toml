@@ -14,6 +14,7 @@ members = [
     "crates/forebay-codec",
     "crates/forebay-runtime",
     "crates/forebay-engine",
+    "crates/forebay-image",
     "crates/forebay-cpu",
     "crates/forebay-source",
     "crates/forebay-pointcloud",
@@ -25,7 +26,7 @@ members = [
     "python",
 ]
 # The default build/test set needs no native libraries and no CUDA toolkit (forebay-gpu loads CUDA at run time).
-# Left out: the engine (FFmpeg, libjpeg-turbo), encode, columns and the Python extension.
+# Left out: the engine (FFmpeg), forebay-image (libjpeg-turbo, FFmpeg), encode, columns and the Python extension.
 default-members = [
     "crates/forebay-core",
     "crates/forebay-io",
@@ -64,6 +65,7 @@ forebay-cpu = { path = "crates/forebay-cpu", version = "=0.1.0-rc.3" }
 forebay-engine = { path = "crates/forebay-engine", version = "=0.1.0-rc.3" }
 forebay-explain = { path = "crates/forebay-explain", version = "=0.1.0-rc.3" }
 forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.3" }
+forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.3" }
 forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.3" }
 forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.3" }
 forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.3" }

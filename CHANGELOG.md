@@ -547,6 +547,14 @@ All notable changes to forebay are recorded here. The format follows
   `decode_avif_planes_only` are `forebay_codec::libav::decode_avif_rgb` and `decode_avif_planes_only` (with the
   `image` feature too), and the decoder is `forebay_codec::libav::CpuDecoder`. `forebay_engine::size_columns` is
   `forebay_runtime::size_columns`.
+- The image lane, the patch lane and the `image_tiles` decoder move from `forebay-engine` to the new `forebay-image`
+  crate: `forebay_engine::image::X` (and the root's `ImageLane`, `ImageBatch`, `ImageConfig`, `ImageClips`,
+  `CenterResize`, `CropMode`, `Extra`, `ExtraCodec`, `Interp`, `JpegDecode`, `Resize`, `Source`) is
+  `forebay_image::image::X`, `forebay_engine::patch::X` is `forebay_image::patch::X`, and
+  `forebay_engine::decode::IMAGE_TILES` is `forebay_image::decode::IMAGE_TILES`. Their errors are
+  `forebay_image::Error`. `forebay_engine::quiesce` no longer stops the image lanes' GPU library decodes: call
+  `forebay_image::image::quiesce_gpu_decodes` after it. Like `forebay-engine`, `forebay-image` needs libjpeg-turbo
+  and FFmpeg and is not in the workspace's default members.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

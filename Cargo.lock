@@ -1867,7 +1867,6 @@ version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "cudarc",
- "fast_image_resize",
  "ffmpeg-sys-next",
  "forebay-codec",
  "forebay-core",
@@ -1886,7 +1885,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
- "zstd",
 ]
 
 [[package]]
@@ -1916,6 +1914,29 @@ dependencies = [
  "libloading 0.9.1",
  "md-5 0.10.6",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "forebay-image"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "fast_image_resize",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "libc",
+ "object_store 0.14.2",
+ "thiserror 2.0.21",
+ "tokio",
+ "zstd",
 ]
 
 [[package]]
@@ -1993,6 +2014,7 @@ dependencies = [
  "forebay-encode",
  "forebay-engine",
  "forebay-gpu",
+ "forebay-image",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",

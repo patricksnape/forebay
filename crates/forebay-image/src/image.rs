@@ -645,7 +645,7 @@ pub struct ImageConfig {
     pub buckets: Vec<(u32, u32)>,
     /// Bucket of each row (index into `buckets`).
     pub sample_buckets: Option<Arc<Vec<u32>>>,
-    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<forebay_runtime::device::FieldColumn>,

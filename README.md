@@ -216,7 +216,8 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-io` | object-store transports and the read scheduler |
 | `crates/forebay-manifest`, `crates/forebay-index` | the manifest format, and the media index of video and audio packets |
 | `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the debug switches |
-| `crates/forebay-engine` | the lanes: planned reads to decoded GPU batches |
+| `crates/forebay-engine` | the video lane and the stage executors (augment, geometric, kernels) |
+| `crates/forebay-image` | the image formats: the image lane, the patch lane (3D patches of volumes) and the `image_tiles` decoder |
 | `crates/forebay-tensor` | the tensor formats: the tensor lane (precomputed tensors) and the `npy` decoder |
 | `crates/forebay-tokens` | the token format: the token lane (windows of token shards, packed documents) |
 | `crates/forebay-audio` | the audio format: the audio lane (audio clips as padded waveform batches) |

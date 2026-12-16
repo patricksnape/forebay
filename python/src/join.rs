@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use forebay_engine::{ImageBatch, ImageLane as Lane};
+use forebay_image::image::{ImageBatch, ImageLane as Lane};
 use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{
@@ -116,9 +116,9 @@ enum Part {
 }
 
 impl Export<Parts> for ImageBatch {
-    type Error = forebay_engine::Error;
+    type Error = forebay_image::Error;
 
-    fn export(self, out: &mut Parts) -> forebay_engine::Result<()> {
+    fn export(self, out: &mut Parts) -> forebay_image::Result<()> {
         out.0.push(Part::Image(self));
         Ok(())
     }
@@ -133,25 +133,25 @@ impl Export<Parts> for TensorBatch {
     }
 }
 
-/// A joined lane's error: an engine lane's or a tensor lane's, displayed as the lane's own.
+/// A joined lane's error: an image lane's or a tensor lane's, displayed as the lane's own.
 #[derive(Debug)]
 enum LaneError {
-    Engine(forebay_engine::Error),
+    Image(forebay_image::Error),
     Tensor(forebay_tensor::Error),
 }
 
 impl std::fmt::Display for LaneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LaneError::Engine(e) => e.fmt(f),
+            LaneError::Image(e) => e.fmt(f),
             LaneError::Tensor(e) => e.fmt(f),
         }
     }
 }
 
-impl From<forebay_engine::Error> for LaneError {
-    fn from(e: forebay_engine::Error) -> Self {
-        LaneError::Engine(e)
+impl From<forebay_image::Error> for LaneError {
+    fn from(e: forebay_image::Error) -> Self {
+        LaneError::Image(e)
     }
 }
 
@@ -161,10 +161,10 @@ impl From<forebay_tensor::Error> for LaneError {
     }
 }
 
-/// A step every example of which failed (`forebay_source::Error::Lost`), as an engine lane reports it.
+/// A step every example of which failed (`forebay_source::Error::Lost`), as an image lane reports it.
 impl From<forebay_source::Error> for LaneError {
     fn from(e: forebay_source::Error) -> Self {
-        LaneError::Engine(e.into())
+        LaneError::Image(e.into())
     }
 }
 
@@ -315,7 +315,7 @@ impl Join {
                         Ok(match g {
                             Guard::Image(l) => Adapter::Image(Lift(BranchOf::new(
                                 l.as_mut()
-                                    .ok_or_else(|| forebay_engine::Error::Other(closed("image")))?,
+                                    .ok_or_else(|| forebay_image::Error::Other(closed("image")))?,
                             ))),
                             Guard::Tensor(l) => {
                                 Adapter::Tensor(Lift(BranchOf::new(l.as_mut().ok_or_else(
