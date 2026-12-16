@@ -77,9 +77,92 @@ samples, steps = view.to_pandas()  # for plotting
 pipe.plan_view(shuffle=forebay.Runs(64)).summary()
 ```
 
-The [`PlanView`][forebay.plan_view.PlanView] reference lists the columns of every lane. Passing another
+Passing another
 shuffle to `plan_view` compares other plans for any pipeline, and this is checked against pipelines built
 with that shuffle.
+
+### The columns of each lane
+
+`samples` has one entry per planned sample and `steps` one per step. Every sample has a `step`, a `slot` (its
+place in the batch), a `position` and an `epoch`. The other columns depend on the lane, which `view.kind` names.
+
+#### Image (`forebay.options.Lane.IMAGE`)
+
+| samples | meaning |
+|---|---|
+| `unit`, `row` | the planned unit, and the first dataset row it reads |
+| `rows` | the rows read: more than one for clips of frames |
+| `label`, `bytes` | the label and the bytes read |
+| `copy` | in a window plan, which use of the row this is within the epoch |
+
+| steps | meaning |
+|---|---|
+| `samples`, `reads`, `bytes`, `gets` | the step's samples, reads, bytes and GET requests |
+| `merge_group` | the first step of the merge group whose GET requests also carry this step's reads |
+| `fetched` | merged GET requests divided between the steps they serve, by bytes; in a window plan, a window's block reads count at its first step |
+| `window`, `well_formed` | the window, and whether the batch satisfies the plan's rule |
+
+#### Audio (`forebay.options.Lane.AUDIO`)
+
+| samples | meaning |
+|---|---|
+| `row`, `bucket`, `bytes` | the row, its duration bucket and its bytes |
+| `duration` | the clip's duration in the manifest, in seconds |
+| `seconds` | the seconds delivered, after cutting to `max_seconds` or the window |
+| `pool_hit` | whether the host decoded pool served the clip |
+
+| steps | meaning |
+|---|---|
+| `bucket`, `samples`, `reads`, `bytes`, `gets`, `fetched` | as for images |
+| `batch_seconds` | the length `T` of the `[B, C, T]` batch, in seconds |
+| `audio_seconds`, `padded_seconds` | the seconds of audio, and of padding, in the batch |
+| `pool_hits` | the uses served by the host decoded pool (`Tuning(decoded_pool_mb=)`) |
+| `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the lane decodes a file whole before cutting its window |
+
+#### Tensor (`forebay.options.Lane.TENSOR`)
+
+| samples | meaning |
+|---|---|
+| `row`, `bytes` | the row and its bytes |
+| `label` | the dataset's `label` column, or -1 without one |
+| `ok` | whether every tensor has the configured size |
+
+| steps | meaning |
+|---|---|
+| `samples`, `reads`, `bytes`, `fetched` | as for images |
+| `gets` | one GET request per `part_size` segment of each tensor, because the lane streams tensors one at a time |
+
+#### Tokens (`forebay.options.Lane.TOKENS`)
+
+| samples | meaning |
+|---|---|
+| `source`, `source_epoch` | the window's source, and its pass over that source |
+| `window` | the window's index in its source's stream (all epochs) |
+| `token`, `row` | its first token in the source's stream, and the row (shard) that holds it |
+| `chunk`, `bytes` | the chunk it is read with, and its bytes |
+
+| steps | meaning |
+|---|---|
+| `samples` | the batch |
+| `reads`, `gets` | the chunks first read for the step, one GET each |
+| `bytes`, `fetched` | the bytes of those chunks |
+
+#### Video (`forebay.options.Lane.VIDEO`)
+
+| samples | meaning |
+|---|---|
+| `unit`, `row`, `copy`, `bucket` | the unit, the video's row, the use of the row, and the size bucket |
+| `lo`, `hi` | the unit's span, in seconds |
+| `draw` | the clip's draw, in `[0, 1)` |
+| `duration`, `width`, `height` | the video's |
+| `ok`, `t0`, `span` | with `resolve=True`: whether the clip can be planned, its start and its span, in seconds |
+| `frames`, `decoded`, `decoded_upper` | with `resolve=True`: the frames shown, the frames the lane decodes, and every packet of the clip's GOP groups as an upper bound. `decoded` is exact where `decoded_exact` is set, from the clip's media, and scaled from that sample elsewhere |
+| `gets`, `bytes`, `aligned`, `short` | with `resolve=True`: GET requests, bytes, whether the clip starts on a keyframe, and whether the video is shorter than the clip |
+
+| steps | meaning |
+|---|---|
+| `bucket`, `samples` | the step's bucket and samples |
+| `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` | decoded frames and pixels, GET requests and bytes; 0 unless `resolve=True` |
 
 ### How well a plan mixes
 

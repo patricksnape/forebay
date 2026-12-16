@@ -51,53 +51,53 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Blob:
-    """A column of binary payloads (images, video, tensors), stored in the media files and read by byte range."""
+    """A column of bytes, such as encoded images or videos that you already have."""
 
 
 @dataclass(frozen=True)
 class List:
-    """A column of lists of numbers of `dtype` (e.g. keyframe times, boxes).
+    """A column with a list of numbers per row, of any length.
 
     Args:
-        dtype: The element type."""
+        dtype: The type of the numbers."""
 
     dtype: Any
 
 
 @dataclass(frozen=True)
 class Category:
-    """A column of strings that name a category of each row (a speaker, a source, a split).
+    """A column of strings that name a group, such as a speaker or a split.
 
-    The column is an attribute however many of its values differ: `Plan(where=)`, weights and `Pipeline.fields`
-    use it, and `fields` delivers its int64 codes. A plain `str` column is a category only when at most half its
-    values differ, and text otherwise."""
+    You can filter, weight and group by it, and `Pipeline.fields` delivers it as integer codes. With a plain `str` column,
+    forebay decides for you: a category if at most half of the values differ, and text otherwise."""
 
 
 @dataclass(frozen=True)
 class Text:
-    """A column of free text (captions, transcripts), stored as text however few of its values differ.
+    """A column of free text, such as captions.
 
-    Text is not an attribute: `Pipeline.text` and `forebay.text` read it, filters and weights do not."""
+    Read it with `Pipeline.text`. It cannot be used in filters or weights; use [`Category`][forebay.writer.Category] for
+    that."""
 
 
 @dataclass(frozen=True)
 class Tensor:
-    """A column of arrays of `dtype` and `shape`, stored as raw bytes or compressed (read with `Pipeline.tensor`).
+    """A column of arrays, such as embeddings. Read it with `Pipeline.tensor`.
 
-    A value is cast to `dtype` when NumPy casts it safely or within its kind (float64 to float32), else refused.
+    ```python
+    schema = {"latent": forebay.writer.Tensor(forebay.DType.FLOAT32, (4, 64, 64))}
+    ```
 
     Args:
-        dtype: The element type ([`forebay.DType`][forebay.DType] or a NumPy dtype).
-        shape: Each array's shape; `None` for a dimension that varies between rows (a ragged tensor).
-        codec: `forebay.Codec.RAW` stores the array's bytes. `forebay.Codec.FBZC` stores them as a chunked,
-            lossless zstd blob ([`encode_blob`][forebay.writer.encode_blob], with the byte-shuffle filter for
-            dtypes of more than one byte); the tensor lane decodes it on its CPU threads. Compression helps
-            when the data is compressible or the storage is remote.
+        dtype: The stored type. Arrays of another type are converted when no kind of number is lost, such as float64 to
+            float32, and refused otherwise.
+        shape: The shape of each array. Use `None` for a dimension that differs between rows.
+        codec: `Codec.RAW` stores the bytes as they are. `Codec.FBZC` compresses them without loss, which helps when the
+            data is compressible or the storage is remote.
 
     Raises:
         TypeError: `codec` is not a `forebay.Codec`.
-        ValueError: `codec` is neither `RAW` nor `FBZC`.
-    """
+        ValueError: `codec` is neither `RAW` nor `FBZC`."""
 
     dtype: Any
     shape: tuple[int | None, ...] = ()
@@ -295,18 +295,24 @@ class Audio:
 
 @dataclass(frozen=True)
 class Volume:
-    """A 3D image volume for [`Pipeline.patches`][forebay.Pipeline.patches]: an array `([C,] D, H, W)`.
+    """A column of 3D volumes, for [`Pipeline.patches`][forebay.Pipeline.patches].
 
-    A dataset of volumes holds two, `image` and `label` (the label map, `label=True`, integers 0 to 255), stored in
-    chunks of `chunk` voxels per side (FBZC each, so a patch reads only the chunks it touches) with an index of every
-    label's voxels for drawing patch centres. [`forebay.index.from_loader`][forebay.index.from_loader] writes them
-    (`forebay.tools.ingest_volumes` from files).
+    Each value is an array `(D, H, W)` or `(C, D, H, W)`. A dataset needs two such columns, `image` and `label`:
+
+    ```python
+    schema = {
+        "image": forebay.writer.Volume(),
+        "label": forebay.writer.Volume(label=True),
+    }
+    ```
+
+    Volumes are stored in chunks, so that a patch reads only the chunks it touches. Write them with
+    [`forebay.index.from_loader`][forebay.index.from_loader], or from files with `forebay.tools.ingest_volumes`.
 
     Args:
-        label: This column is the label map.
-        chunk: Voxels per chunk side.
-        level: The zstd level.
-    """
+        label: Whether this column is the label map, with whole numbers from 0 to 255.
+        chunk: The side of a chunk, in voxels.
+        level: The zstd compression level."""
 
     label: bool = False
     chunk: int = 32
@@ -315,14 +321,12 @@ class Volume:
 
 @dataclass(frozen=True)
 class Tokens:
-    """A document's token ids, an array `(n,)`, for [`Pipeline.tokens`][forebay.Pipeline.tokens].
+    """A column with the token ids of each document, for [`Pipeline.tokens`][forebay.Pipeline.tokens].
 
-    [`forebay.index.from_loader`][forebay.index.from_loader] writes a loader's documents as Megatron shards, in order,
-    and indexes them (`forebay.index.tokens`).
+    Write it with [`forebay.index.from_loader`][forebay.index.from_loader], which stores the documents in Megatron's format.
 
     Args:
-        dtype: The stored ids: `forebay.DType.UINT16` (ids below 65,536) or `INT32`.
-    """
+        dtype: The stored type: `DType.UINT16`, for ids below 65,536, or `INT32`."""
 
     dtype: DType = DType.UINT16
 
@@ -333,9 +337,9 @@ class Tokens:
 
 @dataclass(frozen=True)
 class LossMask:
-    """A document's loss mask, beside a [`Tokens`][forebay.writer.Tokens] column.
+    """A column that says which tokens count in the loss, next to a [`Tokens`][forebay.writer.Tokens] column.
 
-    One value per id: 0 where the id does not count in the loss (`Pipeline.tokens(loss_mask=True)` reads it)."""
+    Each document has one value per token: 0 where it does not count. Read it with `Pipeline.tokens(loss_mask=True)`."""
 
 
 ColumnType = Any
@@ -496,29 +500,37 @@ def _kind_of(t: Any) -> "Kind | None":
 
 
 class Writer:
-    """Write batches of rows to a dataset. Call `finish()` to publish its manifest, or use the writer as a context manager.
+    """Write a new dataset, a batch of rows at a time.
+
+    ```python
+    schema = {
+        "image": forebay.writer.Image(forebay.Codec.JPEG),
+        "label": np.int64,
+        "camera": forebay.writer.Category(),
+    }
+    with forebay.writer.Writer("data/ds", schema) as writer:
+        for images, labels, cameras in source:
+            writer.write({"image": images, "label": labels, "camera": cameras})
+    ```
+
+    The dataset can be opened once the `with` block ends, or after `finish()`. forebay also stores what its lanes need: the
+    `width` and `height` of images and videos (`<column>_width` and `<column>_height` if there are several such columns),
+    the duration and frame rate of the first video column, and the duration of the first audio column.
 
     Args:
-        out: The dataset's directory or `s3://` prefix.
-        schema: Column name to its type: `Blob()`, `List(dtype)`, a NumPy dtype, a string column, or an array
-            column (`Tensor`, `Image`, `Video`, `Audio`). A number or bool column keeps its dtype. A missing value
-            (None) is a null in an integer or bool column, so an int64 ID stays exact, and NaN in a float column.
-            A string column is `Category()` (an attribute of the rows),
-            `Text()` (free text), or `str`: a category when at most half its values differ, else text. A `Video` column gets a `<column>_index` blob, and the first one the `duration_s`, `fps`,
-            `frames` and `video_codec` columns; the first `Audio` column gets `duration`. Each PNG, JPEG or FBZC
-            `Image` column and each `Video` column records its images' or frames' sizes: in `width` and `height`
-            when the schema has one such column, else in `<column>_width` and `<column>_height` for each. The
-            lanes find a column's sizes by the same names. A size column the schema already has is not written.
-        endpoint: The object-store endpoint for an `s3://` output.
-        group_rows: Rows per record batch of the media files.
-        file_mb: Target media file size in MiB. Forebay finishes the current row group before starting a new file.
-        overwrite: Replace a dataset already at `out` (else that is an error).
-        builder: Recorded in the manifest as the tool that wrote it.
-        kinds: Blob column to its `forebay.kinds.Kind` (how lanes decode it), recorded in the manifest.
+        out: The dataset's directory, or an `s3://` prefix.
+        schema: The type of each column: a NumPy type, `str`, or a type from this module such as
+            [`Image`][forebay.writer.Image], [`Tensor`][forebay.writer.Tensor] or [`Category`][forebay.writer.Category].
+            Missing values, given as `None`, are allowed in number and bool columns.
+        endpoint: The URL of an S3-compatible service.
+        group_rows: How many rows to store together. Rows of one group can be read in one request.
+        file_mb: The target size of each media file, in MiB.
+        overwrite: Replace a dataset that already exists at `out`. Otherwise that is an error.
+        builder: A name for the tool that wrote the dataset, kept in the manifest.
+        kinds: How to decode each `Blob` column, as `{column: forebay.kinds.Kind}`.
 
     Raises:
-        FileExistsError: `out` holds a dataset and `overwrite` is false.
-    """
+        FileExistsError: `out` already holds a dataset, and `overwrite` is false."""
 
     def __init__(self, out: str, schema: Mapping[str, ColumnType], endpoint: str | None = None,
                  group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
@@ -576,10 +588,13 @@ class Writer:
         self.rows = 0
 
     def write(self, batch: Mapping[str, Any]) -> None:
-        """Append rows: column name to its values (every schema column, the same number of values each).
+        """Add rows.
+
+        Args:
+            batch: The values of every column, all of the same length.
 
         Raises:
-            ValueError: A column is missing, unknown, or has another number of values."""
+            ValueError: A column is missing, is not in the schema, or has another length."""
         missing = set(self.schema) - set(batch)
         extra = set(batch) - set(self.schema)
         if missing or extra:
@@ -646,10 +661,10 @@ class Writer:
         self._groups, self._group_rows, self._size = [], [], 0
 
     def finish(self) -> int:
-        """Write the remaining media and the manifest.
+        """Write what remains, and the manifest. The dataset can be opened afterwards.
 
         Returns:
-            Rows written.
+            The number of rows written.
 
         Raises:
             ValueError: No rows were written."""
@@ -678,10 +693,21 @@ class Writer:
 def write(out: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[str, Any]],
           endpoint: str | None = None, group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
           builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> int:
-    """Write a dataset from an iterable of batches (see `Writer`).
+    """Write a new dataset from an iterable of batches.
+
+    This is a short form of [`Writer`][forebay.writer.Writer], which describes the arguments:
+
+    ```python
+    batches = ({"latent": x, "label": y} for x, y in source)
+    schema = {
+        "latent": forebay.writer.Tensor(forebay.DType.FLOAT32, (4, 64, 64)),
+        "label": np.int64,
+    }
+    rows = forebay.writer.write("data/latents", schema, batches)
+    ```
 
     Returns:
-        Rows written."""
+        The number of rows written."""
     w = Writer(out, schema, endpoint, group_rows, file_mb, overwrite, builder, kinds)
     for b in batches:
         w.write(b)
@@ -723,32 +749,32 @@ __all__ = ["Audio", "Blob", "Category", "ColumnType", "Image", "List", "LossMask
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
-    """Pack an ImageFolder tree (one directory per class) into `out`: `images.pack` + `images.idx`.
+    """Copy a folder of images, with one subfolder per class, into a single file with an index.
+
+    Open the result with [`forebay.Pack`][forebay.Pack].
 
     Args:
-        root: The ImageFolder directory.
-        out: Output directory.
-        shuffle_seed: Seed of the random order the images are written in; `None`: not shuffled.
+        root: The folder of images.
+        out: The directory to write `images.pack` and `images.idx` to.
+        shuffle_seed: The seed of the random order in which images are stored. `None` keeps them sorted by class.
 
     Returns:
-        The number of images packed."""
+        The number of images."""
     return _forebay.build_pack(root, out, shuffle_seed)
 
 
 def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
-    """Encode an array as an FBZC blob: lossless, and chunked so that nvCOMP on the GPU, or the CPU, can decompress it.
+    """Compress an array in forebay's lossless format, FBZC, which a GPU can decompress.
 
     Args:
         data: The array.
-        filter: The `forebay.BlobFilter`. `None` chooses from the data: `uint8 [H, W, 3]` images get `RGB8`, to be read
-            with `.image(format=forebay.ImageFormat.FBZC)`; dtypes of more than one byte get `SHUFFLE` by element
-            size, such as float32 optical flow stored as a clips extra with `codec=forebay.Codec.FBZC`; anything else
-            gets `NONE`.
-        chunk: The chunk size, in bytes.
-        level: The zstd level. 3 encodes quickly; 19 is about 10% smaller for images and much slower to encode.
+        filter: How to rearrange bytes so that they compress better. `None` chooses: `BlobFilter.RGB8` for uint8 images
+            `(H, W, 3)`, `SHUFFLE` for types of more than one byte, and `NONE` otherwise.
+        chunk: The size of each separately compressed chunk, in bytes.
+        level: The zstd level. 3 is fast. 19 makes images about 10% smaller, and is much slower.
 
     Returns:
-        The blob."""
+        The compressed bytes."""
     import numpy as np
 
     from forebay import _forebay
@@ -768,13 +794,13 @@ def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 
 
 
 def decode_blob(blob: bytes) -> bytes:
-    """Decode an FBZC blob on the CPU.
+    """Decompress the result of [`encode_blob`][forebay.writer.encode_blob], on the CPU.
 
     Args:
-        blob: A blob from [`encode_blob`][forebay.writer.encode_blob].
+        blob: The compressed bytes.
 
     Returns:
-        The raw bytes; reshape with the dtype / shape you stored."""
+        The array's bytes. Use `np.frombuffer` with the original type and shape to get the array back."""
     from forebay import _forebay
 
     return _forebay.decode_blob(blob)

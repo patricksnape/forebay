@@ -36,29 +36,18 @@ _MB = 1 << 20
 
 @dataclass(frozen=True)
 class Loader:
-    """Configure worker threads, batch prefetching and limits on queued batches.
+    """Set the number of threads and how many batches are prepared ahead.
 
     Args:
-        threads: The decode and worker threads per lane. The default is this process's share of the cores:
-            `forebay.host.cores()` divided among the data-parallel ranks on this machine and among the lanes of
-            a device list.
-        lookahead: The number of batches planned and read ahead of the one being delivered (default 4). More
-            lookahead hides slow or variable reads at the cost of memory for the batches in flight. The video
-            lane counts batches too, with at least 16 items in flight, or 32 in hybrid decode.
-        max_batches_out: The finished batches the lanes hold at once, waiting for the consumer (default 4): the
-            output buffers each lane makes before it waits for the consumer to release one. Each holds a full
-            output buffer, so lowering it saves memory when batches are large, such as long video clips, at the
-            cost of less slack when the consumer's step time varies. A loop that keeps more batches, such as a
-            trainer holding an optimizer step's micro-batches for gradient accumulation, does not stall: when it
-            holds every buffer and asks for the next batch, the lane makes another and keeps it.
-        prefetch: The batches gathered, and passed through map stages, ahead of time on helper threads. The
-            default is 2 when there are no map stages, so that the lanes' uploads and kernels are issued off the
-            training loop's thread and its host synchronisations do not delay them. It is also 2 when every stage
-            is one of forebay's own, such as `.transform`, whose work releases the GIL on the CPU as on the GPU,
-            and when a stage does host work that releases the GIL, such as `.text` with a `forebay.text.Tokenizer`.
-            Otherwise it is 0, and Python stages that hold the GIL run on the iterating thread. Each prefetched
-            batch holds two more lane output buffers.
-    """
+        threads: The decode threads of each lane. The default is this process's share of the machine's cores.
+        lookahead: How many batches ahead to start reading (default 4). More hides slow or uneven reads, and uses more
+            memory. The video lane keeps at least 16 clips in flight, or 32 with hybrid decoding.
+        max_batches_out: How many finished batches each lane may hold (default 4). Lower it to save memory when batches
+            are large. If your loop keeps more batches than this, for example to accumulate gradients, forebay
+            allocates more instead of waiting.
+        prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop on helper threads.
+            The default is 2, or 0 when the pipeline has Python functions that hold the GIL, which then run in the
+            loop's thread. Each prefetched batch needs two more output buffers."""
 
     threads: int | None = None
     lookahead: int | None = None
@@ -68,42 +57,39 @@ class Loader:
 
 @dataclass(frozen=True)
 class IO:
-    """Control how many reads can run concurrently and how large each request can be.
+    """Set how many reads run at once, how large they are, and whether remote data is cached locally.
+
+    ```python
+    # Keep up to 200 GB of a remote dataset on local disk.
+    tuning = forebay.Tuning(
+        io=forebay.tuning.IO(cache_mb=200_000, cache_dir="/nvme/forebay")
+    )
+    pipe = pipe.to_torch("cuda:0", tuning=tuning)
+    ```
+
+    None of these settings changes the batches. [Reuse and caching](../concepts/reuse.md) explains the cache, and
+    [Memory and caching](../concepts/memory.md) the read arena.
 
     Args:
-        io_limit: The number of IO requests in flight at once (default 16). For a remote store, about the
-            store's latency multiplied by the request rate you want.
-        io_threads: The worker threads of a lane's IO runtime, which also copy page-cache hits and run
-            transfers. Raise it when IO is the limiting stage and cores are idle.
-        part_mb: The size in MiB above which a read is split into parts fetched in parallel (default 8).
-            Smaller parts spread one large read over more connections or threads; larger parts reduce the
-            overhead per request.
-        max_inflight_mb: The MiB requested but not yet received, at most (default 512). Set it to about the
-            target bandwidth multiplied by the round-trip time.
-        inline_first: Poll a read of one part once on the calling task before handing it to the runtime
-            (default off; on in the token lane). This helps readers of many small reads whose data is in the page
-            cache, and hurts callers that issue many large reads from one task.
-        read_arena_mb: Each lane's read arena, in MiB: the host memory the bytes of reads in flight land in, taken in
-            full when the lane starts. By default the image and audio lanes size it from the batches in flight
-            (twice their bytes, 32 to 256 MiB, for local item reads), and the other lanes and remote reads use
-            256 MiB (the Python stage 512 MiB); window plans use at least `StorageWindow.memory_mb`. On a GPU the tensor
-            lane's arena is pinned. Lower it when host memory is short; raise it when many large items are in
-            flight. A window plan needs at least `4 x (pool_mb + block_mb) + 2 x block_mb`: a smaller value raises
-            when the pipeline starts.
-        cache_mb: A local cache of a remote dataset's reads, in MiB (default 0, off). A later epoch or run reads
-            the cached items from the cache instead of the store. A full cache drops the items the plan reads
-            furthest ahead, and does not keep an item read later than all of those, so a cache smaller than the
-            dataset holds the items needed soonest. Window plans keep each block's reads, and video keeps its
-            clips' bytes in 1 MiB pieces of each video. Image clips read without it. The batches never depend on
-            it.
-        cache_store: Where the cache keeps the items (default `forebay.CacheStore.DISK`): files on local disk,
-            host memory for this run (`RAM`), or files the tensor lane reads straight into GPU memory
-            (`GPU_DIRECT`).
-        cache_dir: The directory of a cache on disk (default `~/.cache/forebay/data`). Each dataset gets its own
-            directory inside it, which later runs use again. The processes of one machine can share it.
-        cache_prefetch: Fetch the plan's coming reads into the cache while the lane's own reads leave the store
-            idle (default on). Only items the cache would keep are fetched, up to an epoch ahead.
-    """
+        io_limit: The number of requests in flight at once (default 16). For an object store, start from its latency
+            multiplied by the request rate you need: 50 ms at 1,000 requests per second needs 50.
+        io_threads: The threads that run IO. Raise it when reading is the bottleneck and cores are idle.
+        part_mb: Split reads larger than this many MiB into parts fetched at the same time (default 8).
+        max_inflight_mb: The most data requested but not yet received, in MiB (default 512). Set it to about the
+            bandwidth multiplied by the round-trip time.
+        read_arena_mb: The host memory that each lane reads into, in MiB, allocated when the lane starts. By default it is
+            sized from the batches in flight for local images and audio (32 to 256), and is 256 otherwise, or 512 for
+            `.python`. Window plans need at least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller value
+            raises.
+        inline_first: Try each small read on the calling thread first. This helps when many small reads are already in
+            the page cache, and hurts when reads are large. On by default only for tokens.
+        cache_mb: Cache this many MiB of a remote dataset locally (default 0, off). When the cache is full, it keeps the
+            data that the plan needs soonest.
+        cache_store: Where the cache is kept: on disk (`CacheStore.DISK`, the default), in memory (`RAM`), or on disk and
+            read directly into GPU memory (`GPU_DIRECT`).
+        cache_dir: The directory of an on-disk cache (default `~/.cache/forebay/data`). Later runs reuse it, and several
+            processes can share it.
+        cache_prefetch: Fill the cache ahead of time when the store is idle (default on)."""
 
     io_limit: int | None = None
     io_threads: int | None = None
@@ -203,42 +189,34 @@ class Tensor:
 
 @dataclass(frozen=True)
 class Pools:
-    """Size the host memory pools that keep decoded data for reuse.
+    """Keep decoded data in host memory, so that later uses of it need no reading or decoding.
 
     Args:
-        decoded_pool_mb: The host decoded pool of the audio, patch and window lanes, in MiB (default 0, off). It
-            keeps a row's decoded audio, a volume's decompressed chunks when patches are decompressed on the CPU, or
-            an array's decoded chunks (`Pipeline.windows`), so that later uses skip reading and decoding. When it is
-            full it drops the value the plan uses furthest ahead. The output never depends on the pool. `plan_view()`
-            models the audio and patch lanes' hits in the `pool_hit` column.
-    """
+        decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default 0, off). When it is
+            full, it drops the data that the plan needs furthest ahead. The batches do not depend on it."""
 
     decoded_pool_mb: int | None = None
 
 
 @dataclass(frozen=True)
 class Stages:
-    """Tune the built-in stages when they run on the CPU.
+    """Set the threads that run transforms on a CPU pipeline.
 
     Args:
-        threads: The worker threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` on a CPU
-            pipeline. The default is the process's cores. The pool belongs to the pipeline and is separate from
-            the lanes' decode threads. GPU pipelines do not use it.
-    """
+        threads: The threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` (default: all of the process's cores).
+            They are separate from the decode threads. GPU pipelines do not use them."""
 
     threads: int | None = None
 
 
 @dataclass(frozen=True)
 class Python:
-    """Tune the Python lane (`Pipeline.python`), a decode lane (`Pipeline.lane`) and a window lane (`Pipeline.windows`).
+    """Tune the lanes that run on Python-managed threads: `.python`, `.lane` and `.windows`.
 
     Args:
-        threads: The threads that call `fn`, or that run the decoder or cut the windows (default 8).
-        lookahead: The steps planned ahead (default 4).
-        steps_in_flight: The steps whose reads run at once (default 2). With 1, each step's reads start after
-            the previous step's finish.
-    """
+        threads: The threads that call your function, run the decoder or cut the windows (default 8).
+        lookahead: How many steps ahead to plan (default 4).
+        steps_in_flight: How many steps to read at once (default 2)."""
 
     threads: int | None = None
     lookahead: int | None = None
@@ -247,12 +225,10 @@ class Python:
 
 @dataclass(frozen=True)
 class Text:
-    """Tune one `.text` stage. Pass it in `Tuning.text`, keyed by the stage's output name.
+    """Tune one `.text` stage. Pass it as `Tuning(text={out: Text(...)})`, where `out` is the key of the tokens.
 
     Args:
-        workers: The processes that tokenize batches in parallel. The default, 0, tokenizes on the thread that
-            iterates the pipeline.
-    """
+        workers: The number of processes that tokenize. The default, 0, tokenizes without extra processes."""
 
     workers: int | None = None
 
@@ -266,41 +242,39 @@ _ENUMS: dict[tuple[str, str], type[Option]] = {("io", "cache_store"): CacheStore
 
 @dataclass(frozen=True)
 class Tuning:
-    """Every knob that changes how fast the loader runs and never what it delivers, in sections.
+    """Settings that change how fast a pipeline runs, and never what it delivers.
 
-    The best values depend on the machine (cores, cache sizes, memory and PCIe bandwidth, NIC, store latency):
-    measure them with [`forebay.tune`][forebay.tune], save them with `save`, and pass the loaded tuning to an
-    output (`pipe.to_torch(tuning=)`). Every field defaults to `None`, which keeps the default. Files are read
-    only when you call `load` (no environment variables, no implicit config). `Pipeline.explain()` shows the
-    tuning in effect.
+    The best values depend on the machine. [`forebay.tune`][forebay.tune] measures them:
 
     ```python
-    t = forebay.Tuning(
+    report = forebay.tune(pipe.to_torch("cuda:0"))
+    report.tuning.save("tuning.json")
+
+    pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("tuning.json"))
+    ```
+
+    You can also set them yourself. Settings that you leave out keep their defaults:
+
+    ```python
+    tuning = forebay.Tuning(
         loader=forebay.tuning.Loader(threads=12),
-        image=forebay.tuning.Image(staging_buffers=8),
-        text={"caption": forebay.tuning.Text(workers=4)},
-    )
-    rep = forebay.tune(pipe)  # measured on this machine and pipeline
-    rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
-    pipe = pipe.to_torch(
-        "cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json")
+        text={"caption_tokens": forebay.tuning.Text(workers=4)},
     )
     ```
 
-    A knob is named by its section and field, `"loader.threads"` (`"text.caption.workers"` for a text
-    stage): in `set()`, in `forebay.tune`'s grid and report, and in saved files.
+    Reports, saved files and `tune`'s grid write a setting as its section and name, such as `loader.threads`. See
+    [Tuning](../concepts/tuning.md).
 
     Args:
-        loader: [`Loader`][forebay.tuning.Loader]: threads, look-ahead, batches out, prefetch.
-        io: [`IO`][forebay.tuning.IO]: concurrency, the IO runtime, request sizes.
-        image: [`Image`][forebay.tuning.Image]: the image lane's staging, decode queue, nvJPEG, GPU pool.
-        video: [`Video`][forebay.tuning.Video]: NVDEC sessions, CPU decoders, hybrid decode, GPU pool.
-        tensor: [`Tensor`][forebay.tuning.Tensor]: the tensor lane's streaming.
-        pools: [`Pools`][forebay.tuning.Pools]: host decoded pools (audio, patches).
-        stages: [`Stages`][forebay.tuning.Stages]: the built-in stages' threads on the CPU.
-        python: [`Python`][forebay.tuning.Python]: the Python lane.
-        text: [`Text`][forebay.tuning.Text] per `.text` stage, by its output name.
-    """
+        loader: Threads and prefetching. See [`Loader`][forebay.tuning.Loader].
+        io: Reads and the local cache. See [`IO`][forebay.tuning.IO].
+        image: The image lane. See [`Image`][forebay.tuning.Image].
+        video: The video lane. See [`Video`][forebay.tuning.Video].
+        tensor: The tensor lane. See [`Tensor`][forebay.tuning.Tensor].
+        pools: Decoded data kept in host memory. See [`Pools`][forebay.tuning.Pools].
+        stages: Transforms on the CPU. See [`Stages`][forebay.tuning.Stages].
+        python: The `.python`, `.lane` and `.windows` lanes. See [`Python`][forebay.tuning.Python].
+        text: One [`Text`][forebay.tuning.Text] per `.text` stage, by the key of its tokens."""
 
     loader: Loader = field(default_factory=Loader)
     io: IO = field(default_factory=IO)
@@ -396,14 +370,14 @@ class Tuning:
         return {k: v for k, v in kw.items() if v is not None}
 
     def save(self, path: str, note: str | None = None) -> str:
-        """Write the set knobs to a JSON file (sections as objects), creating its directory.
+        """Write the settings to a JSON file. Settings left at their defaults are not written.
 
         Args:
-            path: Destination; `~` is expanded.
-            note: Free text stored beside the tuning (for example the machine and pipeline it was measured on).
+            path: The file. `~` is expanded, and missing directories are created.
+            note: A note to store with them, such as the machine they were measured on.
 
         Returns:
-            The expanded path written."""
+            The path written."""
         nested: dict[str, Any] = {}
         for knob, v in self.set().items():
             *keys, last = knob.split(".")
@@ -419,16 +393,16 @@ class Tuning:
 
     @staticmethod
     def load(path: str) -> Tuning:
-        """Read a tuning saved by `save`.
+        """Read settings written by [`save`][forebay.Tuning.save].
 
         Args:
-            path: JSON file; `~` is expanded.
+            path: The file. `~` is expanded.
 
         Returns:
-            The loaded `Tuning`.
+            The settings.
 
         Raises:
-            ValueError: The file has sections or keys that are not `Tuning`'s."""
+            ValueError: The file contains a setting that forebay does not have."""
         with open(os.path.expanduser(path)) as f:
             d = json.load(f)
         d = d.get("tuning", d)
@@ -476,19 +450,17 @@ class Trial:
 
 @dataclass
 class TuneReport:
-    """The result of `forebay.tune`: the best tuning found and every trial behind it.
+    """What [`forebay.tune`][forebay.tune] measured.
 
     Args:
-        tuning: The best `Tuning` found; save it with `Tuning.save`.
-        baseline: Samples/s with the starting tuning.
-        best: Samples/s with `tuning`.
-        unit: Unit of the rates (`"samples/s"`).
-        trials: One `Trial` per knob value measured or rejected.
-        gbps: Delivered GB/s of device tensors, keyed by the string of each tuning measured.
-        ram_budget_gb: Host RAM in GB a trial may add (`forebay.tune(ram_budget_gb=)`).
-        notes: Settings `tune` does not measure but suggests: for a remote dataset without a cache, the cache to add
-            (it pays off from the second epoch, past what `tune` runs, and is the user's choice).
-    """
+        tuning: The best settings found.
+        baseline: The rate with the settings it started from.
+        best: The rate with `tuning`.
+        unit: The unit of the rates.
+        trials: Every value that was tried, with its rate and memory use.
+        gbps: The data delivered to the GPU by each tuning tried, in GB/s.
+        ram_budget_gb: The host memory that a trial was allowed to add, in GB.
+        notes: Suggestions that `tune` does not measure, such as a cache for a remote dataset."""
     tuning: Tuning
     baseline: float
     best: float
@@ -705,37 +677,37 @@ def _out_of_memory(e: BaseException) -> bool:
 def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
          repeats: int = 2, min_gain: float = 0.03, min_seconds: float = 3.0,
          ram_budget_gb: float | None = None) -> TuneReport:
-    """Measure this machine's best IO knobs on `pipe`.
+    """Find the fastest settings for a pipeline on this machine, by measuring them.
 
-    Knobs are swept one at a time, `repeats` runs per value, taking the median. A value replaces the
-    current one only if it is `min_gain` faster. Data that the real run reads warm (page cache)
-    should be warm here too. A trial past the RAM budget stops early and is not a candidate, nor
-    are the knob's larger values (grids ascend: deeper look-ahead and bigger windows only hold
-    more). Every trial reports the RAM it added in `TuneReport.trials`.
+    ```python
+    report = forebay.tune(pipe.to_torch("cuda:0"))
+    print(report.text())
+    report.tuning.save("tuning.json")
+    ```
 
-    Tune the pipeline with its output call (`to_torch("cuda")`, `to_jax(...)`): a pipeline without one runs on
-    the CPU, where decode workers, look-ahead and the stages are sized differently, and its best values can slow the
-    GPU path down. Without an output device on a machine with a GPU, `tune` warns.
+    It changes one setting at a time and runs the pipeline with each value. A value is kept only if it is clearly faster. A
+    value that uses too much memory is rejected, along with the larger ones.
+
+    Tune the pipeline as it will run, with its output method, because the best settings for a GPU and a CPU differ. If
+    training reads from the page cache, warm the cache first. See [Tuning](../concepts/tuning.md).
 
     Args:
-        pipe: The pipeline to tune, as it will run.
-        grid: Dotted knob name (`"loader.threads"`) to the values to try, in sweep order. Default:
-            `default_grid(pipe)`.
-        start: The tuning to start from (default: the pipeline's own, else all defaults).
-        batches: Batches measured per run, at least.
-        warmup: Batches run before the clock starts.
-        repeats: Runs per value; the median is used.
-        min_gain: Fraction by which a value must beat the best so far to be kept.
-        min_seconds: Each run lasts at least this long.
-        ram_budget_gb: Host RAM in GB a trial may add. Default: a quarter of the RAM available when
-            tuning starts, cgroup limits included.
+        pipe: The pipeline.
+        grid: The values to try for each setting, such as `{"loader.threads": [4, 8, 12]}`. `None` chooses them for this
+            pipeline.
+        start: The settings to start from. `None` uses the pipeline's own.
+        batches: The fewest batches per run.
+        warmup: The batches before the clock starts.
+        repeats: The runs per value. The median counts.
+        min_gain: How much faster a value must be to be kept, as a fraction.
+        min_seconds: The shortest run, in seconds.
+        ram_budget_gb: The most host memory that a trial may add, in GB. `None` allows a quarter of what is free.
 
     Returns:
-        A `TuneReport`; its `tuning` is the best found.
+        The report. Its `tuning` holds the best settings.
 
     Raises:
-        RuntimeError: A trial failed for a reason other than running out of GPU memory.
-    """
+        RuntimeError: A run failed for another reason than a full GPU."""
     if getattr(pipe, "_device", None) is None and not getattr(pipe, "_devices", ()):
         from forebay.capabilities import gpu_available
 

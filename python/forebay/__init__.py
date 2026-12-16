@@ -6474,17 +6474,25 @@ def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
 
 
 def source_rows(x: Pipeline | Dataset | Pack) -> I64:
-    """Map each row to its row in the original dataset.
+    """Map the rows of a primed dataset to the rows of the original.
 
-    For side tables (boxes, landmarks, units) keyed by the original row: the identity for a dataset as
-    ingested, the primed dataset's permutation for a primed dataset (`forebay.prime` records `source_row`). In a map stage:
-    `table[source_rows(pipe)[batch["row"]]]`.
+    Use it when a table of your own, such as boxes or landmarks, is in the order of the original dataset:
+
+    ```python
+    source = forebay.source_rows(pipe)
+
+    def attach_boxes(batch):
+        batch["boxes"] = boxes[source[batch["row"]]]
+        return batch
+    ```
+
+    For a dataset that was not primed, each row maps to itself.
 
     Args:
-        x: A Pipeline, Dataset or Pack.
+        x: A pipeline, dataset or pack.
 
     Returns:
-        `int64 [rows]`."""
+        An int64 array with the original row of each row."""
     import numpy as np
 
     from forebay.annotations import attributes
@@ -6498,32 +6506,34 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
 
 
 def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | None = None) -> None:
-    """Set process-wide debug switches.
+    """Turn on debugging aids for all pipelines of this process.
+
+    Arguments that you leave out keep their current setting.
 
     Args:
-        log: `True`: print why each item was skipped or failed.
-        verify: `True`: check every video clip's frames against a separate decode (slow; tests).
-        no_skip: `True`: feed every packet (no non-reference picture skipping)."""
+        log: Print why each failed or skipped sample could not be read.
+        verify: Check every video clip against a second, independent decode. This is slow.
+        no_skip: Decode video pictures that could be skipped because no other picture needs them."""
     _forebay.set_debug(log, verify, no_skip)
 
 
 @contextlib.contextmanager
 def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generator[None]:
-    """Record what the pipelines do inside the `with` block, as a Chrome trace.
-
-    The trace is written to `path` as Chrome trace JSON, which ui.perfetto.dev opens. It shows each item's decode
-    and extra spans on the decode threads, the lanes' waits and uploads, and, on the thread that iterates the
-    pipeline, `python.wait`, time blocked on the loader, against `python.step`, your training step between batches.
-    Under Nsight Systems, the same spans appear as NVTX ranges in the domain "forebay", without this call.
+    """Record a timeline of the pipelines that run inside the `with` block.
 
     ```python
     with forebay.trace("run.json"):
-        for step, batch in pipe: ...
+        for step, batch in pipe.epoch(0):
+            train(batch)
     ```
 
+    Open the file at [ui.perfetto.dev](https://ui.perfetto.dev). It shows the work of the decode threads and the uploads. On
+    your own thread, `python.wait` is time spent waiting for data, and `python.step` is your training step. Nsight Systems
+    shows the same events without this call.
+
     Args:
-        path: The output file.
-        max_events: The most spans to record. Spans beyond it are dropped, with a warning."""
+        path: The file to write, in Chrome's trace format.
+        max_events: The most events to record. Later ones are dropped, with a warning."""
     _forebay.trace_start(max_events)
     _TRACING[0] = True
     try:

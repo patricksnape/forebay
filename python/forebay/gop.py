@@ -230,44 +230,37 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
 def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = None, tmpdir: str | None = None,
                endpoint: str | None = None,
                rows: Iterable[int] | None = None, column: str | None = None) -> GopReport:
-    """Measure each candidate keyframe interval on a sample of the dataset, and choose one for `pipe`.
+    """Find the best interval between keyframes for re-encoding a pipeline's videos, by measuring it.
 
-    A shorter interval, or GOP, means less decoding: a clip that starts at a random time is decoded from the
-    keyframe before its start, and a clip that spans several groups decodes each from its keyframe. It also
-    means more intra frames, and so more bytes. The balance depends on the clips (their frames, stride, frame
-    rate, spread and alignment) and on the encoder, so Forebay measures it instead of modelling it.
-
-    `spec.sample` videos are re-encoded at every candidate interval with the prime's settings. The pipeline's
-    own planner then plans `spec.steps` of the same clips over each re-encode with `plan_view(resolve=True)`,
-    which counts the decoded frames exactly from the media, including the B-frames the lane skips. The choice is
-    the interval with the cheapest decode, costed as NVDEC costs it (frames multiplied by a fixed cost plus the
-    pixels), among those whose bytes stay within `spec.budget` times the smallest re-encode. A tie goes to the
-    longer interval.
+    Decoding a clip has to start at the keyframe before it. Keyframes that are close together save decoding, and make files
+    larger. The best balance depends on the length and position of the clips.
 
     ```python
-    # the table, without priming
-    report = forebay.gop.choose_gop(
-        pipe, forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)
-    )
+    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO)
+    report = forebay.gop.choose_gop(pipe, spec)
     print(report.text())
     ```
 
+    forebay encodes a few videos at each candidate interval, and counts the frames that the pipeline's clips would decode.
+    It chooses the interval that is cheapest to decode, among those whose files stay within `spec.budget` times the smallest.
+
+    [`prime_for`][forebay.priming.prime_for] does this for you.
+
     Args:
-        pipe: A pipeline with a video lane.
-        spec: The transcode whose candidates, budget and encoder to measure. `None` means `Video()`.
-        src: The dataset to sample. `None` means `pipe`'s source.
-        tmpdir: The scratch directory for the re-encodes. `None` means the system's temporary directory.
-        endpoint: The object-store endpoint. `None` means the source's.
-        rows: The dataset rows to sample from; a prime passes the rows it writes. `None` means every row.
-        column: The video column to measure, one of the pipeline's `.video(column=)`. `None` means the first.
+        pipe: A pipeline that reads videos.
+        spec: The encoding settings, including the candidate intervals. `None` uses `forebay.writer.Video()`.
+        src: The dataset to take videos from. `None` uses the pipeline's.
+        tmpdir: A directory for temporary files. `None` uses the system's.
+        endpoint: The URL of an S3-compatible service. `None` uses the dataset's.
+        rows: The rows to choose videos from. `None` uses all of them.
+        column: The video column. `None` uses the pipeline's first.
 
     Returns:
-        A `GopReport`, whose `chosen` is the chosen interval in seconds.
+        The measurements. `chosen` is the best interval, in seconds.
 
     Raises:
-        ValueError: `pipe` has no video lane.
-        RuntimeError: The encoder is x264 and `spec.ffmpeg` is not available.
-    """
+        ValueError: The pipeline reads no videos.
+        RuntimeError: The encoder is x264, and the ffmpeg program was not found."""
     import concurrent.futures as cf
 
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX

@@ -57,15 +57,14 @@ NVDEC_FPS_720P = 1227.0
 
 
 class Ceiling(TypedDict):
-    """The IO-free limit measured by `Pipeline.ceiling()`.
+    """The speed limit measured by [`Pipeline.ceiling`][forebay.Pipeline.ceiling].
 
     Attributes:
-        step_ms: Milliseconds per step with nothing read or decoded.
-        samples_per_s: The same as a rate; speeding the loader past it gains nothing.
-        batch: Samples per batch.
-        with_step: Whether a training `step` was run (else: the delivery rate of cached batches).
-        maps: Number of `.map` transforms applied each step.
-    """
+        step_ms: The time per step when nothing is read or decoded.
+        samples_per_s: The same limit as a rate.
+        batch: The number of samples per batch.
+        with_step: Whether your training step was included.
+        maps: The number of `.map` functions that ran in each step."""
 
     step_ms: float
     samples_per_s: float
@@ -75,20 +74,17 @@ class Ceiling(TypedDict):
 
 
 class Estimate(TypedDict):
-    """The result of `PlanView.estimate()`: per-step times and the throughput model.
+    """An estimate of throughput, from [`PlanView.estimate`][forebay.plan_view.PlanView.estimate].
 
     Attributes:
-        io_ms: Per-step IO time (ms).
-        decode_ms: Per-step decode time (ms).
-        h2d_ms: Per-step host-to-GPU time (ms).
-        bound_ms: Per-step time of the slowest stage, for plotting.
-        samples_per_s: Throughput over the viewed steps: the binding stage's rate.
-        stage_samples_per_s: Each stage's own samples/s (`io`, `decode`, `train`, `h2d`), so you can
-            see where speedups stop paying.
-        binding: The stage whose summed time is largest.
-        model: The model's parameters (`nvdec` source, `latency_ms`, `bandwidth_gbps`, `concurrency`,
-            `decode_ms_per_sample`, `decode_threads`, `step_ms`).
-    """
+        io_ms: The read time of each step.
+        decode_ms: The decode time of each step.
+        h2d_ms: The time each step takes to copy to the GPU.
+        bound_ms: The time of the slowest stage of each step.
+        samples_per_s: The overall rate.
+        stage_samples_per_s: The rate each stage could reach alone: `io`, `decode`, `train` and `h2d`.
+        binding: The stage that limits the overall rate.
+        model: The parameters that were used."""
 
     io_ms: F64
     decode_ms: F64
@@ -114,120 +110,34 @@ class EstimateKw(TypedDict, total=False):
 
 
 class PlanView:
-    """Planned samples and steps as columns of NumPy arrays. Create one with `Pipeline.plan_view()`.
-
-    Use a view for plots, plan comparisons and throughput estimates. `samples` has one entry per planned sample
-    and `steps` one per step. Every lane's samples have `step`, `slot`, `position` and `epoch`; the other columns
-    depend on the lane, `kind`.
-
-    **Image** (`Lane.IMAGE`)
-
-    | samples | meaning |
-    |---|---|
-    | `unit`, `row` | the planned unit, and the first dataset row it reads |
-    | `rows` | the rows read: more than one for clips of frames |
-    | `label`, `bytes` | the label and the bytes read |
-    | `copy` | in a window plan, which use of the row this is within the epoch |
-
-    | steps | meaning |
-    |---|---|
-    | `samples`, `reads`, `bytes`, `gets` | the step's samples, reads, bytes and GET requests |
-    | `merge_group` | the first step of the merge group whose GET requests also carry this step's reads |
-    | `fetched` | merged GET requests divided between the steps they serve, by bytes; in a window plan, a window's block reads count at its first step |
-    | `window`, `well_formed` | the window, and whether the batch satisfies the plan's rule |
-
-    **Audio** (`Lane.AUDIO`)
-
-    | samples | meaning |
-    |---|---|
-    | `row`, `bucket`, `bytes` | the row, its duration bucket and its bytes |
-    | `duration` | the clip's duration in the manifest, in seconds |
-    | `seconds` | the seconds delivered, after cutting to `max_seconds` or the window |
-    | `pool_hit` | whether the host decoded pool served the clip |
-
-    | steps | meaning |
-    |---|---|
-    | `bucket`, `samples`, `reads`, `bytes`, `gets`, `fetched` | as for images |
-    | `batch_seconds` | the length `T` of the `[B, C, T]` batch, in seconds |
-    | `audio_seconds`, `padded_seconds` | the seconds of audio, and of padding, in the batch |
-    | `pool_hits` | the uses served by the host decoded pool (`Tuning(decoded_pool_mb=)`) |
-    | `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the lane decodes a file whole before cutting its window |
-
-    **Tensor** (`Lane.TENSOR`)
-
-    | samples | meaning |
-    |---|---|
-    | `row`, `bytes` | the row and its bytes |
-    | `label` | the dataset's `label` column, or -1 without one |
-    | `ok` | whether every tensor has the configured size |
-
-    | steps | meaning |
-    |---|---|
-    | `samples`, `reads`, `bytes`, `fetched` | as for images |
-    | `gets` | one GET request per `part_size` segment of each tensor, because the lane streams tensors one at a time |
-
-    **Tokens** (`Lane.TOKENS`)
-
-    | samples | meaning |
-    |---|---|
-    | `source`, `source_epoch` | the window's source, and its pass over that source |
-    | `window` | the window's index in its source's stream (all epochs) |
-    | `token`, `row` | its first token in the source's stream, and the row (shard) that holds it |
-    | `chunk`, `bytes` | the chunk it is read with, and its bytes |
-
-    | steps | meaning |
-    |---|---|
-    | `samples` | the batch |
-    | `reads`, `gets` | the chunks first read for the step, one GET each |
-    | `bytes`, `fetched` | the bytes of those chunks |
-
-    **Video** (`Lane.VIDEO`)
-
-    | samples | meaning |
-    |---|---|
-    | `unit`, `row`, `copy`, `bucket` | the unit, the video's row, the use of the row, and the size bucket |
-    | `lo`, `hi` | the unit's span, in seconds |
-    | `draw` | the clip's draw, in `[0, 1)` |
-    | `duration`, `width`, `height` | the video's |
-    | `ok`, `t0`, `span` | with `resolve=True`: whether the clip can be planned, its start and its span, in seconds |
-    | `frames`, `decoded`, `decoded_upper` | with `resolve=True`: the frames shown, the frames the lane decodes, and every packet of the clip's GOP groups as an upper bound. `decoded` is exact where `decoded_exact` is set, from the clip's media, and scaled from that sample elsewhere |
-    | `gets`, `bytes`, `aligned`, `short` | with `resolve=True`: GET requests, bytes, whether the clip starts on a keyframe, and whether the video is shorter than the clip |
-
-    | steps | meaning |
-    |---|---|
-    | `bucket`, `samples` | the step's bucket and samples |
-    | `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` | decoded frames and pixels, GET requests and bytes; 0 unless `resolve=True` |
+    """The samples and steps of a plan, as tables. [`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns it.
 
     ```python
-    view = pipe.plan_view(steps=500)  # inspect the plan on the CPU
-    view.sql(
-        "SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5"
-    )
-    view.save("plan")  # Parquet: samples, steps, meta (+ estimate)
-    # numpy columns (pandas: view.to_pandas())
-    view.samples["label"], view.steps["gets"]
-    view.summary()  # distribution + request numbers
-    view.estimate(
-        latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5
-    )
-    pipe.plan_view(shuffle=forebay.Runs(64)).summary()  # compare another plan
+    view = pipe.plan_view(steps=500)
+    view.summary()  # label counts, requests, bytes
+    view.steps["gets"]  # a column, as a NumPy array
+    view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label")
+    view.save("plan")  # Parquet files
+    samples, steps = view.to_pandas()
     ```
 
+    `samples` has one entry per planned sample and `steps` one per step.
+    [Querying the plan](../guides/plan-view.md#the-columns-of-each-lane) lists the columns, which depend on the kind of
+    data.
+
     Args:
-        samples: One column per field, one entry per planned sample (stored as numpy arrays).
-        steps: One column per field, one entry per planned step (stored as numpy arrays).
-        source: The dataset URI.
-        batch: Samples per batch (per rank).
-        shuffle: The shuffle the plan used.
-        epoch_samples: Samples in one epoch.
-        ceiling: The IO-free limit from `Pipeline.ceiling()`, if it ran.
-        kind: The lane the columns describe.
-        resolved: Whether the video columns for requests and decoding were filled in (`resolve=True`).
+        samples: The columns of the samples table.
+        steps: The columns of the steps table.
+        source: The dataset's location.
+        batch: The samples per batch on this rank.
+        shuffle: The shuffle that was planned.
+        epoch_samples: The number of samples in an epoch.
+        ceiling: The result of [`Pipeline.ceiling`][forebay.Pipeline.ceiling], if it was measured.
+        kind: The kind of data, which decides the columns.
+        resolved: For video, whether the columns on decoding and requests were filled in (`resolve=True`).
 
     Attributes:
-        names: For each attribute joined in by `Pipeline.plan_view(columns=)`, the category name of each
-            code.
-    """
+        names: For each text column added with `plan_view(columns=)`, the values that its codes stand for."""
 
     def __init__(self, samples: Mapping[str, Sequence[Any] | NDArray], steps: Mapping[str, Sequence[Any] | NDArray], *,
                  source: str, batch: int, shuffle: ShuffleSpec, epoch_samples: int,
@@ -249,23 +159,18 @@ class PlanView:
         return f"PlanView({self.kind.value}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
     def tables(self, estimate: Estimate | None = None) -> dict[str, dict[str, Any]]:
-        """Return the view as tables for SQL, mapping each table's name to its columns.
+        """Return the view as a dict of tables, each a dict of columns.
 
-        The tables are:
-
-        - `samples` and `steps`, the view's columns;
-        - `meta`, one row holding the kind, source, batch, shuffle, `resolved` and `epoch_samples`, the ceiling's fields
-          as `ceiling.step_ms` and so on, and the summary's as `summary.gets_per_sample` and so on, with nested values
-          named like `summary.duration_s.50`;
-        - `estimate`, when an estimate is given: one row per step with `step`, `io_ms`, `decode_ms` and `bound_ms`. Its
-          model and per-stage rates are added to `meta` as `estimate.*`.
+        - `samples` and `steps` are the view's own tables.
+        - `meta` has one row, with the plan's settings, the ceiling (`ceiling.step_ms`, ...) and the summary
+          (`summary.gets_per_sample`, ...).
+        - `estimate`, when you pass one, has one row per step.
 
         Args:
-            estimate: A `PlanView.estimate()` result to include.
+            estimate: A result of [`estimate`][forebay.plan_view.PlanView.estimate] to include.
 
         Returns:
-            Each table's name mapped to its columns.
-        """
+            The tables, by name."""
         meta: dict[str, Any] = {"kind": self.kind.value, "source": self.source, "batch": self.batch,
                                 "shuffle": self.shuffle.value, "resolved": self.resolved,
                                 "epoch_samples": self.epoch_samples}
@@ -328,15 +233,12 @@ class PlanView:
         return pd.DataFrame(self.samples), pd.DataFrame(self.steps)
 
     def summary(self) -> JSON:
-        """Summarise the sample distribution and the request numbers of the viewed steps.
+        """Summarise which samples the steps use, and what they read.
 
         Returns:
-            A dict whose keys depend on the pipeline: labels for images, durations / buckets / padding
-            for audio, clip draws and decode work for video. Always `steps`, `samples`, `epochs`,
-            `epoch_fraction` and `distinct_units`; request numbers (`gets_per_step`,
-            `gets_per_sample`, `mb_per_get`, `over_read`) when the plan has them; with labels, `labels_missing`:
-            the labels the plan uses that the viewed steps never reach.
-        """
+            A dict. It always has `steps`, `samples`, `epochs`, `epoch_fraction` and `distinct_units`. `gets_per_step`,
+            `gets_per_sample`, `mb_per_get` and `over_read` describe the requests. The rest depends on the data, such as
+            label counts for images and padding for audio. `labels_missing` lists labels that these steps never reach."""
         sm, st = self.samples, self.steps
         n, steps = len(sm["step"]), len(st["step"])
         out = {
@@ -392,45 +294,47 @@ class PlanView:
                  concurrency: int | None = None, decode_ms_per_sample: float | None = None,
                  decode_threads: int = 1, step_ms: float | None = None,
                  decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> Estimate:
-        """Estimate the throughput of the viewed steps.
+        """Estimate the throughput of these steps, from the costs of reading, decoding and training.
 
-        The loader is pipelined: reads are prefetched, and decoding and upload overlap training. Over the viewed steps
-        it therefore runs at the pace of its slowest stage, the stage whose time summed over the steps is largest. The
-        per-step times are returned too, for plotting. Each stage's time per step is modelled as follows.
+        ```python
+        # An object store with 25 ms latency, and a 100 ms training step.
+        estimate = view.estimate(
+            latency_ms=25, bandwidth_gbps=1, concurrency=64, step_ms=100
+        )
+        print(estimate.samples_per_s, estimate.binding)
+        ```
 
-        - **IO**: the step's GET requests spread over `concurrency` streams, each paying `latency_ms`, plus its fetched
-          bytes at `bandwidth_gbps`. The defaults depend on the source: 25 ms, 1 GB/s and 64 streams for object
-          storage, and 0.1 ms, 3 GB/s and 16 streams for local files.
-        - **Decode**: the samples multiplied by `decode_ms_per_sample` and divided by `decode_threads`. For a resolved
-          video view without that cost, the NVDEC cost is modelled per frame, a fixed cost plus a cost per pixel, from
-          this machine's calibration (`python -m forebay.tools.calibrate`) or from defaults measured on an RTX 2060
-          SUPER. For audio, `decode_ms_per_audio_second` is applied to the seconds the step decodes,
-          `decoded_seconds`, which counts whole files and nothing for decoded-pool hits; FLAC takes about 0.27 ms per
-          audio second per thread on a Ryzen 5 3600. For patches, the samples are multiplied by `decode_ms_per_sample`
-          and by the share of each patch's chunks that must be decompressed, with pool hits free. Without a cost, decode
-          is not modelled, and `explain()` reports the measured cost instead.
-        - **Host to GPU**: the bytes at `h2d_gbps`. Tensor lanes copy their bytes across PCIe as they are read.
-        - **Training**: `step_ms`, by default the measured `Pipeline.ceiling()`.
+        Reading, decoding, copying to the GPU and training overlap, so the slowest of them sets the pace. Each stage is
+        modelled as:
+
+        | stage | time per step |
+        |---|---|
+        | read | requests x `latency_ms`, divided over `concurrency` streams, plus bytes at `bandwidth_gbps` |
+        | decode | samples x `decode_ms_per_sample`, divided over `decode_threads` |
+        | copy to the GPU | bytes at `h2d_gbps` |
+        | train | `step_ms` |
+
+        Without `decode_ms_per_sample`, decoding is estimated only for video, from a calibration of the GPU's decoder, and left
+        out for other data. Audio uses `decode_ms_per_audio_second` instead. Patches count only the chunks that have to be
+        decompressed. Data that a decoded pool already holds costs nothing.
 
         Args:
-            latency_ms: The latency of each request. The default depends on the source, as above.
-            bandwidth_gbps: The fetch bandwidth, in GB/s. The default depends on the source.
-            concurrency: The requests in flight. The default depends on the source.
-            decode_ms_per_sample: The decode time per sample per thread, in ms. `None` models video and leaves the
-                other lanes unmodelled.
-            decode_threads: The decode threads that share the per-sample cost.
-            step_ms: The training time per step, in ms. `None` uses the measured ceiling, or 0 without one.
-            decode_ms_per_audio_second: The audio decode time per second of audio per thread, in ms.
-            h2d_gbps: The host-to-GPU bandwidth, in GB/s. The default is this machine's calibrated pinned bandwidth,
-                or 12.
+            latency_ms: The time to the first byte of a request. The default is 25 for object storage and 0.1 for local
+                files.
+            bandwidth_gbps: The read bandwidth, in GB/s. The default is 1 for object storage and 3 for local files.
+            concurrency: The number of requests in flight. The default is 64 for object storage and 16 for local files.
+            decode_ms_per_sample: The time one thread takes to decode a sample.
+            decode_threads: The number of decode threads.
+            step_ms: The time of a training step. `None` uses the result of
+                [`Pipeline.ceiling`][forebay.Pipeline.ceiling], or 0 if it was not measured.
+            decode_ms_per_audio_second: The time one thread takes to decode a second of audio.
+            h2d_gbps: The bandwidth from host to GPU, in GB/s. `None` uses this machine's calibration, or 12.
 
         Returns:
-            An `Estimate`: per-step arrays `io_ms`, `decode_ms`, `h2d_ms` and `bound_ms`, the overall `samples_per_s`,
-            the `binding` stage, and each stage's own samples/s.
+            The estimate. `samples_per_s` is the overall rate, and `binding` names the stage that limits it.
 
         Raises:
-            ValueError: A video view was not planned with `resolve=True`, and no `decode_ms_per_sample` is given.
-        """
+            ValueError: A video view was planned without `resolve=True`, and `decode_ms_per_sample` is not given."""
         remote = "://" in self.source
         lat = latency_ms if latency_ms is not None else (25.0 if remote else 0.1)
         bw = (bandwidth_gbps if bandwidth_gbps is not None else (1.0 if remote else 3.0)) * 1e9

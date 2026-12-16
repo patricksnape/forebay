@@ -34,18 +34,22 @@ IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF, Codec
 
 @dataclass(frozen=True)
 class Kind:
-    """What a column holds: how its bytes decode, how it transforms, and (raw tensors) its layout.
+    """Describe what a column holds, so that forebay knows how to decode and transform it.
+
+    ```python
+    # The "mask" column holds PNG label maps: never blend their values when resizing.
+    mask = forebay.kinds.Kind(forebay.Codec.PNG, forebay.Role.MASK)
+    forebay.kinds.set_kinds(ds, {"mask": mask})
+    ```
 
     Args:
-        codec: How the bytes decode ([`forebay.Codec`][forebay.Codec]).
-        role: How the column behaves under joint geometric transforms ([`forebay.Role`][forebay.Role]).
-        dtype: Element type of a raw tensor: an [`forebay.DType`][forebay.DType] or a NumPy / torch / JAX dtype.
-            `None`: variable or decoded.
-        shape: Shape of a raw tensor. `None`: variable or decoded.
+        codec: The format of the bytes.
+        role: How the column follows the image's crops, flips and resizes.
+        dtype: For raw tensors, the type of the elements. `None` when it varies or the codec defines it.
+        shape: For raw tensors, the shape. `None` when it varies or the codec defines it.
 
     Raises:
-        TypeError: `codec`, `role` or `dtype` is a string or of the wrong type.
-    """
+        TypeError: An argument has the wrong type, such as a string."""
     codec: Codec = Codec.OPAQUE
     role: Role = Role.NONE
     dtype: DType | None = None
@@ -107,15 +111,17 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
 
 
 def kinds(ds: "str | Dataset | Pack", endpoint: str | None = None) -> dict[str, Kind]:
-    """The kinds of a dataset's columns: the manifest's inferred kinds, overridden by `set_kinds`.
+    """Return the kind of each column of a dataset.
+
+    forebay works them out from file extensions when it indexes a dataset. Those you record with
+    [`set_kinds`][forebay.kinds.set_kinds] take precedence.
 
     Args:
-        ds: A dataset or pack, or its URI.
-        endpoint: The S3 endpoint of a URI on an S3-compatible store (a `Dataset` carries its own).
+        ds: The dataset, or its location.
+        endpoint: The URL of an S3-compatible service, if `ds` is a location on one.
 
     Returns:
-        `{column: Kind}`.
-    """
+        `{column: Kind}`."""
     from forebay.tools import _manifest as M
 
     uri = ds if isinstance(ds, str) else ds.uri
@@ -144,21 +150,20 @@ def _overrides(dest: str, endpoint: str | None) -> JSON:
 
 
 def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
-    """Record kinds for columns, merged with the ones recorded before: a new manifest version holding `kinds.arrow`.
+    """Record the kinds of some columns with the dataset.
 
-    Later versions of the dataset (an index again, a prime) keep the recorded kinds.
+    Other columns keep theirs. The kinds are kept when the dataset is indexed again or primed.
 
     Args:
-        ds: A dataset or pack, or its URI (local or `s3://`; `http` is read-only).
-        mapping: `{column: Kind}` to record.
+        ds: The dataset, or its location. It must be writable, so not `http(s)://`.
+        mapping: `{column: Kind}`.
 
     Returns:
-        `kinds(ds)`, after the update.
+        The kinds of all columns.
 
     Raises:
-        TypeError: A value of `mapping` is not an `forebay.kinds.Kind`.
-        ValueError: The dataset is read-only (`http`).
-    """
+        TypeError: A value is not a `forebay.kinds.Kind`.
+        ValueError: The dataset is read-only."""
     from forebay.tools import _manifest as M
 
     from forebay import _table

@@ -55,18 +55,16 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class File:
-    """A file column of [`forebay.index.table`][forebay.index.table].
+    """A column of files, for [`forebay.index.table`][forebay.index.table].
 
-    Each row's value is a path / URI (relative ones resolve against `root`), or a
-    `(path, offset, length)` tuple that overrides `offset` and `length` for that row.
+    Each value is a path, or `(path, offset, length)` to read only part of a file.
 
     Args:
-        offset: Bytes to skip at the start of each file (a header, e.g. `12` for a `.flo` payload).
-        length: Bytes to read after `offset`. `None`: to the end of the file.
-        root: The directory or URI relative paths resolve against. `None`: the dataset.
-        kind: The [`Kind`][forebay.kinds.Kind] of the column. `None`: inferred from the first file's extension.
-        path: Fields to read from each file's path (`forebay.index.Template`), added as columns. `None`: none.
-    """
+        offset: The bytes to skip at the start of every file, such as 12 for the header of a `.flo` file.
+        length: The bytes to read. `None` reads to the end.
+        root: The directory or URI that relative paths start from. `None` uses the dataset's.
+        kind: What the files hold. `None` infers it from the extension.
+        path: A [`Template`][forebay.index.Template] that reads more columns from each path."""
 
     offset: int = 0
     length: int | None = None
@@ -84,43 +82,44 @@ def _resolve(v: str, root: str) -> str:
 def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]", files: Mapping[str, File],
                 scalars: Sequence[str] | None = None, out: str | None = None, endpoint: str | None = None,
                 key: str | None = None) -> Indexed:
-    """Index a table whose columns are files or byte ranges, and write its manifest.
-
-    The `files` columns become blob columns; the other columns become scalar columns (attributes:
-    `where` / weights / rules / `.fields()`). Local video file columns also get a `<column>_index`
-    sidecar column (forebay's media index per file, under `DATASET/_forebay_media/`) and, for the
-    first video column, the planner columns `duration`, `fps`, `frames`, `width`, `height` and
-    `video_codec`. The first local image column (JPEG, PNG, AVIF) gets `width` and `height` from each file's
-    header, unless the rows give them.
+    """Index a table in which each row refers to one or more files.
 
     ```python
-    index_table(
-        "sintel/",
-        rows,
-        files={"img1": File(), "img2": File(), "flow": File(offset=12)},
-    )
+    rows = {
+        "img1": ["a/0.png", "a/1.png"],
+        "img2": ["a/1.png", "a/2.png"],
+        "flow": ["a/0.flo", "a/1.flo"],
+    }
+    files = {
+        "img1": forebay.index.File(),
+        "img2": forebay.index.File(),
+        "flow": forebay.index.File(offset=12),  # skip the header
+    }
+    indexed = forebay.index.table("data/sintel", rows, files=files)
+    plan = forebay.Plan(indexed.dataset, global_batch_size=8)
     ```
 
+    The files stay where they are. Columns that are not files become attributes, for filters, weights and
+    [`Pipeline.fields`][forebay.Pipeline.fields]. Image sizes are read from the headers of local files. For videos, forebay
+    also stores an index of the frames.
+
     Args:
-        dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://`
-            URL); relative file paths resolve against it, and all files must live in its store.
-        rows: A list of dicts, a dict of lists, or a `.csv` / `.parquet` / `.jsonl` path.
-        files: The file columns, `{column: File()}`. Empty for a table of values alone (a recommender's
-            interactions): its rows are planned and read with `Pipeline.fields`.
-        scalars: The columns to keep as scalar columns. `None`: every column that is not a file column.
-        out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
-        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
-        key: The row-key column. `None`: the first file column's paths, as `source` (with no file column, the
-            row numbers).
+        dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL. Relative paths in `rows` start
+            from here, and all files must be in the same store.
+        rows: A list of dicts, a dict of lists, or a `.csv`, `.parquet` or `.jsonl` file.
+        files: The columns that hold files. Leave it empty for a table of values only.
+        scalars: The other columns to keep. `None` keeps all of them.
+        out: Where to write the manifest, if the dataset is read over HTTP. `None` writes it to the dataset.
+        endpoint: The URL of an S3-compatible service.
+        key: The column that identifies rows. `None` uses the paths of the first file column, or row numbers if there are
+            no files.
 
     Returns:
-        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
-        `.manifest_path`.
+        The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
-        ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
-            the files are not all in the dataset's store.
-    """
+        ValueError: A column in `files` is missing from `rows`, an offset is past the end of its file, or a file is in
+            another store."""
     return _index_table(dataset_uri, rows, files, scalars, out, endpoint, key)
 
 
@@ -258,44 +257,36 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
 
 def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], column: str = "image",
                 path: Template | None = None, out: str | None = None, endpoint: str | None = None) -> Indexed:
-    """Index files as rows with one blob column, and write the manifest.
-
-    Relative paths resolve against the dataset. See
-    [`forebay.index.table`][forebay.index.table] for several file columns, byte ranges or
-    other labels.
+    """Index a collection of files, with one row per file.
 
     ```python
-    index_files(
-        "s3://bucket/ds",
-        "s3://bucket/ds/train/**/*.jpg",
-        path=forebay.index.IMAGE_FOLDER,
+    # One subfolder per class, as for torchvision's ImageFolder.
+    indexed = forebay.index.files(
+        "data/train", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
     )
+    plan = forebay.Plan(indexed.dataset, global_batch_size=256)
     ```
 
-    Args:
-        dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
-        files: A glob (`*`, `?`, `[`), the path of a `.txt` / `.lst` / `.list` file with one path / URL
-            per line (blank and `#` lines skipped), or a Python list of paths.
-        column: The blob column's name.
-        path: Fields to read from each file's path (`forebay.index.Template`): its named fields become
-            columns, and its label field `label` and `class`. `forebay.index.IMAGE_FOLDER` labels by the first
-            directory below the glob's fixed prefix, as torchvision's `ImageFolder`; `forebay.index.PARENT` by the
-            directory each file sits in. `None`: no fields.
+    The files stay where they are. Image sizes are read from the headers of local JPEG, PNG and AVIF files. When the sizes
+    are known, batches also report each sample's crop box and flip, in `batch["crop"]` and `batch["flip"]`.
 
-    Local JPEG, PNG and AVIF files also get `width` and `height` columns, read from each file's header, so batches
-    report the crop box and flip each sample drew (`batch["crop"]`, `batch["flip"]`). Remote files, and folders
-    with an image whose header is not read (such as WebP), get none.
-        out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
-        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+    Use [`forebay.index.table`][forebay.index.table] for several files per row, parts of files, or labels from a table.
+
+    Args:
+        dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL.
+        files: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or `.list` file with one path per
+            line. Relative paths in a list start from `dataset_uri`.
+        column: The name of the column that holds the files.
+        path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses the first folder as the class,
+            and `PARENT` the folder that each file is in. Write a [`Template`][forebay.index.Template] for other layouts.
+        out: Where to write the manifest, if the dataset is read over HTTP. `None` writes it to the dataset.
+        endpoint: The URL of an S3-compatible service.
 
     Returns:
-        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
-        `.manifest_path`.
+        The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
-        ValueError: No files matched, `files` is not a glob / list file / list, or `label` is
-            a path that does not match `path`.
-    """
+        ValueError: No files match, `files` is not a pattern or a list, or a path does not match `path`."""
     paths = _paths(files, endpoint)
     if not paths:
         raise ValueError(f"no files from {files!r}")
