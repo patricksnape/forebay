@@ -27,89 +27,61 @@ each object guarantees and what you can build on it.
 
 ## The plan is a function
 
-You can ask the plan for any step, at any time, on any machine, and get the same answer. Resume,
-multi-GPU and lookahead all rest on this.
-
-`Plan` holds everything that decides *what* is read: the source, the global batch size, the seed, the
-shuffle ([Shuffling and IO cost](shuffle.md)), the sampling spec ([Sampling and balance](sampling.md))
-and the data-parallel rank. The items of step `s` depend on those arguments and `s`, and nothing else.
-The machine, the number of threads and what was read before do not matter, and there is no shuffle
-buffer with hidden state. The random draws of pipeline stages (crops, flips, augmentation parameters)
-are keyed by the sample's draw key, `batch["draw"]`, which folds the plan's seed and the item's use in the
-stream into one 64-bit key, so they follow the same rule.
-
-[`Pipeline.plan_view`][forebay.Pipeline.plan_view] plans steps without a GPU and without reading
-anything, so the properties are easy to check:
+You can ask the plan for any step, at any time, on any machine, and get the same answer:
 
 ```python
 --8<-- "snippets/model_plan_function.py"
 ```
 
 ```text
-same arguments, same steps: True
-another seed, another order: True
-step 2 planned on its own:   True
-2 ranks: local batch 32, concatenated == 1-rank batches: True
-4 ranks: local batch 16, concatenated == 1-rank batches: True
+step 1000 starts with rows [42, 149, 13, 172, 156, 21]
 ```
+
+The samples of a step depend only on the plan's arguments and the step number. The plan's arguments are the
+dataset, the batch size, the seed, the shuffle ([Shuffling and IO cost](shuffle.md)), the sampling rules
+([Sampling and balance](sampling.md)) and the rank. The number of threads, the machine and earlier reads make no
+difference, and there is no shuffle buffer with hidden state.
+
+Crops, flips and other random choices follow the same rule, because each sample's randomness comes from the seed and
+its place in the plan ([Randomness](randomness.md)). Resuming, multi-GPU training and reading ahead all build on this.
 
 ### Exact resume
 
-A resumed run gets exactly the batches the uninterrupted run would have had. For most plans, step `s` can be
-planned without planning steps `0 .. s-1`, so resuming means starting at step `s`. Duration buckets and audio
-budgets group items by scanning the stream in order, so resuming one replays that scan up to step `s`: planning
-only, with no reads, in a time that grows with `s`. [`Pipeline.state_dict`][forebay.Pipeline.state_dict] returns a small dict. It holds the step, the
-position in this rank's item stream, and the data-parallel layout that the position belongs to.
-[`Pipeline.load_state_dict`][forebay.Pipeline.load_state_dict] continues from that dict, and
-[`Pipeline.steps`][forebay.Pipeline.steps] can start at a given step:
+A resumed run gets exactly the batches that the uninterrupted run would have had. Save
+[`state_dict()`][forebay.Pipeline.state_dict] with your model, and give it to
+[`load_state_dict()`][forebay.Pipeline.load_state_dict] in the new process:
 
 ```python
 --8<-- "snippets/model_resume.py"
 ```
 
 ```text
-{'step': 3, 'position': 192, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': 'a2a82aca1fa6b53c', 'data': 'e1ca0345c37250d3'}
-resumed run == uninterrupted run: True
-steps(start_step=3):             True
+saved; the next step is 3
+resumed at step 3
 ```
 
-The state names the *next* step, and carries a fingerprint of the plan with its format version (`format`):
-`load_state_dict` raises `ValueError` if the pipeline's plan is not the one the state was saved from. The message
-names the parts that differ (the dataset's rows, the sampling rules, the bucket mapping, the batch costs and
-limits, the epoch tail policy or a `.python` stage's failure policy) and their fields. A fingerprint of another
-format version raises `ValueError` too. Runtime tuning is not part of the plan, so a state resumes under any
-[`forebay.Tuning`][forebay.Tuning]. For a forebay
-manifest it also names the data the iterator read: the version it opened, even when the dataset was indexed
-again while it ran. Resuming after another index changed the rows' data, the same file names with new contents
-included, raises `ValueError` too. A copy of the dataset, or a version that only added annotations, resumes. Two
-points matter when you checkpoint:
+The state describes the last batch that your loop received, so batches that forebay prepared ahead are not skipped.
+`pipe.epoch(e)` works the same way: after loading, the epoch that holds the saved step continues from it.
 
-- `state_dict()` reports the progress of the loop being consumed, `for step, batch in pipe.epoch(e)` included,
-  so save it with the model at the checkpoint. After `load_state_dict()`, iterating the pipeline starts at the
-  saved step, and so does the `pipe.epoch(e)` whose epoch holds it. A fresh iteration otherwise starts at its
-  resume point, step 0 or the state loaded, not where an earlier iteration of the same object stopped, and so
-  does a pipeline derived from it by a builder call.
-- `position` is a position in *this rank's* item stream. It equals `step * local_batch_size` unless unreadable
-  items were skipped ([below](#samples-that-cannot-be-read)). `load_state_dict` uses it only when the state
-  was saved under the same data-parallel layout (`ranks` and `rank`). Under any other layout it resumes at
-  the step, so the whole state can be saved and loaded on any number of GPUs. An audio
-  [`Budget`][forebay.Budget] is the exception: its batches depend on the world size, so `load_state_dict`
-  refuses its state on another world size.
+**What may change between saving and loading.** You can change the number of GPUs, the [`Tuning`][forebay.Tuning] and
+the location of the dataset. You can also add annotations. An audio [`Budget`][forebay.Budget] is the exception: its
+batches depend on the number of ranks, so its state loads only on the same number.
+
+**What must stay the same.** The plan, the dataset's rows and their data, and the settings that decide which samples
+share a batch. The state holds a fingerprint of these. If something differs, `load_state_dict` raises a `ValueError`
+that names it. It also refuses a state whose fingerprint has another format version.
+
+**How long resuming takes.** Most plans start directly at the saved step. Duration buckets and audio budgets have to
+plan all earlier steps again, without reading them, which takes longer the later the step is.
+
+The state also records `position`, the place in this rank's stream of samples. It differs from
+`step * local_batch_size` only if unreadable samples were skipped ([below](#samples-that-cannot-be-read)), and it is
+used only when you resume with the same number of ranks.
 
 ### Any sample, before training reaches it
 
-The same rule covers the augmentation. A sample's crop, flip and other random draws come from the seed and the
-sample, not from anything the run has done, so you can see exactly how an example will look wherever it
-appears, even in the last epoch. Two indices address what training receives: a sample's **position**, its
-absolute index in the plan's stream of samples (`batch["position"]`), and a batch's **step**,
-`position // plan.global_batch_size`.
-
-- [`Pipeline.positions_of(row, epochs=)`][forebay.Pipeline.positions_of] gives the positions at which a dataset
-  row is delivered. They come from inverting the plan's shuffle and weights, so finding a row in epoch 89 does not
-  walk the 89 epochs before it.
-- [`Pipeline.item_at(position)`][forebay.Pipeline.item_at] returns the sample at a position, as training will
-  receive it.
-- [`Pipeline.batch_at(step)`][forebay.Pipeline.batch_at] returns the batch of a step.
+Because augmentation is part of the plan, you can see how an example will look wherever it appears, even in the last
+epoch:
 
 ```python
 --8<-- "snippets/model_future_sample.py"
@@ -121,14 +93,26 @@ row: 5 image: (3, 64, 64) torch.uint8
 the same pixels when asked again: True
 ```
 
-This helps to check an augmentation policy on the examples you care about, to look at what a model is shown
-late in training, or to reproduce the exact batch behind a loss spike from the step in a log. `item_at` and
-`batch_at` start the lanes for one batch, so each costs a lane start-up; to look at many steps, iterate
-`Pipeline.steps(start_step=)`. Two things can change what a sample looks like. Pixels can differ slightly between
-CPU and GPU decoding, so ask the pipeline that trains, with its output call. A read that fails moves the samples
-after it in its batch; `item_at` finds the sample by its position. A `.map` or `.python` function that draws its
-own random numbers is outside the rule unless it draws them from the sample's draw key with
-[`forebay.random.Random`][forebay.random.Random] ([Randomness](randomness.md)).
+Use this to check an augmentation on the examples you care about, or to look at the batch behind a loss spike.
+
+| call | returns |
+|---|---|
+| [`pipe.positions_of(row, epochs=)`][forebay.Pipeline.positions_of] | where a dataset row is delivered |
+| [`pipe.item_at(position)`][forebay.Pipeline.item_at] | the sample at a position, as training will receive it |
+| [`pipe.batch_at(step)`][forebay.Pipeline.batch_at] | the whole batch of a step |
+
+A sample's *position* is its index in the plan's whole stream, which is also in `batch["position"]`. Its *step* is
+`position // plan.global_batch_size`.
+
+Three things can make the result differ from training:
+
+- CPU and GPU decoders can differ slightly, so ask the pipeline that you train with, output included.
+- A failed read moves the samples after it.
+- Your own `.map` and `.python` functions follow the plan only if they take their random numbers from
+  [`forebay.random.Random`][forebay.random.Random].
+
+`item_at` and `batch_at` start the pipeline for a single batch. To look at many steps, iterate
+`pipe.steps(start_step=...)`.
 
 ### Which uses look the same
 
@@ -138,29 +122,25 @@ own random numbers is outside the rule unless it draws them from the sample's dr
 
 ### Any number of GPUs
 
-Change the number of GPUs and the training data stays the same. An 8-GPU run and a 1-GPU run of the
-same plan see the same samples in the same global order, and a run stopped on 8 GPUs can continue on 2:
+`global_batch_size` is the batch over all GPUs. Give each process its rank, and it reads its own equal share of every
+global batch. The same samples reach the model at each step on 1 GPU or on 8, so a run can also continue on another
+number of GPUs:
 
 ```python
 --8<-- "snippets/model_resume_ranks.py"
 ```
 
 ```text
-{'step': 3, 'position': 24, 'ranks': 8, 'rank': 0}
-8 GPUs -> 2 GPUs == uninterrupted: True
+8 ranks: 8 samples each; stopped after step 2
+rank 0 of 2: 32 samples, from step 3
+rank 1 of 2: 32 samples, from step 3
 ```
 
-The loop over ranks stands in for separate processes. Each rank of the 2-GPU run loads the same state and
-starts at step 3; the position is ignored, because it counts items in an 8-GPU rank's stream.
+The loop over ranks stands in for separate processes. The batch size must be divisible by the number of ranks.
 
-The plan's batch size is the *global* batch. Passing `world_size=size, rank=r` to the plan makes this process
-rank `r` of `size`. Each rank reads its own contiguous slice of `global_batch_size // world_size` items from every global
-batch, so the batch must be divisible by `size`. The ranks' slices concatenate to the same global batch
-whatever `size` is, as the first example on this page checks for 2 and 4 ranks.
-
-With a torch `DeviceMesh`, [`forebay.data_parallel`][forebay.data_parallel] returns this process's
-`(size, rank)` along the mesh dimensions that shard data. Ranks that differ only along tensor, pipeline or
-context dimensions get the same data:
+With a torch `DeviceMesh`, [`forebay.data_parallel`][forebay.data_parallel] returns the size and rank to use. Processes
+that differ only along a tensor, pipeline or context dimension get the same data. This example runs four processes on a
+`2 x 2` mesh of `dp` and `tp`:
 
 ```python
 --8<-- "snippets/model_data_parallel.py"
@@ -173,11 +153,8 @@ rank 2: dp rank 1 of 2, local batch 32, first rows [222, 146, 253]
 rank 3: dp rank 1 of 2, local batch 32, first rows [222, 146, 253]
 ```
 
-The example runs four CPU processes with the `gloo` backend on a `2 x 2` mesh of `dp` and `tp`.
-
-One process can also drive several GPUs by passing a list of devices to
-[`.to_torch`][forebay.Pipeline.to_torch]. With `n` devices in the list, device `i` is data-parallel rank `rank * n + i`, and each
-batch is a list of per-device batches.
+One process can also drive several GPUs, with a list of devices in [`.to_torch`][forebay.Pipeline.to_torch]. Each step
+then yields a list of batches, one per device ([Multi-GPU](../guides/multi-gpu.md#one-process-several-gpus)).
 
 ## Epochs
 
@@ -238,19 +215,10 @@ rather than assuming one length.
 
 Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
-1. **The lane's outputs** are the decoded data, such as `image` for the image lane.
-2. **Dataset columns** come when you ask for them. `label` always comes with the image and video lanes,
-   and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. A number or bool column arrives in the dtype it
-   was written with, so an `int64` ID stays exact. An integer or bool column with missing values arrives with
-   0 at each missing value, beside a bool mask `batch[forebay.keys.is_null_of(name)]` (`<name>_is_null`) that is
-   True there; a float column's missing values are NaN. String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
-   Codes number the sorted values, so they do not depend on row order: a dataset and its primed dataset
-   code a class the same way.
-3. **Metadata** says where each item came from. `row` is the dataset row, `position` is the position in
-   the item stream and `epoch` is each item's epoch. `failures` and `skipped` count unreadable samples
-   ([below](#samples-that-cannot-be-read)). Lanes add their own keys, such as `crop` (the crop box in source
-   pixels) and `flip` when the dataset records image sizes, `start` (video), and `unit`, `bucket` and `length`
-   (audio).
+- **Decoded data**, such as `image`, from the lane that reads it.
+- **Columns of the dataset.** `label` comes with images and video. Ask for others with
+  [`fields`][forebay.Pipeline.fields].
+- **Metadata**, such as `row`, the dataset row of each sample. Use it to look up your own tables.
 
 ```python
 --8<-- "snippets/model_batch.py"
@@ -273,50 +241,33 @@ quality   array  Tensor     float64    (8,)                  cuda:0
 ['cat', 'dog', 'fox', 'owl']
 ```
 
-[`pipe.batch_schema()`][forebay.Pipeline.batch_schema] describes the next batch without changing the pipeline's
-position, so you can check a recipe before training. Data arrays are tensors of the output library, on the device. The small per-sample metadata (`row`,
-`position`, `epoch`) stays on the host as int64 NumPy arrays, whatever the output library. Stages modify entries or add them. For example, `.transform` changes
-`image`, `.mixup` mixes `image` and adds soft targets in `target`, `.heatmaps` adds `heatmap`, and `.text`
-can add tokens. The reference for each method lists what it adds.
+Data arrays are on the output device, in the output library's type. `row`, `position`, `epoch` and `draw` are always
+NumPy arrays on the host. [`pipe.batch_schema()`][forebay.Pipeline.batch_schema] prints the same description for any
+pipeline, without changing its position.
 
-[`forebay.keys`][forebay.keys] lists every key forebay writes: the metadata every batch carries
-([`Meta`][forebay.keys.Meta]) and each lane's own keys ([`ImageKey`][forebay.keys.ImageKey],
-[`TokenKey`][forebay.keys.TokenKey], ...). The members are strings, so `batch["row"]` and
-`batch[forebay.keys.Meta.ROW]` are the same entry. A pipeline reserves the keys of its lanes: a dataset column,
-a `.fields(...)` name or a stage output with the same name is refused when the pipeline is built, and a `.map`
-may change data entries but fails on its first batch if it removes or replaces one of forebay's keys.
+**Columns keep their stored type**, so an int64 ID stays exact. Text columns arrive as codes, and
+`pipe.attributes().names[column]` holds the names. Codes number the sorted values, so they do not depend on the order of
+the rows. [`fields`][forebay.Pipeline.fields] describes how missing values arrive.
 
-`batch["row"]` is the key back to your own data: use it to index a side table.
+**Stages add or change entries.** `.transform` changes `image`, `.mixup` adds `target`, and `.heatmaps` adds `heatmap`.
 
-The keys of each lane:
+**Names that forebay writes are reserved.** A column or stage output with such a name is refused when the pipeline is
+built, and a `.map` function must not remove or replace these entries. [`forebay.keys`][forebay.keys] lists them all.
+Each lane writes:
 
-| lane | entries |
+| lane | entries, besides `row`, `position`, `epoch` and `draw` |
 |---|---|
-| `.image` | `image`, `label`, `crop`, `row`, `position`, `failures`, `skipped`; `flip`, `unit` (image clips), `bucket`, `image_size` (short-edge crops) when the options call for them |
-| `.video` | `video`, plus `audio` with `.audio` and each attached tensor with its `<name>_len` row counts (see [features with the clip](../guides/video.md#features-with-the-clip)), `label`, `row`, `position`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced` |
-| `.audio` (no video) | `audio`, `length`, `row`, `position`, `bucket`, `failures`, `replaced` |
-| `.tensor` | one entry per named column, `row`, `position`, `failures` (`<name>_len` for ragged columns) |
-| `.patches` | `image` (the patches), `label`, `row`, `position`, `class`, `centre`, `start`, `failures`, `replaced` |
-| `.python` | whatever your function returns, collated; see [`Pipeline.python`][forebay.Pipeline.python] |
+| `.image` | `image`, `label`, `crop`, `failures`, `skipped`. Depending on the options: `flip`, `unit`, `bucket`, `image_size` |
+| `.video` | `video`, `label`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced`. With [features](../guides/video.md#features-with-the-clip): `audio`, and each tensor with its `<name>_len` |
+| `.audio` | `audio`, `length`, `bucket`, `failures`, `replaced` |
+| `.tensor` | each column, `failures`. For ragged columns: `<name>_len` |
+| `.patches` | `image`, `label`, `class`, `centre`, `start`, `failures`, `replaced` |
+| `.python` | what your function returns |
 
 ## Samples that cannot be read
 
-A dataset of a million files has broken ones. By default one bad file does not stop a run: forebay
-keeps going and counts what it could not read.
-
-- A sample whose bytes cannot be read or decoded is replaced, whole, by another sample of the same batch: the next
-  one that succeeded, wrapping around. Every output of the slot comes from the substitute (pixels or tensors,
-  label, fields, `row`, `position`, `epoch` and `draw`), so slot i of every output is one sample. A clip is one
-  sample: a video clip that fails, or an image clip with a frame that fails, takes another clip with its frames,
-  audio and features. An audio clip takes another clip's samples and length, and a 3-D patch another patch's image,
-  label, class, centre and start. It is counted once in `batch["failures"]`. A step whose every sample failed has nothing to
-  copy: by default it raises (see [A step whose every sample failed](#a-step-whose-every-sample-failed)).
-- An item the plan cannot read at all is skipped, and the batch is filled from the items after it. It is
-  counted in `batch["skipped"]`. This is the one case where `position` falls behind `step * local_batch_size`.
-
-The batch size never changes. To stop a run that is consuming bad data, set a failure limit on the output.
-`max_failures` limits the total, and `max_failure_rate` limits the share of delivered samples, checked once
-1,000 samples have been delivered. Either raises a `RuntimeError` once it is exceeded.
+A dataset of a million files has broken ones. By default, one bad file does not stop a run. Set a limit to stop a run that
+reads too many:
 
 ```python
 --8<-- "snippets/model_failures.py"
@@ -330,46 +281,35 @@ step 0: failures 2, skipped 0, image (64, 3, 64, 64)
 raised: forebay: 3 failed samples in 128 delivered exceeds max_failures=2
 ```
 
-The limits are checked as batches arrive, against the totals with the batch being checked, so the error surfaces
-in your training loop. The batch that exceeds a limit is not delivered: `state_dict()` still names its step and
-`stats()` does not count it, so a run resumed from that checkpoint makes the same step next. A `.map` that raises
-leaves the checkpoint the same way. Three caveats:
+!!! warning "No limit is set by default"
+    If most of a dataset is broken, training continues on repeated copies of the samples that loaded. Only a step in
+    which every sample failed raises an error. For real runs, set `max_failures`, or `max_failure_rate`, which is
+    checked after the first 1,000 samples. [`pipe.explain()`][forebay.Pipeline.explain] also reports failures.
 
-- **No limit is set by default.** A dataset that is entirely broken therefore trains on repeated copies of
-  the few samples that loaded, without an error. Only a step in which every sample fails raises. Set
-  `max_failures` or `max_failure_rate` for real runs, and check
-  [`pipe.explain()`][forebay.Pipeline.explain], which reports the lanes' failure counters.
-- A multi-lane batch (image columns with tensors, two image columns, or several cameras) resolves failures
-  across its lanes. A sample that cannot be read or decoded in any lane is replaced, whole, in every lane, and
-  counts once; an image beside other lanes keeps its slot when its bytes cannot be read, so the samples after it
-  keep their positions. Before any replacement the lanes' rows, positions, epochs and draw keys (and a camera's
-  clip unit) are compared slot by slot, and a step on which they differ (cameras that read different clips)
-  raises before it is delivered, leaving the checkpoint at that step.
-- [`forebay.OnError`][forebay.OnError] applies only to [`Pipeline.python`][forebay.Pipeline.python].
-  `RAISE` (the default) raises your function's exception. `REPLACE` counts it as a failure and fills the
-  slot like any other failure.
+The batch size stays the same in both cases that can occur:
+
+- **A sample that cannot be read or decoded is replaced** by another sample of its batch, and counted in
+  `batch["failures"]`. The whole sample is replaced: its data, label, `row` and all other entries. In a pipeline with
+  several lanes, a sample that fails in one lane is replaced in all of them.
+- **A row that the plan cannot read at all is skipped**, and the batch is filled from the samples after it. It is counted
+  in `batch["skipped"]`, and moves the positions of later samples.
+
+The batch that exceeds a limit is not delivered. `state_dict()` still names its step, so a resumed run tries it again.
+
+In [`Pipeline.python`][forebay.Pipeline.python], an exception in your function stops the run, unless you pass
+`on_error=forebay.OnError.REPLACE`. The sample is then replaced and counted like any other failure.
 
 ### A step whose every sample failed
 
-`to_torch(failed_step=)` (and the same argument of `to_jax`, `to_dlpack` and `to_numpy`) chooses what such a step
-does:
+When a whole batch fails, no sample is left to copy. `failed_step=`, an argument of every `to_*` method, chooses what
+happens:
 
-- [`forebay.FailedStep.RAISE`][forebay.FailedStep], the default, raises a `RuntimeError` at that step. The message
-  names the step and `failed_step=`.
-- `forebay.FailedStep.DELIVER` delivers the step. Every output keeps its declared shape. Each failed sample's payload
-  is zeros: pixels, frames, tensors and audio are zeros, ragged and list outputs are empty (their lengths are 0), and
-  patches hold the pad value. Its slot keeps the identity of the sample the plan put there: `row`, `position`,
-  `epoch`, `draw`, `label` and the dataset fields. `batch["failures"]` counts each failed sample once, so
-  `max_failures` and `max_failure_rate` still apply.
+- [`FailedStep.RAISE`][forebay.FailedStep], the default, raises a `RuntimeError` that names the step.
+- `FailedStep.DELIVER` delivers the step with its data set to zero. `row`, `label` and the other columns keep the values
+  of the planned samples. The failures count towards `max_failures`. Use it when all ranks must run every step.
 
-Either way the step keeps its number, so every rank delivers the same steps, and `state_dict()` and checkpoints
-work as for any other step. The setting does not change which samples a step holds, so it is not part of the
-plan's fingerprint: a checkpoint resumes under either setting.
-
-Beside other lanes (images with tensor columns, several cameras), a sample counts as failed when it fails in any
-lane, and the step is lost when no sample survived in every lane. A delivered lost step then zeroes the failed
-samples' payload in every lane. [`Pipeline.python`][forebay.Pipeline.python] has no declared outputs to zero, so a
-step whose every sample made the function fail raises under either setting.
+The step keeps its number either way, and a checkpoint can be loaded under either setting. A step in which a `.python`
+function failed on every sample always raises.
 
 ## Lanes, stages and outputs
 
@@ -399,30 +339,21 @@ The *output* picks the array library. Everything before it is the same for every
 
 ## Threads, lookahead and the hand-over
 
-forebay has no worker processes: there is nothing to fork and no dataset copy per worker. Native
-threads read and decode, and the consumer is your training loop. A few runtime knobs size this
-machinery:
+forebay has no worker processes. Native threads read and decode batches ahead of your training loop, which only collects
+them. Five settings size this work:
 
-- `threads` is the number of decode and worker threads per lane. By default it is this process's share of
-  the machine's cores.
-- `lookahead` is how many batches the planner runs ahead (default 4). Because the plan is a function,
-  forebay already knows step `s + 4` and issues its reads early, merged by the read scheduler.
-- `max_batches_out` is how many finished batches the lanes hold out at once (default 4), which is the size
-  of the buffer pool. A loop that keeps more batches grows the pool rather than stall.
-- `io_limit` is the number of concurrent IO requests (default 16).
-- `prefetch` is how many batches are gathered, and passed through `.map` stages, ahead on helper
-  threads (default 2, or 0 when the pipeline has Python stages that hold the GIL; `.text` with a
-  `forebay.text.Tokenizer` releases it).
+| setting | default | meaning |
+|---|---|---|
+| `loader.threads` | this process's share of the cores | decode threads per lane |
+| `loader.lookahead` | 4 | how many batches ahead to start reading |
+| `loader.max_batches_out` | 4 | how many finished batches a lane may hold |
+| `loader.prefetch` | 2, or 0 with Python stages that hold the GIL | how many batches to collect and pass through `.map` ahead of the loop |
+| `io.io_limit` | 16 | how many reads run at once |
 
-These knobs live in a [`forebay.Tuning`][forebay.Tuning], which the output call takes: `io_limit` in its
-`io` section, the others in its `loader` section. Set them by hand or measure them for the machine with
-[`forebay.tune`][forebay.tune] ([Tuning](tuning.md)).
+They are part of [`forebay.Tuning`][forebay.Tuning]. Set them yourself, or let [`forebay.tune`][forebay.tune] measure them
+for your machine ([Tuning](tuning.md)).
 
-The hand-over never makes the CPU wait for the GPU, so your loop keeps queueing work. Each batch has a *ready event* recorded on the
-stream that produced it. When you read `batch["image"]`, forebay makes **your current CUDA stream wait on
-that event** and returns the tensor zero-copy through DLPack. The loop below therefore queues work behind
-the batch without synchronising. forebay recycles the buffer only after the work queued on it so far is
-done.
+The CPU never waits for the GPU when a batch is handed over, so your loop can keep queueing work:
 
 ```python
 --8<-- "snippets/model_handover.py"
@@ -433,16 +364,15 @@ checksum 993.812
 {'steps': 8, 'samples': 512} True
 ```
 
-This has four consequences:
+When your loop receives a batch, forebay makes **your current CUDA stream** wait until the batch is ready. Work that you
+queue on that stream then runs after it, with no synchronisation in your code. The batch's memory is reused once you have
+released its tensors and the work you queued on them is done. In practice:
 
-- Use the tensors on the current stream, as in any torch code. If you move them to another stream, order
-  that stream against the current one yourself (`stream.wait_stream(torch.cuda.current_stream())`).
-- A batch's buffers go back to the lane's pool when its tensors are freed. Keeping batches alive, for
-  example in a list of tensors or for gradient accumulation, ties the buffers up: when the loop holds all of
-  them and asks for the next batch, the lane makes another buffer. Call `.clone()` on what you keep to keep
-  that memory out of the pool.
-- [`to_dlpack`][forebay.Pipeline.to_dlpack] and raw pointers give you the stream protocol directly
-  ([Where batches go](../getting-started/outputs.md)).
-- If your loop consumes batches more slowly than forebay produces them, the lanes block on a free buffer
-  and sit idle. [`pipe.explain()`](explain.md) tells you whether the loader or the loop was the
-  bottleneck.
+- **Use the tensors on the current stream**, as in any PyTorch code. For work on another stream, call
+  `stream.wait_stream(torch.cuda.current_stream())` first.
+- **Use `.clone()` for tensors you want to keep.** A batch that stays alive holds its buffers, and forebay then has to
+  allocate more.
+- **A slow loop needs no change.** When the loop is slower than the loader, the loader waits for a free buffer.
+  [`pipe.explain()`](explain.md) says which of the two is the limit.
+
+For other libraries and raw pointers, see [Where batches go](../getting-started/outputs.md).

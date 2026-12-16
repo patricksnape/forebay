@@ -1,53 +1,33 @@
-import dataclasses
-
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 
-
-def make(ranks: int, rank: int) -> forebay.Pipeline:
-    """Rank `rank` of a `ranks`-GPU run (each rank is its own process in a real
-    run)."""
+def make_pipeline(world_size: int, rank: int) -> forebay.Pipeline:
+    plan = forebay.Plan(
+        forebay.Dataset("data/ds"),
+        global_batch_size=64,
+        seed=0,
+        world_size=world_size,
+        rank=rank,
+    )
     return (
-        forebay.Pipeline(dataclasses.replace(plan, world_size=ranks, rank=rank))
+        forebay.Pipeline(plan)
         .image()
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_numpy()
     )
 
 
-def global_rows(
-    ranks: int, steps: int, state: forebay.ResumeState | None = None
-) -> list[list[int]]:
-    """Each step's global batch: the ranks' slices of the next `steps` steps,
-    concatenated."""
-    out: list[list[int]] = [[] for _ in range(steps)]
-    for r in range(ranks):
-        pipe = make(ranks, r)
-        if state is not None:
-            pipe.load_state_dict(state)
-        it = iter(pipe)
-        for i in range(steps):
-            _step, batch = next(it)
-            out[i] += batch["row"].tolist()
-        it.close()
-    return out
+# Rank 0 of 8 trains on steps 0 to 2 and saves its state.
+pipe = make_pipeline(world_size=8, rank=0)
+for step, batch in pipe:
+    if step == 2:
+        break
+state = pipe.state_dict()
+print("8 ranks:", len(batch["row"]), "samples each; stopped after step", step)
 
-
-reference = global_rows(1, 6)  # one GPU, six steps, uninterrupted
-
-# Train 3 steps on 8 GPUs, then checkpoint rank 0's state (every rank's names
-# the same step).
-on_8 = make(8, 0)
-it = iter(on_8)
-for _ in range(3):
-    next(it)
-it.close()
-state = on_8.state_dict()
-print({k: state[k] for k in ("step", "position", "ranks", "rank")})
-
-# Resume on 2 GPUs: the next global batches are the uninterrupted run's steps 3
-# to 5.
-moved_equal = global_rows(2, 3, state) == reference[3:]
-assert moved_equal
-print("8 GPUs -> 2 GPUs == uninterrupted:", moved_equal)
+# Every rank of a 2-GPU run loads that same state.
+for rank in range(2):
+    pipe = make_pipeline(world_size=2, rank=rank)
+    pipe.load_state_dict(state)
+    step, batch = next(iter(pipe))
+    print(f"rank {rank} of 2: {len(batch['row'])} samples, from step {step}")
