@@ -114,12 +114,7 @@ impl WindowLane {
             s.epochs,
             s.draws.into_iter().map(|d| d as i64).collect::<Vec<i64>>(),
             s.failures,
-            Bound::new(
-                py,
-                Column {
-                    values: Values::U8(s.data),
-                },
-            )?,
+            Bound::new(py, Column::new(Values::U8(s.data)))?,
         )
             .into_pyobject(py)
     }

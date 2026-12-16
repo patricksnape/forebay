@@ -448,11 +448,22 @@ impl RowSource {
 
     /// This rank's uses of step `s`.
     pub fn step(&self, s: u64) -> Vec<RowUse> {
+        self.reading(s);
+        self.groups.group(s).selection.uses
+    }
+
+    /// Step `s` is about to be read: a remote dataset's disk cache keeps what the plan uses after it.
+    pub fn reading(&self, s: u64) {
         // (past the planned step: a read's next use is one after it)
         if let Some(dc) = &self.disk {
             dc.advance(s + 1);
         }
-        self.groups.group(s).selection.uses
+    }
+
+    /// The plan's groups of this rank, by step: what a feed of this source walks
+    /// ([`crate::group::PlanFeed`]).
+    pub fn groups(&self) -> &crate::group::RowGroups {
+        &self.groups
     }
 
     /// This rank's group of step `s`, for previews: unlike `step`, it leaves the disk cache as it is.

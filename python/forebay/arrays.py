@@ -8,12 +8,15 @@ makes the consumer's stream wait for forebay's work). On the CPU (a pipeline del
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy.typing as npt
 
 from forebay._typing import Array, DLPack
 from forebay.options import DTypeArg
+
+if TYPE_CHECKING:
+    import torch
 
 
 def cuda_device(x: Any) -> int | None:  # (x: any object; a non-array gives None)
@@ -258,24 +261,24 @@ class TorchLibrary(Library):
         return self.torch.as_tensor(np.asarray(a, dtype))
 
     def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """A small host array copied to the GPU from pinned memory.
+        """A host array copied to the GPU from pinned memory.
 
-        The copy runs on this library's own stream, never on the default stream: a copy queued
-        there (pageable, synchronous) made the training loop's stream wait behind forebay's batch uploads. The
-        current stream only waits for this copy (an event), and the result is recorded as used by it.
+        The array is staged in pinned memory by [`pinned_copy`][forebay.arrays.pinned_copy]. The copy to the
+        GPU runs on this library's own stream, never on the default stream: a copy queued there (pageable, synchronous) made the training loop's stream wait behind
+        forebay's batch uploads. The current stream only waits for this copy (an event), and the result is
+        recorded as used by it.
 
         Args:
             a: The data.
             dtype: The dtype's name. `None`: the data's.
         """
         torch = self.torch
-        h = self.host(a, dtype)
         if self.dev.type != "cuda" or not torch.cuda.is_available():
-            return h.to(self.dev)
+            return self.host(a, dtype).to(self.dev)
         s = getattr(self, "_side", None)
         if s is None:
             s = self._side = torch.cuda.Stream(self.dev)
-        h = h.pin_memory()
+        h = pinned_copy(self.host(a, dtype))
         with torch.cuda.stream(s):
             d = h.to(self.dev, non_blocking=True)
         cur = torch.cuda.current_stream(self.dev)
@@ -578,3 +581,26 @@ def adapter(name: str, device: int | None) -> Library:
     if name not in _LIBRARIES:
         raise ValueError(f"forebay: array library {name!r}: one of {sorted(_LIBRARIES)}")
     return _LIBRARIES[name](device)
+
+
+def pinned_copy(t: torch.Tensor) -> torch.Tensor:
+    """Copy a CPU tensor into a block of torch's pinned memory, on the calling thread.
+
+    The block comes from torch's pinned allocator, so torch keeps it from reuse until the copies queued from it
+    finish. NumPy copies the bytes: torch's own host copy (`Tensor.pin_memory`) runs an OpenMP team for a large
+    tensor, whose threads then spin on the CPUs that forebay's engine threads need.
+
+    Args:
+        t: A tensor in host memory, of any dtype.
+
+    Returns:
+        A tensor of the same shape, dtype and values, in pinned memory.
+    """
+    import numpy as np
+    import torch
+
+    src = t.detach().contiguous()
+    h = torch.empty(src.shape, dtype=src.dtype, pin_memory=True)
+    if src.numel():
+        np.copyto(h.view(-1).view(torch.uint8).numpy(), src.view(-1).view(torch.uint8).numpy())
+    return h

@@ -8,13 +8,13 @@ use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
 
-pub const NPY: Registration = Registration {
+pub const NPY: Registration<Npy> = Registration {
     name: "npy",
     about: "NumPy .npy arrays, one per row, the first axis ragged: options dtype= (required) and row= (shape of a row)",
     open,
 };
 
-fn open(spec: &Spec) -> Result<Box<dyn CpuDecoder>, String> {
+fn open(spec: &Spec) -> Result<Npy, String> {
     spec.only(&["dtype", "row"])?;
     let name = spec.str("dtype", "")?;
     let dtype = DType::parse(&name).ok_or_else(|| {
@@ -25,11 +25,11 @@ fn open(spec: &Spec) -> Result<Box<dyn CpuDecoder>, String> {
         .into_iter()
         .map(|d| usize::try_from(d).map_err(|_| format!("option \"row\": negative size {d}")))
         .collect::<Result<Vec<usize>, String>>()?;
-    Ok(Box::new(Npy {
+    Ok(Npy {
         outputs: vec![Output::ragged(spec.column.clone(), dtype, &row).nullable()],
         descr: descrs(dtype),
         row,
-    }))
+    })
 }
 
 /// The `descr` strings a little-endian array of `dtype` has.
@@ -46,7 +46,8 @@ fn descrs(dtype: DType) -> &'static [&'static str] {
     }
 }
 
-struct Npy {
+/// The `npy` decoder, as [`NPY`] opens it.
+pub struct Npy {
     outputs: Vec<Output>,
     descr: &'static [&'static str],
     row: Vec<usize>,
@@ -223,7 +224,7 @@ mod tests {
             })
         }
         let got = decode_batch(
-            &*dec,
+            &dec,
             &[item(&a), item(&b), item(&[]), item(&bad)],
             &Sequential,
         )
@@ -257,7 +258,7 @@ mod tests {
                 draw: 0,
             })
         }
-        let got = decode_batch(&*dec, &[it(&wide), it(&short), it(&ok)], &Sequential).unwrap();
+        let got = decode_batch(&dec, &[it(&wide), it(&short), it(&ok)], &Sequential).unwrap();
         assert!(
             got.failed[0]
                 .as_deref()

@@ -512,6 +512,22 @@ All notable changes to forebay are recorded here. The format follows
   own error `E` or one of the join's (a stopped join, a branch count, a malformed part, a failed slot beyond the
   slots, branches that disagree), and `finish_all` returns `E`. The debug switches and test fault injection
   (`forebay_engine::debug`) are `forebay_runtime::debug`. `forebay-pipeline` is in the workspace's default members.
+- A CPU decoder runs in `forebay_runtime::decode::ItemEngine<D>`, an engine compiled for the decoder's type: a
+  `PreparedItems<D>` started with a feed of row groups (`Start`), with `finish()` and a stop handle, and under
+  `Policy::Report` a join's parts (`Reports`). `DecodeLane` and `DecodeConfig` are gone (`ItemConfig` holds the
+  settings). A `Registration<D>`'s `open` returns the decoder's own type instead of a `Box<dyn CpuDecoder>`, and a
+  build's list of decoders is a slice of `&dyn forebay_runtime::decode::Registered`. `decode_batch` and
+  `Parallel::for_each` are generic over the decoder and the work, so no per-item call is dynamic.
+  `decode_items_in` decodes into buffers a `Buffers` hands out (the engine's reuse the output buffers of steps the
+  consumer has dropped), and leaves a failed item's rows in place for a replacement, which then copies each output
+  once (`Decoded::clear_failed` clears them otherwise; `decode_batch` does both).
+- `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
+  geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
+  the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.
+  On a Ryzen 5 3600 with an RTX 2060 SUPER, confined to the six CPUs that share one L3 cache, the `npy` decoder
+  delivers about 1.8 times the samples per second (1.5 times with every hundredth array corrupt) and `pointcloud`
+  about 2.8 times. A decode lane also reuses the output buffers of the steps the consumer has dropped; with both,
+  `image_tiles` beside list fields delivers about 1.24 times the conversations per second.
 
 ### Removed
 

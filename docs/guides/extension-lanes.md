@@ -66,7 +66,9 @@ use: a sample is then the same on any thread count, rank layout or resume.
 ## The point-cloud decoder
 
 A registration names the decoder and opens it from a spec: the column and the options. An option changes what the
-decoder delivers; anything that only changes speed belongs in `forebay.Tuning`. `spec.only` refuses unknown options:
+decoder delivers; anything that only changes speed belongs in `forebay.Tuning`. `spec.only` refuses unknown options.
+`open` returns the decoder's own type, so the engine that runs it is compiled for that type and calls `measure` and
+`decode` directly:
 
 ```rust
 --8<-- "crates/forebay-pointcloud/src/lib.rs:registration"

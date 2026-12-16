@@ -20,7 +20,7 @@ use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
 
-pub const IMAGE_TILES: Registration = Registration {
+pub const IMAGE_TILES: Registration<Tiles> = Registration {
     name: "image_tiles",
     about: "a row's images resized and split into square tiles (Idefics3 / SmolVLM processors), from the \
             containers forebay.index.tokenize(column=forebay.index.Chat(images=)) writes: option tile= (default 512)",
@@ -33,24 +33,25 @@ const ENTRY: usize = 40;
 /// The largest side an image is resized to (the processors' 4k bound).
 const MAX_SIDE: u32 = 4096;
 
-fn open(spec: &Spec) -> Result<Box<dyn CpuDecoder>, String> {
+fn open(spec: &Spec) -> Result<Tiles, String> {
     spec.only(&["tile"])?;
     let tile = spec.int("tile", 512)?;
     if !(1..=MAX_SIDE as i64).contains(&tile) {
         return Err(format!("option \"tile\": {tile} is not in [1, {MAX_SIDE}]"));
     }
     let tile = tile as usize;
-    Ok(Box::new(Tiles {
+    Ok(Tiles {
         outputs: vec![Output::ragged(
             spec.column.clone(),
             DType::U8,
             &[3, tile, tile],
         )],
         tile: tile as u32,
-    }))
+    })
 }
 
-struct Tiles {
+/// The `image_tiles` decoder, as [`IMAGE_TILES`] opens it.
+pub struct Tiles {
     outputs: Vec<Output>,
     tile: u32,
 }
@@ -290,7 +291,7 @@ mod tests {
                 draw: 0,
             }),
         ];
-        let d = decode_batch(&*dec, &items, &Sequential).unwrap();
+        let d = decode_batch(&dec, &items, &Sequential).unwrap();
         assert_eq!(d.columns[0].rows, vec![4, 0]);
         let Values::U8(v) = &d.columns[0].values else {
             panic!()

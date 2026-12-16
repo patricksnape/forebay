@@ -16,24 +16,25 @@ use forebay_source::decoder::{
 
 // --8<-- [start:registration]
 /// The decoder as forebay's build lists it: `forebay.Decoder("pointcloud", column=...)` opens it.
-pub const REGISTRATION: Registration = Registration {
+pub const REGISTRATION: Registration<PointCloud> = Registration {
     name: "pointcloud",
     about: "point clouds in binary little-endian PLY: ragged float32 points (N, 3) [and intensity (N,)]",
     open,
 };
 
-fn open(spec: &Spec) -> Result<Box<dyn CpuDecoder>, String> {
+fn open(spec: &Spec) -> Result<PointCloud, String> {
     spec.only(&["intensity"])?;
     let intensity = spec.bool("intensity", false)?;
     let mut outputs = vec![Output::ragged("points", DType::F32, &[3])];
     if intensity {
         outputs.push(Output::ragged("intensity", DType::F32, &[]));
     }
-    Ok(Box::new(PointCloud { outputs }))
+    Ok(PointCloud { outputs })
 }
 // --8<-- [end:registration]
 
-struct PointCloud {
+/// The point-cloud decoder, as [`REGISTRATION`] opens it.
+pub struct PointCloud {
     outputs: Vec<Output>,
 }
 
@@ -270,7 +271,7 @@ mod tests {
         let a = encode(&[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], Some(&[0.5, 0.25]));
         let b = encode(&[], Some(&[]));
         let c = encode(&[[7.0, 8.0, 9.0]], Some(&[1.0]));
-        let got = decode_batch(&*dec, &[item(&a), item(&b), item(&c)], &Sequential).unwrap();
+        let got = decode_batch(&dec, &[item(&a), item(&b), item(&c)], &Sequential).unwrap();
         let points = &got.columns[0];
         assert_eq!(
             points.values,
@@ -295,7 +296,7 @@ mod tests {
             b.extend_from_slice(&z.to_le_bytes());
         }
         let dec = open(&Spec::new("cloud")).unwrap();
-        let got = decode_batch(&*dec, &[item(&b)], &Sequential).unwrap();
+        let got = decode_batch(&dec, &[item(&b)], &Sequential).unwrap();
         assert_eq!(
             got.columns[0].values,
             Values::F32(vec![1.5, -2.0, 3.0, 4.0, 5.0, -6.0])
@@ -311,7 +312,7 @@ mod tests {
         let huge = b"ply\nformat binary_little_endian 1.0\nelement vertex 99999999999999999\n\
             property float x\nproperty float y\nproperty float z\nend_header\n";
         let got = decode_batch(
-            &*dec,
+            &dec,
             &[
                 item(&short),
                 item(ascii),
@@ -326,7 +327,7 @@ mod tests {
         assert_eq!(got.columns[0].values, Values::F32(vec![]));
         let without = encode(&[[1.0, 2.0, 3.0]], None);
         let with = open(&Spec::new("cloud").with("intensity", Value::Bool(true))).unwrap();
-        let got = decode_batch(&*with, &[item(&without)], &Sequential).unwrap();
+        let got = decode_batch(&with, &[item(&without)], &Sequential).unwrap();
         assert_eq!(
             got.failed[0].as_deref(),
             Some("the vertices have no intensity")

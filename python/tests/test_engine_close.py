@@ -5,6 +5,7 @@ waiting in a lane's `next` returns) and closed when their loop ends. A loop that
 behind that a second loop of the same pipeline, or a new pipeline, would wait for."""
 from __future__ import annotations
 
+import io
 import sys
 from typing import Any, Callable
 
@@ -13,6 +14,7 @@ import pytest
 from PIL import Image
 
 import forebay
+from forebay import writer
 from forebay.tuning import Loader
 
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")
@@ -20,7 +22,8 @@ pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")
 
 @pytest.fixture(scope="module")
 def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
-    """A token corpus of ids 0..4999, 16 grey PNGs, and 16 rows of a float32 (4, 3) tensor."""
+    """A token corpus of ids 0..4999, 16 grey PNGs, 16 rows of a float32 (4, 3) tensor, and 16 .npy arrays of i
+    rows of 3."""
     root = tmp_path_factory.mktemp("close")
     np.save(root / "ids.npy", np.arange(5000, dtype=np.int32))
     text = forebay.index.tokens(str(root / "text"), str(root / "ids.npy"))
@@ -38,15 +41,25 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
                         files={"t": forebay.index.File()})
     forebay.index.table(str(root / "both"), {"image": images, "t": tensors, "label": list(range(16))},
                         files={"image": forebay.index.File(), "t": forebay.index.File()})
+    arrays = []
+    for i in range(16):
+        b = io.BytesIO()
+        np.save(b, np.full((i, 3), i, np.float32))
+        arrays.append(b.getvalue())
+    writer.write(str(root / "npy"), {"emb": writer.Blob(), "label": np.int64},
+                 [{"emb": arrays, "label": list(range(16))}])
     return {"tokens": text.dataset.uri, "images": str(root / "images"), "tensors": str(root / "tensors"),
-            "both": str(root / "both")}
+            "both": str(root / "both"), "decoder": str(root / "npy")}
 
 
 def _plan(uri: str) -> forebay.Plan:
     return forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=3)
 
 
+NPY = forebay.Decoder("npy", column="emb", options={"dtype": "float32", "row": [3]})
+
 PIPELINES: dict[str, tuple[Callable[[str], forebay.Pipeline], str]] = {
+    "decoder": (lambda uri: forebay.Pipeline(_plan(uri)).lane(NPY), "emb"),
     "tokens": (lambda uri: forebay.Pipeline(_plan(uri)).tokens(seq_len=16), "tokens"),
     "images": (lambda uri: forebay.Pipeline(_plan(uri)).image().transform(forebay.Resize((8, 8))), "image"),
     "tensors": (lambda uri: forebay.Pipeline(_plan(uri)).tensor("t", forebay.DType.FLOAT32, (4, 3)), "t"),
@@ -137,12 +150,29 @@ def test_close_signals_before_it_waits_for_the_lane(data: dict[str, str]) -> Non
     gen.close()
 
 
+def test_a_decode_lane_stops_closes_and_refuses_calls(data: dict[str, str]) -> None:
+    """A decode lane's `stop` wakes a pending `next`, `close` joins its threads, and a closed lane refuses calls."""
+    from forebay import _forebay
+
+    lane = _forebay.DecodeLane("npy", "emb", data["decoder"], 4, {"dtype": "float32", "row": [3]})
+    assert lane.next()[0] == 0
+    lane.stop()
+    with pytest.raises(RuntimeError, match="stopped"):
+        lane.next()
+    lane.close()
+    lane.close()
+    with pytest.raises(RuntimeError, match="the decode lane is closed"):
+        lane.next()
+
+
 #: Pipelines whose loops end in an error, built in a subprocess from the `data` fixture's datasets (`d`).
 LEAKS = {
     "images": "forebay.Pipeline(plan(d['images'])).image().transform(forebay.Resize((64, 64)))",
     "tensors": "forebay.Pipeline(plan(d['tensors'])).tensor('t', forebay.DType.FLOAT32, (4, 3))",
     "join": "forebay.Pipeline(plan(d['both'])).image().transform(forebay.Resize((64, 64)))"
             ".tensor('t', forebay.DType.FLOAT32, (4, 3))",
+    "decoder": "forebay.Pipeline(plan(d['decoder'])).lane(forebay.Decoder('npy', column='emb', "
+               "options={'dtype': 'float32', 'row': [3]}))",
     "python": "forebay.Pipeline(plan(d['images'])).python(lambda s: {'n': s['row']}, columns=['image'])",
 }
 

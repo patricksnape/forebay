@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 import numpy as np
 
 from forebay._typing import NDArray
+from forebay.arrays import pinned_copy
 from forebay.keys import Meta, SampleKey
 from forebay.options import Blobs, Lane, Last, OnError
 
@@ -175,11 +176,11 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
     cpu = dev.type == "cpu"  # (a CPU destination: no pinned staging, which needs CUDA)
     if isinstance(obj, np.ndarray) and obj.dtype != object:
         t = torch.from_numpy(obj)
-        return t if cpu else t.pin_memory().to(dev, non_blocking=True)
+        return t if cpu else pinned_copy(t).to(dev, non_blocking=True)
     if isinstance(obj, torch.Tensor):
         if cpu or obj.device.type != "cpu":
             return obj.to(dev)
-        return obj.pin_memory().to(dev, non_blocking=True)
+        return pinned_copy(obj).to(dev, non_blocking=True)
     return obj
 
 

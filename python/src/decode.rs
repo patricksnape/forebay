@@ -6,18 +6,27 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use forebay_source::decoder::{Registration, Shape, Spec, Value, Values};
+use std::sync::{Arc, Mutex};
 
-use crate::engine::{err, kwarg, row_config};
+use forebay_runtime::decode::{ItemRunner, Registered, ValuePool};
+use forebay_source::Stop;
+use forebay_source::decoder::{Shape, Spec, Value, Values};
+
+use crate::engine::{Unattached, err, kwarg, open_lane, row_config};
 
 // --8<-- [start:registry]
 /// Every decoder of this build, by name.
-const REGISTRY: &[Registration] = &[
-    forebay_engine::decode::NPY,
-    forebay_engine::decode::IMAGE_TILES,
-    forebay_pointcloud::REGISTRATION,
+const REGISTRY: &[&dyn Registered] = &[
+    &forebay_engine::decode::NPY,
+    &forebay_engine::decode::IMAGE_TILES,
+    &forebay_pointcloud::REGISTRATION,
 ];
 // --8<-- [end:registry]
+
+/// The registration named `name`, or a ValueError that lists the names there are.
+fn registered(name: &str) -> PyResult<&'static dyn Registered> {
+    forebay_runtime::decode::find(REGISTRY, name).map_err(|e| PyValueError::new_err(e.to_string()))
+}
 
 /// A decoder spec from its column and Python options (bool, int, float, str, or a list of ints).
 fn spec(column: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<Spec> {
@@ -50,7 +59,7 @@ fn spec(column: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<Spec> {
 /// The decoders of this build: (name, description) each.
 #[pyfunction]
 fn decoders() -> Vec<(&'static str, &'static str)> {
-    REGISTRY.iter().map(|r| (r.name, r.about)).collect()
+    REGISTRY.iter().map(|r| (r.name(), r.about())).collect()
 }
 
 /// (name, dtype, ragged, dims (fixed) or row shape (ragged), nullable) of each output.
@@ -64,10 +73,10 @@ fn decoder_outputs(
     column: &str,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<OutputT>> {
-    let dec = forebay_runtime::decode::open(REGISTRY, name, &spec(column, options)?)
+    let outputs = registered(name)?
+        .outputs(&spec(column, options)?)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(dec
-        .outputs()
+    Ok(outputs
         .iter()
         .map(|o| {
             let (ragged, dims) = match &o.shape {
@@ -83,6 +92,22 @@ fn decoder_outputs(
 #[pyclass(module = "forebay._forebay")]
 pub struct Column {
     pub(crate) values: Values,
+    /// Where the values go back when the column is freed (a decode lane's output buffers).
+    pub(crate) pool: Option<Arc<ValuePool>>,
+}
+
+impl Column {
+    pub(crate) fn new(values: Values) -> Self {
+        Column { values, pool: None }
+    }
+}
+
+impl Drop for Column {
+    fn drop(&mut self) {
+        if let Some(p) = self.pool.take() {
+            p.give(std::mem::replace(&mut self.values, Values::U8(Vec::new())));
+        }
+    }
 }
 
 #[pymethods]
@@ -126,11 +151,14 @@ impl Column {
     }
 }
 
-/// A decode lane: a decoder of this build on forebay's plan, reads and threads.
+/// A decode lane: a decoder of this build on forebay's plan, reads and threads (its engine,
+/// [`forebay_runtime::decode::ItemEngine`], compiled for the decoder's type).
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
-    /// None once closed: `close` frees the lane at once, not when the object is collected.
-    lane: crate::engine::Shared<forebay_runtime::decode::DecodeLane>,
+    /// None once closed: `close` frees the engine at once, not when the object is collected.
+    lane: Unattached<Mutex<Option<Box<dyn ItemRunner>>>>,
+    /// The engine's stop handle, outside its lock: `close` signals it before it waits for the lock.
+    stop: Stop,
     /// Each output: (name, ragged, dims or row shape, nullable).
     outputs: Vec<(String, bool, Vec<usize>, bool)>,
 }
@@ -148,20 +176,12 @@ impl DecodeLane {
         options: Option<&Bound<'_, PyDict>>,
         kw: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let dec = forebay_runtime::decode::open(REGISTRY, name, &spec(column, options)?)
+        let reg = registered(name)?;
+        let spec = spec(column, options)?;
+        // (the spec is checked, and the outputs known, before the dataset is opened)
+        reg.outputs(&spec)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let outputs = dec
-            .outputs()
-            .iter()
-            .map(|o| {
-                let (ragged, d) = match &o.shape {
-                    Shape::Fixed(d) => (false, d.clone()),
-                    Shape::Ragged(r) => (true, r.clone()),
-                };
-                (o.name.clone(), ragged, d, o.nullable)
-            })
-            .collect();
-        let cfg = forebay_runtime::decode::DecodeConfig {
+        let cfg = forebay_runtime::decode::ItemConfig {
             rows: row_config(uri, batch, vec![column.to_string()], kw)?,
             start_step: kwarg(kw, "start_step", 0u64)?,
             threads: kwarg(kw, "threads", 8usize)?,
@@ -173,11 +193,21 @@ impl DecodeLane {
             )
             .map_err(err)?,
         };
-        let lane = py
-            .detach(|| forebay_runtime::decode::DecodeLane::new(dec, cfg))
-            .map_err(err)?;
+        let lane = py.detach(|| reg.start(&spec, cfg)).map_err(err)?;
+        let outputs = lane
+            .outputs()
+            .iter()
+            .map(|o| {
+                let (ragged, d) = match &o.shape {
+                    Shape::Fixed(d) => (false, d.clone()),
+                    Shape::Ragged(r) => (true, r.clone()),
+                };
+                (o.name.clone(), ragged, d, o.nullable)
+            })
+            .collect();
         Ok(DecodeLane {
-            lane: crate::engine::Shared::new(lane, "decode"),
+            stop: lane.stop_handle(),
+            lane: Unattached::new(Mutex::new(Some(lane))),
             outputs,
         })
     }
@@ -186,8 +216,10 @@ impl DecodeLane {
     /// shape); a ragged output adds its offsets (B + 1) and lengths (B) as int64 Columns, and a nullable one its
     /// null mask (bool), under the keys the caller gives them.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let lane = self.lane.get()?;
-        let s = py.detach(|| lane.next()).map_err(err)?;
+        let (s, pool) = open_lane(py, &self.lane, "decode", |l| {
+            l.next_step().map(|s| (s, l.buffers()))
+        })?
+        .map_err(err)?;
         let n = s.rows.len();
         let outs = PyList::empty(py);
         for ((name, ragged, dims, nullable), c) in self.outputs.iter().zip(s.decoded.columns) {
@@ -199,23 +231,21 @@ impl DecodeLane {
             let shape: Vec<i64> = std::iter::once(lead as i64)
                 .chain(dims.iter().map(|&d| d as i64))
                 .collect();
+            let pooled = |values: Values| Column {
+                values,
+                pool: Some(pool.clone()),
+            };
             let offsets = ragged.then(|| {
                 let lens: Vec<i64> = c.rows.iter().map(|&r| r as i64).collect();
                 (
-                    Column {
-                        values: Values::I64(c.offsets()),
-                    },
-                    Column {
-                        values: Values::I64(lens),
-                    },
+                    Column::new(Values::I64(c.offsets())),
+                    Column::new(Values::I64(lens)),
                 )
             });
-            let nulls = (*nullable).then(|| Column {
-                values: Values::Bool(c.nulls.clone()),
-            });
+            let nulls = (*nullable).then(|| Column::new(Values::Bool(c.nulls)));
             outs.append((
                 name.as_str(),
-                Bound::new(py, Column { values: c.values })?,
+                Bound::new(py, pooled(c.values))?,
                 shape,
                 offsets
                     .map(|(o, l)| -> PyResult<_> { Ok((Bound::new(py, o)?, Bound::new(py, l)?)) })
@@ -235,17 +265,30 @@ impl DecodeLane {
             .into_pyobject(py)
     }
 
-    fn io_stats(&self) -> PyResult<String> {
-        Ok(self.lane.get()?.source().scheduler().stats().to_string())
+    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
+        open_lane(py, &self.lane, "decode", |l| {
+            l.source().scheduler().stats().to_string()
+        })
     }
 
-    /// Nothing to signal: the lane has no stop handle.
-    fn stop(&self) {}
+    /// Signal the lane to stop, without waiting for it: a pending `next` returns with an error.
+    fn stop(&self) {
+        self.stop.stop();
+    }
 
-    /// Free the lane (its threads, reads and buffers) with the GIL released; later calls raise. A second call does
-    /// nothing.
-    fn close(&self, py: Python<'_>) {
-        self.lane.close(py);
+    /// Stop the lane, join its threads and free it (reads and buffers), with the GIL released; later calls raise.
+    /// Signals the lane before it waits for the lock, so a pending `next` returns. A second call does nothing.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        self.stop.stop();
+        py.detach(|| {
+            let Some(mut l) = self.lane.lock().unwrap().take() else {
+                return Ok(());
+            };
+            let r = l.finish();
+            drop(l);
+            r
+        })
+        .map_err(err)
     }
 }
 

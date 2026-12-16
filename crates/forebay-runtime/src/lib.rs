@@ -2,7 +2,7 @@
 //! reads ([`rows`], [`group`]), window reads ([`window_io`]), the decoded pool ([`decoded_pool`]), the cache of a
 //! remote dataset's reads ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]),
 //! what a source holds while it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`]),
-//! the debug switches and test fault injection ([`debug`]) and the runner of CPU decoders ([`decode`]).
+//! the debug switches and test fault injection ([`debug`]) and the engine of a CPU decoder ([`decode`]: `ItemEngine<D>`).
 pub mod dataset;
 pub mod debug;
 #[doc(hidden)]

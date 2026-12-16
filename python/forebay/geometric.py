@@ -32,6 +32,7 @@ import numpy.typing as npt
 from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
+from forebay.arrays import pinned_copy
 from forebay.options import Coords, Dist, Role
 from forebay.random import batch_draws, normal, uniform
 
@@ -69,7 +70,7 @@ def to_device(a: npt.ArrayLike, dev: str | torch.device, dtype: torch.dtype | No
     dev = torch.device(dev)
     if dev.type != "cuda":
         return t.to(dev)
-    return t.pin_memory().to(dev, non_blocking=True)
+    return pinned_copy(t).to(dev, non_blocking=True)
 
 
 _NP: dict[str, type[np.generic]] = {"float32": np.float32, "float64": np.float64, "int32": np.int32, "int64": np.int64, "uint8": np.uint8,
@@ -103,7 +104,7 @@ def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str 
     for a, o in zip(arrs, offs):
         host[o:o + a.nbytes] = a.reshape(-1).view(np.uint8)
     buf = torch.from_numpy(host)
-    buf = buf.to(dev) if dev.type != "cuda" else buf.pin_memory().to(dev, non_blocking=True)
+    buf = buf.to(dev) if dev.type != "cuda" else pinned_copy(buf).to(dev, non_blocking=True)
     return [buf[o:o + a.nbytes].view(t).reshape(a.shape) for a, o, (_, t) in zip(arrs, offs, items)]
 
 

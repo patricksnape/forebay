@@ -189,7 +189,7 @@ starts with `image`, and so on.
 | `forebay-runtime` `lib.rs` (`Rank`, the plan helpers), `tuning.rs`, `trace.rs` (spans) | every workload |
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
-| `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs`; `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
+| `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
 | engine `decode/npy.rs` / `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |

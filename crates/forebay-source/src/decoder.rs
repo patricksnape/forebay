@@ -19,7 +19,6 @@
 //!
 //! [`decode_batch`] is the batch step on its own: an extension's tests run it on bytes they make, with no engine.
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 /// The element type of an output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -277,18 +276,27 @@ pub trait CpuDecoder: Send + Sync {
 }
 // --8<-- [end:trait]
 
-/// Opens a decoder for a spec, or says why the spec is wrong.
-pub type Open = fn(&Spec) -> Result<Box<dyn CpuDecoder>, String>;
+/// Opens a decoder of type `D` for a spec, or says why the spec is wrong.
+pub type Open<D> = fn(&Spec) -> Result<D, String>;
 
-/// A decoder as forebay's build lists it: the name a pipeline asks for, a one-line description and its opener.
-#[derive(Clone, Copy)]
-pub struct Registration {
+/// A decoder as forebay's build lists it: the name a pipeline asks for, a one-line description and its opener. The
+/// opener returns the decoder's own type, so the engine that runs it is compiled for that type: every per-item call
+/// is a direct call.
+pub struct Registration<D> {
     pub name: &'static str,
     pub about: &'static str,
-    pub open: Open,
+    pub open: Open<D>,
 }
 
-impl std::fmt::Debug for Registration {
+impl<D> Clone for Registration<D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D> Copy for Registration<D> {}
+
+impl<D> std::fmt::Debug for Registration<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Registration({:?})", self.name)
     }
@@ -373,6 +381,24 @@ impl Values {
             DType::F64 => Values::F64(vec![0.0; n]),
             DType::Bool => Values::Bool(vec![false; n]),
         }
+    }
+
+    /// These values' memory as `n` zeros (same dtype): it allocates only when the capacity is short.
+    pub fn rezero(&mut self, n: usize) {
+        macro_rules! arm {
+            ($($v:ident),*) => {
+                match self { $(Values::$v(x) => { x.clear(); x.resize(n, Default::default()); })* }
+            };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+    }
+
+    /// Elements the values hold room for without allocating.
+    pub fn capacity(&self) -> usize {
+        macro_rules! arm {
+            ($($v:ident),*) => { match self { $(Values::$v(x) => x.capacity(),)* } };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
     }
 
     pub fn dtype(&self) -> DType {
@@ -549,6 +575,44 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    /// Give every failed item no rows, zero values and no null (after [`decode_items`]; [`decode_batch`] does it).
+    pub fn clear_failed(&mut self, outputs: &[Output]) {
+        if self.failed.iter().all(Option::is_none) {
+            return;
+        }
+        let fail: Vec<bool> = self.failures();
+        let n = fail.len();
+        for (c, o) in self.columns.iter_mut().zip(outputs) {
+            let e = o.elements();
+            if o.is_ragged() {
+                // (a failed item's rows go, unless it measured none)
+                if fail.iter().zip(&c.rows).any(|(&f, &r)| f && r > 0) {
+                    let off = c.offsets();
+                    let ranges: Vec<_> = (0..n)
+                        .filter(|&i| !fail[i])
+                        .map(|i| off[i] as usize * e..off[i + 1] as usize * e)
+                        .collect();
+                    c.values = c.values.gather(&ranges);
+                }
+                for (r, &f) in c.rows.iter_mut().zip(&fail) {
+                    if f {
+                        *r = 0;
+                    }
+                }
+            } else {
+                let z = Values::zeros(o.dtype, e);
+                for (i, _) in fail.iter().enumerate().filter(|(_, f)| **f) {
+                    c.values.overwrite(i * e, &z);
+                }
+            }
+            for (nl, &f) in c.nulls.iter_mut().zip(&fail) {
+                if f {
+                    *nl = false;
+                }
+            }
+        }
+    }
+
     /// Items that failed.
     pub fn failures(&self) -> Vec<bool> {
         self.failed.iter().map(Option::is_some).collect()
@@ -579,16 +643,39 @@ impl Decoded {
 
 /// How [`decode_batch`] spreads a batch's items over threads.
 pub trait Parallel: Sync {
-    /// Call `f(i)` for every `i` in `0..n`, on any threads; return when every call has.
-    fn for_each(&self, n: usize, f: &(dyn Fn(usize) + Sync));
+    /// Call `f(i, &mut work[i])` for every element of `work`, on any threads; return when every call has.
+    fn for_each<T: Send, F: Fn(usize, &mut T) + Sync>(&self, work: &mut [T], f: F);
 }
 
 /// Every item on the calling thread.
 pub struct Sequential;
 
 impl Parallel for Sequential {
-    fn for_each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-        (0..n).for_each(f);
+    fn for_each<T: Send, F: Fn(usize, &mut T) + Sync>(&self, work: &mut [T], f: F) {
+        work.iter_mut().enumerate().for_each(|(i, w)| f(i, w));
+    }
+}
+
+/// Where a batch step takes the values of its outputs: `n` zeros of a dtype, from a new allocation ([`Fresh`]) or
+/// a buffer an earlier batch gave back.
+pub trait Buffers: Sync {
+    fn zeros(&self, dtype: DType, n: usize) -> Values;
+}
+
+/// Every output's values newly allocated.
+pub struct Fresh;
+
+impl Buffers for Fresh {
+    fn zeros(&self, dtype: DType, n: usize) -> Values {
+        Values::zeros(dtype, n)
+    }
+}
+
+/// What an item's call reports: nothing, a corrupt item (replaced) or a fatal error (the batch fails).
+fn noted(e: DecodeError, failed: &mut Option<String>, fatal: &mut Option<String>) {
+    match e {
+        DecodeError::Corrupt(m) => *failed = Some(m),
+        DecodeError::Fatal(m) => *fatal = Some(m),
     }
 }
 
@@ -597,42 +684,71 @@ impl Parallel for Sequential {
 /// `items[i]` is `None` for an item whose bytes could not be read; it fails like a corrupt one. A failed item's
 /// slots stay zero and it has no rows: the caller replaces it ([`Decoded::substitute`]).
 ///
+/// `D` and `P` are type parameters, so each decoder's batch step is compiled for it: every per-item call is direct.
+///
 /// # Errors
-/// The first [`DecodeError::Fatal`] of any item.
-pub fn decode_batch(
-    dec: &dyn CpuDecoder,
+/// A [`DecodeError::Fatal`] of an item (the first by position).
+pub fn decode_batch<D: CpuDecoder + ?Sized, P: Parallel>(
+    dec: &D,
     items: &[Option<Item<'_>>],
-    par: &dyn Parallel,
+    par: &P,
+) -> Result<Decoded, String> {
+    let mut d = decode_items(dec, items, par)?;
+    d.clear_failed(dec.outputs());
+    Ok(d)
+}
+
+/// [`decode_batch`], but a failed item keeps the rows it measured and whatever it wrote: for a caller that replaces
+/// every failed item ([`Decoded::substitute`] from items that decoded), which then copies the outputs once. Any other
+/// caller clears the failed items first ([`Decoded::clear_failed`]).
+///
+/// # Errors
+/// A [`DecodeError::Fatal`] of an item (the first by position).
+pub fn decode_items<D: CpuDecoder + ?Sized, P: Parallel>(
+    dec: &D,
+    items: &[Option<Item<'_>>],
+    par: &P,
+) -> Result<Decoded, String> {
+    decode_items_in(dec, items, par, &Fresh)
+}
+
+/// [`decode_items`], each output's values taken from `buffers` (zeroed).
+///
+/// # Errors
+/// A [`DecodeError::Fatal`] of an item (the first by position).
+pub fn decode_items_in<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
+    dec: &D,
+    items: &[Option<Item<'_>>],
+    par: &P,
+    buffers: &B,
 ) -> Result<Decoded, String> {
     let outs = dec.outputs();
     let (n, k) = (items.len(), outs.len());
     if k == 0 {
         return Err("the decoder declares no outputs".into());
     }
-    let fatal = Mutex::new(None::<String>);
-    let failed: Vec<Mutex<Option<String>>> = (0..n).map(|_| Mutex::new(None)).collect();
-    let note = |i: usize, e: DecodeError| match e {
-        DecodeError::Corrupt(m) => *failed[i].lock().unwrap() = Some(m),
-        DecodeError::Fatal(m) => {
-            fatal.lock().unwrap().get_or_insert(m);
-        }
-    };
+    let mut failed: Vec<Option<String>> = vec![None; n];
+    let mut fatal: Vec<Option<String>> = vec![None; n];
+    let first_fatal = |fatal: &mut Vec<Option<String>>| fatal.iter_mut().find_map(Option::take);
     // Rows of each (item, output), item-major, measured on the threads.
     let mut flat = vec![0usize; n * k];
     {
-        let per: Vec<Mutex<&mut [usize]>> = flat.chunks_mut(k).map(Mutex::new).collect();
-        par.for_each(n, &|i| match &items[i] {
-            None => note(i, DecodeError::Corrupt("unreadable".into())),
+        let mut work: Vec<(&mut [usize], &mut Option<String>, &mut Option<String>)> = flat
+            .chunks_mut(k)
+            .zip(failed.iter_mut().zip(fatal.iter_mut()))
+            .map(|(r, (f, x))| (r, f, x))
+            .collect();
+        par.for_each(&mut work, |i, (r, f, x)| match &items[i] {
+            None => **f = Some("unreadable".into()),
             Some(it) => {
-                let mut r = per[i].lock().unwrap();
-                if let Err(e) = dec.measure(it, &mut r) {
+                if let Err(e) = dec.measure(it, r) {
                     r.fill(0);
-                    note(i, e);
+                    noted(e, f, x);
                 }
             }
         });
     }
-    if let Some(m) = fatal.lock().unwrap().take() {
+    if let Some(m) = first_fatal(&mut fatal) {
         return Err(m);
     }
     let rows: Vec<&[usize]> = flat.chunks(k).collect();
@@ -648,7 +764,7 @@ pub fn decode_batch(
                 (n * e, vec![])
             };
             Column {
-                values: Values::zeros(o.dtype, len),
+                values: buffers.zeros(o.dtype, len),
                 rows: rws,
                 nulls: if o.nullable { vec![false; n] } else { vec![] },
             }
@@ -678,18 +794,23 @@ pub fn decode_batch(
             }
         }
         drop(its);
-        let work: Vec<Mutex<(&mut [SlotMut<'_>], &mut [bool])>> = slots
+        type Work<'w, 'c> = (
+            &'w mut [SlotMut<'c>],
+            &'w mut [bool],
+            &'w mut Option<String>,
+            &'w mut Option<String>,
+        );
+        let mut work: Vec<Work<'_, '_>> = slots
             .chunks_mut(k)
             .zip(nulls.chunks_mut(k))
-            .map(Mutex::new)
+            .zip(failed.iter_mut().zip(fatal.iter_mut()))
+            .map(|((s, nl), (f, x))| (s, nl, f, x))
             .collect();
-        par.for_each(n, &|i| {
+        par.for_each(&mut work, |i, (s, nl, f, x)| {
             let Some(it) = &items[i] else { return };
-            if failed[i].lock().unwrap().is_some() {
+            if f.is_some() {
                 return;
             }
-            let mut w = work[i].lock().unwrap();
-            let (s, nl) = &mut *w;
             let mut chunk = Chunk(s);
             let mut out = Slots {
                 outputs: outs,
@@ -698,55 +819,17 @@ pub fn decode_batch(
                 nulls: nl,
             };
             if let Err(e) = dec.decode(it, &mut out) {
-                note(i, e);
+                noted(e, f, x);
             }
         });
     }
-    if let Some(m) = fatal.into_inner().unwrap() {
+    if let Some(m) = first_fatal(&mut fatal) {
         return Err(m);
     }
-    let failed: Vec<Option<String>> = failed
-        .into_iter()
-        .map(|f| f.into_inner().unwrap())
-        .collect();
     for (j, c) in columns.iter_mut().enumerate() {
         if !c.nulls.is_empty() {
             for i in 0..n {
                 c.nulls[i] = nulls[i * k + j];
-            }
-        }
-    }
-    // A failed item keeps no rows and no values (its slots were zeroed; a partly written one is zeroed again).
-    if failed.iter().any(Option::is_some) {
-        let src: Vec<usize> = (0..n).collect();
-        let fail: Vec<bool> = failed.iter().map(Option::is_some).collect();
-        for (c, o) in columns.iter_mut().zip(outs) {
-            let e = o.elements();
-            if o.is_ragged() {
-                let off = c.offsets();
-                let ranges: Vec<_> = src
-                    .iter()
-                    .filter(|&&i| !fail[i])
-                    .map(|&i| off[i] as usize * e..off[i + 1] as usize * e)
-                    .collect();
-                if ranges.len() < n {
-                    c.values = c.values.gather(&ranges);
-                    for (i, r) in c.rows.iter_mut().enumerate() {
-                        if fail[i] {
-                            *r = 0;
-                        }
-                    }
-                }
-            } else {
-                for (i, _) in fail.iter().enumerate().filter(|(_, f)| **f) {
-                    let z = Values::zeros(o.dtype, e);
-                    c.values.overwrite(i * e, &z);
-                }
-            }
-            for (i, nl) in c.nulls.iter_mut().enumerate() {
-                if fail[i] {
-                    *nl = false;
-                }
             }
         }
     }
@@ -773,7 +856,8 @@ mod tests {
     use super::*;
 
     /// A test decoder: an item is `count` (one byte) then `count` little-endian u16s; output 0 is ragged u16 rows,
-    /// output 1 the count as one i64, nullable: an empty item is null. A first byte of 255 is corrupt.
+    /// output 1 the count as one i64, nullable: an empty item is null. A first byte of 255 is corrupt; one of 254
+    /// measures one row and fails after writing it.
     struct Toy(Vec<Output>);
 
     impl Toy {
@@ -794,6 +878,10 @@ mod tests {
             match item.bytes.first() {
                 None => Ok(()),
                 Some(255) => Err(DecodeError::Corrupt("255".into())),
+                Some(254) => {
+                    rows[0] = 1;
+                    Ok(())
+                }
                 Some(&c) if 1 + 2 * c as usize > item.bytes.len() => {
                     Err(DecodeError::Corrupt("short".into()))
                 }
@@ -809,6 +897,10 @@ mod tests {
                 return out.set_null(1);
             }
             let v = out.get::<u16>(0)?;
+            if item.bytes[0] == 254 {
+                v[0] = 7;
+                return Err(DecodeError::Corrupt("254, after writing".into()));
+            }
             for (i, x) in v.iter_mut().enumerate() {
                 *x = u16::from_le_bytes([item.bytes[1 + 2 * i], item.bytes[2 + 2 * i]]);
             }
@@ -871,6 +963,26 @@ mod tests {
         assert_eq!(d.columns[0].values, Values::U16(vec![1, 2, 9, 9, 9, 1, 2]));
         assert_eq!(d.columns[0].offsets(), vec![0, 2, 3, 4, 5, 7]);
         assert_eq!(d.columns[1].values, Values::I64(vec![2, 1, 1, 1, 2]));
+    }
+
+    #[test]
+    fn a_replacement_from_the_unsettled_batch_equals_one_from_the_cleared_batch() {
+        let bufs = vec![enc(&[1, 2]), vec![254], enc(&[9]), vec![], vec![255]];
+        let outs = Toy::new().0;
+        let src = [0, 2, 2, 3, 0];
+        let mut cleared = decode_batch(&Toy::new(), &items(&bufs), &Sequential).unwrap();
+        let mut raw = decode_items(&Toy::new(), &items(&bufs), &Sequential).unwrap();
+        assert_eq!(raw.columns[0].rows, vec![2, 1, 1, 0, 0]);
+        assert_eq!(cleared.columns[0].values, Values::U16(vec![1, 2, 9]));
+        cleared.substitute(&outs, &src);
+        raw.substitute(&outs, &src);
+        assert_eq!(raw.columns, cleared.columns);
+        let mut again = decode_items(&Toy::new(), &items(&bufs), &Sequential).unwrap();
+        again.clear_failed(&outs);
+        assert_eq!(
+            again,
+            decode_batch(&Toy::new(), &items(&bufs), &Sequential).unwrap()
+        );
     }
 
     struct Wrong(Vec<Output>);

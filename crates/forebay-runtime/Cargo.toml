@@ -1,6 +1,6 @@
 [package]
 name = "forebay-runtime"
-description = "forebay's services for engines: row planning and reads, window reads, the decoded pool, the cache of remote reads, the dataset handle and the CPU decode runner (unstable until 0.1)."
+description = "forebay's services for engines: row planning and reads, window reads, the decoded pool, the cache of remote reads, the dataset handle and the engine of a CPU decoder (unstable until 0.1)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
