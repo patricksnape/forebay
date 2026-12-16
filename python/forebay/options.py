@@ -531,13 +531,13 @@ class VideoDecode(Option):
 
 
 class Fit(Option):
-    """How a frame or image is fitted to an output size: `Pipeline.video(fit=)` and `forebay.Resize(fit=)`."""
+    """How `forebay.Resize(fit=)` fits an image or a video frame to the output size."""
     SQUASH = "squash"
-    """Stretched to the size."""
+    """Stretch to the output size, without keeping the aspect ratio."""
     CONTAIN = "contain"
-    """Aspect kept, padded: black bars for `Resize`, `pad=` for `Pipeline.video`."""
+    """Keep the aspect ratio and pad the rest. Images are padded with black, video frames with `Resize(fill=)`."""
     COVER = "cover"
-    """Aspect kept, scaled to cover the size, the overflow cropped at the centre (`Resize` only)."""
+    """Keep the aspect ratio, scale to cover the output, and crop the overflow at the centre. Images only."""
 
 
 class VideoCrop(Option):

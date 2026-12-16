@@ -34,7 +34,7 @@ The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python 
 | forebay (image lane + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
 | forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
 
-As-is, neither the cores (6 of 16) nor the GPU (18%) is busy, so something other than decode sets the pace (under investigation). Primed, the GPU does (90% busy on mosaic and resize).
+As-is, neither the cores (6 of 16) nor the GPU (18%) is busy, so decode is not the limit; the limiting stage has not been identified. Primed, the GPU sets the pace (90% busy on mosaic and resize).
 
 ## Caveats
 - CopyPaste and MixUp are not implemented. Both default to 0 in ultralytics.

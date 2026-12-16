@@ -133,7 +133,7 @@ so the training step needs no stream code. If you run work on a stream of your o
 current stream first.
 
 Label columns come as tensors on the same device. The bookkeeping columns (`row`, `position`, `epoch`)
-are Python lists. `to_torch("cpu")` delivers CPU tensors instead ([Without a GPU](#without-a-gpu)), and a
+are int64 NumPy arrays on the host. `to_torch("cpu")` delivers CPU tensors instead ([Without a GPU](#without-a-gpu)), and a
 list of devices delivers one batch per device ([Multi-GPU](../guides/multi-gpu.md#one-process-several-gpus)).
 
 ## JAX
