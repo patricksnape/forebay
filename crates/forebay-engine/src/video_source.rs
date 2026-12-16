@@ -103,9 +103,10 @@ impl VideoRows {
         match self {
             VideoRows::Owned(v) => v.iter().map(|r| r.media.2).sum(),
             VideoRows::Manifest { m, media, .. } => {
-                let (sum, k) = crate::rows::sample_rows(m.len()).fold((0u64, 0u64), |(s, k), r| {
-                    (s + m.location_index(r, *media).2 as u64, k + 1)
-                });
+                let (sum, k) = forebay_runtime::rows::sample_rows(m.len())
+                    .fold((0u64, 0u64), |(s, k), r| {
+                        (s + m.location_index(r, *media).2 as u64, k + 1)
+                    });
                 sum / k.max(1) * m.len()
             }
         }

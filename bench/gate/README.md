@@ -154,7 +154,7 @@ The failure workloads fail about 1% of their samples at fixed rows, except `audi
 
 ## Which workloads exercise which code
 
-Derived from the module imports in `crates/forebay-engine/src`, the bindings in `python/src`, the lane dispatch
+Derived from the module imports in `crates/forebay-engine/src` and `crates/forebay-runtime/src`, the bindings in `python/src`, the lane dispatch
 in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
 change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
 starts with `image`, and so on.
@@ -184,28 +184,29 @@ starts with `image`, and so on.
 | `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-cuda` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
 | engine `video_cpu.rs` (libavcodec decode) | `video-cpu` |
-| `forebay.python_stage.iter_python`, `row_source`; `RowSource` (engine `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
-| engine `rows.rs` helpers (`open_manifest`, `open_store`, `Locs`, `sample_rows`) | every workload |
+| `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
+| `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
+| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers), `tuning.rs`, `trace.rs` (spans) | every workload |
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
-| engine `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
-| `forebay._decode`; `DecodeLane`; engine `decode.rs`; `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
+| `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
+| `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs`; `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
 | engine `decode/npy.rs` / `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
-| engine `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
+| `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
-| engine `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
+| `forebay-runtime` `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
 | `forebay-source` `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
 | replacement of failed examples (`forebay-source` `example.rs` policy applied) | `*-replace` |
 | `forebay._forebay.inject_failures` (`engine/debug.rs`) | `patches-replace`, `video-replace` |
 | engine `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
 | engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
 | engine `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
-| engine `footprint.rs` | `tensor-*`, `image*`, `audio-*`, `patches*`, `video*` |
+| `forebay-runtime` `footprint.rs` | `tensor-*`, `image*`, `audio-*`, `patches*`, `video*` |
 | `forebay-codec` root (FBZC) and `blosc` | `tensor-fbzc`, `tensor-cpu`, `patches*`, `zarr` |
 | `forebay-io` scheduler and transport | every workload but `fields` and `fields-lists`, which read no blobs |
 | `forebay-plan` (the planner) | every workload |
 
-These run in no workload: engine `plan_cache.rs` and `forebay-io` `plan_cache.rs` (the cache of remote reads: a
+These run in no workload: `forebay-runtime` `plan_cache.rs` and `forebay-io` `plan_cache.rs` (the cache of remote reads: a
 workload needs remote storage and its credentials, which the gate does not hold), `forebay-io` `inflate.rs`, and
 `forebay_index::audio` (a video clip's audio track, and the audio timeline refined at indexing).
 A change to them needs a workload added first.

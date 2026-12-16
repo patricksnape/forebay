@@ -1,0 +1,130 @@
+//! forebay's services for engines: the building blocks an engine reuses rather than writes again. Row planning and
+//! reads ([`rows`], [`group`]), window reads ([`window_io`]), the decoded pool ([`decoded_pool`]), the cache of a
+//! remote dataset's reads ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]),
+//! what a source holds while it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`])
+//! and the runner of CPU decoders ([`decode`]).
+pub mod dataset;
+#[doc(hidden)]
+pub mod decode;
+pub mod decoded_pool;
+pub mod footprint;
+#[doc(hidden)]
+pub mod group;
+pub mod plan_cache;
+pub mod rows;
+pub mod trace;
+pub mod tuning;
+pub mod window_io;
+
+pub use tuning::{CacheStore, Tuning};
+
+/// This lane's data-parallel slice: rank `rank` of `size` reads `local` consecutive items of every
+/// global step (the planner's global batch is `local * size`; world-size invariant sharding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rank {
+    pub size: u64,
+    pub rank: u64,
+}
+
+impl Default for Rank {
+    fn default() -> Self {
+        Rank { size: 1, rank: 0 }
+    }
+}
+
+/// First global step of epoch `e`: a window plan's own epoch start, else the classic plan's
+/// ([`forebay_plan::Plan::epoch_first_step`]: with `Last::Wrap` one continuous stream, a step may
+/// straddle an epoch boundary and belongs to the epoch of its first item).
+pub fn epoch_first_step(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_first_step: impl FnOnce(u32) -> u64,
+    e: u32,
+) -> u64 {
+    match window {
+        Some(wp) => wp.epoch_start(e),
+        None => classic_first_step(e),
+    }
+}
+
+/// Step `s` was delivered: a window plan frees the batches before it ([`forebay_plan::WindowPlan::
+/// release_before`]), so a long epoch keeps only the steps between delivery and read-ahead.
+pub fn release_delivered(window: Option<&forebay_plan::WindowPlan>, s: u64) {
+    if let Some(wp) = window {
+        wp.release_before(s);
+    }
+}
+
+/// This rank's real items in step `s` (all of its local batch but in a `Last::Partial` epoch's
+/// last step, whose padding the consumer trims).
+pub fn valid_items(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_valid: impl FnOnce(u64, u64, u64) -> u64,
+    rank: Rank,
+    s: u64,
+) -> u64 {
+    match window {
+        Some(wp) => wp.valid(s, rank.size, rank.rank),
+        None => classic_valid(s, rank.size, rank.rank),
+    }
+}
+
+/// The epoch of each stream position (a batch's `positions`): a window plan's step epoch, else the
+/// classic plan's ([`forebay_plan::Plan::epoch_of`]).
+pub fn epochs_of(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_epoch_of: impl Fn(u64) -> u32,
+    global_batch: u64,
+    positions: &[u64],
+) -> Vec<u32> {
+    match window {
+        Some(wp) => positions
+            .iter()
+            .map(|&p| wp.locate(p / global_batch.max(1)).0)
+            .collect(),
+        None => positions.iter().map(|&p| classic_epoch_of(p)).collect(),
+    }
+}
+
+/// The plan positions of dataset row `row` in each of `epochs`: the uses of every unit of the row
+/// (the units whose sample it is), in order, as (epoch, position). The inverse of the plan's
+/// position -> item, O(1) per use. None: the plan is not a function of the position (an explicit
+/// order); callers with their own batch making (window plans, buckets, budgets) do not ask.
+pub fn row_positions<U: forebay_plan::Units>(
+    plan: &forebay_plan::Plan<U>,
+    row: u64,
+    epochs: &[u32],
+) -> Option<Vec<(u32, u64)>> {
+    let units = plan.units();
+    let of_row: Vec<u64> = (0..units.len())
+        .filter(|&u| units.unit(u).sample == row)
+        .collect();
+    let mut out = Vec::new();
+    for &e in epochs {
+        let mut ps = Vec::new();
+        for &u in &of_row {
+            ps.extend(plan.positions_of(u, e)?);
+        }
+        ps.sort_unstable();
+        out.extend(ps.into_iter().map(|p| (e, p)));
+    }
+    Some(out)
+}
+
+impl Rank {
+    /// Planner position of the `q`th item of this rank's stream (`local` items per step).
+    pub fn position(&self, local: u64, q: u64) -> u64 {
+        (q / local) * local * self.size + self.rank * local + q % local
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("read: {0}")]
+    Read(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

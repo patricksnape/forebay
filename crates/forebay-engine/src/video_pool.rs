@@ -5,7 +5,7 @@
 //! Pixels never depend on the pool: a filling use converts from the raw frames with the kernel and
 //! colour parameters the unpooled path would have used (they read the same samples, compact rather
 //! than at the surface pitch), and NVDEC and the CPU decoder produce the same raw layout, so a
-//! clip filled by either serves hits identically. Placement (crate::decoded_pool::HostPlacement,
+//! clip filled by either serves hits identically. Placement (forebay_runtime::decoded_pool::HostPlacement,
 //! FIFO by bytes) runs in the IO task in position order and in the planner, so hits are a pure
 //! function of the plan.
 //!
@@ -83,7 +83,7 @@ impl Kernels {
         dst: u64,
         (oh, ow): (u32, u32),
     ) -> Result<(), String> {
-        let _span = crate::trace::span(c"video.pool.convert");
+        let _span = forebay_runtime::trace::span(c"video.pool.convert");
         let (src, _g) = f.data.device_ptr(stream);
         let (pitch, co) = f.format.raw_layout(f.width, f.height);
         let planes = match f.format {
@@ -130,7 +130,7 @@ impl Kernels {
         dst: u64,
         out: (u32, u32),
     ) -> Result<(), String> {
-        let _span = crate::trace::span(c"video.pool.serve");
+        let _span = forebay_runtime::trace::span(c"video.pool.serve");
         stream.wait(&clip.ready).map_err(|e| e.to_string())?;
         let frame_bytes = 3 * out.0 as u64 * out.1 as u64;
         for (k, f) in clip.frames.iter().enumerate() {

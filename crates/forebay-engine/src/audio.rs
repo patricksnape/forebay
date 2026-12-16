@@ -14,7 +14,6 @@
 //! buffer instead of uploading them, handed out as a [`HostTensor`] that returns to the lane when the
 //! consumer drops it.
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -24,7 +23,7 @@ use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
-use forebay_io::{Config as IoConfig, Read, Scheduler, Transport};
+use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
@@ -32,6 +31,7 @@ use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
 use crate::{Error, Result};
+use forebay_runtime::dataset::Dataset;
 
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
@@ -45,7 +45,7 @@ pub struct AudioConfig {
     pub batch: usize,
     pub seed: u64,
     pub start_step: u64,
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     pub shuffle: Shuffle,
     /// Output sample rate and channel count (1 = mono downmix, 2 = stereo).
     pub rate: u32,
@@ -66,7 +66,7 @@ pub struct AudioConfig {
     pub io_limit: usize,
     /// Window plan (block reads + batches composed in memory with reuse and rules). With duration
     /// bucket edges and no rule, batches are Homogeneous over the buckets.
-    pub plan_window: Option<crate::window_io::WindowSpec>,
+    pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
@@ -74,10 +74,10 @@ pub struct AudioConfig {
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
-    pub tuning: crate::Tuning,
+    pub tuning: forebay_runtime::Tuning,
     /// Host decoded pool (bytes; 0: off): a row's decoded, resampled samples kept so its further
     /// uses (window-plan reuse, oversampling, epochs that fit) skip the decode; the window is still
-    /// drawn per use. Placement is FIFO by bytes in step order (crate::decoded_pool), sized from the
+    /// drawn per use. Placement is FIFO by bytes in step order (forebay_runtime::decoded_pool), sized from the
     /// manifest `duration` (max_seconds without it), so hits are a pure function of the plan.
     pub decoded_pool_bytes: usize,
     /// Budget batching (needs a `duration` column): batches of up to `batch` clips whose costs sum
@@ -144,9 +144,9 @@ fn pool_uses(
     plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
     bucketed: bool,
     budget: Option<Arc<forebay_plan::BatchBudget>>,
-    rank: crate::Rank,
+    rank: forebay_runtime::Rank,
     start: u64,
-) -> crate::decoded_pool::UseStream<u64> {
+) -> forebay_runtime::decoded_pool::UseStream<u64> {
     if cfg.decoded_pool_bytes == 0 {
         return Box::new(std::iter::empty());
     }
@@ -177,7 +177,7 @@ impl AudioConfig {
             batch,
             seed: 0,
             start_step: 0,
-            rank: crate::Rank::default(),
+            rank: forebay_runtime::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             rate: 16000,
             channels: 1,
@@ -264,7 +264,7 @@ struct Job {
     slot: usize,
     file: Option<Buf>,
     position: u64,
-    pool: crate::decoded_pool::HostUse<Planes>,
+    pool: forebay_runtime::decoded_pool::HostUse<Planes>,
 }
 
 /// Decode, downmix and resample a file into `planes` ([C, total]); total samples per channel.
@@ -308,12 +308,12 @@ fn decode_worker(
             Ok(j) => j,
             Err(_) => return,
         };
-        let pool = std::mem::replace(&mut job.pool, crate::decoded_pool::HostUse::Miss);
+        let pool = std::mem::replace(&mut job.pool, forebay_runtime::decoded_pool::HostUse::Miss);
         let b = &job.batch;
         let t0 = std::time::Instant::now();
-        let _s = crate::trace::span(c"audio.decode");
+        let _s = forebay_runtime::trace::span(c"audio.decode");
         let n = (|| {
-            use crate::decoded_pool::HostUse;
+            use forebay_runtime::decoded_pool::HostUse;
             let hold: Option<Arc<Planes>>;
             // A hit whose fill failed (its read, say) decodes its own read, as a miss: the pool
             // never changes which clips fail.
@@ -442,7 +442,7 @@ struct AudioModel {
     window: Option<Arc<forebay_plan::WindowPlan>>,
     buckets: Arc<Vec<u32>>,
     objects: Arc<Vec<Arc<str>>>,
-    locs: Arc<crate::rows::Locs>,
+    locs: Arc<forebay_runtime::rows::Locs>,
     durations: Vec<f64>,
     plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
     bucketed: bool,
@@ -450,16 +450,15 @@ struct AudioModel {
     budget: Option<Arc<forebay_plan::BatchBudget>>,
 }
 
-/// Open the audio source: its transport and model. `durations`: load the `duration` column (always
+/// Open the audio source: its dataset and model. `durations`: load the `duration` column (always
 /// for buckets).
 fn open_audio(
     cfg: &AudioConfig,
     rt: &tokio::runtime::Runtime,
     durations: bool,
-) -> Result<(Arc<dyn Transport>, AudioModel)> {
-    let (transport, dir): (Arc<dyn Transport>, PathBuf) =
-        crate::rows::open_store(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region, None, rt)?;
-    let m = crate::rows::open_manifest(&dir)?;
+) -> Result<(Dataset, AudioModel)> {
+    let ds = Dataset::open(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region, None, rt)?;
+    let m = forebay_runtime::rows::open_manifest(&ds.manifest)?;
     let bl = m
         .blob(&cfg.blob)
         .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", cfg.blob)))?;
@@ -509,7 +508,7 @@ fn open_audio(
             durs.push(d.value(0));
         }
     }
-    let locs = Arc::new(crate::rows::Locs::of(Arc::new(m), vec![bl]));
+    let locs = Arc::new(forebay_runtime::rows::Locs::of(Arc::new(m), vec![bl]));
     let plan = audio_plan(cfg, cfg.shuffle, n, &durs)?;
     let buckets: Arc<Vec<u32>> = Arc::new(if bucketed {
         forebay_plan::buckets_by_edges(&durs, &cfg.bucket_edges)
@@ -520,13 +519,14 @@ fn open_audio(
         None => None,
         Some(spec) => {
             let mut spec = spec.clone();
-            if bucketed && spec.rule == crate::window_io::RuleSpec::None {
-                spec.rule = crate::window_io::RuleSpec::Homogeneous(forebay_plan::Policy::Carry);
+            if bucketed && spec.rule == forebay_runtime::window_io::RuleSpec::None {
+                spec.rule =
+                    forebay_runtime::window_io::RuleSpec::Homogeneous(forebay_plan::Policy::Carry);
                 spec.groups = Some(buckets.clone());
             }
             let lens: Vec<u64> = (0..n).map(|r| locs.at(r, 0).2 as u64).collect();
             Some(Arc::new(
-                crate::window_io::build_plan(
+                forebay_runtime::window_io::build_plan(
                     cfg.seed,
                     cfg.batch as u64 * cfg.rank.size,
                     &spec,
@@ -561,7 +561,7 @@ fn open_audio(
         durs = vec![f64::NAN; n as usize];
     }
     Ok((
-        transport,
+        ds,
         AudioModel {
             objects: Arc::new(objects),
             locs,
@@ -624,7 +624,7 @@ fn step_items(
     plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
     bucketed: bool,
     budget: Option<Arc<forebay_plan::BatchBudget>>,
-    rank: crate::Rank,
+    rank: forebay_runtime::Rank,
     start: u64,
 ) -> impl Iterator<Item = (u64, Vec<(u64, u64, u32)>, u64)> + Send + 'static {
     let mut bcur = budget
@@ -728,7 +728,7 @@ impl Sizes {
         // batches in flight (a budget batch holds budget / mean duration clips), 32 to 256 MiB.
         let arena = match (cfg.tuning.read_arena, &cfg.plan_window) {
             (Some(b), _) => b,
-            (None, Some(w)) => crate::window_io::arena_bytes(w, ARENA),
+            (None, Some(w)) => forebay_runtime::window_io::arena_bytes(w, ARENA),
             (None, None) => {
                 let known: Vec<f64> = durations
                     .iter()
@@ -775,8 +775,8 @@ impl Sizes {
         }
     }
 
-    fn footprint(&self, cfg: &AudioConfig) -> Vec<crate::footprint::Use> {
-        use crate::footprint::{Place, Use, staging_place};
+    fn footprint(&self, cfg: &AudioConfig) -> Vec<forebay_runtime::footprint::Use> {
+        use forebay_runtime::footprint::{Place, Use, staging_place};
         let gpu = cfg.device != Device::Cpu;
         let mut v = vec![
             Use::new(
@@ -833,28 +833,32 @@ pub struct AudioPlanner {
 
 impl AudioPlanner {
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
-    /// crate::row_positions). None: this lane makes its batches its own way (window plans, buckets, budgets).
+    /// forebay_runtime::row_positions). None: this lane makes its batches its own way (window plans, buckets, budgets).
     pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
         let m = &self.model;
         if m.window.is_some() || m.bucketed || m.budget.is_some() {
             return None;
         }
-        crate::row_positions(&m.plan, row, epochs)
+        forebay_runtime::row_positions(&m.plan, row, epochs)
     }
 
-    /// What the lane holds while it runs (see crate::footprint).
-    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+    /// What the lane holds while it runs (see forebay_runtime::footprint).
+    pub fn footprint(&self) -> Vec<forebay_runtime::footprint::Use> {
         let m = &self.model;
         Sizes::of(&self.cfg, m.locs.mean_len(0), &m.durations).footprint(&self.cfg)
     }
 
-    /// First global step of epoch `e` (see crate::epoch_first_step). Duration buckets and budgets
+    /// First global step of epoch `e` (see forebay_runtime::epoch_first_step). Duration buckets and budgets
     /// pack each batch from the clips ahead, so their epochs hold as many steps as the batches
     /// emitted: those are walked (from the last epoch start known), not counted from the plan.
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         let m = &self.model;
         if m.window.is_some() || !(m.bucketed || m.budget.is_some()) {
-            return crate::epoch_first_step(m.window.as_deref(), |e| m.plan.epoch_first_step(e), e);
+            return forebay_runtime::epoch_first_step(
+                m.window.as_deref(),
+                |e| m.plan.epoch_first_step(e),
+                e,
+            );
         }
         let mut starts = self.epoch_starts.lock().unwrap();
         while starts.len() <= e as usize {
@@ -862,7 +866,7 @@ impl AudioPlanner {
             // The epoch of a step is its first item's (rank 0's slice: every rank's step starts
             // together). A step past MAX_STEPS of an epoch that never ends stops the walk.
             const MAX_STEPS: u64 = 1 << 32;
-            let rank0 = crate::Rank {
+            let rank0 = forebay_runtime::Rank {
                 size: self.cfg.rank.size,
                 rank: 0,
             };
@@ -879,9 +883,9 @@ impl AudioPlanner {
         starts[e as usize]
     }
 
-    /// This rank's real items in step `s` (see crate::valid_items).
+    /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
-        crate::valid_items(
+        forebay_runtime::valid_items(
             self.model.window.as_deref(),
             |s, d, r| self.model.plan.valid(s, d, r),
             self.cfg.rank,
@@ -889,10 +893,10 @@ impl AudioPlanner {
         )
     }
 
-    /// The epoch of each stream position (see crate::epochs_of).
+    /// The epoch of each stream position (see forebay_runtime::epochs_of).
     pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
         let plan = &self.model.plan;
-        crate::epochs_of(
+        forebay_runtime::epochs_of(
             self.model.window.as_deref(),
             |p| plan.epoch_of(p),
             self.cfg.batch as u64 * self.cfg.rank.size,
@@ -948,7 +952,7 @@ impl AudioPlanner {
             cfg.rank,
             s0,
         );
-        let mut pl = crate::decoded_pool::HostPlacement::<u64, ()>::new(
+        let mut pl = forebay_runtime::decoded_pool::HostPlacement::<u64, ()>::new(
             cfg.decoded_pool_bytes as u64,
             Some(uses),
         );
@@ -1052,7 +1056,7 @@ impl AudioPlanner {
             cfg.rank,
             s0,
         );
-        let mut pl = crate::decoded_pool::HostPlacement::<u64, ()>::new(
+        let mut pl = forebay_runtime::decoded_pool::HostPlacement::<u64, ()>::new(
             cfg.decoded_pool_bytes as u64,
             Some(uses),
         );
@@ -1136,7 +1140,7 @@ fn check_pool(need: usize, have: usize) -> Result<()> {
 impl AudioLane {
     pub fn new(cfg: AudioConfig) -> Result<Self> {
         if let Some(w) = &cfg.plan_window {
-            crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
+            forebay_runtime::window_io::check_arena(w, cfg.tuning.read_arena)?;
         }
         if cfg.batch == 0 || cfg.rate == 0 || !(1..=2).contains(&cfg.channels) {
             return Err(Error::Other(
@@ -1154,7 +1158,7 @@ impl AudioLane {
             }
         };
         let ctx = cuda0.as_ref().map(|c| c.0.clone());
-        let (transport, model) = open_audio(
+        let (ds, model) = open_audio(
             &cfg,
             &rt,
             !cfg.bucket_edges.is_empty() || cfg.decoded_pool_bytes > 0,
@@ -1190,7 +1194,7 @@ impl AudioLane {
             cfg.rank,
             cfg.start_step,
         );
-        let mut placement = crate::decoded_pool::HostPlacement::<u64, Planes>::new(
+        let mut placement = forebay_runtime::decoded_pool::HostPlacement::<u64, Planes>::new(
             cfg.decoded_pool_bytes as u64,
             Some(uses),
         );
@@ -1202,7 +1206,11 @@ impl AudioLane {
         });
         let sizes = Sizes::of(&cfg, locs.mean_len(0), &durations);
         let arena = sizes.arena;
-        let sched = Scheduler::new(transport, forebay_core::arena::Arena::heap(arena), io_cfg);
+        let sched = Scheduler::new(
+            ds.transport.clone(),
+            forebay_core::arena::Arena::heap(arena),
+            io_cfg,
+        );
         let budget_units = ((arena as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
         // Staging per batch: each clip's C planes packed at its planned length (a slot cap: the
@@ -1278,9 +1286,9 @@ impl AudioLane {
         let cfg_batch = cfg.batch;
         // A remote dataset's disk cache, evicted by this plan's next uses (steps; window plans:
         // the window reader's).
-        let disk = crate::plan_cache::for_dataset(
+        let disk = forebay_runtime::plan_cache::for_dataset(
             &cfg.tuning,
-            &cfg.uri,
+            &ds,
             sched.arena().clone(),
             rt.handle(),
         );
@@ -1296,7 +1304,7 @@ impl AudioLane {
                 locs.clone(),
                 objects.clone(),
             );
-            let from: crate::plan_cache::ReadsFrom = Arc::new(move |s0| {
+            let from: forebay_runtime::plan_cache::ReadsFrom = Arc::new(move |s0| {
                 let (lc, ob) = (lc.clone(), ob.clone());
                 Box::new(step_items(p.clone(), bk, bg.clone(), rank, s0).map(
                     move |(_, items, _)| {
@@ -1312,9 +1320,9 @@ impl AudioLane {
             });
             let steps = plan.epoch_len(0) / (cfg.batch as u64 * rank.size).max(1);
             // (fetched ahead from past the steps the lane reads at once)
-            let plan = crate::plan_cache::PlanNextUse::from_stream(from, steps);
+            let plan = forebay_runtime::plan_cache::PlanNextUse::from_stream(from, steps);
             let lead = lookahead as u64 + 1;
-            crate::plan_cache::attach(&sched, dc, plan, lead, steps);
+            forebay_runtime::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
@@ -1330,7 +1338,7 @@ impl AudioLane {
             let reads: futures::stream::BoxStream<'static, Step> = if let Some(wp) = window {
                 // Window plan: blocks read whole into the pool, uses composed by the plan.
                 let (locs2, objects2) = (locs.clone(), objects.clone());
-                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                let reads: forebay_runtime::window_io::UnitReads = Arc::new(move |u| {
                     let (o, off, len) = locs2.at(u, 0);
                     vec![Read::new(
                         objects2[o as usize].clone(),
@@ -1338,7 +1346,7 @@ impl AudioLane {
                     )]
                 });
                 let reader =
-                    crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads, wdisk);
+                    forebay_runtime::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads, wdisk);
                 let g = cfg_batch as u64 * rank.size;
                 futures::stream::unfold((reader, start), move |(mut reader, s)| {
                     let (wp, buckets) = (wp.clone(), buckets.clone());
@@ -1539,7 +1547,7 @@ impl AudioLane {
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
-        let wait = crate::trace::span(c"audio.wait");
+        let wait = forebay_runtime::trace::span(c"audio.wait");
         let b = loop {
             self.retire();
             if let Some(b) = self.pending.remove(&self.next) {
@@ -1560,7 +1568,7 @@ impl AudioLane {
             }
         };
         drop(wait);
-        let _up = crate::trace::span(c"audio.upload").arg("step", b.step);
+        let _up = forebay_runtime::trace::span(c"audio.upload").arg("step", b.step);
         self.epochs.delivered(b.step);
         let valid = if self.cfg.budget.is_some() {
             b.real

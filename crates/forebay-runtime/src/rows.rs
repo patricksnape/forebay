@@ -7,9 +7,7 @@ use std::sync::Arc;
 
 use forebay_core::Buf;
 use forebay_core::arena::Arena;
-use forebay_io::{
-    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport,
-};
+use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle, WindowPlan};
 
 use crate::{Error, Result};
@@ -41,7 +39,7 @@ pub struct RowConfig {
     pub io_limit: usize,
     /// Heap bytes for reads in flight.
     pub arena_bytes: usize,
-    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    /// Runtime IO knobs (machine-dependent; see crate::tuning).
     pub tuning: crate::Tuning,
 }
 
@@ -86,7 +84,7 @@ pub struct RowUse {
 /// Rows sampled to estimate whole-dataset statistics (mean item size, label runs) without a pass over every row:
 /// 64 evenly spaced runs of 1,024 consecutive rows, or every row when there are fewer than 65,536. Runs, not single
 /// rows spread over the dataset, so the sample touches a few pages of the memory-mapped manifest, not nearly all.
-pub(crate) fn sample_rows(n: u64) -> impl Iterator<Item = u64> {
+pub fn sample_rows(n: u64) -> impl Iterator<Item = u64> {
     const RUNS: u64 = 64;
     const RUN: u64 = 1024;
     let (runs, stride, run) = if n <= RUNS * RUN {
@@ -100,7 +98,7 @@ pub(crate) fn sample_rows(n: u64) -> impl Iterator<Item = u64> {
 /// Open the manifest in `dir` for a lane: the index parts of the rows it samples at open ([`sample_rows`]) are
 /// loaded in parallel, and a remote manifest fetches its other parts in the background
 /// ([`forebay_manifest::Manifest::prefetch_rest`]), so the first steps rarely wait for a part.
-pub(crate) fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::Manifest> {
+pub fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::Manifest> {
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     m.prefetch(sample_rows(m.len()))
@@ -112,7 +110,7 @@ pub(crate) fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::M
 /// Each row's locations of a lane's blob columns, `(object index, offset, length)` per column: read from the
 /// manifest when a row is planned or read (its arrays are memory-mapped, shared by every process on the machine), or
 /// held (tests).
-pub(crate) enum Locs {
+pub enum Locs {
     #[allow(dead_code)] // (built by tests)
     Owned(Vec<Vec<(u32, u64, u32)>>),
     Manifest {
@@ -122,19 +120,19 @@ pub(crate) enum Locs {
 }
 
 impl Locs {
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         match self {
             Locs::Owned(v) => v.len(),
             Locs::Manifest { m, .. } => m.len() as usize,
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row `r`'s locations, one per column, or `None` past the last row.
-    pub(crate) fn get(&self, r: usize) -> Option<Vec<(u32, u64, u32)>> {
+    pub fn get(&self, r: usize) -> Option<Vec<(u32, u64, u32)>> {
         match self {
             Locs::Owned(v) => v.get(r).cloned(),
             Locs::Manifest { m, cols } => (r < m.len() as usize).then(|| {
@@ -146,13 +144,13 @@ impl Locs {
     }
 
     /// Row `r`'s locations (`r` must be a row).
-    pub(crate) fn row(&self, r: u64) -> Vec<(u32, u64, u32)> {
+    pub fn row(&self, r: u64) -> Vec<(u32, u64, u32)> {
         self.get(r as usize)
             .unwrap_or_else(|| panic!("row {r} out of range"))
     }
 
     /// Row `r`'s location of its `k`-th column (`r` must be a row).
-    pub(crate) fn at(&self, r: u64, k: usize) -> (u32, u64, u32) {
+    pub fn at(&self, r: u64, k: usize) -> (u32, u64, u32) {
         match self {
             Locs::Owned(v) => v[r as usize][k],
             Locs::Manifest { m, cols } => m.location_index(r, cols[k]),
@@ -160,7 +158,7 @@ impl Locs {
     }
 
     /// The mean length of column `k`'s values, from a sample of rows ([`sample_rows`]).
-    pub(crate) fn mean_len(&self, k: usize) -> f64 {
+    pub fn mean_len(&self, k: usize) -> f64 {
         let (sum, count) = sample_rows(self.len() as u64).fold((0u64, 0u64), |(s, c), r| {
             (s + self.at(r, k).2 as u64, c + 1)
         });
@@ -168,7 +166,7 @@ impl Locs {
     }
 
     /// Locations of the manifest's blob columns `cols`, read per row.
-    pub(crate) fn of(m: Arc<forebay_manifest::Manifest>, cols: Vec<usize>) -> Self {
+    pub fn of(m: Arc<forebay_manifest::Manifest>, cols: Vec<usize>) -> Self {
         Locs::Manifest { m, cols }
     }
 }
@@ -186,50 +184,6 @@ pub struct RowSource {
     disk: Option<crate::plan_cache::LaneCache>,
     /// Each step's uses (the plan, or the window plan's batches).
     groups: crate::group::RowGroups,
-}
-
-/// The transport for a dataset URI and its local manifest directory (fetched for s3://).
-pub(crate) fn open_store(
-    uri: &str,
-    endpoint: Option<&str>,
-    region: &str,
-    manifest: Option<&PathBuf>,
-    rt: &tokio::runtime::Runtime,
-) -> Result<(Arc<dyn Transport>, PathBuf)> {
-    let remote =
-        forebay_io::remote_store(uri, endpoint, region).map_err(|e| Error::Read(e.to_string()))?;
-    Ok(match remote {
-        Some(r) => {
-            let dir = match manifest {
-                Some(d) => d.clone(),
-                None => crate::video::fetch_manifest(
-                    rt,
-                    &r.store,
-                    &r.key,
-                    &r.prefix,
-                    (uri, endpoint, region),
-                )?,
-            };
-            // (the disk cache keeps each manifest version's entries apart)
-            if let Some(v) = dir.file_name() {
-                crate::plan_cache::note_version(uri, &v.to_string_lossy());
-            }
-            (
-                Arc::new(forebay_io::InflateTransport::new(Arc::new(
-                    ObjectStoreTransport::new(r.store),
-                ))) as Arc<dyn Transport>,
-                dir,
-            )
-        }
-        None => (
-            Arc::new(forebay_io::InflateTransport::new(Arc::new(
-                FileTransport::new("/"),
-            ))),
-            manifest
-                .cloned()
-                .unwrap_or_else(|| PathBuf::from(uri).join("_forebay")),
-        ),
-    })
 }
 
 fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
@@ -290,14 +244,14 @@ impl RowSource {
 
     pub fn new(cfg: RowConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(4)?;
-        let (transport, dir) = open_store(
+        let ds = crate::dataset::Dataset::open(
             &cfg.uri,
             cfg.endpoint.as_deref(),
             &cfg.region,
             cfg.manifest.as_ref(),
             &rt,
         )?;
-        let m = crate::rows::open_manifest(&dir)?;
+        let m = crate::rows::open_manifest(&ds.manifest)?;
         let names: Vec<String> = if cfg.columns.is_empty() {
             // Every blob column of the manifest.
             m.meta.blob_columns.clone()
@@ -329,7 +283,7 @@ impl RowSource {
         } else {
             0
         };
-        let sched = Scheduler::new(transport.clone(), Arena::heap(arena), io_cfg.clone());
+        let sched = Scheduler::new(ds.transport.clone(), Arena::heap(arena), io_cfg.clone());
         let plan = Arc::new(
             Plan::new(
                 PerSample(n),
@@ -377,10 +331,14 @@ impl RowSource {
                             })
                             .collect()
                     });
-                    let wsched = Scheduler::new(transport, Arena::heap(window_arena(spec)), io_cfg);
+                    let wsched = Scheduler::new(
+                        ds.transport.clone(),
+                        Arena::heap(window_arena(spec)),
+                        io_cfg,
+                    );
                     let disk = crate::plan_cache::for_dataset(
                         &cfg.tuning,
-                        &cfg.uri,
+                        &ds,
                         wsched.arena().clone(),
                         rt.handle(),
                     );
@@ -394,12 +352,7 @@ impl RowSource {
         // (steps; `step` advances it).
         let disk = (window.is_none() && cfg.read_blobs)
             .then(|| {
-                crate::plan_cache::for_dataset(
-                    &cfg.tuning,
-                    &cfg.uri,
-                    sched.arena().clone(),
-                    rt.handle(),
-                )
+                crate::plan_cache::for_dataset(&cfg.tuning, &ds, sched.arena().clone(), rt.handle())
             })
             .flatten();
         if let Some(dc) = &disk {

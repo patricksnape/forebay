@@ -64,7 +64,7 @@ fn decoder_outputs(
     column: &str,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<OutputT>> {
-    let dec = forebay_engine::decode::open(REGISTRY, name, &spec(column, options)?)
+    let dec = forebay_runtime::decode::open(REGISTRY, name, &spec(column, options)?)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(dec
         .outputs()
@@ -130,7 +130,7 @@ impl Column {
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
     /// None once closed: `close` frees the lane at once, not when the object is collected.
-    lane: crate::engine::Shared<forebay_engine::decode::DecodeLane>,
+    lane: crate::engine::Shared<forebay_runtime::decode::DecodeLane>,
     /// Each output: (name, ragged, dims or row shape, nullable).
     outputs: Vec<(String, bool, Vec<usize>, bool)>,
 }
@@ -148,7 +148,7 @@ impl DecodeLane {
         options: Option<&Bound<'_, PyDict>>,
         kw: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let dec = forebay_engine::decode::open(REGISTRY, name, &spec(column, options)?)
+        let dec = forebay_runtime::decode::open(REGISTRY, name, &spec(column, options)?)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let outputs = dec
             .outputs()
@@ -161,7 +161,7 @@ impl DecodeLane {
                 (o.name.clone(), ragged, d, o.nullable)
             })
             .collect();
-        let cfg = forebay_engine::decode::DecodeConfig {
+        let cfg = forebay_runtime::decode::DecodeConfig {
             rows: row_config(uri, batch, vec![column.to_string()], kw)?,
             start_step: kwarg(kw, "start_step", 0u64)?,
             threads: kwarg(kw, "threads", 8usize)?,
@@ -174,7 +174,7 @@ impl DecodeLane {
             .map_err(err)?,
         };
         let lane = py
-            .detach(|| forebay_engine::decode::DecodeLane::new(dec, cfg))
+            .detach(|| forebay_runtime::decode::DecodeLane::new(dec, cfg))
             .map_err(err)?;
         Ok(DecodeLane {
             lane: crate::engine::Shared::new(lane, "decode"),

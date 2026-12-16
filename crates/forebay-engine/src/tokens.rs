@@ -23,9 +23,9 @@ use forebay_plan::tokens::{Source, TokenConfig, TokenPlan, Window};
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{GroupPlan, PlanFeed};
-use crate::rows::Locs;
 use crate::{Error, Result};
+use forebay_runtime::group::{GroupPlan, PlanFeed};
+use forebay_runtime::rows::Locs;
 use forebay_source::{Engine, Group, ReadyFeed, Start, Stop};
 
 /// A token lane's settings.
@@ -55,14 +55,14 @@ pub struct TokenLaneConfig {
     pub shuffle_documents: bool,
     /// This rank's samples per step.
     pub batch: usize,
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     pub start_step: u64,
     pub device: Device,
     /// Steps read ahead of the one being assembled.
     pub lookahead: usize,
     pub max_batches_out: usize,
     pub io_limit: usize,
-    pub tuning: crate::Tuning,
+    pub tuning: forebay_runtime::Tuning,
     /// Document boundaries to deliver.
     pub docs: DocSpec,
     /// Fill-in-the-middle, per document segment of each window.
@@ -269,7 +269,7 @@ fn doc_starts(
     transport: &Arc<dyn forebay_io::Transport>,
     rt: &tokio::runtime::Runtime,
 ) -> Result<Vec<Vec<u64>>> {
-    let m = crate::rows::open_manifest(dir)?;
+    let m = forebay_runtime::rows::open_manifest(dir)?;
     let names: Vec<String> = if m.blob("doc_lengths").is_some() && m.blob("doc_index").is_some() {
         vec!["doc_lengths".into(), "doc_index".into()]
     } else if m.blob("doc_ends").is_some() {
@@ -552,7 +552,7 @@ pub struct TokenGroups {
     steps: Steps,
     /// This rank's slots per step.
     local: u64,
-    rank: crate::Rank,
+    rank: forebay_runtime::Rank,
 }
 
 impl TokenGroups {
@@ -595,7 +595,7 @@ impl GroupPlan for TokenGroups {
     /// Each slot's stream position and sample.
     type Selection = Vec<(u64, Item)>;
 
-    fn next_group(&self, cursor: &mut u64) -> Result<Group<Self::Selection>> {
+    fn next_group(&self, cursor: &mut u64) -> forebay_runtime::Result<Group<Self::Selection>> {
         let g = self.group(*cursor);
         *cursor += 1;
         Ok(g)
@@ -613,7 +613,7 @@ impl Opened {
     }
 
     /// The groups of rank `rank`, `local` samples per step.
-    pub fn groups(&self, local: u64, rank: crate::Rank) -> TokenGroups {
+    pub fn groups(&self, local: u64, rank: forebay_runtime::Rank) -> TokenGroups {
         TokenGroups {
             plan: self.plan.clone(),
             docs_plan: self.docs_plan.clone(),
@@ -733,7 +733,11 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             cfg.token_bytes
         )));
     }
-    let (transport, manifest) = crate::rows::open_store(
+    let forebay_runtime::dataset::Dataset {
+        transport,
+        manifest,
+        ..
+    } = forebay_runtime::dataset::Dataset::open(
         &cfg.uri,
         cfg.endpoint.as_deref(),
         &cfg.region,
@@ -1101,9 +1105,9 @@ fn batch_bytes(cfg: &TokenLaneConfig) -> usize {
     cfg.batch * (cfg.seq as usize + 1) * cfg.id_bytes()
 }
 
-/// What a token lane holds while it runs (see crate::footprint).
-pub fn footprint(cfg: &TokenLaneConfig) -> Vec<crate::footprint::Use> {
-    use crate::footprint::{Place, Use, staging_place};
+/// What a token lane holds while it runs (see forebay_runtime::footprint).
+pub fn footprint(cfg: &TokenLaneConfig) -> Vec<forebay_runtime::footprint::Use> {
+    use forebay_runtime::footprint::{Place, Use, staging_place};
     let gpu = cfg.device != Device::Cpu;
     let batch = batch_bytes(cfg) as u64;
     vec![
@@ -1145,7 +1149,7 @@ pub fn footprint(cfg: &TokenLaneConfig) -> Vec<crate::footprint::Use> {
 pub struct TokenPlanner {
     pub opened: Opened,
     pub batch: u64,
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     pub token_bytes: u64,
     /// Each step's samples: the groups the lane's worker plans.
     pub groups: TokenGroups,
@@ -2274,7 +2278,7 @@ mod tests {
             cfg.ordered = true;
             cfg.pool = 1;
             cfg.last = Last::Partial;
-            cfg.rank = crate::Rank { size: 2, rank };
+            cfg.rank = forebay_runtime::Rank { size: 2, rank };
             let mut lane = started(cfg).unwrap();
             let mut got = Vec::new();
             for step in 0..4u64 {
@@ -2305,7 +2309,7 @@ mod tests {
         for rank in 0..2u64 {
             let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 3, 8, sources.clone());
             cfg.last = Last::Partial;
-            cfg.rank = crate::Rank { size: 2, rank };
+            cfg.rank = forebay_runtime::Rank { size: 2, rank };
             let planner = TokenPlanner::new(&cfg).unwrap();
             let mut lane = started(cfg).unwrap();
             let mut cursor = 0;
@@ -2350,7 +2354,7 @@ mod tests {
                 return Err(Error::Other("feed closed".into()));
             }
             self.left -= 1;
-            self.inner.take_group()
+            Ok(self.inner.take_group()?)
         }
     }
 
@@ -2481,7 +2485,7 @@ mod tests {
             cfg.packing = Some(0);
             cfg.chunk = 4;
             cfg.pool = 2;
-            cfg.rank = crate::Rank { size, rank: 0 };
+            cfg.rank = forebay_runtime::Rank { size, rank: 0 };
             let mut lane = started(cfg).unwrap();
             let mut most = (0, 0);
             for _ in 0..64 * 8 / (2 * size) {
@@ -2705,7 +2709,7 @@ mod tests {
             cfg.weights = vec![3.0, 1.0];
             cfg.block = 8;
             cfg.last = last;
-            cfg.rank = crate::Rank { size: 2, rank: 0 };
+            cfg.rank = forebay_runtime::Rank { size: 2, rank: 0 };
             let pl = TokenPlanner::new(&cfg).unwrap();
             let o = &pl.opened;
             for steps in [0u64, 1, 7, 13, 40, 101] {

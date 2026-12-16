@@ -49,6 +49,11 @@ RULES = (
         crates=("forebay-codec",),
         allow=frozenset({"forebay-core"}),
     ),
+    Rule(
+        why="the runtime services sit below the formats, the engines and the pipeline",
+        crates=("forebay-runtime",),
+        deny=frozenset({"forebay-engine", "forebay-pointcloud", "forebay-python"}),
+    ),
 )
 
 

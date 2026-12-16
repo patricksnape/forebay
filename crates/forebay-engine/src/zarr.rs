@@ -1,10 +1,10 @@
 //! Windows over a chunked array (a Zarr v3 store indexed by `forebay.index.zarr`): each sample is a window of fixed
 //! size at an origin its dataset row gives, cut from the decoded chunks it overlaps.
 //!
-//! The row source ([`crate::rows::RowSource`]) plans the steps, as for every rows-family lane. For each step the
+//! The row source ([`forebay_runtime::rows::RowSource`]) plans the steps, as for every rows-family lane. For each step the
 //! lane's IO thread takes the step's windows, maps them to the chunks they overlap, and reads each chunk of the step
 //! once however many of its windows overlap it (one ranged read per chunk, coalesced by the IO scheduler). A host
-//! pool of decoded chunks ([`crate::decoded_pool::HostPlacement`], next-use eviction over the plan's steps ahead)
+//! pool of decoded chunks ([`forebay_runtime::decoded_pool::HostPlacement`], next-use eviction over the plan's steps ahead)
 //! keeps chunks for later steps: a chunk in the pool is neither read nor decoded again. Pool placement runs on the
 //! IO thread in step order, so the pool's hits are a function of the plan and the pool's size; the windows never
 //! depend on the pool. Decode threads decode the step's chunks (Zstandard or Blosc, then the byte order) and cut
@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use forebay_io::Read;
 
-use crate::decoded_pool::{HostPlacement, HostUse, StepUses};
-use crate::rows::{RowConfig, RowSource, RowUse};
 use crate::{Error, Result};
+use forebay_runtime::decoded_pool::{HostPlacement, HostUse, StepUses};
+use forebay_runtime::rows::{RowConfig, RowSource, RowUse};
 
 /// A bytes-to-bytes codec of the array, as written (decoding runs them in reverse).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,9 +313,9 @@ pub struct WindowStep {
 /// How a step gets one of its chunks.
 enum Source {
     /// Read (if stored) and decode; `Some`: put the result in the pool.
-    Load(Option<crate::decoded_pool::Filler<Vec<u8>>>),
+    Load(Option<forebay_runtime::decoded_pool::Filler<Vec<u8>>>),
     /// From the pool (waits for its fill).
-    Hit(Arc<crate::decoded_pool::HostCell<Vec<u8>>>),
+    Hit(Arc<forebay_runtime::decoded_pool::HostCell<Vec<u8>>>),
 }
 
 /// A chunk of a step: its index, how the step gets it, and its stored bytes when read.
@@ -451,7 +451,7 @@ impl ZarrLane {
             .spawn(move || {
                 for got in rrx {
                     let out = got.and_then(|r| {
-                        let _span = crate::trace::span(c"zarr.step");
+                        let _span = forebay_runtime::trace::span(c"zarr.step");
                         cut_step(&dec, &pool, policy, r)
                     });
                     let stop = out.is_err();
@@ -488,7 +488,7 @@ fn read_steps(sh: &Arc<Shared>, first: u64, pool_bytes: u64, tx: &SyncSender<Res
     let bytes = sh.array.chunk_bytes();
     // (the pool's view of the steps ahead: the same steps' distinct chunks, in the order they are placed)
     let ahead = sh.clone();
-    let uses: crate::decoded_pool::UseStream<u64> =
+    let uses: forebay_runtime::decoded_pool::UseStream<u64> =
         Box::new((first..).map(move |s| -> StepUses<u64> {
             let (_, per) = ahead.step_chunks(s);
             Shared::distinct(&per)
@@ -538,7 +538,7 @@ fn read_steps(sh: &Arc<Shared>, first: u64, pool_bytes: u64, tx: &SyncSender<Res
         let got = if reqs.is_empty() {
             Vec::new()
         } else {
-            let _span = crate::trace::span(c"zarr.read");
+            let _span = forebay_runtime::trace::span(c"zarr.read");
             sh.src.read_ranges(reqs)
         };
         for (i, r) in want.into_iter().zip(got) {

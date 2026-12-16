@@ -38,6 +38,7 @@ use crate::device::{
 use crate::video_source::{IndexStats, Indexes, VideoRows, folder_rows, s3_folder_rows};
 use crate::{Error, Result};
 use forebay_cuda::pinned::PinnedRegion;
+use forebay_runtime::dataset::Dataset;
 
 /// How the T frames of a clip are spaced.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,7 +134,7 @@ pub struct VideoConfig {
     pub seed: u64,
     pub start_step: u64,
     /// Data-parallel slice of every global step this lane reads.
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     /// Index in this rank's item stream the first batch starts at (default start_step * batch;
     /// from a saved state when items were skipped before it).
     pub start_position: Option<u64>,
@@ -200,9 +201,9 @@ pub struct VideoConfig {
     /// Window plan (manifest sources): blocks of adjacent videos are read whole into a resident
     /// pool and clips are composed from it (several clips of a video per read). With aspect
     /// buckets and no rule, batches are Homogeneous over the buckets.
-    pub plan_window: Option<crate::window_io::WindowSpec>,
+    pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
-    pub tuning: crate::Tuning,
+    pub tuning: forebay_runtime::Tuning,
     /// GPU decoded pool (bytes; 0: off; see crate::video_pool): a clip's shown frames, decoded
     /// once at full resolution, serve every later use of the same frames of the same video (its own
     /// crop / flip), skipping reads and decode. Keyframe-aligned clips of oversampled videos repeat
@@ -305,7 +306,7 @@ impl VideoConfig {
             size: (224, 224),
             seed: 0,
             start_step: 0,
-            rank: crate::Rank::default(),
+            rank: forebay_runtime::Rank::default(),
             start_position: None,
             shuffle: Shuffle::GLOBAL,
             sessions: 3,
@@ -438,7 +439,7 @@ fn manifest_rows(
 ) -> Result<(Vec<Arc<str>>, VideoRows)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
-    let m = crate::rows::open_manifest(dir)?;
+    let m = forebay_runtime::rows::open_manifest(dir)?;
     let index_col = format!("{blob}_index");
     let mb = m
         .blob(blob)
@@ -498,171 +499,6 @@ fn manifest_rows(
             meta,
         },
     ))
-}
-
-/// The runtime remote manifests fetch their index parts on (two workers, for the process).
-fn fetch_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("forebay-manifest-fetch")
-            .enable_all()
-            .build()
-            .expect("forebay: the manifest fetch runtime")
-    })
-}
-
-/// The dataset a remote manifest belongs to: its URI, endpoint and region (the fetcher of its index parts opens
-/// its own store from them).
-pub(crate) type RemoteSource<'a> = (&'a str, Option<&'a str>, &'a str);
-
-/// A remote dataset's key (`http/host:port/path`, `bucket/prefix`) as one directory name that is valid on every
-/// platform (Windows refuses `:` and other characters in names): the characters other than letters, digits, `.`,
-/// `_` and `-` replaced by `_`, then a hash of the whole key, so two keys never share a directory.
-pub(crate) fn local_name(key: &str) -> String {
-    let safe: String = key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325; // (FNV-1a)
-    for b in key.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{safe}-{h:016x}")
-}
-
-pub(crate) fn fetch_manifest(
-    rt: &tokio::runtime::Runtime,
-    store: &Arc<dyn object_store::ObjectStore>,
-    key: &str,
-    prefix: &str,
-    source: RemoteSource<'_>,
-) -> Result<PathBuf> {
-    use object_store::ObjectStoreExt;
-    let dir = forebay_manifest::default_cache_dir()
-        .join("remote")
-        .join(local_name(key));
-    std::fs::create_dir_all(&dir)?;
-    // The newest version's penstock, mirrored here as a directory of its tables (fetched by byte range), which
-    // Manifest::open reads as a version. Index parts are fetched when a row of theirs is first read.
-    let base = object_store::path::Path::from(format!("{prefix}/_forebay"));
-    let listed = rt
-        .block_on(async { store.list_with_delimiter(Some(&base)).await })
-        .map_err(|e| Error::Read(format!("{base}: {e}")))?;
-    let version = listed
-        .objects
-        .iter()
-        .filter_map(|o| forebay_manifest::version_of(o.location.filename()?))
-        .max();
-    let v = version.ok_or_else(|| {
-        Error::Read(format!(
-            "{base}: no forebay manifest (no vNNNNNNNN.penstock)"
-        ))
-    })?;
-    use forebay_manifest::penstock;
-    let name = format!("v{v:08}.penstock");
-    let path = object_store::path::Path::from(format!("{prefix}/_forebay/{name}"));
-    let read = |e: object_store::Error| Error::Read(format!("{path}: {e}"));
-    let opts = object_store::GetOptions {
-        range: Some(object_store::GetRange::Suffix(penstock::TAIL)),
-        ..Default::default()
-    };
-    let got = rt
-        .block_on(async { store.get_opts(&path, opts).await })
-        .map_err(read)?;
-    let size = got.meta.size;
-    let tail = rt.block_on(got.bytes()).map_err(read)?;
-    let bad = |e: penstock::PenstockError| Error::Read(format!("{path}: {e}"));
-    let (cd_off, cd_len) = penstock::central_directory(&tail, size).map_err(bad)?;
-    let head_len = penstock::MARKER_OFFSET + penstock::MARKER.len() as u64;
-    let parts = rt
-        .block_on(async {
-            store
-                .get_ranges(&path, &[cd_off..cd_off + cd_len, 0..head_len])
-                .await
-        })
-        .map_err(read)?;
-    if !penstock::is_penstock(&parts[1]) {
-        return Err(Error::Read(format!("{path}: not a penstock")));
-    }
-    let entries = penstock::entries(&parts[0]).map_err(bad)?;
-    let local = dir.join(format!("v{v:08}-penstock"));
-    std::fs::create_dir_all(&local)?;
-    for e in entries
-        .iter()
-        .filter(|e| e.name != penstock::MARKER_NAME && !e.name.starts_with("index/"))
-    {
-        let b = rt
-            .block_on(async { store.get_range(&path, e.offset..e.offset + e.len).await })
-            .map_err(read)?;
-        std::fs::write(local.join(&e.name), b)?;
-    }
-    // (each member's byte range in the penstock, for the index parts fetched later)
-    let members: std::collections::HashMap<String, (u64, u64)> = entries
-        .into_iter()
-        .map(|e| (e.name, (e.offset, e.len)))
-        .collect();
-    let base = format!("{prefix}/_forebay/{name}");
-    let (uri, endpoint, region) = (
-        source.0.to_string(),
-        source.1.map(str::to_string),
-        source.2.to_string(),
-    );
-    // (the fetcher's own store, made on the fetch runtime: a store's connections live on the runtime that
-    // made them, and the engine's may be gone by the time a part is first needed)
-    let own: Arc<tokio::sync::OnceCell<Arc<dyn object_store::ObjectStore>>> =
-        Arc::new(Default::default());
-    forebay_manifest::register_fetcher(
-        &local,
-        Arc::new(move |name: &str| {
-            // A part is fetched where a row is first located: any thread, a worker of a runtime or none, and the
-            // runtime that opened the manifest may be gone or idle. The fetch runs on forebay's own fetch runtime,
-            // and the caller waits for its answer.
-            // (a member is a byte range of the penstock)
-            let &(off, len) = members.get(name).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, format!("{base}/{name}"))
-            })?;
-            let path = object_store::path::Path::from(base.as_str());
-            let range = off..off + len;
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (own, p, range) = (own.clone(), path.clone(), range.clone());
-            let (uri, endpoint, region) = (uri.clone(), endpoint.clone(), region.clone());
-            fetch_runtime().spawn(async move {
-                let r = async {
-                    let st = own
-                        .get_or_try_init(|| async {
-                            forebay_io::remote_store(&uri, endpoint.as_deref(), &region)?
-                                .map(|r| r.store)
-                                .ok_or_else(|| object_store::Error::Generic {
-                                    store: "forebay",
-                                    source: format!("{uri}: not a remote dataset").into(),
-                                })
-                        })
-                        .await?;
-                    st.get_range(&p, range).await
-                }
-                .await;
-                let _ = tx.send(r);
-            });
-            let got = match tokio::runtime::Handle::try_current() {
-                Ok(c) if c.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                    tokio::task::block_in_place(|| rx.recv())
-                }
-                _ => rx.recv(),
-            };
-            got.map_err(|e| std::io::Error::other(format!("{path}: {e}")))?
-                .map(|b| b.to_vec())
-                .map_err(|e| std::io::Error::other(format!("{path}: {e}")))
-        }),
-    );
-    Ok(local)
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;
@@ -1149,7 +985,7 @@ struct Fetched {
     crop: Option<[f32; 4]>,
     /// Decoded pool: Fill (decode raw, convert from it, pool it) or Miss (hits never reach the
     /// decoders: the IO task completes them, next_batch serves them).
-    pool: crate::decoded_pool::HostUse<crate::video_pool::PooledClip>,
+    pool: forebay_runtime::decoded_pool::HostUse<crate::video_pool::PooledClip>,
 }
 
 /// A batch's frames buffer: a pooled device buffer, or a host region (Device::Cpu).
@@ -1161,7 +997,7 @@ enum BatchOut {
 /// A pooled clip a batch slot is served from (slot, the clip's cell, the use's crop).
 type PoolHit = (
     usize,
-    Arc<crate::decoded_pool::HostCell<crate::video_pool::PooledClip>>,
+    Arc<forebay_runtime::decoded_pool::HostCell<crate::video_pool::PooledClip>>,
     Option<[f32; 4]>,
 );
 
@@ -1252,9 +1088,9 @@ impl Session {
         let slot_off = f.slot * frames as usize * frame_bytes;
         let t_start = std::time::Instant::now();
         let row = b.rows.lock().unwrap()[f.slot];
-        let pool = std::mem::replace(&mut f.pool, crate::decoded_pool::HostUse::Miss);
+        let pool = std::mem::replace(&mut f.pool, forebay_runtime::decoded_pool::HostUse::Miss);
         let filler = match pool {
-            crate::decoded_pool::HostUse::Fill(x) => Some(x),
+            forebay_runtime::decoded_pool::HostUse::Fill(x) => Some(x),
             _ => None,
         };
         let kernels = match (&filler, &self.kernels) {
@@ -1631,7 +1467,7 @@ fn session_thread(
         };
         let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && {
-            let _s = crate::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
+            let _s = forebay_runtime::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
             s.run(&mut f)
         };
         let run = t0.elapsed().as_nanos() as u64;
@@ -1798,12 +1634,13 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         }
         stats.packets_fed.fetch_add(fed, Relaxed);
         stats.packets_dropped.fetch_add(dropped, Relaxed);
-        let filler = match std::mem::replace(&mut f.pool, crate::decoded_pool::HostUse::Miss) {
-            crate::decoded_pool::HostUse::Fill(x) => Some(x),
-            _ => None,
-        };
+        let filler =
+            match std::mem::replace(&mut f.pool, forebay_runtime::decoded_pool::HostUse::Miss) {
+                forebay_runtime::decoded_pool::HostUse::Fill(x) => Some(x),
+                _ => None,
+            };
         let n = {
-            let _s = crate::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
+            let _s = forebay_runtime::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
             w.decode(
                 v.codec,
                 &v.extradata,
@@ -1961,7 +1798,7 @@ type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
 const DISK_CHUNK: u64 = 1 << 20;
 
 /// `ranges` of `obj` (inside its video's `media`), read as the [`DISK_CHUNK`] pieces of the media
-/// that cover them (crate::plan_cache::chunk_cover) and copied out, one buffer per range.
+/// that cover them (forebay_runtime::plan_cache::chunk_cover) and copied out, one buffer per range.
 async fn read_chunked(
     sched: &Scheduler,
     obj: &Arc<str>,
@@ -1970,7 +1807,9 @@ async fn read_chunked(
 ) -> Vec<std::result::Result<BufMut, forebay_io::Error>> {
     let mut pieces: Vec<std::ops::Range<u64>> = ranges
         .iter()
-        .flat_map(|r| crate::plan_cache::chunk_cover(media.clone(), r.clone(), DISK_CHUNK))
+        .flat_map(|r| {
+            forebay_runtime::plan_cache::chunk_cover(media.clone(), r.clone(), DISK_CHUNK)
+        })
         .collect();
     pieces.sort_by_key(|p| p.start);
     pieces.dedup();
@@ -2156,7 +1995,7 @@ fn rank_feed(
     window: Option<Arc<forebay_plan::WindowPlan>>,
     plan: Arc<Plan<Box<dyn Units>>>,
     bucketed: bool,
-    rank: crate::Rank,
+    rank: forebay_runtime::Rank,
     start: u64,
     start_pos: u64,
     b: u64,
@@ -2207,7 +2046,7 @@ fn clip_uses(
     b: u64,
     meta: Arc<Vec<(f64, u32, u32)>>,
     shapes: Vec<(u32, u32, u32)>,
-) -> Option<crate::decoded_pool::UseStream<ClipKey>> {
+) -> Option<forebay_runtime::decoded_pool::UseStream<ClipKey>> {
     if draws == forebay_plan::Draws::PerUse {
         return None;
     }
@@ -2232,7 +2071,7 @@ fn clip_uses(
 fn video_feed(
     plan: Arc<Plan<Box<dyn Units>>>,
     bucketed: bool,
-    rank: crate::Rank,
+    rank: forebay_runtime::Rank,
     start: u64,
     start_pos: u64,
     b: u64,
@@ -2399,8 +2238,12 @@ impl Sizes {
         })
     }
 
-    fn footprint(&self, cfg: &VideoConfig, remote_folder: bool) -> Vec<crate::footprint::Use> {
-        use crate::footprint::{Place, Use, staging_place};
+    fn footprint(
+        &self,
+        cfg: &VideoConfig,
+        remote_folder: bool,
+    ) -> Vec<forebay_runtime::footprint::Use> {
+        use forebay_runtime::footprint::{Place, Use, staging_place};
         let gpu = cfg.device != Device::Cpu;
         let mbo = cfg.max_batches_out as u64;
         let mut v = vec![Use::new(
@@ -2423,7 +2266,7 @@ impl Sizes {
             v.push(Use::new(
                 "window arena",
                 Place::Host,
-                crate::window_io::arena_bytes(w, 256 << 20) as u64,
+                forebay_runtime::window_io::arena_bytes(w, 256 << 20) as u64,
                 true,
                 "Window(pool_mb=, block_mb=)",
             ));
@@ -2503,35 +2346,35 @@ pub struct VideoPlanner {
 
 impl VideoPlanner {
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
-    /// crate::row_positions). None: this lane makes its batches its own way (window plans, buckets).
+    /// forebay_runtime::row_positions). None: this lane makes its batches its own way (window plans, buckets).
     pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
         let m = &self.model;
         if m.window.is_some() || m.bucketed {
             return None;
         }
-        crate::row_positions(&m.plan, row, epochs)
+        forebay_runtime::row_positions(&m.plan, row, epochs)
     }
 
-    /// What the lane holds while it runs (see crate::footprint). NVDEC's own decode surfaces are not
+    /// What the lane holds while it runs (see forebay_runtime::footprint). NVDEC's own decode surfaces are not
     /// counted: the driver sizes them from each stream.
-    pub fn footprint(&self) -> Result<Vec<crate::footprint::Use>> {
+    pub fn footprint(&self) -> Result<Vec<forebay_runtime::footprint::Use>> {
         let m = &self.model;
         let remote_folder = m.remote && self.cfg.source == SourceKind::Folder;
         Ok(Sizes::of(&self.cfg, &m.shapes, m.bucketed)?.footprint(&self.cfg, remote_folder))
     }
 
-    /// First global step of epoch `e` (see crate::epoch_first_step).
+    /// First global step of epoch `e` (see forebay_runtime::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
-        crate::epoch_first_step(
+        forebay_runtime::epoch_first_step(
             self.model.window.as_ref().map(|(w, _)| &**w),
             |e| self.model.plan.epoch_first_step(e),
             e,
         )
     }
 
-    /// This rank's real items in step `s` (see crate::valid_items).
+    /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
-        crate::valid_items(
+        forebay_runtime::valid_items(
             self.model.window.as_ref().map(|(w, _)| &**w),
             |s, d, r| self.model.plan.valid(s, d, r),
             self.cfg.rank,
@@ -2539,10 +2382,10 @@ impl VideoPlanner {
         )
     }
 
-    /// The epoch of each stream position (see crate::epochs_of).
+    /// The epoch of each stream position (see forebay_runtime::epochs_of).
     pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
         let plan = &self.model.plan;
-        crate::epochs_of(
+        forebay_runtime::epochs_of(
             self.model.window.as_ref().map(|(w, _)| &**w),
             |p| plan.epoch_of(p),
             self.cfg.batch as u64 * self.cfg.rank.size,
@@ -2712,7 +2555,7 @@ impl VideoPlanner {
         let share = if us > 0 { fs as f64 / us as f64 } else { 1.0 };
         let (mut st, mut tt) = (VideoSampleTable::default(), VideoStepTable::default());
         // The lane's pool placement, over the same items in the same order.
-        let mut pl = crate::decoded_pool::HostPlacement::<ClipKey, ()>::new(
+        let mut pl = forebay_runtime::decoded_pool::HostPlacement::<ClipKey, ()>::new(
             cfg.gpu_pool_bytes as u64,
             (cfg.gpu_pool_bytes > 0)
                 .then(|| {
@@ -2963,9 +2806,11 @@ struct VideoModel {
     /// Window plan (cfg.plan_window) and the cache its reads fill.
     window: Option<(
         Arc<forebay_plan::WindowPlan>,
-        Arc<crate::window_io::RangeCache>,
+        Arc<forebay_runtime::window_io::RangeCache>,
     )>,
     remote: bool,
+    /// A remote manifest source's dataset (its cache's key).
+    dataset: Option<Dataset>,
     objects: Arc<Vec<Arc<str>>>,
     rows: Arc<VideoRows>,
     classes: Vec<String>,
@@ -3003,11 +2848,13 @@ fn open_video(
             FileTransport::new("/"),
         ))),
     };
+    // A remote manifest source's dataset, pinned at the manifest version it opened (its cache's key).
+    let mut dataset: Option<Dataset> = None;
     let (objects, rows, classes) = match (cfg.source, &s3, &store) {
         (SourceKind::Manifest, Some((bucket, prefix)), Some(st)) => {
             let dir = match &cfg.manifest {
                 Some(d) => d.clone(),
-                None => fetch_manifest(
+                None => forebay_runtime::dataset::fetch_manifest(
                     rt,
                     st,
                     bucket,
@@ -3015,10 +2862,7 @@ fn open_video(
                     (&cfg.uri, cfg.endpoint.as_deref(), &cfg.region),
                 )?,
             };
-            // (the disk cache keeps each manifest version's entries apart)
-            if let Some(v) = dir.file_name() {
-                crate::plan_cache::note_version(&cfg.uri, &v.to_string_lossy());
-            }
+            dataset = Some(Dataset::remote(&cfg.uri, transport.clone(), dir.clone()));
             let (o, r) = manifest_rows(
                 &dir,
                 &cfg.uri,
@@ -3156,12 +3000,13 @@ fn open_video(
             if bucketed {
                 // One output shape per batch: batches must never mix buckets, so leftovers that
                 // cannot fill a single-bucket batch are dropped (counted), never relaxed.
-                if spec.rule != crate::window_io::RuleSpec::None {
+                if spec.rule != forebay_runtime::window_io::RuleSpec::None {
                     return Err(Error::Other(
                         "video window plans with aspect buckets: rules over other attributes are not supported yet".into(),
                     ));
                 }
-                spec.rule = crate::window_io::RuleSpec::Homogeneous(forebay_plan::Policy::Strict);
+                spec.rule =
+                    forebay_runtime::window_io::RuleSpec::Homogeneous(forebay_plan::Policy::Strict);
                 spec.groups = Some(Arc::new(ub.clone()));
             } else if let Some(g) = &spec.groups
                 && g.len() as u64 == n
@@ -3179,7 +3024,7 @@ fn open_video(
                 .map(|&r| (rows.get(r).media.2 / per_video[r as usize].max(1)).max(1))
                 .collect();
             let wp = Arc::new(
-                crate::window_io::build_plan(
+                forebay_runtime::window_io::build_plan(
                     cfg.seed,
                     cfg.batch as u64 * cfg.rank.size,
                     &spec,
@@ -3191,7 +3036,7 @@ fn open_video(
             );
             let (rows2, objects2) = (rows.clone(), objects.clone());
             let unit_row = Arc::new(unit_row);
-            let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+            let reads: forebay_runtime::window_io::UnitReads = Arc::new(move |u| {
                 let r = &rows2.get(unit_row[u as usize]);
                 vec![Read::new(
                     objects2[r.media.0 as usize].clone(),
@@ -3200,7 +3045,10 @@ fn open_video(
             });
             let wsched = Scheduler::new(
                 transport.clone(),
-                forebay_core::arena::Arena::heap(crate::window_io::arena_bytes(&spec, 256 << 20)),
+                forebay_core::arena::Arena::heap(forebay_runtime::window_io::arena_bytes(
+                    &spec,
+                    256 << 20,
+                )),
                 cfg.tuning.io(IoConfig {
                     hedge: None,
                     initial_limit: cfg.io_limit,
@@ -3208,13 +3056,15 @@ fn open_video(
                     ..Default::default()
                 }),
             );
-            let disk = crate::plan_cache::for_dataset(
-                &cfg.tuning,
-                &cfg.uri,
-                wsched.arena().clone(),
-                rt.handle(),
-            );
-            let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
+            let disk = dataset.as_ref().and_then(|ds| {
+                forebay_runtime::plan_cache::for_dataset(
+                    &cfg.tuning,
+                    ds,
+                    wsched.arena().clone(),
+                    rt.handle(),
+                )
+            });
+            let rc = forebay_runtime::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
             sched.set_cache(rc.clone());
             (Some((wp, rc)), sched)
         }
@@ -3222,6 +3072,7 @@ fn open_video(
     Ok(VideoModel {
         window,
         remote: s3.is_some(),
+        dataset,
         objects,
         rows,
         classes,
@@ -3296,6 +3147,7 @@ impl VideoLane {
         let arena_for = move |_media: u64, _remote: bool| -> usize { cap };
         let VideoModel {
             remote,
+            dataset,
             objects,
             rows,
             classes,
@@ -3461,10 +3313,10 @@ impl VideoLane {
         );
         // A remote dataset's disk cache (window plans: the window reader's). Clips are read as chunks
         // of their video's media, kept by when the plan next reads the video (stream positions).
-        let disk = match (&window, remote) {
-            (None, true) => crate::plan_cache::for_dataset(
+        let disk = match (&window, remote, &dataset) {
+            (None, true, Some(ds)) => forebay_runtime::plan_cache::for_dataset(
                 &cfg.tuning,
-                &cfg.uri,
+                ds,
                 sched.arena().clone(),
                 rt.handle(),
             ),
@@ -3479,21 +3331,21 @@ impl VideoLane {
             let block = (p.epoch_len(0) / rank.size.max(1))
                 .next_multiple_of(b)
                 .max(b);
-            let of_block: crate::plan_cache::ReadsIn = Arc::new(move |k| {
+            let of_block: forebay_runtime::plan_cache::ReadsIn = Arc::new(move |k| {
                 let q0 = k * block;
                 video_feed(p.clone(), bucketed, rank, q0 / b, q0, b)
                     .take_while(|(q, ..)| *q < q0 + block)
                     .map(|(q, it, _)| (q, vec![media(&rw, &ob, it.span.sample)]))
                     .collect()
             });
-            let plan = crate::plan_cache::Chunked::new(
-                crate::plan_cache::PlanNextUse::by_block(of_block, block),
+            let plan = forebay_runtime::plan_cache::Chunked::new(
+                forebay_runtime::plan_cache::PlanNextUse::by_block(of_block, block),
                 (0..n).map(|r| media(&rows, &objects, r)),
                 DISK_CHUNK,
             );
             // (fetched ahead from past the clips the lane reads at once)
             let lead = (cfg.lookahead.max(1) as u64 + 1) * b;
-            crate::plan_cache::attach(&sched, dc, plan, lead, block);
+            forebay_runtime::plan_cache::attach(&sched, dc, plan, lead, block);
         }
         // The rank's item stream: (index in the stream, planner item, bucket).
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with
@@ -3588,7 +3440,7 @@ impl VideoLane {
             // back can never hold the arena while the head item waits (bytes return after decode).
             let budget2 = budget.clone();
             // Decoded pool placement, in position order (the planner runs the same).
-            let mut placement = crate::decoded_pool::HostPlacement::<
+            let mut placement = forebay_runtime::decoded_pool::HostPlacement::<
                 ClipKey,
                 crate::video_pool::PooledClip,
             >::new(pool_cap, pool_uses);
@@ -3604,7 +3456,7 @@ impl VideoLane {
                     ),
                     _ => {
                         placement.skip(&clip_key(draws_mode, &it, &[]));
-                        crate::decoded_pool::HostUse::Miss
+                        forebay_runtime::decoded_pool::HostUse::Miss
                     }
                 };
                 let hit = pool.is_hit();
@@ -3936,7 +3788,7 @@ impl VideoLane {
                     _permit: permit,
                     pool,
                 };
-                if let crate::decoded_pool::HostUse::Hit(c) = &f.pool {
+                if let forebay_runtime::decoded_pool::HostUse::Hit(c) = &f.pool {
                     // Pool hit: next_batch converts it from the pooled clip (whose fill, at an
                     // earlier position, is done by then); the slot is complete now.
                     f.batch.hits.lock().unwrap().push((slot, c.clone(), crop));
@@ -4060,7 +3912,7 @@ impl VideoLane {
             cu.ctx.bind_to_thread()?;
         }
         let t_wait = std::time::Instant::now();
-        let wait = crate::trace::span(c"video.wait");
+        let wait = forebay_runtime::trace::span(c"video.wait");
         let b = loop {
             self.retire_audio();
             if let Some(m) = self.panicked.lock().unwrap().clone() {
@@ -4592,23 +4444,5 @@ mod tests {
             "12 kHz leaked: rms {}",
             rms(&out[2000..14000])
         );
-    }
-}
-
-#[cfg(test)]
-mod local_name_tests {
-    use super::local_name;
-
-    /// A remote key becomes one directory name with no character Windows refuses, distinct per key.
-    #[test]
-    fn remote_keys_make_valid_distinct_names() {
-        let a = local_name("http/127.0.0.1:59312/ds");
-        assert!(
-            !a.contains([':', '/', '\\', '*', '?', '"', '<', '>', '|']),
-            "{a}"
-        );
-        assert!(a.starts_with("http_127.0.0.1_59312_ds-"), "{a}");
-        assert_ne!(a, local_name("http/127.0.0.1_59312/ds")); // (the same safe text, another key)
-        assert_eq!(local_name("bucket/x/y"), local_name("bucket/x/y"));
     }
 }

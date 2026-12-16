@@ -492,6 +492,14 @@ All notable changes to forebay are recorded here. The format follows
   (`TrackDecoder`, `refine_timeline`, `refine_file`) are `forebay_index::audio`, and the JPEG pack
   (`forebay_engine::pack`) is `forebay_codec::pack`. `forebay-image` and `forebay-audio` get no new versions on
   crates.io.
+- The services that engines reuse move from `forebay-engine` to the new `forebay-runtime` crate: row planning and
+  reads (`forebay_engine::rows`, `group`), window reads (`window_io`), the decoded pool (`decoded_pool`), the cache
+  of remote reads (`plan_cache`), `footprint`, `trace`, `tuning` (`Tuning`, `CacheStore`), `Rank` with the plan
+  helpers (`epoch_first_step`, `valid_items`, `epochs_of`, `row_positions`, `release_delivered`) and the CPU decode
+  runner (`forebay_engine::decode::{open, find, DecodeLane, DecodeConfig, decode_step}`) are `forebay_runtime::...`
+  under the same names. The built-in decoders stay in `forebay_engine::decode` (`NPY`, `IMAGE_TILES`). A dataset is
+  opened as a `forebay_runtime::dataset::Dataset`, which holds its transport and the manifest version it was
+  opened at.
 
 ### Removed
 
@@ -503,6 +511,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Two pipelines over one remote dataset opened at different manifest versions at once (one built while a new
+  version is published, or two built at the same time) each keep their own cache of remote reads
+  (`forebay.tuning.IO(cache_mb=)`). The cache was chosen by the newest version any pipeline had opened, so the older
+  version's pipeline could share the newer one's cache and read bytes cached from the other version. A pipeline that
+  opens an older version no longer removes a newer version's cache directory.
 - A loop that ends, raised included, frees every lane's threads, read buffers and device memory at once (image,
   tensor, token, video, audio, patch and window lanes, decoders and the Python stage's reads), instead of when the
   cycle collector frees a pipeline that a traceback still holds (with the GIL disabled, repeated loops could

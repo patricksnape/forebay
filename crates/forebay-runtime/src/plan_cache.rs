@@ -11,18 +11,8 @@ use forebay_io::{
     plan_cache::Key,
 };
 
+use crate::dataset::Dataset;
 use crate::{CacheStore, Tuning};
-
-/// Each remote dataset's manifest version, as `open_store` opened it (the cache directory names it).
-static VERSIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-
-/// Record the manifest version `version` opened for the remote dataset `uri`.
-pub(crate) fn note_version(uri: &str, version: &str) {
-    let uri = uri.trim_end_matches('/').to_string();
-    let mut v = VERSIONS.lock().unwrap();
-    v.retain(|(u, _)| *u != uri);
-    v.push((uri, version.to_string()));
-}
 
 /// A lane's handle on a cache: its view (the clock: `advance`), and where and whether it fetches
 /// ahead.
@@ -40,28 +30,24 @@ impl std::ops::Deref for LaneCache {
     }
 }
 
-/// A lane's handle on the cache of the remote dataset `uri` (None: off, a local dataset, or no
-/// manifest version known), returning hits in `arena` and fetching ahead on `rt`. Each dataset and
-/// manifest version gets its own directory under the tuning's (default `~/.cache/forebay/data`;
-/// older versions' directories are removed), or for `CacheStore::Ram` its own cache in memory. The
-/// first lane to open a dataset's cache in a process chooses its store.
+/// A lane's handle on the cache of the remote dataset `ds` (None: off, or a local dataset), returning hits in
+/// `arena` and fetching ahead on `rt`. Each dataset and manifest version gets its own directory under the tuning's
+/// (default `~/.cache/forebay/data`; older versions' directories are removed), or for `CacheStore::Ram` its own
+/// cache in memory: the version is the one `ds` was opened at. The first lane to open a dataset version's cache in a
+/// process chooses its store.
 pub fn for_dataset(
     tuning: &Tuning,
-    uri: &str,
+    ds: &Dataset,
     arena: forebay_core::Arena,
     rt: &tokio::runtime::Handle,
 ) -> Option<LaneCache> {
     let cap = tuning.cache.filter(|&c| c > 0)?;
+    let uri = ds.uri.as_str();
     if !uri.contains("://") || uri.starts_with("file://") {
         return None;
     }
     let uri = uri.trim_end_matches('/');
-    let version = VERSIONS
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(u, _)| u == uri)
-        .map(|(_, v)| v.clone())?;
+    let version = ds.version()?;
     let root = match &tuning.cache_dir {
         Some(d) => PathBuf::from(d),
         None => std::env::home_dir()
@@ -69,14 +55,16 @@ pub fn for_dataset(
             .unwrap_or_else(|| std::env::temp_dir().join("forebay-data")),
     };
     let base = root.join(format!("{:016x}", object_hash(uri)));
-    let dir = base.join(&version);
+    let dir = base.join(version);
     let store = tuning.cache_store;
-    // (a dataset written again: its older versions' entries are never read again)
+    // (a dataset written again: its older versions' entries are never read again; a newer version's directory
+    // belongs to a reader opened later)
     if store != CacheStore::Ram
+        && let Some(own) = version_number(version)
         && let Ok(rd) = std::fs::read_dir(&base)
     {
         for e in rd.flatten() {
-            if e.file_name().to_string_lossy() != version {
+            if version_number(&e.file_name().to_string_lossy()).is_some_and(|v| v < own) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -118,6 +106,15 @@ pub fn for_dataset(
             None
         }
     }
+}
+
+/// The number of a manifest version's directory (`v00000003-penstock`: 3), None for other names.
+fn version_number(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix('v')?.get(..8)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Files on local disk ([`FileStore`]) that are also read straight into device memory with cuFile
@@ -585,6 +582,86 @@ impl NextUse for Chunked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every range is read again at position 1.
+    struct ReadAgain;
+    impl NextUse for ReadAgain {
+        fn next_use(&self, _object: u64, _start: u64, _len: u64, _now: u64) -> u64 {
+            1
+        }
+    }
+
+    #[test]
+    fn two_versions_of_a_dataset_open_at_once_keep_their_own_caches() {
+        // Two readers of one remote dataset at different manifest versions (a pipeline built while a new version
+        // is published, or two built at once), interleaved: both open before either attaches its cache, and the
+        // older version's reader attaches last.
+        let root = std::env::temp_dir().join(format!("fb-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (v1, v2) = (
+            root.join("manifests").join("v00000001-penstock"),
+            root.join("manifests").join("v00000002-penstock"),
+        );
+        std::fs::create_dir_all(&v1).unwrap();
+        std::fs::create_dir_all(&v2).unwrap();
+        // (never contacted: the test reads and writes the cache alone)
+        let uri = "http://127.0.0.1:9/fb-versions";
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ds1 = Dataset::open(uri, None, "us-east-1", Some(&v1), &rt).unwrap();
+        let ds2 = Dataset::open(uri, None, "us-east-1", Some(&v2), &rt).unwrap();
+        assert_eq!((&ds1.manifest, &ds2.manifest), (&v1, &v2));
+        assert_eq!(
+            (ds1.version(), ds2.version()),
+            (Some("v00000001-penstock"), Some("v00000002-penstock"))
+        );
+        let tuning = Tuning {
+            cache: Some(1 << 20),
+            cache_dir: Some(root.join("cache").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let open = |ds: &Dataset| {
+            let c =
+                for_dataset(&tuning, ds, forebay_core::Arena::heap(1 << 20), rt.handle()).unwrap();
+            c.set_next_use(Arc::new(ReadAgain));
+            c
+        };
+        // The same object range holds different bytes in each version: each reader gets its own.
+        use forebay_io::Cache;
+        let object = "data/part-00000.arrow";
+        let got = |c: &LaneCache| {
+            let t = std::time::Instant::now();
+            loop {
+                if let Some(buf) = c.get(object, 0..4) {
+                    return buf.to_vec();
+                }
+                assert!(t.elapsed().as_secs() < 10, "entry never read back");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let b = open(&ds2);
+        b.put(object, 0, b"two2");
+        assert_eq!(got(&b), b"two2");
+        let a = open(&ds1);
+        assert!(
+            !Arc::ptr_eq(a.cache(), b.cache()),
+            "the two versions share one cache"
+        );
+        a.put(object, 0, b"one1");
+        assert_eq!(got(&a), b"one1");
+        // (the older version's reader left the newer version's entries in place)
+        assert_eq!(got(&b), b"two2");
+        drop((a, b));
+        rt.shutdown_timeout(std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn version_directories_are_numbered() {
+        assert_eq!(version_number("v00000003-penstock"), Some(3));
+        assert_eq!(version_number("v00000012"), Some(12));
+        assert_eq!(version_number("_forebay"), None);
+        assert_eq!(version_number("v0000003-penstock"), None);
+    }
 
     #[test]
     fn chunks_cover_a_range_aligned_to_the_span() {

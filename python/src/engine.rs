@@ -3,11 +3,11 @@
 use forebay_engine::image::PreparedImage;
 use forebay_engine::{
     Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
-    ImageLane as Lane, PreparedTensor, Rank, Resize, Short, Source, SourceKind, Spacing,
-    TensorCodec, TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
-    VideoUnits,
+    ImageLane as Lane, PreparedTensor, Resize, Short, Source, SourceKind, Spacing, TensorCodec,
+    TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
+use forebay_runtime::Rank;
 use forebay_source::example::{FailedStep, Policy};
 use forebay_source::{Engine, Start, Stop};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -1172,9 +1172,9 @@ fn window_spec(
     rule: &str,
     rule_policy: &str,
     groups: Option<Vec<u32>>,
-) -> PyResult<Option<forebay_engine::window_io::WindowSpec>> {
-    use forebay_engine::window_io::{RuleSpec, WindowSpec};
+) -> PyResult<Option<forebay_runtime::window_io::WindowSpec>> {
     use forebay_plan::Policy;
+    use forebay_runtime::window_io::{RuleSpec, WindowSpec};
     if window_reuse == 0 && rule == "none" {
         return Ok(None);
     }
@@ -3093,10 +3093,10 @@ impl TensorPlanner {
 // Patch lane (3D volumes).
 
 /// `kw[name]` or `default`.
-/// A lane's footprint (forebay_engine::footprint) as Python dicts.
+/// A lane's footprint (forebay_runtime::footprint) as Python dicts.
 pub(crate) fn footprint_dicts<'py>(
     py: Python<'py>,
-    uses: Vec<forebay_engine::footprint::Use>,
+    uses: Vec<forebay_runtime::footprint::Use>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     uses.into_iter()
         .map(|u| {
@@ -3122,11 +3122,11 @@ pub(crate) fn kwarg<'py, T: FromPyObjectOwned<'py>>(
     }
 }
 
-/// forebay_engine::Tuning from forebay.Tuning.as_kw() (a dict; missing / None keys: defaults).
+/// forebay_runtime::Tuning from forebay.Tuning.as_kw() (a dict; missing / None keys: defaults).
 pub(crate) fn tuning_of(
     d: Option<&Bound<'_, pyo3::types::PyDict>>,
-) -> PyResult<forebay_engine::Tuning> {
-    Ok(forebay_engine::Tuning {
+) -> PyResult<forebay_runtime::Tuning> {
+    Ok(forebay_runtime::Tuning {
         io_threads: kwarg(d, "io_threads", None)?,
         part_size: kwarg(d, "part_size", None)?,
         chunk: kwarg(d, "chunk", None)?,
@@ -3156,7 +3156,7 @@ pub(crate) fn tuning_of(
 }
 
 /// The `tuning` dict of a **kw lane's arguments.
-fn tuning_kw(kw: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_engine::Tuning> {
+fn tuning_kw(kw: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_runtime::Tuning> {
     let d: Option<Bound<'_, pyo3::types::PyDict>> =
         match kw.map(|k| k.get_item("tuning")).transpose()?.flatten() {
             Some(v) if !v.is_none() => Some(
@@ -3515,8 +3515,8 @@ pub(crate) fn row_config(
     batch: usize,
     columns: Vec<String>,
     kw: Option<&Bound<'_, pyo3::types::PyDict>>,
-) -> PyResult<forebay_engine::rows::RowConfig> {
-    let mut c = forebay_engine::rows::RowConfig::new(uri, batch, columns);
+) -> PyResult<forebay_runtime::rows::RowConfig> {
+    let mut c = forebay_runtime::rows::RowConfig::new(uri, batch, columns);
     c.read_blobs = kwarg(kw, "read_blobs", true)?;
     c.tuning = tuning_kw(kw)?;
     c.seed = kwarg(kw, "seed", 0u64)?;
@@ -3552,7 +3552,7 @@ type RowUseT = (u64, u64, u32, u32, i64);
 #[pyclass(module = "forebay._forebay")]
 pub struct RowSource {
     /// None once closed: `close` frees the source at once, not when the object is collected.
-    src: Shared<forebay_engine::rows::RowSource>,
+    src: Shared<forebay_runtime::rows::RowSource>,
     #[pyo3(get)]
     len: u64,
     #[pyo3(get)]
@@ -3584,7 +3584,7 @@ impl RowSource {
     ) -> PyResult<Self> {
         let c = row_config(uri, batch, columns.unwrap_or_default(), kw)?;
         let src = py
-            .detach(|| forebay_engine::rows::RowSource::new(c))
+            .detach(|| forebay_runtime::rows::RowSource::new(c))
             .map_err(err)?;
         Ok(RowSource {
             len: src.len(),
@@ -4504,20 +4504,20 @@ fn decode_lossless<'py>(
 /// Start recording engine spans in memory (forebay.trace's context manager calls this).
 #[pyfunction]
 fn trace_start(max_events: usize) {
-    forebay_engine::trace::start(max_events)
+    forebay_runtime::trace::start(max_events)
 }
 
 /// Stop recording and write the spans as Chrome trace JSON to `path`; returns (spans, dropped).
 #[pyfunction]
 fn trace_dump(py: Python<'_>, path: std::path::PathBuf) -> PyResult<(usize, usize)> {
-    py.detach(|| forebay_engine::trace::dump(&path))
+    py.detach(|| forebay_runtime::trace::dump(&path))
         .map_err(err)
 }
 
 /// Record a finished span (CLOCK_MONOTONIC ns: time.monotonic_ns()) on the calling thread.
 #[pyfunction]
 fn trace_record(name: &str, t0_ns: u64, t1_ns: u64) {
-    forebay_engine::trace::record(name, t0_ns, t1_ns)
+    forebay_runtime::trace::record(name, t0_ns, t1_ns)
 }
 
 /// Whether Nsight Systems' NVTX injection is attached (forebay's ranges are then recorded).

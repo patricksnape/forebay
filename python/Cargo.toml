@@ -23,6 +23,7 @@ forebay-index = { workspace = true, features = ["libav"] }
 forebay-manifest = { workspace = true }
 forebay-cuda = { workspace = true }
 forebay-engine = { workspace = true }
+forebay-runtime = { workspace = true }
 forebay-plan = { workspace = true, features = ["python"] }
 forebay-codec = { workspace = true, features = ["image"] }
 forebay-core = { workspace = true }

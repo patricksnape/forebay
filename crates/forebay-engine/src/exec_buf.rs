@@ -120,7 +120,7 @@ impl Uploader {
     /// Copy `pk` to the device in stream order; returns its device address (valid for this batch's
     /// kernels: the next upload may reuse the buffer, in stream order).
     pub(crate) fn upload(&mut self, pk: &Pack, stream: sys::CUstream) -> Result<u64> {
-        let _span = crate::trace::span(c"exec.upload");
+        let _span = forebay_runtime::trace::span(c"exec.upload");
         let slot = &mut self.ring[self.next];
         self.next = (self.next + 1) % RING;
         // SAFETY: driver calls on handles this uploader owns; the slot's host bytes are written only
@@ -255,7 +255,7 @@ impl Retire {
                 }
             };
             {
-                let _span = crate::trace::span(c"exec.retire");
+                let _span = forebay_runtime::trace::span(c"exec.retire");
                 let _ = ev.synchronize();
             }
             release(imports);
@@ -301,7 +301,7 @@ impl ExecStream {
     /// in stream order when dropped, so drop it after the work that reads it is enqueued) and its
     /// view.
     pub(crate) fn contiguous(&self, v: &View) -> Result<Option<(CudaSlice<u8>, View)>> {
-        let _span = crate::trace::span(c"exec.copy");
+        let _span = forebay_runtime::trace::span(c"exec.copy");
         if v.is_contiguous() {
             return Ok(None);
         }

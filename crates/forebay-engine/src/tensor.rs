@@ -19,17 +19,18 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
-use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts, Transport};
+use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{PlanFeed, RowGroups, RowSelection};
 use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
+use forebay_runtime::dataset::Dataset;
+use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{
     Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
 };
@@ -103,7 +104,7 @@ pub struct TensorConfig {
     pub seed: u64,
     pub start_step: u64,
     /// Data-parallel slice of every global step this lane reads.
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     pub shuffle: Shuffle,
     /// Items streaming at once (0: by the transport, see [`inflight`]).
     pub items_in_flight: usize,
@@ -116,7 +117,7 @@ pub struct TensorConfig {
     pub max_batches_out: usize,
     pub io_limit: usize,
     /// Window plan (block reads + batches composed in memory with reuse and rules).
-    pub plan_window: Option<crate::window_io::WindowSpec>,
+    pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
@@ -124,7 +125,7 @@ pub struct TensorConfig {
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
-    pub tuning: crate::Tuning,
+    pub tuning: forebay_runtime::Tuning,
     /// CPU threads that decode compressed items at once (0: this machine's cores).
     pub threads: usize,
     /// libnvcomp to load for GPU decompression (None: the loader's search path).
@@ -149,7 +150,7 @@ impl TensorConfig {
             batch,
             seed: 0,
             start_step: 0,
-            rank: crate::Rank::default(),
+            rank: forebay_runtime::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             items_in_flight: 0,
             chunk: 1 << 20,
@@ -191,7 +192,7 @@ pub struct TensorBatch {
 }
 
 /// (object, offset, len) per tensor column, per row.
-use crate::rows::Locs;
+use forebay_runtime::rows::Locs;
 
 /// The objects and each row's locations of the blob columns `names` (the tensor and token lanes).
 pub(crate) fn manifest_locs(
@@ -199,7 +200,7 @@ pub(crate) fn manifest_locs(
     names: &[String],
     uri: &str,
 ) -> Result<(Vec<Arc<str>>, Locs)> {
-    let m = crate::rows::open_manifest(dir)?;
+    let m = forebay_runtime::rows::open_manifest(dir)?;
     let cols: Vec<usize> = names
         .iter()
         .map(|n| {
@@ -211,19 +212,19 @@ pub(crate) fn manifest_locs(
     Ok((objects, Locs::of(Arc::new(m), cols)))
 }
 
-/// Open the tensor source: transport, object names, per-row tensor locations, and the rows'
+/// Open the tensor source: its dataset, object names, per-row tensor locations, and the rows'
 /// `label` column if the manifest has one.
 #[allow(clippy::type_complexity)]
 fn open_tensors(
     cfg: &TensorConfig,
     rt: &tokio::runtime::Runtime,
 ) -> Result<(
-    Arc<dyn Transport>,
+    Dataset,
     Vec<Arc<str>>,
     Locs,
     Option<forebay_manifest::IntColumn>,
 )> {
-    let (transport, manifest): (Arc<dyn Transport>, PathBuf) = crate::rows::open_store(
+    let ds = Dataset::open(
         &cfg.uri,
         cfg.endpoint.as_deref(),
         &cfg.region,
@@ -231,17 +232,17 @@ fn open_tensors(
         rt,
     )?;
     let (objects, locs) = manifest_locs(
-        &manifest,
+        &ds.manifest,
         &cfg.tensors
             .iter()
             .map(|t| t.name.clone())
             .collect::<Vec<_>>(),
         &cfg.uri,
     )?;
-    let labels = forebay_manifest::Manifest::open(&manifest)
+    let labels = forebay_manifest::Manifest::open(&ds.manifest)
         .ok()
         .and_then(|m| m.int_column("label"));
-    Ok((transport, objects, locs, labels))
+    Ok((ds, objects, locs, labels))
 }
 
 /// Repeats of the rows: cfg.weights (expected uses per epoch) or once each.
@@ -267,7 +268,7 @@ fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_p
         .map(|r| locs.row(r).iter().map(|l| l.2 as u64).sum())
         .collect();
     Ok(Some(Arc::new(
-        crate::window_io::build_plan(
+        forebay_runtime::window_io::build_plan(
             cfg.seed,
             cfg.batch as u64 * cfg.rank.size,
             spec,
@@ -382,7 +383,7 @@ pub struct TensorStepTable {
 fn arena_size(cfg: &TensorConfig) -> usize {
     match (cfg.tuning.read_arena, &cfg.plan_window) {
         (Some(b), _) => b,
-        (None, Some(w)) => crate::window_io::arena_bytes(w, cfg.arena_bytes),
+        (None, Some(w)) => forebay_runtime::window_io::arena_bytes(w, cfg.arena_bytes),
         (None, None) => cfg.arena_bytes,
     }
 }
@@ -393,9 +394,9 @@ fn host_outputs(cfg: &TensorConfig) -> usize {
     2 * cfg.max_batches_out.max(1)
 }
 
-/// What the tensor lane holds while it runs (see crate::footprint).
-pub fn footprint(cfg: &TensorConfig) -> Vec<crate::footprint::Use> {
-    use crate::footprint::{Place, Use, staging_place};
+/// What the tensor lane holds while it runs (see forebay_runtime::footprint).
+pub fn footprint(cfg: &TensorConfig) -> Vec<forebay_runtime::footprint::Use> {
+    use forebay_runtime::footprint::{Place, Use, staging_place};
     let gpu = cfg.device != Device::Cpu;
     let batch: u64 = cfg
         .tensors
@@ -441,27 +442,31 @@ pub struct TensorPlanner {
 
 impl TensorPlanner {
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
-    /// crate::row_positions). None: this lane makes its batches its own way (window plans).
+    /// forebay_runtime::row_positions). None: this lane makes its batches its own way (window plans).
     pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
         if self.window.is_some() {
             return None;
         }
-        crate::row_positions(&self.plan, row, epochs)
+        forebay_runtime::row_positions(&self.plan, row, epochs)
     }
 
-    /// What the lane holds while it runs (see crate::footprint).
-    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+    /// What the lane holds while it runs (see forebay_runtime::footprint).
+    pub fn footprint(&self) -> Vec<forebay_runtime::footprint::Use> {
         footprint(&self.cfg)
     }
 
-    /// First global step of epoch `e` (see crate::epoch_first_step).
+    /// First global step of epoch `e` (see forebay_runtime::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
-        crate::epoch_first_step(self.window.as_deref(), |e| self.plan.epoch_first_step(e), e)
+        forebay_runtime::epoch_first_step(
+            self.window.as_deref(),
+            |e| self.plan.epoch_first_step(e),
+            e,
+        )
     }
 
-    /// This rank's real items in step `s` (see crate::valid_items).
+    /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
-        crate::valid_items(
+        forebay_runtime::valid_items(
             self.window.as_deref(),
             |s, d, r| self.plan.valid(s, d, r),
             self.cfg.rank,
@@ -469,10 +474,10 @@ impl TensorPlanner {
         )
     }
 
-    /// The epoch of each stream position (see crate::epochs_of).
+    /// The epoch of each stream position (see forebay_runtime::epochs_of).
     pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
         let plan = &self.plan;
-        crate::epochs_of(
+        forebay_runtime::epochs_of(
             self.window.as_deref(),
             |p| plan.epoch_of(p),
             self.cfg.batch as u64 * self.cfg.rank.size,
@@ -711,7 +716,12 @@ impl Delivered {
         let positions = g.selection.positions();
         Delivered {
             rows: g.selection.rows(),
-            epochs: crate::epochs_of(window, |p| plan.epoch_of(p), global_batch, &positions),
+            epochs: forebay_runtime::epochs_of(
+                window,
+                |p| plan.epoch_of(p),
+                global_batch,
+                &positions,
+            ),
             positions,
             valid: g.valid_prefix as u64,
         }
@@ -1028,7 +1038,7 @@ impl Copier {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let _span = crate::trace::span(c"tensor.gpu_decode");
+        let _span = forebay_runtime::trace::span(c"tensor.gpu_decode");
         let sizes = self.decode_gpu(&items)?;
         let mut done = Vec::new();
         for (q, n) in items.iter().zip(sizes) {
@@ -1358,7 +1368,7 @@ impl Copier {
 
     /// Returns the step if it is complete.
     fn handle(&mut self, m: Msg) -> Result<Option<(u64, Pending)>> {
-        let _span = crate::trace::span(c"tensor.h2d");
+        let _span = forebay_runtime::trace::span(c"tensor.h2d");
         let (step, done) = match m {
             Msg::Begin {
                 step,
@@ -1676,7 +1686,7 @@ impl DeviceScratch {
 
     /// Read cached `object[range]` into `dst` (device memory of `range`'s length): through an
     /// aligned scratch buffer, then a device copy. False: not read (read it another way).
-    fn read(&self, dc: &crate::plan_cache::LaneCache, r: &Read, dst: u64) -> bool {
+    fn read(&self, dc: &forebay_runtime::plan_cache::LaneCache, r: &Read, dst: u64) -> bool {
         let unit = forebay_io::plan_cache::DEVICE_ALIGN;
         let n = (r.range.end - r.range.start) as usize;
         if n.next_multiple_of(unit as usize) + unit as usize > self.bytes {
@@ -1766,7 +1776,7 @@ pub struct TensorLane {
 pub struct PreparedTensor {
     cfg: TensorConfig,
     rt: tokio::runtime::Runtime,
-    transport: Arc<dyn Transport>,
+    ds: Dataset,
     objects: Arc<Vec<Arc<str>>>,
     locs: Arc<Locs>,
     plan: Arc<Plan<PerSample>>,
@@ -1777,10 +1787,10 @@ pub struct PreparedTensor {
 impl PreparedTensor {
     pub fn new(cfg: TensorConfig) -> Result<Self> {
         if let Some(w) = &cfg.plan_window {
-            crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
+            forebay_runtime::window_io::check_arena(w, cfg.tuning.read_arena)?;
         }
         let rt = cfg.tuning.runtime(4)?;
-        let (transport, objects, locs, _) = open_tensors(&cfg, &rt)?;
+        let (ds, objects, locs, _) = open_tensors(&cfg, &rt)?;
         let n = locs.len() as u64;
         if n == 0 {
             return Err(Error::Other("empty dataset".into()));
@@ -1792,7 +1802,7 @@ impl PreparedTensor {
         Ok(PreparedTensor {
             cfg,
             rt,
-            transport,
+            ds,
             objects: Arc::new(objects),
             locs: Arc::new(locs),
             plan,
@@ -1831,7 +1841,7 @@ where
         let PreparedTensor {
             cfg,
             rt,
-            transport,
+            ds,
             objects,
             locs,
             plan,
@@ -1860,7 +1870,7 @@ where
             max_limit: 1024,
             ..Default::default()
         });
-        let sched = Scheduler::new(transport, arena, io_cfg);
+        let sched = Scheduler::new(ds.transport.clone(), arena, io_cfg);
         let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
         let waiting = Waiting::default();
         let outs = match (&ctx, &stream) {
@@ -1956,14 +1966,14 @@ where
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
             let slots3 = decode_slots.clone();
             let (plan3, fault3) = (plan.clone(), fault.clone());
-            let disk = crate::plan_cache::for_dataset(
+            let disk = forebay_runtime::plan_cache::for_dataset(
                 &cfg.tuning,
-                &cfg.uri,
+                &ds,
                 sched.arena().clone(),
                 rt.handle(),
             );
             rt.spawn(async move {
-                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                let reads: forebay_runtime::window_io::UnitReads = Arc::new(move |u| {
                     locs3
                         .row(u)
                         .iter()
@@ -1973,7 +1983,7 @@ where
                         .collect()
                 });
                 let mut reader =
-                    crate::window_io::WindowReader::new(sched3, wp.clone(), reads, disk);
+                    forebay_runtime::window_io::WindowReader::new(sched3, wp.clone(), reads, disk);
                 loop {
                     // (a group the feed cannot make ends the lane with its error, after the steps before it)
                     let h = match feed.take_group() {
@@ -2066,15 +2076,15 @@ where
             })
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
-            let disk = crate::plan_cache::for_dataset(
+            let disk = forebay_runtime::plan_cache::for_dataset(
                 &cfg.tuning,
-                &cfg.uri,
+                &ds,
                 sched.arena().clone(),
                 rt.handle(),
             );
             if let Some(dc) = &disk {
                 let (p, lc, ob, sp) = (plan.clone(), locs.clone(), objects.clone(), specs.clone());
-                let at: crate::plan_cache::ReadsAt = Arc::new(move |q| {
+                let at: forebay_runtime::plan_cache::ReadsAt = Arc::new(move |q| {
                     let row = lc.row(p.item(rank.position(b, q)).unit);
                     sp.iter()
                         .zip(row.iter())
@@ -2086,9 +2096,9 @@ where
                 });
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
                 // (fetched ahead from past the positions the lane reads at once)
-                let plan = crate::plan_cache::PlanNextUse::new(at, per_epoch);
+                let plan = forebay_runtime::plan_cache::PlanNextUse::new(at, per_epoch);
                 let lead = (par as u64).max(b);
-                crate::plan_cache::attach(&sched, dc, plan, lead, per_epoch);
+                forebay_runtime::plan_cache::attach(&sched, dc, plan, lead, per_epoch);
             }
             // A cache that reads straight into device memory (GPUDirect Storage): a cached item is
             // read into its slot of the batch on the GPU, with no host copy. Per step: each
@@ -2586,7 +2596,7 @@ impl TensorLane {
         if let Outs::Cuda { ctx, .. } = &self.outs {
             ctx.bind_to_thread()?;
         }
-        let wait = crate::trace::span(c"tensor.wait");
+        let wait = forebay_runtime::trace::span(c"tensor.wait");
         let (p, ready) = loop {
             if let Some(x) = self.pending.remove(&self.next) {
                 break x;
@@ -2704,7 +2714,7 @@ impl TensorLane {
                 None,
             )?,
         };
-        crate::release_delivered(self.window.as_deref(), step);
+        forebay_runtime::release_delivered(self.window.as_deref(), step);
         Ok(TensorBatch {
             step,
             tensors,

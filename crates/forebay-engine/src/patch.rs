@@ -25,7 +25,7 @@ use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, s
 use forebay_core::arena::Arena;
 use forebay_core::{Buf, Region};
 use forebay_cuda::pinned::PinnedRegion;
-use forebay_io::{Config as IoConfig, Read, Scheduler, Transport};
+use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{
     Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle,
 };
@@ -35,6 +35,7 @@ use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
 use crate::{Error, Result};
+use forebay_runtime::dataset::Dataset;
 
 /// Draws of the patch sampler (class, voxel, background retries).
 const PATCH_OP: Op = Op::User(7);
@@ -64,7 +65,7 @@ pub struct PatchConfig {
     pub pad_value: f64,
     pub seed: u64,
     pub start_step: u64,
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     pub shuffle: Shuffle,
     /// CPU workers (chunk decompression + patch assembly).
     pub threads: usize,
@@ -76,7 +77,7 @@ pub struct PatchConfig {
     pub io_limit: usize,
     /// Bytes of compressed chunks in flight (heap).
     pub arena_bytes: usize,
-    pub plan_window: Option<crate::window_io::WindowSpec>,
+    pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
     /// Expected uses per epoch of each volume, as multiples of `samples`; None: 1 each.
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
@@ -84,7 +85,7 @@ pub struct PatchConfig {
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
-    pub tuning: crate::Tuning,
+    pub tuning: forebay_runtime::Tuning,
     /// What a step whose every real patch failed does. A failed patch is replaced, whole, by another patch of its
     /// batch ([`forebay_source::example`]).
     pub failed_step: forebay_source::example::FailedStep,
@@ -95,7 +96,7 @@ pub struct PatchConfig {
     pub nvcomp_lib: Option<PathBuf>,
     /// Host decoded pool (bytes; 0: off; CPU decompression only): decompressed chunks kept so the
     /// patches that overlap them (a volume's `samples` patches, later epochs) skip their
-    /// decompression. FIFO by bytes in step order (crate::decoded_pool): hits are a pure function of
+    /// decompression. FIFO by bytes in step order (forebay_runtime::decoded_pool): hits are a pure function of
     /// the plan, and patches never depend on them.
     pub decoded_pool_bytes: usize,
     /// Map the image to float32 in the lane (MONAI ScaleIntensityRange); None: the stored dtype.
@@ -181,7 +182,7 @@ impl PatchConfig {
             pad_value: 0.0,
             seed: 0,
             start_step: 0,
-            rank: crate::Rank::default(),
+            rank: forebay_runtime::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             threads: 6,
             lookahead: 4,
@@ -536,10 +537,10 @@ fn assemble(
     out_lab: &mut [u8],
     pad: &[u8],
     scratch: &mut (Vec<u8>, Vec<u8>, Vec<u8>),
-    pool: Vec<crate::decoded_pool::HostUse<DChunk>>,
+    pool: Vec<forebay_runtime::decoded_pool::HostUse<DChunk>>,
     hits: &AtomicUsize,
 ) -> Result<()> {
-    use crate::decoded_pool::HostUse;
+    use forebay_runtime::decoded_pool::HostUse;
     let mut pool = pool.into_iter();
     let e = vi.dtype.size();
     let (s, p) = (draw.start, size.map(|x| x as i64));
@@ -670,10 +671,10 @@ fn half_bits(f: f32) -> u16 {
 // The source: manifest locations, indexes, plans.
 
 struct PatchModel {
-    transport: Arc<dyn Transport>,
+    ds: Dataset,
     objects: Arc<Vec<Arc<str>>>,
     /// Per volume: its image, label and patch_index blobs.
-    locs: Arc<crate::rows::Locs>,
+    locs: Arc<forebay_runtime::rows::Locs>,
     index: Arc<Vec<VolumeIndex>>,
     plan: Arc<Plan<PerSample>>,
     window: Option<Arc<forebay_plan::WindowPlan>>,
@@ -697,14 +698,14 @@ fn repeats_of(cfg: &PatchConfig, n: u64) -> Result<Repeats> {
 }
 
 fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<PatchModel> {
-    let (transport, dir): (Arc<dyn Transport>, PathBuf) = crate::rows::open_store(
+    let ds = Dataset::open(
         &cfg.uri,
         cfg.endpoint.as_deref(),
         &cfg.region,
         cfg.manifest.as_ref(),
         rt,
     )?;
-    let m = crate::rows::open_manifest(&dir)?;
+    let m = forebay_runtime::rows::open_manifest(&ds.manifest)?;
     let cols: Vec<usize> = ["image", "label", "patch_index"]
         .iter()
         .map(|c| {
@@ -716,14 +717,14 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
         })
         .collect::<Result<_>>()?;
     let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
-    let locs = crate::rows::Locs::of(Arc::new(m), cols);
+    let locs = forebay_runtime::rows::Locs::of(Arc::new(m), cols);
     let n = locs.len() as u64;
     if n == 0 {
         return Err(Error::Other(format!("no volumes in {}", cfg.uri)));
     }
     // Every volume's index (small reads; the planner needs them all).
     let sched = Scheduler::new(
-        transport.clone(),
+        ds.transport.clone(),
         Arena::heap(256 << 20),
         cfg.tuning.io(IoConfig {
             hedge: None,
@@ -797,7 +798,7 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
                 .map(|r| locs.at(r, 0).2 as u64 + locs.at(r, 1).2 as u64)
                 .collect();
             Some(Arc::new(
-                crate::window_io::build_plan(
+                forebay_runtime::window_io::build_plan(
                     cfg.seed,
                     cfg.batch as u64 * cfg.rank.size,
                     spec,
@@ -810,7 +811,7 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
         }
     };
     Ok(PatchModel {
-        transport,
+        ds,
         objects,
         locs: Arc::new(locs),
         index: Arc::new(index),
@@ -877,7 +878,7 @@ fn chunk_uses(
     m: Arc<PatchModel>,
     cfg: PatchConfig,
     start: u64,
-) -> crate::decoded_pool::UseStream<(u64, usize)> {
+) -> forebay_runtime::decoded_pool::UseStream<(u64, usize)> {
     if !pools_chunks(&cfg) {
         return Box::new(std::iter::empty());
     }
@@ -1009,15 +1010,15 @@ impl Sizes {
             window_arena: cfg
                 .plan_window
                 .as_ref()
-                .map(|w| crate::window_io::arena_bytes(w, 256 << 20)),
+                .map(|w| forebay_runtime::window_io::arena_bytes(w, 256 << 20)),
             nstage,
             stage_bytes: ((img_slot + lab_slot) * b).max(gpu_cap + gpu_tail),
             gpu_cap,
         }
     }
 
-    fn footprint(&self, cfg: &PatchConfig) -> Vec<crate::footprint::Use> {
-        use crate::footprint::{Place, Use, staging_place};
+    fn footprint(&self, cfg: &PatchConfig) -> Vec<forebay_runtime::footprint::Use> {
+        use forebay_runtime::footprint::{Place, Use, staging_place};
         let gpu = cfg.device != Device::Cpu;
         let (b, mbo) = (cfg.batch as u64, cfg.max_batches_out as u64);
         let mut v = vec![Use::new(
@@ -1090,31 +1091,31 @@ pub struct PatchPlanner {
 
 impl PatchPlanner {
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
-    /// crate::row_positions). None: this lane makes its batches its own way (window plans).
+    /// forebay_runtime::row_positions). None: this lane makes its batches its own way (window plans).
     pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
         if self.model.window.is_some() {
             return None;
         }
-        crate::row_positions(&self.model.plan, row, epochs)
+        forebay_runtime::row_positions(&self.model.plan, row, epochs)
     }
 
-    /// What the lane holds while it runs (see crate::footprint).
-    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+    /// What the lane holds while it runs (see forebay_runtime::footprint).
+    pub fn footprint(&self) -> Vec<forebay_runtime::footprint::Use> {
         Sizes::of(&self.cfg, &self.model).footprint(&self.cfg)
     }
 
-    /// First global step of epoch `e` (see crate::epoch_first_step).
+    /// First global step of epoch `e` (see forebay_runtime::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
-        crate::epoch_first_step(
+        forebay_runtime::epoch_first_step(
             self.model.window.as_deref(),
             |e| self.model.plan.epoch_first_step(e),
             e,
         )
     }
 
-    /// This rank's real items in step `s` (see crate::valid_items).
+    /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
-        crate::valid_items(
+        forebay_runtime::valid_items(
             self.model.window.as_deref(),
             |s, d, r| self.model.plan.valid(s, d, r),
             self.cfg.rank,
@@ -1122,10 +1123,10 @@ impl PatchPlanner {
         )
     }
 
-    /// The epoch of each stream position (see crate::epochs_of).
+    /// The epoch of each stream position (see forebay_runtime::epochs_of).
     pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
         let plan = &self.model.plan;
-        crate::epochs_of(
+        forebay_runtime::epochs_of(
             self.model.window.as_deref(),
             |p| plan.epoch_of(p),
             self.cfg.batch as u64 * self.cfg.rank.size,
@@ -1168,7 +1169,7 @@ impl PatchPlanner {
         let io = IoConfig::default();
         let (mut st, mut tt) = (PatchSampleTable::default(), PatchStepTable::default());
         let mut seen = std::collections::HashSet::new();
-        let mut pl = crate::decoded_pool::HostPlacement::<(u64, usize), ()>::new(
+        let mut pl = forebay_runtime::decoded_pool::HostPlacement::<(u64, usize), ()>::new(
             if pools_chunks(cfg) {
                 cfg.decoded_pool_bytes as u64
             } else {
@@ -1430,7 +1431,7 @@ struct Job {
     chunks: Vec<usize>,
     bufs: Vec<Option<Buf>>,
     /// Decoded pool use of each chunk (empty: not pooled).
-    pool: Vec<crate::decoded_pool::HostUse<DChunk>>,
+    pool: Vec<forebay_runtime::decoded_pool::HostUse<DChunk>>,
 }
 
 /// What a patch lane did (explain()): patches assembled (or staged for the GPU), chunks they read,
@@ -1556,14 +1557,14 @@ impl PatchLane {
             ..Default::default()
         });
         let sched = Scheduler::new(
-            m.transport.clone(),
+            m.ds.transport.clone(),
             Arena::heap(cfg.tuning.read_arena.unwrap_or(cfg.arena_bytes)),
             io_cfg.clone(),
         );
         let rc = match (&m.window, &cfg.plan_window) {
             (Some(wp), Some(spec)) => {
                 let (locs, objects) = (m.locs.clone(), m.objects.clone());
-                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                let reads: forebay_runtime::window_io::UnitReads = Arc::new(move |u| {
                     let l = &locs.row(u);
                     (0..2)
                         .map(|k| {
@@ -1575,21 +1576,22 @@ impl PatchLane {
                         .collect()
                 });
                 let wsched = Scheduler::new(
-                    m.transport.clone(),
+                    m.ds.transport.clone(),
                     Arena::heap(
                         sizes
                             .window_arena
-                            .unwrap_or(crate::window_io::arena_bytes(spec, 256 << 20)),
+                            .unwrap_or(forebay_runtime::window_io::arena_bytes(spec, 256 << 20)),
                     ),
                     io_cfg,
                 );
-                let disk = crate::plan_cache::for_dataset(
+                let disk = forebay_runtime::plan_cache::for_dataset(
                     &cfg.tuning,
-                    &cfg.uri,
+                    &m.ds,
                     wsched.arena().clone(),
                     rt.handle(),
                 );
-                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
+                let rc =
+                    forebay_runtime::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
                 sched.set_cache(rc.clone());
                 Some(rc)
             }
@@ -1679,7 +1681,7 @@ impl PatchLane {
                         };
                         let t0 = std::time::Instant::now();
                         // (Both CPU work on this worker: the trace shows how busy the workers are.)
-                        let _span = crate::trace::span(if gpu_mode {
+                        let _span = forebay_runtime::trace::span(if gpu_mode {
                             c"patch.stage"
                         } else {
                             c"patch.assemble"
@@ -1776,7 +1778,7 @@ impl PatchLane {
         let (sched2, cfg2, fatal2, stop2) =
             (sched.clone(), cfg.clone(), fatal.clone(), stop.clone());
         let mut placement = pools_chunks(&cfg).then(|| {
-            crate::decoded_pool::HostPlacement::<(u64, usize), DChunk>::new(
+            forebay_runtime::decoded_pool::HostPlacement::<(u64, usize), DChunk>::new(
                 cfg.decoded_pool_bytes as u64,
                 Some(chunk_uses(m.clone(), cfg.clone(), cfg.start_step)),
             )
@@ -1787,9 +1789,9 @@ impl PatchLane {
             .window
             .is_none()
             .then(|| {
-                crate::plan_cache::for_dataset(
+                forebay_runtime::plan_cache::for_dataset(
                     &cfg.tuning,
-                    &cfg.uri,
+                    &m.ds,
                     sched.arena().clone(),
                     rt.handle(),
                 )
@@ -1797,7 +1799,7 @@ impl PatchLane {
             .flatten();
         if let Some(dc) = &disk {
             let (m3, cfg3) = (m.clone(), cfg.clone());
-            let at: crate::plan_cache::ReadsAt = Arc::new(move |step| {
+            let at: forebay_runtime::plan_cache::ReadsAt = Arc::new(move |step| {
                 step_slots(&m3, &cfg3, step)
                     .0
                     .iter()
@@ -1806,9 +1808,9 @@ impl PatchLane {
             });
             let steps = m.plan.epoch_len(0) / (cfg.batch as u64 * cfg.rank.size).max(1);
             // (fetched ahead from past the steps the lane reads at once)
-            let plan = crate::plan_cache::PlanNextUse::new(at, steps);
+            let plan = forebay_runtime::plan_cache::PlanNextUse::new(at, steps);
             let lead = cfg.lookahead.max(1) as u64 + 1;
-            crate::plan_cache::attach(&sched, dc, plan, lead, steps);
+            forebay_runtime::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
         let free_io = free.clone();
         let io = rt.spawn(async move {
@@ -1821,9 +1823,13 @@ impl PatchLane {
                 async move {
                     let (slots, win) = step_slots(&m, &cfg, step);
                     if let (Some((e, w)), Some(rc)) = (win, &rc) {
-                        let t = crate::trace::now_ns();
+                        let t = forebay_runtime::trace::now_ns();
                         rc.wait(e, w).await;
-                        crate::trace::record("patch.window.wait", t, crate::trace::now_ns());
+                        forebay_runtime::trace::record(
+                            "patch.window.wait",
+                            t,
+                            forebay_runtime::trace::now_ns(),
+                        );
                     }
                     let planned: Vec<_> = slots.iter().map(|s| slot_reads(&m, &cfg, s)).collect();
                     let mut reqs = Vec::new();
@@ -1831,9 +1837,13 @@ impl PatchLane {
                         reqs.extend(p.2.iter().cloned());
                     }
                     // (IO latency, recorded on whichever runtime thread completes it.)
-                    let t = crate::trace::now_ns();
+                    let t = forebay_runtime::trace::now_ns();
                     let got = sched.read_many(reqs).await;
-                    crate::trace::record("patch.read.wait", t, crate::trace::now_ns());
+                    forebay_runtime::trace::record(
+                        "patch.read.wait",
+                        t,
+                        forebay_runtime::trace::now_ns(),
+                    );
                     (step, slots, planned, got)
                 }
             });
@@ -1843,7 +1853,7 @@ impl PatchLane {
                     let fr = free_io.clone();
                     // (Regions come back when their upload + GPU work retires: a long wait here
                     // means the GPU side, not IO or the workers, holds the pipeline.)
-                    let _span = crate::trace::span(c"patch.staging.wait");
+                    let _span = forebay_runtime::trace::span(c"patch.staging.wait");
                     let got = tokio::task::block_in_place(move || fr.take().ok());
                     match got {
                         Some(s) => s,
@@ -1990,7 +2000,7 @@ impl PatchLane {
         if let Some(PatchCuda { ctx, .. }) = &self.cuda {
             ctx.bind_to_thread()?;
         }
-        let wait = crate::trace::span(c"patch.wait");
+        let wait = forebay_runtime::trace::span(c"patch.wait");
         let t_wait = std::time::Instant::now();
         let bt = loop {
             self.retire();
@@ -2244,7 +2254,7 @@ impl PatchLane {
     ) -> Result<(usize, usize)> {
         use forebay_cuda::kernels::{PatchChunkDesc, PatchSlotDesc};
 
-        let _s = crate::trace::span(c"patch.gpu").arg("step", bt.step);
+        let _s = forebay_runtime::trace::span(c"patch.gpu").arg("step", bt.step);
         let g = self.gpu.as_mut().unwrap();
         let slots = bt.gpu_slots.lock().unwrap();
         let elem = |h: &forebay_codec::Header| match h.filter {

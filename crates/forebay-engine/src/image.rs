@@ -35,10 +35,11 @@ use futures::StreamExt;
 use crate::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
-use crate::group::{PlanFeed, RowGroups, RowSelection};
-use crate::rows::RowUse;
 use crate::{Error, Result};
 use forebay_codec::pack::{Entry, parse_index};
+use forebay_runtime::dataset::Dataset;
+use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
+use forebay_runtime::rows::RowUse;
 use forebay_source::{
     Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
 };
@@ -94,9 +95,10 @@ impl Items {
         let labels = m.int_column("label");
         let sizes = crate::size_columns(name, |c| m.meta.scalar_columns.iter().any(|x| x == c))
             .and_then(|(w, h)| m.int_column(&w).zip(m.int_column(&h)));
-        let (sum, k) = crate::rows::sample_rows(m.len()).fold((0u64, 0u64), |(s, k), r| {
-            (s + m.location_index(r, blob).2 as u64, k + 1)
-        });
+        let (sum, k) = forebay_runtime::rows::sample_rows(m.len())
+            .fold((0u64, 0u64), |(s, k), r| {
+                (s + m.location_index(r, blob).2 as u64, k + 1)
+            });
         Items::Manifest {
             mean_len: sum / k.max(1),
             m,
@@ -155,16 +157,8 @@ impl Items {
 const BUDGET_UNIT: u64 = 64 << 10;
 
 /// Rows of a manifest with an `image` blob and a `label` column.
-/// The URI of a manifest source.
-fn manifest_uri(s: &Source) -> Option<&str> {
-    match s {
-        Source::Manifest { uri, .. } => Some(uri),
-        _ => None,
-    }
-}
-
 fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<Arc<str>>, Items)> {
-    let m = crate::rows::open_manifest(dir)?;
+    let m = forebay_runtime::rows::open_manifest(dir)?;
     let name = blob;
     let blob = m
         .blob(name)
@@ -591,7 +585,7 @@ pub struct ImageConfig {
     /// libnvtiff to load (None: the loader's path).
     pub nvtiff_lib: Option<PathBuf>,
     /// Data-parallel slice of every global step this lane reads.
-    pub rank: crate::Rank,
+    pub rank: forebay_runtime::Rank,
     pub shuffle: Shuffle,
     /// RandomResizedCrop scale and ratio ranges.
     pub scale: (f64, f64),
@@ -630,7 +624,7 @@ pub struct ImageConfig {
     /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
     pub coalesce_gap: u64,
     /// GPU decoded pool (window plans, item mode, GPU resize): device bytes holding whole decoded
-    /// images, so further uses of a read are cut from it without a decode (crate::decoded_pool).
+    /// images, so further uses of a read are cut from it without a decode (forebay_runtime::decoded_pool).
     /// Images then always decode whole at full resolution (no region decode / DCT scaling), so the
     /// output does not depend on which uses hit. 0: off.
     pub gpu_pool_bytes: usize,
@@ -651,7 +645,7 @@ pub struct ImageConfig {
     /// Bucket of each row (index into `buckets`).
     pub sample_buckets: Option<Arc<Vec<u32>>>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
-    pub tuning: crate::Tuning,
+    pub tuning: forebay_runtime::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<crate::FieldColumn>,
     /// What a failed example becomes (see [`forebay_source::example`]).
@@ -681,7 +675,7 @@ impl ImageConfig {
             nvjpeg2k_lib: None,
             tiff: TiffDecode::Cpu,
             nvtiff_lib: None,
-            rank: crate::Rank::default(),
+            rank: forebay_runtime::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
             ratio: (0.75, 4.0 / 3.0),
@@ -884,11 +878,11 @@ pub struct ImageBatch {
 
 /// A batch's per-slot source sizes (see `Batch::sizes`): decoded-pool hits know theirs, the rest
 /// are read as they decode.
-fn slot_sizes(roles: &[Option<crate::decoded_pool::Role>], n: usize) -> Vec<AtomicU64> {
+fn slot_sizes(roles: &[Option<forebay_runtime::decoded_pool::Role>], n: usize) -> Vec<AtomicU64> {
     (0..n)
         .map(|i| {
             AtomicU64::new(match roles.get(i) {
-                Some(Some(crate::decoded_pool::Role::Hit(_, w, h, _))) => {
+                Some(Some(forebay_runtime::decoded_pool::Role::Hit(_, w, h, _))) => {
                     (*w as u64) << 32 | *h as u64
                 }
                 _ => 0,
@@ -945,7 +939,7 @@ struct Batch {
     /// returned when its last decode finishes.
     budget: Mutex<Vec<tokio::sync::OwnedSemaphorePermit>>,
     /// GPU decoded pool: each slot's role (empty without a pool).
-    pool_roles: Vec<Option<crate::decoded_pool::Role>>,
+    pool_roles: Vec<Option<forebay_runtime::decoded_pool::Role>>,
     /// Decoded images to copy into the pool after the upload: (staging offset, pool offset, bytes).
     pool_copies: Mutex<Vec<PoolCopy>>,
     /// Output (height, width) of this batch (its bucket's, else the configured size).
@@ -1235,7 +1229,7 @@ fn clip_reads(
     rows: &[u64],
     idx: &Items,
     objects: &[Arc<str>],
-    xlocs: Option<&crate::rows::Locs>,
+    xlocs: Option<&forebay_runtime::rows::Locs>,
 ) -> Vec<Read> {
     let t = cl.frames as usize;
     let mut reqs: Vec<Read> = rows.iter().map(|&r| item_read(idx, objects, r)).collect();
@@ -2123,11 +2117,11 @@ fn decode_gpu_whole(
     aug: Aug,
 ) -> Option<CropDesc> {
     if g.j2k_lib.is_some() && forebay_codec::image::formats::jp2::is_jp2(img) {
-        let _g = crate::trace::span(c"image.decode.nvjpeg2k");
+        let _g = forebay_runtime::trace::span(c"image.decode.nvjpeg2k");
         return decode_gpu_j2k(g, b, job.slot, img, job.draw, job.crop, aug);
     }
     if g.tiff_lib.is_some() && forebay_codec::image::formats::tiff::is_tiff(img) {
-        let _g = crate::trace::span(c"image.decode.nvtiff");
+        let _g = forebay_runtime::trace::span(c"image.decode.nvtiff");
         return decode_gpu_tiff(g, b, job.slot, img, job.draw, job.crop, aug);
     }
     None
@@ -2653,7 +2647,7 @@ fn decode_worker(
             );
         }
         let t0 = std::time::Instant::now();
-        let _item = crate::trace::span(c"image.item").arg("step", b.step);
+        let _item = forebay_runtime::trace::span(c"image.item").arg("step", b.step);
         begin_item(&job, aug, &extra, &stats);
         if job.crop.is_none()
             && let Some(j) = job.jpeg.as_ref()
@@ -2688,7 +2682,8 @@ fn decode_worker(
                     stats.gpu_jpeg.fetch_add(1, Relaxed);
                     return Some(d);
                 }
-                let _s = crate::trace::span(c"image.decode.native").arg("bytes", j.len() as u64);
+                let _s = forebay_runtime::trace::span(c"image.decode.native")
+                    .arg("bytes", j.len() as u64);
                 decode_px(&mut native, b, j, job.draw, job.crop, aug)
             });
             record_desc(&job, d);
@@ -2703,7 +2698,7 @@ fn decode_worker(
                 } else {
                     c"image.decode.jpeg"
                 };
-                let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
+                let _s = forebay_runtime::trace::span(name).arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
                     return stage_frame(b, job.slot, j, job.draw, job.crop, aug);
                 }
@@ -2718,7 +2713,7 @@ fn decode_worker(
                 if let Some(g) = gj.as_mut()
                     && !forebay_codec::image::is_lossless(j, aug.format)
                 {
-                    let _g = crate::trace::span(c"image.decode.nvjpeg");
+                    let _g = forebay_runtime::trace::span(c"image.decode.nvjpeg");
                     if let Some(d) = decode_gpu_jpeg(g, b, job.slot, j, job.draw, job.crop, aug) {
                         stats.gpu_jpeg.fetch_add(1, Relaxed);
                         return Some(d);
@@ -2800,8 +2795,8 @@ fn hw_decode_worker(
             }
         }
         let t0 = std::time::Instant::now();
-        let _c = crate::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
-        let prep = crate::trace::span(c"image.hw.prep");
+        let _c = forebay_runtime::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
+        let prep = forebay_runtime::trace::span(c"image.hw.prep");
         // Which items the engine takes (header + marker check, no nvJPEG parse); the rest decode on the CPU below.
         let mut hw: Vec<(usize, Planes)> = Vec::new();
         for (i, job) in chunk.iter().enumerate() {
@@ -2885,12 +2880,14 @@ fn hw_decode_worker(
             stats.hw_padded.fetch_add(pad as u64, Relaxed);
             drop(prep);
             let ok = {
-                let _d = crate::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
+                let _d =
+                    forebay_runtime::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
                 // (exiting: no decode, the chunk goes to the CPU below)
                 GpuDecodeGuard::enter().is_some_and(|_g| bd.decode(&jp, &at_all, &stream).is_ok())
             };
             if ok {
-                let _cv = crate::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
+                let _cv =
+                    forebay_runtime::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
                 // One RGB buffer and one event per batch the chunk touches (usually one or two), not per image:
                 // the upload makes the lane stream wait on each event, and per-image events / allocations cost
                 // ~1 ms per 12 images on a sandboxed driver (gVisor).
@@ -3026,7 +3023,7 @@ fn hw_decode_worker(
                 }
             }
         }
-        let _fin = crate::trace::span(c"image.hw.finish");
+        let _fin = forebay_runtime::trace::span(c"image.hw.finish");
         for (i, job) in chunk.drain(..).enumerate() {
             let d = descs[i].take().or_else(|| {
                 let j = job.jpeg.as_ref()?;
@@ -3034,7 +3031,8 @@ fn hw_decode_worker(
                     out: job.batch.out,
                     ..aug
                 };
-                let _s = crate::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
+                let _s =
+                    forebay_runtime::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
                     return stage_frame(&job.batch, job.slot, j, job.draw, job.crop, a);
                 }
@@ -3073,7 +3071,7 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
         && aug.cpu_resize
     {
         // CPU resize: the clip's row of the [B, bytes] block after the images (zeros if it fails).
-        let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+        let _s = forebay_runtime::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
         let off = aug.cpu_extra + clip * x.bytes;
         // SAFETY: [off, off + bytes) is clip `clip`'s row of the extras block, inside the region
         // (sized for it in CPU mode); only this clip's first frame writes it.
@@ -3087,13 +3085,13 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
         && x.codec == ExtraCodec::Fbzc
         && aug.gpu
     {
-        let _s = crate::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
+        let _s = forebay_runtime::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
         b.gpu_extras.lock().unwrap()[*clip] =
             stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
     } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
         && let Some(mut res) = reserve(b, x.bytes)
     {
-        let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+        let _s = forebay_runtime::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
         if decode_extra(x.codec, buf, res.buf(b, x.bytes)).is_some() {
             let off = res.done(b);
             b.extra_offs.lock().unwrap()[*clip] = Some(off);
@@ -3106,7 +3104,9 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
 fn record_desc(job: &Job, d: Option<CropDesc>) {
     let b = &job.batch;
     let fill = match b.pool_roles.get(job.slot) {
-        Some(Some(crate::decoded_pool::Role::Fill(off, bytes, e))) => Some((*off, *bytes, e)),
+        Some(Some(forebay_runtime::decoded_pool::Role::Fill(off, bytes, e))) => {
+            Some((*off, *bytes, e))
+        }
         _ => None,
     };
     match d {
@@ -3229,6 +3229,8 @@ pub struct PreparedImage {
     cfg: ImageConfig,
     rt: tokio::runtime::Runtime,
     transport: Arc<dyn Transport>,
+    /// A manifest source's dataset (its cache's key).
+    dataset: Option<Dataset>,
     objects: Arc<Vec<Arc<str>>>,
     idx: Arc<Items>,
     xlocs: Option<XLocs>,
@@ -3307,7 +3309,7 @@ impl Sizes {
         // before it for carried uses, the next one prefetching).
         let arena = match (&cfg.window, cfg.tuning.read_arena) {
             (_, Some(b)) => b,
-            (Some(w), None) => crate::window_io::arena_bytes(w, ARENA),
+            (Some(w), None) => forebay_runtime::window_io::arena_bytes(w, ARENA),
             // Local item reads: the bytes of the batches in flight, twice (the arena is resident:
             // its pages are faulted in up front). Remote stores want latency x bandwidth in flight.
             (None, None) if local_source(&cfg.source) && clips.is_none() => {
@@ -3326,7 +3328,7 @@ impl Sizes {
             arena
         };
         let clip_window_arena = match (clips, &cfg.window) {
-            (Some(_), Some(w)) => Some(crate::window_io::arena_bytes(w, ARENA)),
+            (Some(_), Some(w)) => Some(forebay_runtime::window_io::arena_bytes(w, ARENA)),
             _ => None,
         };
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
@@ -3384,8 +3386,8 @@ impl Sizes {
         }
     }
 
-    fn footprint(&self, cfg: &ImageConfig) -> Vec<crate::footprint::Use> {
-        use crate::footprint::{Place, Use, staging_place};
+    fn footprint(&self, cfg: &ImageConfig) -> Vec<forebay_runtime::footprint::Use> {
+        use forebay_runtime::footprint::{Place, Use, staging_place};
         let gpu = cfg.device != Device::Cpu;
         let mbo = cfg.max_batches_out as u64;
         let window = "Window(pool_mb=, block_mb=)";
@@ -3453,12 +3455,12 @@ impl Sizes {
     }
 }
 
-/// The source's transport, object names, per-row blob locations and (Lance) manifest directory.
+/// The source's transport, object names, per-row blob locations and (manifest sources) dataset.
 #[allow(clippy::type_complexity)]
 fn open_source(
     cfg: &ImageConfig,
     rt: &tokio::runtime::Runtime,
-) -> Result<(Arc<dyn Transport>, Vec<Arc<str>>, Items, Option<PathBuf>)> {
+) -> Result<(Arc<dyn Transport>, Vec<Arc<str>>, Items, Option<Dataset>)> {
     let pack_items = |idx: Vec<u8>| -> Vec<Item> {
         parse_index(&idx)
             .into_iter()
@@ -3470,7 +3472,7 @@ fn open_source(
             })
             .collect()
     };
-    let mut manifest_dir: Option<PathBuf> = None;
+    let mut dataset: Option<Dataset> = None;
     let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Items) = match &cfg.source {
         Source::Manifest {
             uri,
@@ -3479,9 +3481,10 @@ fn open_source(
         } => {
             // s3:// and http(s):// datasets fetch their manifest; local manifests name objects
             // relative to the filesystem root.
-            let (t, dir) = crate::rows::open_store(uri, endpoint.as_deref(), region, None, rt)?;
-            manifest_dir = Some(dir.clone());
-            let (objects, items) = manifest_items(&dir, uri, &cfg.blob)?;
+            let ds = Dataset::open(uri, endpoint.as_deref(), region, None, rt)?;
+            let (objects, items) = manifest_items(&ds.manifest, uri, &cfg.blob)?;
+            let t = ds.transport.clone();
+            dataset = Some(ds);
             (t, objects, items)
         }
         Source::File(dir) => {
@@ -3515,11 +3518,11 @@ fn open_source(
             )
         }
     };
-    Ok((transport, objects, idx, manifest_dir))
+    Ok((transport, objects, idx, dataset))
 }
 
 /// Per row: (object index, offset, length) of its extra blob.
-type XLocs = Arc<crate::rows::Locs>;
+type XLocs = Arc<forebay_runtime::rows::Locs>;
 
 /// Extra blob locations per row (clips with an extra column; Lance sources only).
 fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Result<Option<XLocs>> {
@@ -3529,17 +3532,20 @@ fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Resu
         Some(x) => {
             let dir = manifest_dir
                 .ok_or_else(|| Error::Other("clip extras need a Lance (manifest) source".into()))?;
-            let m = crate::rows::open_manifest(dir)?;
+            let m = forebay_runtime::rows::open_manifest(dir)?;
             let bl = m
                 .blob(&x.blob)
                 .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", x.blob)))?;
             // (object indexes are the lane's: `objects` holds the manifest's objects in the same order)
-            Some(Arc::new(crate::rows::Locs::of(Arc::new(m), vec![bl])))
+            Some(Arc::new(forebay_runtime::rows::Locs::of(
+                Arc::new(m),
+                vec![bl],
+            )))
         }
     })
 }
 
-pub use crate::window_io::{RuleSpec, WindowSpec};
+use forebay_runtime::window_io::WindowSpec;
 
 /// The window plan of an image dataset: blocks are runs of storage-adjacent rows up to
 /// `block_bytes`; groups for the rule default to the rows' labels.
@@ -3578,7 +3584,7 @@ fn window_plan(
         }
     };
     let n = lens.len() as u64;
-    crate::window_io::build_plan(
+    forebay_runtime::window_io::build_plan(
         cfg.seed,
         cfg.batch as u64 * cfg.rank.size,
         spec,
@@ -3598,6 +3604,7 @@ fn window_plan(
         },
     )
     .map(|wp| wp.with_last(cfg.last))
+    .map_err(Error::from)
 }
 
 /// A clip unit's reads: every row's frame, and the rows' extras (clips with an extra column).
@@ -3606,7 +3613,7 @@ fn clip_unit_reads(
     unit: u64,
     idx: &Items,
     objects: &[Arc<str>],
-    xlocs: Option<&crate::rows::Locs>,
+    xlocs: Option<&forebay_runtime::rows::Locs>,
 ) -> Vec<Read> {
     let (first, len, _) = cl.units[unit as usize];
     let mut v: Vec<Read> = (first..first + len as u64)
@@ -3684,16 +3691,16 @@ type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
 
 impl ImagePlanner {
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position) (see
-    /// crate::row_positions). None: this lane makes its batches its own way (window plans, clips).
+    /// forebay_runtime::row_positions). None: this lane makes its batches its own way (window plans, clips).
     pub fn row_positions(&self, row: u64, epochs: &[u32]) -> Option<Vec<(u32, u64)>> {
         if self.model.window.is_some() || self.model.clips.is_some() {
             return None;
         }
-        crate::row_positions(self.plan(), row, epochs)
+        forebay_runtime::row_positions(self.plan(), row, epochs)
     }
 
-    /// What the lane holds while it runs (see crate::footprint).
-    pub fn footprint(&self) -> Vec<crate::footprint::Use> {
+    /// What the lane holds while it runs (see forebay_runtime::footprint).
+    pub fn footprint(&self) -> Vec<forebay_runtime::footprint::Use> {
         Sizes::of(&self.cfg, self.model.idx.mean_len()).footprint(&self.cfg)
     }
 
@@ -3706,8 +3713,8 @@ impl ImagePlanner {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (_, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
-        let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
+        let (_, objects, idx, dataset) = open_source(&cfg, &rt)?;
+        let xlocs = extra_locs(&cfg, dataset.as_ref().map(|d| d.manifest.as_path()))?;
         Self::from_parts(cfg, Arc::new(idx), Arc::new(objects), xlocs)
     }
 
@@ -3893,23 +3900,23 @@ impl ImagePlanner {
         self.cfg.batch
     }
 
-    /// First global step of epoch `e` (see crate::epoch_first_step).
+    /// First global step of epoch `e` (see forebay_runtime::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
-        crate::epoch_first_step(
+        forebay_runtime::epoch_first_step(
             self.model.window.as_deref(),
             |e| self.plan().epoch_first_step(e),
             e,
         )
     }
 
-    /// Step `s` was delivered (see crate::release_delivered).
+    /// Step `s` was delivered (see forebay_runtime::release_delivered).
     pub fn delivered(&self, s: u64) {
-        crate::release_delivered(self.model.window.as_deref(), s);
+        forebay_runtime::release_delivered(self.model.window.as_deref(), s);
     }
 
-    /// This rank's real items in step `s` (see crate::valid_items).
+    /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
-        crate::valid_items(
+        forebay_runtime::valid_items(
             self.model.window.as_deref(),
             |s, d, r| self.plan().valid(s, d, r),
             self.cfg.rank,
@@ -3917,10 +3924,10 @@ impl ImagePlanner {
         )
     }
 
-    /// The epoch of each stream position (see crate::epochs_of).
+    /// The epoch of each stream position (see forebay_runtime::epochs_of).
     pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
         let plan = self.plan();
-        crate::epochs_of(
+        forebay_runtime::epochs_of(
             self.model.window.as_deref(),
             |p| plan.epoch_of(p),
             self.cfg.batch as u64 * self.cfg.rank.size,
@@ -3945,7 +3952,7 @@ impl ImagePlanner {
         // The lane's pool placement over the same uses (item mode), with the given sizes.
         let mut pool = match (&cfg.pool_sizes, &m.clips) {
             (Some(sz), None) if cfg.gpu_pool_bytes > 0 => Some((
-                crate::decoded_pool::Placement::new(
+                forebay_runtime::decoded_pool::Placement::new(
                     cfg.gpu_pool_bytes as u64,
                     Some(pool_uses(
                         wp.clone(),
@@ -4004,7 +4011,7 @@ impl ImagePlanner {
                         .filter(|&(w, h)| w > 0 && h > 0);
                     matches!(
                         pl.place((b.epoch, x.read, x.unit), size),
-                        crate::decoded_pool::Role::Hit(..)
+                        forebay_runtime::decoded_pool::Role::Hit(..)
                     )
                 });
                 st.pool_hit.push(hit);
@@ -4173,7 +4180,7 @@ fn label_runs(idx: &Items) -> (u64, u64) {
     }
     let (mut same, mut pairs) = (0u64, 0u64);
     let mut counts: std::collections::HashMap<i64, u64> = Default::default();
-    for r in crate::rows::sample_rows(n - 1) {
+    for r in forebay_runtime::rows::sample_rows(n - 1) {
         let (a, b) = (idx.get(r).label, idx.get(r + 1).label);
         same += (a == b) as u64;
         pairs += 1;
@@ -4218,7 +4225,7 @@ fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSamp
 impl PreparedImage {
     pub fn new(cfg: ImageConfig) -> Result<Self> {
         if let (Some(w), None) = (&cfg.window, &cfg.clips) {
-            crate::window_io::check_arena(w, cfg.tuning.read_arena)?;
+            forebay_runtime::window_io::check_arena(w, cfg.tuning.read_arena)?;
         }
         if cfg.device == Device::Cpu {
             // (The GPU-only options, named: the CPU lane never creates a CUDA context.)
@@ -4238,8 +4245,8 @@ impl PreparedImage {
             }
         }
         let rt = cfg.tuning.runtime(2)?;
-        let (transport, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
-        let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
+        let (transport, objects, idx, dataset) = open_source(&cfg, &rt)?;
+        let xlocs = extra_locs(&cfg, dataset.as_ref().map(|d| d.manifest.as_path()))?;
         let idx: Arc<Items> = Arc::new(idx);
         let objects = Arc::new(objects);
         let n = idx.len() as u64;
@@ -4261,6 +4268,7 @@ impl PreparedImage {
             cfg,
             rt,
             transport,
+            dataset,
             objects,
             idx,
             xlocs,
@@ -4311,6 +4319,7 @@ where
             cfg,
             rt,
             transport,
+            dataset,
             objects,
             idx,
             xlocs,
@@ -4557,7 +4566,7 @@ where
             (Some(cl), Some(wp), Some(spec)) => {
                 let (cl2, idx4, objects4, xlocs4) =
                     (cl.clone(), idx.clone(), objects.clone(), xlocs.clone());
-                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                let reads: forebay_runtime::window_io::UnitReads = Arc::new(move |u| {
                     clip_unit_reads(&cl2, u, &idx4, &objects4, xlocs4.as_deref())
                 });
                 let wsched = Scheduler::new(
@@ -4565,7 +4574,7 @@ where
                     Arena::heap(
                         sizes
                             .clip_window_arena
-                            .unwrap_or(crate::window_io::arena_bytes(spec, ARENA)),
+                            .unwrap_or(forebay_runtime::window_io::arena_bytes(spec, ARENA)),
                     ),
                     cfg.tuning.io(IoConfig {
                         hedge: None,
@@ -4574,15 +4583,16 @@ where
                         ..Default::default()
                     }),
                 );
-                let disk = manifest_uri(&cfg.source).and_then(|uri| {
-                    crate::plan_cache::for_dataset(
+                let disk = dataset.as_ref().and_then(|ds| {
+                    forebay_runtime::plan_cache::for_dataset(
                         &cfg.tuning,
-                        uri,
+                        ds,
                         wsched.arena().clone(),
                         rt.handle(),
                     )
                 });
-                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
+                let rc =
+                    forebay_runtime::window_io::RangeCache::new(wsched, wp.clone(), reads, disk);
                 sched.set_cache(rc.clone());
                 Some((wp.clone(), rc))
             }
@@ -4594,7 +4604,7 @@ where
             let (idx3, objects3) = (idx.clone(), objects.clone());
             // (next-use placement when the images' sizes are known ahead, as the planner's model runs it)
             let mut placement = dpool.as_ref().map(|_| {
-                crate::decoded_pool::Placement::new(
+                forebay_runtime::decoded_pool::Placement::new(
                     cfg.gpu_pool_bytes as u64,
                     cfg.pool_sizes
                         .clone()
@@ -4605,14 +4615,23 @@ where
             let (sample_buckets_io, buckets_io) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
             let item_sizes_io = cfg.item_sizes.clone();
             let size = cfg.size;
-            let disk = manifest_uri(&cfg.source).and_then(|uri| {
-                crate::plan_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
+            let disk = dataset.as_ref().and_then(|ds| {
+                forebay_runtime::plan_cache::for_dataset(
+                    &cfg.tuning,
+                    ds,
+                    sched.arena().clone(),
+                    rt.handle(),
+                )
             });
             rt.spawn(async move {
-                let reads: crate::window_io::UnitReads =
+                let reads: forebay_runtime::window_io::UnitReads =
                     Arc::new(move |u| vec![item_read(&idx3, &objects3, u)]);
-                let mut reader =
-                    crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads, disk);
+                let mut reader = forebay_runtime::window_io::WindowReader::new(
+                    sched2.clone(),
+                    wp.clone(),
+                    reads,
+                    disk,
+                );
                 let g_global = batch as u64 * rank.size;
                 for s in start.. {
                     let b = wp.rank_batch(s, rank.size, rank.rank);
@@ -4635,7 +4654,7 @@ where
                     let pos0 = s * g_global + rank.rank * batch as u64;
                     // GPU decoded pool: each use's role, placed in step order (deterministic); a hit
                     // is cut from the pooled image with the use's own crop draws, here.
-                    use crate::decoded_pool::Role;
+                    use forebay_runtime::decoded_pool::Role;
                     // Variable-size batches: the bucket of the step's first use (the plan's strict
                     // Homogeneous rule makes them all one bucket).
                     let bout = match (
@@ -4830,9 +4849,9 @@ where
                 cfg.seed,
             );
             // GPU decoded pool (window plans): frames keyed by (epoch, row), placed in step order.
-            let mut placement = dpool
-                .as_ref()
-                .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64, None));
+            let mut placement = dpool.as_ref().map(|_| {
+                forebay_runtime::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64, None)
+            });
             let (stats_clip, done_clip, ctx_clip) = (stats.clone(), done_io.clone(), ctx.clone());
             let has_extra = cl.extra.is_some();
             rt.spawn(async move {
@@ -4947,7 +4966,7 @@ where
                     let k = rows.len();
                     // GPU decoded pool: each frame's role (a frame carrying its clip's extra is
                     // decoded, not cut from the pool, so the extra still has its job).
-                    use crate::decoded_pool::Role;
+                    use forebay_runtime::decoded_pool::Role;
                     let (roles, descs0): (Vec<Option<Role>>, Vec<CropDesc>) =
                         match (&mut placement, win) {
                             (Some(pl), Some((e, w))) => {
@@ -5094,12 +5113,17 @@ where
             })
         } else {
             // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
-            let disk = manifest_uri(&cfg.source).and_then(|uri| {
-                crate::plan_cache::for_dataset(&cfg.tuning, uri, sched.arena().clone(), rt.handle())
+            let disk = dataset.as_ref().and_then(|ds| {
+                forebay_runtime::plan_cache::for_dataset(
+                    &cfg.tuning,
+                    ds,
+                    sched.arena().clone(),
+                    rt.handle(),
+                )
             });
             if let Some(dc) = &disk {
                 let (p, ix, ob) = (plan.clone(), idx.clone(), objects.clone());
-                let at: crate::plan_cache::ReadsAt = Arc::new(move |q| {
+                let at: forebay_runtime::plan_cache::ReadsAt = Arc::new(move |q| {
                     vec![item_read(
                         &ix,
                         &ob,
@@ -5109,9 +5133,9 @@ where
                 let per_epoch = plan.epoch_len(0) / rank.size.max(1);
                 // (the lane advances the clock to the end of the group it plans; fetched ahead
                 // from a group further)
-                let plan = crate::plan_cache::PlanNextUse::new(at, per_epoch);
+                let plan = forebay_runtime::plan_cache::PlanNextUse::new(at, per_epoch);
                 let lead = (group * batch) as u64;
-                crate::plan_cache::attach(&sched, dc, plan, lead, per_epoch);
+                forebay_runtime::plan_cache::attach(&sched, dc, plan, lead, per_epoch);
             }
             rt.spawn(async move {
                 // Reads in groups of `group` batches of consecutive stream positions (one read_many
@@ -5534,7 +5558,7 @@ impl ImageLane {
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
-        let wait = crate::trace::span(c"image.wait");
+        let wait = forebay_runtime::trace::span(c"image.wait");
         let (t_wait, mut warned) = (std::time::Instant::now(), false);
         let b = loop {
             // (a delivered batch whose GPU decompression reported a corrupt chunk fails the loop at the next
@@ -5567,7 +5591,7 @@ impl ImageLane {
             }
         };
         drop(wait);
-        let _up = crate::trace::span(c"image.upload").arg("step", b.step);
+        let _up = forebay_runtime::trace::span(c"image.upload").arg("step", b.step);
         let (h, w) = (b.out.0 as i32, b.out.1 as i32);
         // Resize::Cpu: the decode threads marked the failed slots; the GPU path finds them at upload.
         let subs = match self.cfg.resize {
@@ -5865,7 +5889,7 @@ impl ImageLane {
             let base = cu.dstage.device_ptr(&cu.stream).0;
             for (i, d) in descs.iter_mut().enumerate() {
                 match b.pool_roles.get(i) {
-                    Some(Some(crate::decoded_pool::Role::Hit(_, _, _, e))) => {
+                    Some(Some(forebay_runtime::decoded_pool::Role::Hit(_, _, _, e))) => {
                         failed[i] = e.failed.load(Relaxed);
                         if failed[i] {
                             b.fails.fetch_add(1, Relaxed);
@@ -6431,7 +6455,7 @@ impl LaneCuda {
         if plan.chunks == 0 {
             return Ok(());
         }
-        let _s = crate::trace::span(c"image.gpu_decode").arg("step", b.step);
+        let _s = forebay_runtime::trace::span(c"image.gpu_decode").arg("step", b.step);
         let base = self.dstage.device_ptr(&self.stream).0;
         g.zstd
             .as_mut()
@@ -6674,7 +6698,7 @@ fn pool_uses(
     rank: u64,
     start: u64,
     sizes: Arc<Vec<(u32, u32)>>,
-) -> crate::decoded_pool::UseStream<crate::decoded_pool::Key> {
+) -> forebay_runtime::decoded_pool::UseStream<forebay_runtime::decoded_pool::Key> {
     Box::new((start..).map(move |s| {
         let b = wp.rank_batch(s, dp, rank);
         b.uses

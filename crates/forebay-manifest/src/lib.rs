@@ -148,7 +148,7 @@ fn uncompressed_copy(
 }
 
 /// Where one manifest version's tables are: the members of a memory-mapped penstock, or a directory of files (a
-/// remote penstock's local mirror, see forebay-engine's `fetch_manifest`).
+/// remote penstock's local mirror, see forebay-runtime's `fetch_manifest`).
 enum Files {
     Dir(PathBuf),
     Penstock {

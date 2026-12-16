@@ -1881,6 +1881,7 @@ dependencies = [
  "forebay-io",
  "forebay-manifest",
  "forebay-plan",
+ "forebay-runtime",
  "forebay-source",
  "futures",
  "libc",
@@ -1980,6 +1981,7 @@ dependencies = [
  "forebay-manifest",
  "forebay-plan",
  "forebay-pointcloud",
+ "forebay-runtime",
  "forebay-source",
  "futures",
  "libc",
@@ -1990,6 +1992,26 @@ dependencies = [
  "tokenizers",
  "tokio",
  "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "forebay-runtime"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cudarc",
+ "forebay-core",
+ "forebay-cuda",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-source",
+ "futures",
+ "libc",
+ "object_store 0.14.2",
+ "rayon",
+ "thiserror 2.0.21",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

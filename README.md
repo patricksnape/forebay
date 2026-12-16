@@ -215,6 +215,7 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-plan` | the deterministic planner |
 | `crates/forebay-io` | object-store transports and the read scheduler |
 | `crates/forebay-manifest`, `crates/forebay-index` | the manifest format, and the media index of video and audio packets |
+| `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, the decoded pool, the cache of remote reads, the dataset handle |
 | `crates/forebay-engine` | the lanes: planned reads to decoded GPU batches |
 | `crates/forebay-cuda`, `crates/forebay-cpu` | GPU decode and transforms, and their CPU counterparts |
 | `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
