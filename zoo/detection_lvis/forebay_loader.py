@@ -1,14 +1,18 @@
-"""LVIS detection with detectron2's repeat-factor sampling and aspect grouping, loaded with forebay.
+"""LVIS detection with detectron2's repeat-factor sampling and aspect grouping,
+loaded with forebay.
 
-`forebay.RepeatFactor` weights each image by the largest repeat factor of its LVIS categories, as
-detectron2 does, and `forebay.Homogeneous` gives each batch one orientation, like detectron2's
-AspectRatioGroupedDataset. The rule needs a window plan.
+`forebay.RepeatFactor` weights each image by the largest repeat factor of its
+LVIS categories, as detectron2 does, and `forebay.Homogeneous` gives each batch
+one orientation, like detectron2's AspectRatioGroupedDataset. The rule needs a
+window plan.
 """
 
 import forebay
 
 
-def pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -> forebay.Pipeline:
+def pipeline(
+    uri: str, batch: int, thresh: float = 0.001, seed: int = 0
+) -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset(uri),
         global_batch_size=batch,
@@ -20,12 +24,15 @@ def pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -> fore
     return forebay.Pipeline(plan).image().transform(forebay.Resize((512, 512)))
 
 
-def train_pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -> forebay.Pipeline:
+def train_pipeline(
+    uri: str, batch: int, thresh: float = 0.001, seed: int = 0
+) -> forebay.Pipeline:
     """Add detectron2's training input to the sampling.
 
-    Each image's short side is resized to a length drawn from 640..800 in steps of 32, with the
-    long side at most 1333, and the image is flipped at random. Each batch is padded to its largest
-    image, rounded up to 32. `batch["image_size"]` holds each image's (h, w).
+    Each image's short side is resized to a length drawn from 640..800 in steps
+    of 32, with the long side at most 1333, and the image is flipped at random.
+    Each batch is padded to its largest image, rounded up to 32.
+    `batch["image_size"]` holds each image's (h, w).
     """
     plan = forebay.Plan(
         forebay.Dataset(uri),
@@ -39,7 +46,9 @@ def train_pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -
         forebay.Pipeline(plan)
         .image()
         .transform(
-            forebay.ResizeShortestEdge(tuple(range(640, 801, 32)), max_size=1333, divisibility=32),
+            forebay.ResizeShortestEdge(
+                tuple(range(640, 801, 32)), max_size=1333, divisibility=32
+            ),
             forebay.HFlip(),
         )
     )
@@ -48,13 +57,14 @@ def train_pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -
 class Instances:
     """Map stage that moves each image's LVIS instances with it.
 
-    It follows detectron2's transform_instance_annotations: the instances are resized with the
-    image and mirrored in x when it was flipped, using `batch["crop"]` and `batch["flip"]`. It adds,
-    in output pixels:
+    It follows detectron2's transform_instance_annotations: the instances are
+    resized with the image and mirrored in x when it was flipped, using
+    `batch["crop"]` and `batch["flip"]`. It adds, in output pixels:
 
     - `batch["boxes"]`: a list of [n, 4] xyxy boxes per image;
     - `batch["classes"]`: a list of [n] category ids per image;
-    - `batch["polygons"]`: per image, a list per instance of [k, 2] vertex arrays.
+    - `batch["polygons"]`: per image, a list per instance of [k, 2] vertex
+      arrays.
 
     The annotations are looked up by source row (`forebay.source_rows`).
     """
@@ -74,15 +84,28 @@ class Instances:
         for iid in meta["image_id"]:
             anns = by.get(iid, [])
             boxes = np.asarray(
-                [[x, y, x + w, y + h] for x, y, w, h in (a["bbox"] for a in anns)], np.float64
+                [
+                    [x, y, x + w, y + h]
+                    for x, y, w, h in (a["bbox"] for a in anns)
+                ],
+                np.float64,
             ).reshape(-1, 4)
             polys = [
-                [np.asarray(s, np.float64).reshape(-1, 2) for s in a["segmentation"]] for a in anns
+                [
+                    np.asarray(s, np.float64).reshape(-1, 2)
+                    for s in a["segmentation"]
+                ]
+                for a in anns
             ]
             self.items.append(
-                (boxes, np.asarray([a["category_id"] for a in anns], np.int64), polys)
+                (
+                    boxes,
+                    np.asarray([a["category_id"] for a in anns], np.int64),
+                    polys,
+                )
             )
-        # instances_pipeline sets this to the map from the pipeline's rows to source rows.
+        # instances_pipeline sets this to the map from the pipeline's rows to
+        # source rows.
         self.src = None
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
@@ -95,13 +118,19 @@ class Instances:
         out["boxes"], out["classes"], out["polygons"] = [], [], []
         for j, r in enumerate(rows):
             boxes, cls, polys = self.items[r]
-            out["boxes"].append(forebay.geometric.crop_boxes(boxes, crop[j], (oh, ow), flip[j]))
+            out["boxes"].append(
+                forebay.geometric.crop_boxes(boxes, crop[j], (oh, ow), flip[j])
+            )
             out["classes"].append(cls)
             out["polygons"].append(
                 [
                     [
                         forebay.geometric.crop_points(
-                            p, crop[j], (oh, ow), forebay.Coords.CONTINUOUS, flip[j]
+                            p,
+                            crop[j],
+                            (oh, ow),
+                            forebay.Coords.CONTINUOUS,
+                            flip[j],
                         )
                         for p in inst
                     ]
@@ -114,7 +143,8 @@ class Instances:
 def instances_pipeline(
     uri: str, lvis_json: str, batch: int, thresh: float = 0.001, seed: int = 0
 ) -> forebay.Pipeline:
-    """Add each image's instances (boxes, classes and polygon masks) to `train_pipeline`."""
+    """Add each image's instances (boxes, classes and polygon masks) to
+    `train_pipeline`."""
     p = train_pipeline(uri, batch, thresh, seed)
     ins = Instances(uri, lvis_json)
     ins.src = forebay.source_rows(p)

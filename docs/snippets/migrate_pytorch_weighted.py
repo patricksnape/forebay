@@ -1,5 +1,5 @@
-# WeightedRandomSampler with class weights, against Plan(weights=). Both print the class counts of
-# one epoch.
+# WeightedRandomSampler with class weights, against Plan(weights=). Both print
+# the class counts of one epoch.
 from typing import Any
 
 import numpy as np
@@ -12,17 +12,24 @@ ds = forebay.Dataset("data/imb")  # cat 240, dog 100, fox 50, owl 10
 labels = forebay.attributes(ds)["label"]
 counts = np.bincount(labels)
 
-# In torch each sample has a weight of 1 / its class count, and the draws are with replacement.
+# In torch each sample has a weight of 1 / its class count, and the draws are
+# with replacement.
 w = torch.as_tensor(1.0 / counts[labels])
 drawn = list(
     WeightedRandomSampler(
-        w, num_samples=len(w), replacement=True, generator=torch.Generator().manual_seed(0)
+        w,
+        num_samples=len(w),
+        replacement=True,
+        generator=torch.Generator().manual_seed(0),
     )
 )
-print("WeightedRandomSampler  ", np.bincount(labels[drawn], minlength=4).tolist())
+print(
+    "WeightedRandomSampler  ", np.bincount(labels[drawn], minlength=4).tolist()
+)
 
 
-# In forebay the plan holds each row's expected uses, and the draws are a function of the seed.
+# In forebay the plan holds each row's expected uses, and the draws are a
+# function of the seed.
 def epoch_counts(**plan: Any) -> list[int]:
     """The class counts of epoch 0 under the plan options `plan`."""
     pipe = (
@@ -35,5 +42,11 @@ def epoch_counts(**plan: Any) -> list[int]:
 
 
 print("Balance('kind')         ", epoch_counts(weights=forebay.Balance("kind")))
-print("Balance('kind', 0.5)    ", epoch_counts(weights=forebay.Balance("kind", alpha=0.5)))
-print("RepeatFactor('kind',0.2)", epoch_counts(weights=forebay.RepeatFactor("kind", 0.2)))
+print(
+    "Balance('kind', 0.5)    ",
+    epoch_counts(weights=forebay.Balance("kind", alpha=0.5)),
+)
+print(
+    "RepeatFactor('kind',0.2)",
+    epoch_counts(weights=forebay.RepeatFactor("kind", 0.2)),
+)

@@ -1,5 +1,5 @@
-# Two explicit orders over the imbalanced toy set: a curriculum, and a recorded order replayed by
-# row key.
+# Two explicit orders over the imbalanced toy set: a curriculum, and a recorded
+# order replayed by row key.
 import numpy as np
 from numpy.typing import NDArray
 
@@ -11,7 +11,8 @@ ds = forebay.Dataset("data/imb")
 def curriculum(
     epoch: int, rng: np.random.Generator, attrs: forebay.annotations.Attributes
 ) -> NDArray:
-    """Epoch 0 holds only cats and dogs. Later epochs hold everything, with foxes and owls twice."""
+    """Epoch 0 holds only cats and dogs. Later epochs hold everything, with
+    foxes and owls twice."""
     names = attrs.names["kind"]
     kind = np.asarray(names)[attrs["kind"]]
     if epoch == 0:
@@ -39,14 +40,21 @@ v = pipe.plan_view(steps=b, columns=["kind"])
 names = v.names["kind"]
 for e in range(2):
     k = v.samples["kind"][v.samples["epoch"] == e]
-    print(f"epoch {e}:", {names[c]: int((k == c).sum()) for c in range(len(names))})
+    print(
+        f"epoch {e}:",
+        {names[c]: int((k == c).sum()) for c in range(len(names))},
+    )
 
-# A recorded order of paths, such as another tool's sampler gives, replayed as the same sequence
-# every epoch.
+# A recorded order of paths, such as another tool's sampler gives, replayed as
+# the same sequence every epoch.
 keys = forebay.row_keys(ds)
 recorded = [keys[i] for i in (12, 7, 399, 7)]
 p = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, order=forebay.Order.from_keys(recorded)))
+    forebay.Pipeline(
+        forebay.Plan(
+            ds, global_batch_size=4, order=forebay.Order.from_keys(recorded)
+        )
+    )
     .image()
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
 )

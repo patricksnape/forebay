@@ -29,7 +29,13 @@ for step, batch in pipe:
         break
 
 stats = pipe.stats()
-print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in stats.items() if k != "io"})
+print(
+    {
+        k: (round(v, 2) if isinstance(v, float) else v)
+        for k, v in stats.items()
+        if k != "io"
+    }
+)
 
 report = pipe.explain()
 print(report.loader_bound, len(report.findings))

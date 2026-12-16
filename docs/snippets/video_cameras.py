@@ -2,7 +2,8 @@ import itertools
 
 import forebay
 
-ds = forebay.Dataset("data/cams")  # columns front and side: the same 4 episodes from two cameras
+# columns front and side: the same 4 episodes from two cameras
+ds = forebay.Dataset("data/cams")
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, global_batch_size=2, seed=0))
     .video(frames=4, column="front")

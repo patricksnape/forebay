@@ -16,9 +16,11 @@ for step, batch in pipe:
     # `stream` waits for the batch, with no host synchronisation.
     with batch["image"].export(stream.ptr) as v:
         print(hex(v.ptr), v.shape, v.strides, v.dtype, v.nbytes)
-        # A raw pointer for your own kernels, or for any __cuda_array_interface__ consumer.
+        # A raw pointer for your own kernels, or for any
+        # __cuda_array_interface__ consumer.
         with stream:
             total = cp.asarray(v).sum(dtype=cp.int64)  # queued on `stream`
-    # Leaving the block hands the buffer back to forebay once the work queued on `stream` is done.
+    # Leaving the block hands the buffer back to forebay once the work queued on
+    # `stream` is done.
     print(int(total))
     break

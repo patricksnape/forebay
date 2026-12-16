@@ -14,7 +14,11 @@ def worker(rank: int, world: int) -> None:
     mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names=("dp", "tp"))
     size, dp_rank = forebay.data_parallel(mesh, ["dp"])
     plan = forebay.Plan(
-        forebay.Dataset("data/ds"), global_batch_size=64, seed=0, world_size=size, rank=dp_rank
+        forebay.Dataset("data/ds"),
+        global_batch_size=64,
+        seed=0,
+        world_size=size,
+        rank=dp_rank,
     )
     rows = (
         forebay.Pipeline(plan)

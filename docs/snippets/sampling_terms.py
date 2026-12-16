@@ -8,7 +8,8 @@ ds = forebay.Dataset("data/imb")  # 400 images: cat 240, dog 100, fox 50, owl 10
 
 
 def uses(**plan: Any) -> None:
-    """Print how often each class is used in one epoch, from the plan alone: nothing is read."""
+    """Print how often each class is used in one epoch, from the plan alone:
+    nothing is read."""
     pipe = (
         forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()
@@ -31,7 +32,9 @@ print("Balance('kind')                   every class equally often")
 uses(weights=forebay.Balance("kind"))
 print("Balance('kind', alpha=0.5)        halfway between equal and as stored")
 uses(weights=forebay.Balance("kind", alpha=0.5))
-print("RepeatFactor('kind', 0.2)         rare classes repeated, nothing dropped")
+print(
+    "RepeatFactor('kind', 0.2)         rare classes repeated, nothing dropped"
+)
 uses(weights=forebay.RepeatFactor("kind", thresh=0.2))
 print("Mixture(proportion={'owl': 0.25}) owl is a quarter of the epoch")
 uses(weights=forebay.Mixture("kind", proportion={"owl": 0.25}))

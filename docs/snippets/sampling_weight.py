@@ -5,11 +5,13 @@ import numpy as np
 import forebay
 
 ds = forebay.Dataset("data/imb")
-quality = forebay.attributes(ds)["quality"]  # a numeric column, one value per row
+# a numeric column, one value per row
+quality = forebay.attributes(ds)["quality"]
 
 
 def mean_quality(label: str, **plan: Any) -> None:
-    """Print the uses, distinct rows and mean quality of epoch 0 under the plan options `plan`."""
+    """Print the uses, distinct rows and mean quality of epoch 0 under the plan
+    options `plan`."""
     pipe = (
         forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()

@@ -4,8 +4,8 @@ import torch
 
 import forebay
 
-# forebay.VideoDecoder is the decoder on its own, outside a pipeline. Feed it an Annex-B H.264
-# stream.
+# forebay.VideoDecoder is the decoder on its own, outside a pipeline. Feed it an
+# Annex-B H.264 stream.
 subprocess.run(
     [
         "ffmpeg",
@@ -36,7 +36,8 @@ for output, size in (
 ):
     dec = forebay.VideoDecoder(forebay.Codec.H264, output=output, size=size)
     frames = dec.feed(stream) + dec.finish()
-    t = torch.from_dlpack(frames[0])  # zero-copy; each frame can be consumed once
+    # zero-copy; each frame can be consumed once
+    t = torch.from_dlpack(frames[0])
     print(
         f"{output.name:10} size={size}: {len(frames)} frames, first {tuple(t.shape)} {t.dtype} on {t.device}"
     )

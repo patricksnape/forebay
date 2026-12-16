@@ -1,5 +1,5 @@
-# Evaluation over whole videos: every frame of every video once and in order, in chunks of 24
-# frames.
+# Evaluation over whole videos: every frame of every video once and in order, in
+# chunks of 24 frames.
 import collections
 
 import forebay
@@ -25,7 +25,8 @@ pipe = (
 frames = collections.defaultdict(list)
 for step, batch in pipe.epoch(0):
     for row, f in zip(batch["row"].tolist(), batch["frame"].tolist()):
-        frames[row] += [i for i in f if i >= 0]  # -1 is padding after a video's last frame
+        # -1 is padding after a video's last frame
+        frames[row] += [i for i in f if i >= 0]
 print(len(units.video), "chunks in", pipe.steps_per_epoch(0), "steps")
 for row in sorted(frames)[:3]:
     in_order = frames[row] == list(range(len(frames[row])))

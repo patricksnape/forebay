@@ -12,7 +12,9 @@ def row_mean(x, mean, per_sample, BLOCK: tl.constexpr):
     acc = tl.zeros([BLOCK], tl.float32)
     for c in range(0, per_sample, BLOCK):
         j = c + tl.arange(0, BLOCK)
-        acc += tl.load(x + s * per_sample + j, mask=j < per_sample, other=0.0).to(tl.float32)
+        acc += tl.load(
+            x + s * per_sample + j, mask=j < per_sample, other=0.0
+        ).to(tl.float32)
     tl.store(mean + s, tl.sum(acc, 0) / per_sample)
 
 
@@ -22,7 +24,8 @@ def subtract(x, mean, out, n, per_sample, BLOCK: tl.constexpr):
     m = i < n
     tl.store(
         out + i,
-        tl.load(x + i, mask=m).to(tl.float32) - tl.load(mean + i // per_sample, mask=m),
+        tl.load(x + i, mask=m).to(tl.float32)
+        - tl.load(mean + i // per_sample, mask=m),
         mask=m,
     )
 
@@ -34,7 +37,9 @@ center = [
         args={
             "x": forebay.In("image"),
             # scratch, dropped from the batch
-            "mean": forebay.Out("mean", forebay.DType.FLOAT32, (K.samples(),), keep=False),
+            "mean": forebay.Out(
+                "mean", forebay.DType.FLOAT32, (K.samples(),), keep=False
+            ),
             "per_sample": per_sample,
         },
         grid=(K.samples(),),
@@ -45,7 +50,9 @@ center = [
         args={
             "x": forebay.In("image"),
             "mean": forebay.In("mean"),  # reads the scratch
-            "out": forebay.Out("centred", forebay.DType.FLOAT32, K.like("image")),
+            "out": forebay.Out(
+                "centred", forebay.DType.FLOAT32, K.like("image")
+            ),
             "n": n,
             "per_sample": per_sample,
         },
@@ -54,7 +61,9 @@ center = [
     ),
 ]
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0)
+plan = forebay.Plan(
+    forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0
+)
 base = (
     forebay.Pipeline(plan)
     .image()
@@ -81,16 +90,21 @@ for step, batch in base.to_torch("cuda:0"):  # torch tensors
 for step, batch in base.to_dlpack(0):  # no array library: forebay's own tensors
     c = batch["centred"]
     print("dlpack:", c)
-    zero_mean = torch.from_dlpack(c).mean(dim=(1, 2, 3)).abs().max().item() < 1e-3
+    zero_mean = (
+        torch.from_dlpack(c).mean(dim=(1, 2, 3)).abs().max().item() < 1e-3
+    )
     assert zero_mean
     print("       ", zero_mean)
     break
 
 # The same kernels outside a pipeline, on any DLPack array (a test, a notebook):
 x = torch.randint(0, 255, (4, 3, 16, 16), dtype=torch.uint8, device="cuda:0")
-out = K.run(center, {"image": x}, draws=range(4))  # samples() counts the draw keys: pass them
+# samples() counts the draw keys: pass them
+out = K.run(center, {"image": x}, draws=range(4))
 close = torch.allclose(
-    out["centred"], x.float() - x.float().mean(dim=(1, 2, 3), keepdim=True), atol=0.001
+    out["centred"],
+    x.float() - x.float().mean(dim=(1, 2, 3), keepdim=True),
+    atol=0.001,
 )
 assert close
 print(

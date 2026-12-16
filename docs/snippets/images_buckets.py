@@ -18,7 +18,8 @@ for step, batch in pipe:
         break
 print("batches per shape over 24 steps:", dict(shapes))
 
-# Your own assignment instead of the nearest aspect ratio: a bucket index per row.
+# Your own assignment instead of the nearest aspect ratio: a bucket index per
+# row.
 n = forebay.attributes(ds).rows
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0))
@@ -27,15 +28,19 @@ pipe = (
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
-    print("bucket_of=...:", tuple(batch["image"].shape), "bucket", batch["bucket"])
+    print(
+        "bucket_of=...:", tuple(batch["image"].shape), "bucket", batch["bucket"]
+    )
     break
 
-# For detection: draw the short side per image, cap the long side, and pad onto one canvas per step.
+# For detection: draw the short side per image, cap the long side, and pad onto
+# one canvas per step.
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0))
     .image()
     .transform(
-        forebay.ResizeShortestEdge((96, 128), max_size=192, divisibility=32), forebay.HFlip()
+        forebay.ResizeShortestEdge((96, 128), max_size=192, divisibility=32),
+        forebay.HFlip(),
     )
     .to_torch("cuda:0")
 )

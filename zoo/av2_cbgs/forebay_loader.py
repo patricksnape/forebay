@@ -1,8 +1,9 @@
-"""Class-balanced grouping and sampling (mmdet3d CBGS) on Argoverse 2, loaded with forebay.
+"""Class-balanced grouping and sampling (mmdet3d CBGS) on Argoverse 2, loaded
+with forebay.
 
-The data is indexed as it is: one row per lidar sweep, with the 7 ring cameras' frames. Sampling
-weights balance the sweeps over their categories as CBGS does, and an epoch has CBGS's length.
-The batch holds:
+The data is indexed as it is: one row per lidar sweep, with the 7 ring cameras'
+frames. Sampling weights balance the sweeps over their categories as CBGS does,
+and an epoch has CBGS's length. The batch holds:
 
 - one image per camera, uncropped at 1/4 resolution;
 - `batch["sweeps"]`: the row ids of the previous 5 sweeps within the same log.
@@ -25,8 +26,8 @@ def pipeline(
     cameras: Sequence[str] = CAMS,
     size: tuple[int, int] = (256, 512),
 ) -> forebay.Pipeline:
-    # CBGS's epoch is C x int(D / C) for C categories, where D counts each sweep once per category
-    # it holds.
+    # CBGS's epoch is C x int(D / C) for C categories, where D counts each sweep
+    # once per category it holds.
     n_c = np.zeros(num_classes)
     for cs in cats:
         for c in set(cs):
@@ -37,7 +38,8 @@ def pipeline(
             forebay.Dataset(uri),
             global_batch_size=batch,
             seed=seed,
-            # Summed shares give each sweep the sum of its categories' shares, which is CBGS.
+            # Summed shares give each sweep the sum of its categories' shares,
+            # which is CBGS.
             weights=forebay.Balance("cats", multi=forebay.Multi.SUM),
             epoch_size=float(epoch),
         )
@@ -45,4 +47,6 @@ def pipeline(
     for c in cameras:
         p = p.image(column=c).transform(forebay.Resize(size), columns=[c])
     logs = p.attributes()["log"]
-    return p.offsets(np.arange(len(cats)), range(-5, 1), groups=logs, key="row", out="sweeps")
+    return p.offsets(
+        np.arange(len(cats)), range(-5, 1), groups=logs, key="row", out="sweeps"
+    )

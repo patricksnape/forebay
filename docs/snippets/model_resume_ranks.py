@@ -6,7 +6,8 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 
 
 def make(ranks: int, rank: int) -> forebay.Pipeline:
-    """Rank `rank` of a `ranks`-GPU run (each rank is its own process in a real run)."""
+    """Rank `rank` of a `ranks`-GPU run (each rank is its own process in a real
+    run)."""
     return (
         forebay.Pipeline(dataclasses.replace(plan, world_size=ranks, rank=rank))
         .image()
@@ -18,7 +19,8 @@ def make(ranks: int, rank: int) -> forebay.Pipeline:
 def global_rows(
     ranks: int, steps: int, state: forebay.ResumeState | None = None
 ) -> list[list[int]]:
-    """Each step's global batch: the ranks' slices of the next `steps` steps, concatenated."""
+    """Each step's global batch: the ranks' slices of the next `steps` steps,
+    concatenated."""
     out: list[list[int]] = [[] for _ in range(steps)]
     for r in range(ranks):
         pipe = make(ranks, r)
@@ -34,7 +36,8 @@ def global_rows(
 
 reference = global_rows(1, 6)  # one GPU, six steps, uninterrupted
 
-# Train 3 steps on 8 GPUs, then checkpoint rank 0's state (every rank's names the same step).
+# Train 3 steps on 8 GPUs, then checkpoint rank 0's state (every rank's names
+# the same step).
 on_8 = make(8, 0)
 it = iter(on_8)
 for _ in range(3):
@@ -43,7 +46,8 @@ it.close()
 state = on_8.state_dict()
 print({k: state[k] for k in ("step", "position", "ranks", "rank")})
 
-# Resume on 2 GPUs: the next global batches are the uninterrupted run's steps 3 to 5.
+# Resume on 2 GPUs: the next global batches are the uninterrupted run's steps 3
+# to 5.
 moved_equal = global_rows(2, 3, state) == reference[3:]
 assert moved_equal
 print("8 GPUs -> 2 GPUs == uninterrupted:", moved_equal)

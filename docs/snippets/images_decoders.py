@@ -3,16 +3,25 @@ from typing import Any
 import forebay
 
 plan = forebay.Plan(
-    forebay.Dataset("data/sized"), global_batch_size=32, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/sized"),
+    global_batch_size=32,
+    seed=0,
+    shuffle=forebay.Shuffle.NONE,
 )
 
 
-def first(interpolation: Any = forebay.Interpolation.BILINEAR, **kw: Any) -> Any:
-    """Return the first batch of images, as float, decoded with the options `kw`."""
+def first(
+    interpolation: Any = forebay.Interpolation.BILINEAR, **kw: Any
+) -> Any:
+    """Return the first batch of images, as float, decoded with the options
+    `kw`."""
     pipe = (
         forebay.Pipeline(plan)
         .image(**kw)
-        .transform(forebay.Resize(73, interpolation=interpolation), forebay.CenterCrop(64))
+        .transform(
+            forebay.Resize(73, interpolation=interpolation),
+            forebay.CenterCrop(64),
+        )
         .to_torch("cuda:0")
     )
     for step, batch in pipe:
@@ -22,7 +31,9 @@ def first(interpolation: Any = forebay.Interpolation.BILINEAR, **kw: Any) -> Any
 ref = first()  # defaults: CPU decode, GPU resize
 variants = {
     "jpeg=GPU (nvJPEG)": dict(jpeg=forebay.Jpeg.GPU),
-    "jpeg=HARDWARE, share 0.5": dict(jpeg=forebay.Jpeg.HARDWARE, jpeg_share=0.5),
+    "jpeg=HARDWARE, share 0.5": dict(
+        jpeg=forebay.Jpeg.HARDWARE, jpeg_share=0.5
+    ),
     "resize_on=CPU": dict(resize_on=forebay.ResizeOn.CPU),
     "dct_scaling=False": dict(dct_scaling=False),
     "BICUBIC": dict(interpolation=forebay.Interpolation.BICUBIC),

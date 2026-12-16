@@ -33,8 +33,9 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
     """The model's loss over forebay's targets, and its logits."""
     t = batch["tokens"]  # (B, seq_len + 1): not shifted
     inputs, targets = t[:, :-1], t[:, 1:]
-    # The targets that count, already shifted: shift_labels tells the model not to shift them again. (labels= is
-    # what makes it compute a loss; shift_labels takes its place.)
+    # The targets that count, already shifted: shift_labels tells the model not
+    # to shift them again. (labels= is what makes it compute a loss;
+    # shift_labels takes its place.)
     labels = targets.masked_fill(batch["loss_mask"] == 0, -100)
     out = model(
         input_ids=inputs,
@@ -43,7 +44,8 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
         ].long(),  # (packed documents attend only within themselves)
         labels=labels,
         shift_labels=labels,
-        use_cache=False,  # (with a cache, the model ignores the documents in position_ids)
+        # (with a cache, the model ignores the documents in position_ids)
+        use_cache=False,
     )
     return out.loss, out.logits
 
@@ -51,23 +53,33 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
 step, batch = next(iter(pipe))
 loss, logits = forward(batch)
 t, mask = batch["tokens"], batch["loss_mask"]
-# The reference: cross-entropy of every target, weighted by the loss mask, over the counted targets.
-per_target = F.cross_entropy(logits.flatten(0, 1).float(), t[:, 1:].flatten(), reduction="none")
+# The reference: cross-entropy of every target, weighted by the loss mask, over
+# the counted targets.
+per_target = F.cross_entropy(
+    logits.flatten(0, 1).float(), t[:, 1:].flatten(), reduction="none"
+)
 reference = (per_target * mask.flatten()).sum() / mask.sum()
 torch.testing.assert_close(loss, reference)
 print(f"loss {loss.item():.4f} = explicit cross-entropy {reference.item():.4f}")
 
-# Each packed document trains as it would alone: its summed loss equals the documents' run one by one.
+# Each packed document trains as it would alone: its summed loss equals the
+# documents' run one by one.
 with torch.no_grad():
     alone = 0.0
     for i in range(t.shape[0]):
         # (each document, and the padding, starts at position 0)
-        starts = (batch["position_ids"][i] == 0).nonzero().flatten().tolist() + [t.shape[1] - 1]
+        starts = (
+            batch["position_ids"][i] == 0
+        ).nonzero().flatten().tolist() + [t.shape[1] - 1]
         for a, b in zip(starts, starts[1:]):
             doc = model(input_ids=t[i : i + 1, a:b], use_cache=False).logits[0]
-            ce = F.cross_entropy(doc.float(), t[i, a + 1 : b + 1], reduction="none")
+            ce = F.cross_entropy(
+                doc.float(), t[i, a + 1 : b + 1], reduction="none"
+            )
             alone += (ce * mask[i, a:b]).sum().item()
-torch.testing.assert_close(alone, (reference * mask.sum()).item(), rtol=1e-5, atol=1e-4)
+torch.testing.assert_close(
+    alone, (reference * mask.sum()).item(), rtol=1e-5, atol=1e-4
+)
 print(f"summed loss of the packed documents: {alone:.3f}, the same as apart")
 
 for step, batch in pipe.steps():

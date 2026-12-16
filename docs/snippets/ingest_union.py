@@ -3,7 +3,11 @@ from forebay.tools.union import union
 
 forebay.index.files("data/ing_u_cats", "data/images/cat/*.jpg")
 forebay.index.files("data/ing_u_dogs", "data/images/dog/*.jpg")
-union("data/ing_u_mix", ["data/ing_u_cats", "data/ing_u_dogs"], names=["cats", "dogs"])
+union(
+    "data/ing_u_mix",
+    ["data/ing_u_cats", "data/ing_u_dogs"],
+    names=["cats", "dogs"],
+)
 
 ds = forebay.Dataset("data/ing_u_mix")
 a = forebay.attributes(ds)

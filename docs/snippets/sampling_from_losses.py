@@ -3,8 +3,9 @@ import torch
 
 import forebay
 
-# Each epoch gets a new plan, weighted by the losses of the epoch before: rows the model
-# gets wrong are drawn more often. data/imb has 400 images: cat 240, dog 100, fox 50, owl 10.
+# Each epoch gets a new plan, weighted by the losses of the epoch before: rows
+# the model gets wrong are drawn more often. data/imb has 400 images: cat 240,
+# dog 100, fox 50, owl 10.
 ds = forebay.Dataset("data/imb")
 attrs = forebay.Pipeline(forebay.Plan(ds)).attributes()
 # The class of each row as a category code, and the name of each code.
@@ -18,7 +19,11 @@ weights = np.ones(n)
 
 for epoch in range(4):
     plan = forebay.Plan(
-        ds, global_batch_size=50, seed=epoch, weights=weights.tolist(), last=forebay.Last.PARTIAL
+        ds,
+        global_batch_size=50,
+        seed=epoch,
+        weights=weights.tolist(),
+        last=forebay.Last.PARTIAL,
     )
     pipe = (
         forebay.Pipeline(plan)
@@ -28,8 +33,9 @@ for epoch in range(4):
     )
     loss_sum = torch.zeros(n, device="cuda")
     seen = torch.zeros(n, device="cuda")
-    # One epoch of this plan. Iterating the pipeline itself (not pipe.epoch(0)) continues from a
-    # state loaded with load_state_dict, so a resumed run picks up mid-epoch.
+    # One epoch of this plan. Iterating the pipeline itself (not pipe.epoch(0))
+    # continues from a state loaded with load_state_dict, so a resumed run picks
+    # up mid-epoch.
     end = pipe.epoch_bounds(0)[1]
     for step, batch in pipe:
         x = batch["image"].float().flatten(1) / 255
@@ -44,12 +50,18 @@ for epoch in range(4):
         seen.index_add_(0, rows, torch.ones_like(losses))
         if step + 1 == end:
             break
-    # With several GPUs, all-reduce loss_sum and seen here (torch.distributed.all_reduce):
-    # every rank then builds the same weights, and so the same plan, for the next epoch.
+    # With several GPUs, all-reduce loss_sum and seen here
+    # (torch.distributed.all_reduce): every rank then builds the same weights,
+    # and so the same plan, for the next epoch.
     used = seen.cpu().numpy()
-    uses = {name: int(used[kind == code].sum()) for code, name in enumerate(names)}
-    print(f"epoch {epoch}: mean loss {float(loss_sum.sum() / seen.sum()):.2f}, uses {uses}")
+    uses = {
+        name: int(used[kind == code].sum()) for code, name in enumerate(names)
+    }
+    print(
+        f"epoch {epoch}: mean loss {float(loss_sum.sum() / seen.sum()):.2f}, uses {uses}"
+    )
     mean = (loss_sum / seen.clamp(min=1)).cpu().numpy()
-    # Rows not drawn keep their weight. Weights are uses per row: a mean of 1 keeps the epoch at n uses.
+    # Rows not drawn keep their weight. Weights are uses per row: a mean of 1
+    # keeps the epoch at n uses.
     weights = np.where(used > 0, mean, weights) + 1e-3
     weights *= n / weights.sum()

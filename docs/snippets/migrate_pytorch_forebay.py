@@ -1,11 +1,12 @@
-# The same recipe in forebay. The image lane decodes, then does the random resized crop and the
-# flip, and one fused stage does the rest.
+# The same recipe in forebay. The image lane decodes, then does the random
+# resized crop and the flip, and one fused stage does the rest.
 import torch
 
 import forebay
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
-# data/ds is the toy ImageFolder, indexed with index.files(..., path=forebay.index.IMAGE_FOLDER).
+# data/ds is the toy ImageFolder, indexed with index.files(...,
+# path=forebay.index.IMAGE_FOLDER).
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
     forebay.Pipeline(plan)
@@ -19,7 +20,11 @@ pipe = (
     .to_torch("cuda:0")
 )
 
-print(pipe.steps_per_epoch(0), "steps per epoch;", pipe.attributes().names["class"])
+print(
+    pipe.steps_per_epoch(0),
+    "steps per epoch;",
+    pipe.attributes().names["class"],
+)
 for epoch in range(2):
     labels = []
     for step, batch in pipe.epoch(epoch):

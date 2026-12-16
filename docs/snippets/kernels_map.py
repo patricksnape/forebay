@@ -6,10 +6,13 @@ from PIL import Image
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0)
+plan = forebay.Plan(
+    forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0
+)
 
 
-# --- .map: batch to batch, on the GPU. Queue only GPU work: the stage overlaps on a side stream.
+# --- .map: batch to batch, on the GPU. Queue only GPU work: the stage overlaps
+# on a side stream.
 def add_stats(batch: forebay.Batch) -> forebay.Batch:
     x = batch["image"].float()
     return {**batch, "mean": x.mean(dim=(1, 2, 3)), "std": x.std(dim=(1, 2, 3))}
@@ -25,7 +28,8 @@ pipe = (
     .image()
     .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .map(add_stats)
-    .map(batch_mean, overlap=False)  # the flag applies to all map stages: both run inline
+    # the flag applies to all map stages: both run inline
+    .map(batch_mean, overlap=False)
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
@@ -38,17 +42,25 @@ for step, batch in pipe:
     break
 
 
-# --- .python: per-sample Python on forebay's plan and IO. There is no image lane, so you decode.
+# --- .python: per-sample Python on forebay's plan and IO. There is no image
+# lane, so you decode.
 def decode(sample: dict[str, Any]) -> dict[str, Any]:
-    img = Image.open(io.BytesIO(bytes(sample["image"]))).convert("RGB").resize((32, 32))
-    gain = 0.5 + forebay.random.uniform(sample["draw"], 300, 0)  # keyed by the use's draw key
+    img = (
+        Image.open(io.BytesIO(bytes(sample["image"])))
+        .convert("RGB")
+        .resize((32, 32))
+    )
+    # keyed by the use's draw key
+    gain = 0.5 + forebay.random.uniform(sample["draw"], 300, 0)
     return {"img": np.asarray(img), "gain": gain}
 
 
 py = (
     forebay.Pipeline(plan)
     .python(decode, columns=["image"], device="cuda:0")
-    .to_torch("cuda:0", tuning=forebay.Tuning(python=forebay.tuning.Python(threads=4)))
+    .to_torch(
+        "cuda:0", tuning=forebay.Tuning(python=forebay.tuning.Python(threads=4))
+    )
 )
 for step, batch in py:
     print(

@@ -3,15 +3,26 @@ from typing import Any
 import forebay
 
 ds = forebay.Dataset("data/imb")
-# Batch rules compose batches from a resident pool, so these plans read through a window.
+# Batch rules compose batches from a resident pool, so these plans read through
+# a window.
 window = forebay.StorageWindow(reuse=4, pool_mb=4, block_mb=1)
 
 
-def batches(rule: forebay.Rule | None, batch: int = 16, steps: int = 3, **plan: Any) -> None:
-    """Print the groups, origins and kinds in each of the first `steps` batches under `rule`."""
+def batches(
+    rule: forebay.Rule | None, batch: int = 16, steps: int = 3, **plan: Any
+) -> None:
+    """Print the groups, origins and kinds in each of the first `steps` batches
+    under `rule`."""
     pipe = (
         forebay.Pipeline(
-            forebay.Plan(ds, global_batch_size=batch, seed=0, rule=rule, window=window, **plan)
+            forebay.Plan(
+                ds,
+                global_batch_size=batch,
+                seed=0,
+                rule=rule,
+                window=window,
+                **plan,
+            )
         )
         .image()
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())

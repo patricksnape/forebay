@@ -9,17 +9,23 @@ import forebay
 # A held-out shard of uint16 ids: 100_000 tokens, 97 windows of 1024.
 os.makedirs("data/heldout", exist_ok=True)
 rng = np.random.default_rng(1)
-np.save("data/heldout/000.npy", rng.integers(0, 50_000, size=100_000, dtype=np.uint16))
+np.save(
+    "data/heldout/000.npy",
+    rng.integers(0, 50_000, size=100_000, dtype=np.uint16),
+)
 indexed = forebay.index.tokens("data/heldout", "data/heldout/*.npy")
 
 torch.manual_seed(0)
-model = torch.nn.Sequential(torch.nn.Embedding(50_000, 64), torch.nn.Linear(64, 50_000)).cuda()
+model = torch.nn.Sequential(
+    torch.nn.Embedding(50_000, 64), torch.nn.Linear(64, 50_000)
+).cuda()
 
 val = forebay.Plan(
     indexed.dataset,
     global_batch_size=8,
     shuffle=forebay.Shuffle.NONE,
-    last=forebay.Last.PARTIAL,  # the last step holds the epoch's last windows only
+    # the last step holds the epoch's last windows only
+    last=forebay.Last.PARTIAL,
 )
 pipe = forebay.Pipeline(val).tokens(seq_len=1024).to_torch("cuda")
 loss, targets, windows = 0.0, 0, []

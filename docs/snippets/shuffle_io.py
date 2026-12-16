@@ -1,6 +1,7 @@
 import forebay
 
-forebay.writer.build_pack("data/images", "data/pack")  # the images in one file, in a random order
+# the images in one file, in a random order
+forebay.writer.build_pack("data/images", "data/pack")
 src = forebay.Pack("data/pack")
 
 orders = {
@@ -19,6 +20,9 @@ for name, kw in orders.items():
         .image()
         .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
     )
-    view = pipe.plan_view(steps=8)  # what the first 8 steps read, with no IO and no GPU
-    (row,) = view.sql("SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps")
+    # what the first 8 steps read, with no IO and no GPU
+    view = pipe.plan_view(steps=8)
+    (row,) = view.sql(
+        "SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps"
+    )
     print(f"{name:20} {round(row['gets']):6d} {row['mb']:8.2f}")

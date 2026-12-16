@@ -1,13 +1,15 @@
 import forebay
 
-# Two image lanes over one plan: `image` and `other` are two files of the same row (a frame pair).
+# Two image lanes over one plan: `image` and `other` are two files of the same
+# row (a frame pair).
 plan = forebay.Plan(forebay.Dataset("data/sized"), global_batch_size=8, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image(column="image")
     .transform(forebay.RandomResizedCrop(96), forebay.HFlip())
     .image(column="other")
-    .transform(forebay.Resize((96, 96)), columns=["other"])  # each lane has its own crop mode
+    # each lane has its own crop mode
+    .transform(forebay.Resize((96, 96)), columns=["other"])
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
@@ -20,8 +22,8 @@ for step, batch in pipe:
     )
     break
 
-# Two lanes over the same file make the same random draws, keyed by seed and position, so they get
-# the same crop and the same flip.
+# Two lanes over the same file make the same random draws, keyed by seed and
+# position, so they get the same crop and the same flip.
 pipe = (
     forebay.Pipeline(plan)
     .image(column="image")

@@ -1,4 +1,5 @@
-# A toy ImageNet folder: data/imagenet/{train,val}/<wnid>/<name>.JPEG, 3 classes, images of varied sizes.
+# A toy ImageNet folder: data/imagenet/{train,val}/<wnid>/<name>.JPEG, 3
+# classes, images of varied sizes.
 import os
 
 import numpy as np
@@ -11,7 +12,9 @@ for split, n in (("train", 48), ("val", 8)):
         for i in range(n):
             h, w = (int(v) for v in rng.integers(200, 500, 2))
             y, x = np.mgrid[0:h, 0:w]
-            rgb = np.stack([x * 255 // w, y * 255 // h, np.full_like(x, 80 * c + i)], -1).astype(
-                np.uint8
+            rgb = np.stack(
+                [x * 255 // w, y * 255 // h, np.full_like(x, 80 * c + i)], -1
+            ).astype(np.uint8)
+            Image.fromarray(rgb).save(
+                f"data/imagenet/{split}/{wnid}/{wnid}_{i}.JPEG", quality=90
             )
-            Image.fromarray(rgb).save(f"data/imagenet/{split}/{wnid}/{wnid}_{i}.JPEG", quality=90)

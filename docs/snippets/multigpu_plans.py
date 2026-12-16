@@ -9,7 +9,9 @@ ds = forebay.Dataset("data/shapes/ds")
 def pipe(size: int = 1, rank: int = 0, batch: int = 16) -> forebay.Pipeline:
     return (
         forebay.Pipeline(
-            forebay.Plan(ds, global_batch_size=batch, seed=0, world_size=size, rank=rank)
+            forebay.Plan(
+                ds, global_batch_size=batch, seed=0, world_size=size, rank=rank
+            )
         )
         .image()
         .transform(forebay.Resize(73), forebay.CenterCrop(64))
@@ -21,13 +23,15 @@ def rows(view: "forebay.plan_view.PlanView", step: int) -> NDArray:
     return view.samples["row"][view.samples["step"] == step]
 
 
-# 1. Each rank's plan is a contiguous slice of every global batch, and together the slices make up
-#    the batch.
+# 1. Each rank's plan is a contiguous slice of every global batch, and together
+# the slices make up the batch.
 whole = pipe().plan_view(steps=4)
 for size in (2, 4):
     views = [pipe(size, r).plan_view(steps=4) for r in range(size)]
     union_ok = all(
-        np.array_equal(np.concatenate([rows(v, s) for v in views]), rows(whole, s))
+        np.array_equal(
+            np.concatenate([rows(v, s) for v in views]), rows(whole, s)
+        )
         for s in range(4)
     )
     assert union_ok
@@ -40,12 +44,15 @@ for size in (2, 4):
 
 # 2. The global batch must divide by the world size.
 try:
-    forebay.Plan(ds, global_batch_size=10, world_size=4, rank=0).local_batch_size
+    forebay.Plan(
+        ds, global_batch_size=10, world_size=4, rank=0
+    ).local_batch_size
 except ValueError as e:
     print("ValueError:", e)
 
-# 3. One process with several GPUs: a list of devices gives one lane per device, each with its own
-#    slice. Here both entries are cuda:0, the one GPU this machine has.
+# 3. One process with several GPUs: a list of devices gives one lane per device,
+# each with its own slice. Here both entries are cuda:0, the one GPU this
+# machine has.
 two = pipe().to_torch(["cuda:0", "cuda:0"])
 _, per_device = next(iter(two))
 print(

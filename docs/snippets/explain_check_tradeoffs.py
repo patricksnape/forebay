@@ -1,6 +1,7 @@
 import forebay
 
-# A rule the data cannot meet: 64 distinct labels per batch, but the toy set has 4 classes.
+# A rule the data cannot meet: 64 distinct labels per batch, but the toy set has
+# 4 classes.
 bad = (
     forebay.Pipeline(
         forebay.Plan(
@@ -14,14 +15,16 @@ bad = (
     .image()
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 )
-# raise_on=None returns the report; by default check() raises forebay.check.CheckFailed on an error.
+# raise_on=None returns the report; by default check() raises
+# forebay.check.CheckFailed on an error.
 report = bad.check(print_report=False, raise_on=None)
 print(report.text())
 print([i.severity.value for i in report], len(report.errors))
 
-# tradeoffs() plans candidate plans without IO and costs them with the pipelined model. The model
-# here is object storage at 25 ms per GET, over the primed toy set, where reads can be merged.
-# The files in place would cost one GET each, whatever the plan.
+# tradeoffs() plans candidate plans without IO and costs them with the pipelined
+# model. The model here is object storage at 25 ms per GET, over the primed toy
+# set, where reads can be merged. The files in place would cost one GET each,
+# whatever the plan.
 src = forebay.Dataset("data/ds")
 pipe = (
     forebay.Pipeline(forebay.Plan(src, global_batch_size=32, seed=0))
@@ -32,12 +35,20 @@ forebay.prime(
     src,
     "data/primed-tr",
     order=pipe,
-    transcode={"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=80)},
+    transcode={
+        "image": forebay.writer.Image(forebay.Codec.JPEG, short_side=80)
+    },
 )
 primed = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/primed-tr"), global_batch_size=32, seed=0))
+    forebay.Pipeline(
+        forebay.Plan(
+            forebay.Dataset("data/primed-tr"), global_batch_size=32, seed=0
+        )
+    )
     .image()
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 )
-table = primed.tradeoffs(steps=8, print_report=False, latency_ms=25, concurrency=64)
+table = primed.tradeoffs(
+    steps=8, print_report=False, latency_ms=25, concurrency=64
+)
 print(table.text())

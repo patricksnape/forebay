@@ -11,7 +11,8 @@ WORLD = 4
 
 
 def worker(rank: int, out: Any) -> None:
-    """Plan one step on process `rank` and put what it reads on the queue `out`."""
+    """Plan one step on process `rank` and put what it reads on the queue
+    `out`."""
     os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT="29533")
     dist.init_process_group("gloo", rank=rank, world_size=WORLD)
     # A 2 x 2 mesh: 2-way data parallel times 2-way tensor parallel.
@@ -42,6 +43,8 @@ if __name__ == "__main__":
     for p in procs:
         p.start()
     for rank, size, dp_rank, rows in sorted(q.get() for _ in procs):
-        print(f"process {rank}: data-parallel size {size}, rank {dp_rank}, reads rows {rows}")
+        print(
+            f"process {rank}: data-parallel size {size}, rank {dp_rank}, reads rows {rows}"
+        )
     for p in procs:
         p.join()

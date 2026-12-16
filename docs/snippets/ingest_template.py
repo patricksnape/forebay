@@ -6,15 +6,23 @@ from PIL import Image
 import forebay
 
 # A layout with more in its paths than the class: class / session / frame.
-for cls, session, frame in [("ant", "s1", 0), ("zebra", "s2", 1), ("ant", "s1", 2)]:
+for cls, session, frame in [
+    ("ant", "s1", 0),
+    ("zebra", "s2", 1),
+    ("ant", "s1", 2),
+]:
     os.makedirs(f"data/tpl/train/{cls}/{session}", exist_ok=True)
     Image.fromarray(np.zeros((8, 8, 3), np.uint8)).save(
         f"data/tpl/train/{cls}/{session}/{frame}.jpg"
     )
 os.makedirs("data/tpl/val/zebra/s9", exist_ok=True)
-Image.fromarray(np.zeros((8, 8, 3), np.uint8)).save("data/tpl/val/zebra/s9/7.jpg")
+Image.fromarray(np.zeros((8, 8, 3), np.uint8)).save(
+    "data/tpl/val/zebra/s9/7.jpg"
+)
 
-layout = forebay.index.Template("{class}/{session}/{frame:d}.jpg", label="class")
+layout = forebay.index.Template(
+    "{class}/{session}/{frame:d}.jpg", label="class"
+)
 forebay.index.files("data/tpl-train", "data/tpl/train/**/*.jpg", path=layout)
 train = forebay.Dataset("data/tpl-train")
 for r in (0, 1):

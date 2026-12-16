@@ -18,7 +18,8 @@ x = torch.randint(0, 256, (8, 3, 128, 128), dtype=torch.uint8, device="cuda:0")
 # The samples' draw keys, as batch["draw"] holds them.
 draws = np.arange(100, 108)
 
-fast = fused(x, ops, draw_keys=draws)  # the Triton kernels that Pipeline.transform runs
+# the Triton kernels that Pipeline.transform runs
+fast = fused(x, ops, draw_keys=draws)
 # The reference runs torchvision.transforms.v2.functional, op by op.
 oracle = reference(x, ops, draw_keys=draws)
 print(

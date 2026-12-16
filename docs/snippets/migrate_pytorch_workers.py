@@ -1,6 +1,6 @@
-# forebay has no worker processes behind num_workers, prefetch_factor, pin_memory and
-# persistent_workers. Their counterparts are threads, a lookahead and a buffer pool, and the batches
-# do not depend on any of them.
+# forebay has no worker processes behind num_workers, prefetch_factor,
+# pin_memory and persistent_workers. Their counterparts are threads, a lookahead
+# and a buffer pool, and the batches do not depend on any of them.
 import torch
 
 import forebay
@@ -18,7 +18,9 @@ base = (
 )
 
 
-def first_steps(pipe: forebay.Pipeline, n: int = 3) -> list[tuple[list[int], torch.Tensor]]:
+def first_steps(
+    pipe: forebay.Pipeline, n: int = 3
+) -> list[tuple[list[int], torch.Tensor]]:
     """The rows and a copy of the images of the first `n` steps."""
     out = []
     for step, batch in pipe:
@@ -29,7 +31,9 @@ def first_steps(pipe: forebay.Pipeline, n: int = 3) -> list[tuple[list[int], tor
 
 few = forebay.Tuning(loader=forebay.tuning.Loader(threads=2, lookahead=2))
 many = forebay.Tuning(
-    loader=forebay.tuning.Loader(threads=8, lookahead=8, max_batches_out=6, prefetch=1)
+    loader=forebay.tuning.Loader(
+        threads=8, lookahead=8, max_batches_out=6, prefetch=1
+    )
 )
 few, many = (
     first_steps(base.to_torch("cuda:0", tuning=few)),
@@ -39,10 +43,12 @@ assert len(few) == len(many) == 3
 for (rows_few, images_few), (rows_many, images_many) in zip(few, many):
     assert rows_few == rows_many and torch.equal(images_few, images_many)
 print(
-    len(few), "steps: the same rows and pixels with threads=2 lookahead=2 and threads=8 lookahead=8"
+    len(few),
+    "steps: the same rows and pixels with threads=2 lookahead=2 and threads=8 lookahead=8",
 )
 
-# The same knobs as a per-machine profile, to save and load. forebay.tune measures one.
+# The same knobs as a per-machine profile, to save and load. forebay.tune
+# measures one.
 profile = forebay.Tuning(
     loader=forebay.tuning.Loader(threads=4, lookahead=6),
     image=forebay.tuning.Image(staging_buffers=8),

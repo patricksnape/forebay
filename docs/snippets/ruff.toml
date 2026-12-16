@@ -1,6 +1,6 @@
 # Example code shown in the docs: formatted with `ruff format`, imports sorted, every function annotated.
 # CI checks it (`ruff format --check` and `ruff check`); .pre-commit-config.yaml runs both on commit.
-line-length = 100
+line-length = 80
 target-version = "py312"
 
 [lint]

@@ -9,7 +9,8 @@ from forebay.kernels.rand import uniform
 @triton.jit
 def jitter_gain(x, out, draws, per_sample, BLOCK: tl.constexpr):
     s = tl.program_id(0)  # one program row per sample
-    i = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)  # a block of that sample's elements
+    # a block of that sample's elements
+    i = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     # U[0.5, 1.5), keyed like the built-in ops
     gain = 0.5 + uniform(tl.load(draws + s), 300, 0)
     off = s.to(tl.int64) * per_sample + i
@@ -17,7 +18,8 @@ def jitter_gain(x, out, draws, per_sample, BLOCK: tl.constexpr):
     tl.store(out + off, v * gain.to(tl.float32), mask=i < per_sample)
 
 
-per_sample = K.numel("image") // K.samples()  # expressions are evaluated per batch, in Rust
+# expressions are evaluated per batch, in Rust
+per_sample = K.numel("image") // K.samples()
 kern = forebay.Kernel(
     jitter_gain,
     args={
@@ -32,7 +34,9 @@ kern = forebay.Kernel(
     constexprs={"BLOCK": 1024},
 )
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0)
+plan = forebay.Plan(
+    forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0
+)
 pipe = (
     forebay.Pipeline(plan)
     .image()
@@ -44,7 +48,8 @@ for step, batch in pipe:
     x, y = batch["image"], batch["bright"]
     print(sorted(batch))
     print(y.dtype, tuple(y.shape), "from", x.dtype)
-    gain = (y / (x.float() / 255 + 1e-6))[:, 1, 5, 5]  # recover each sample's gain from one pixel
+    # recover each sample's gain from one pixel
+    gain = (y / (x.float() / 255 + 1e-6))[:, 1, 5, 5]
     # the same draw, in NumPy
     expected = 0.5 + forebay.random.uniform(batch["draw"], 300, 0)
     print("gain", [round(g, 3) for g in gain.tolist()][:4])

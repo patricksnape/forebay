@@ -3,7 +3,9 @@ from typing import Any
 import forebay
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0))
+    forebay.Pipeline(
+        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+    )
     .image()
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     .to_torch("cuda:0")
@@ -14,10 +16,13 @@ def train_step(batch: forebay.Batch) -> Any:
     return batch["image"].float().mean()
 
 
-# One real batch is read once, then train_step runs on it again and again: no IO, no decode.
+# One real batch is read once, then train_step runs on it again and again: no
+# IO, no decode.
 ceiling = pipe.ceiling(train_step)
 print(ceiling)
-print(f"{ceiling['step_ms']:.2f} ms per step = {ceiling['samples_per_s']:.0f} samples/s at most")
+print(
+    f"{ceiling['step_ms']:.2f} ms per step = {ceiling['samples_per_s']:.0f} samples/s at most"
+)
 
 for step, batch in pipe:
     train_step(batch)
@@ -25,7 +30,13 @@ for step, batch in pipe:
         break
 
 # Once measured, the ceiling shows in explain() and plan_view().
-print([line for line in pipe.explain(print_report=False).summary if line.startswith("ceiling")])
+print(
+    [
+        line
+        for line in pipe.explain(print_report=False).summary
+        if line.startswith("ceiling")
+    ]
+)
 view = pipe.plan_view(steps=8)
 print(
     round(view.ceiling["step_ms"], 2),

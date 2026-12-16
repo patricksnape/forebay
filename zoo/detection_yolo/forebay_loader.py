@@ -1,9 +1,11 @@
-"""YOLO's training input (ultralytics Mosaic + RandomPerspective), loaded with forebay.
+"""YOLO's training input (ultralytics Mosaic + RandomPerspective), loaded with
+forebay.
 
-The image lane resizes each image with its long side at 640 and places it at the top left, as
-ultralytics' load_image does. A map stage attaches each image's boxes, scaled to the resized image.
-`.mosaic` then does Mosaic and RandomPerspective with ultralytics' defaults (translate 0.1,
-scale 0.5), taking the mosaic partners from the batch.
+The image lane resizes each image with its long side at 640 and places it at the
+top left, as ultralytics' load_image does. A map stage attaches each image's
+boxes, scaled to the resized image. `.mosaic` then does Mosaic and
+RandomPerspective with ultralytics' defaults (translate 0.1, scale 0.5), taking
+the mosaic partners from the batch.
 """
 
 import json
@@ -19,10 +21,11 @@ S = 640
 class Boxes:
     """Map stage that adds each image's boxes and classes.
 
-    It adds `batch["boxes"]` (a list of [n, 4] xyxy boxes in the resized image) and
-    `batch["cls"]`. The boxes are looked up by the source dataset's rows (`forebay.source_rows`),
-    because a primed dataset reorders rows. They are scaled by the source image's own size, because a primed dataset may
-    have downscaled the image.
+    It adds `batch["boxes"]` (a list of [n, 4] xyxy boxes in the resized image)
+    and `batch["cls"]`. The boxes are looked up by the source dataset's rows
+    (`forebay.source_rows`), because a primed dataset reorders rows. They are
+    scaled by the source image's own size, because a primed dataset may have
+    downscaled the image.
     """
 
     def __init__(self, uri: str, lvis_json: str) -> None:
@@ -31,13 +34,15 @@ class Boxes:
         size = {im["id"]: (im["width"], im["height"]) for im in d["images"]}
         by = {}
         for a in d["annotations"]:
-            by.setdefault(a["image_id"], []).append((a["bbox"], a["category_id"]))
+            by.setdefault(a["image_id"], []).append(
+                (a["bbox"], a["category_id"])
+            )
         self.boxes, self.cls, self.size = [], [], []
         for iid in meta["image_id"]:
             bb = by.get(iid, [])
-            b = np.asarray([[x, y, x + w, y + h] for (x, y, w, h), _ in bb], np.float64).reshape(
-                -1, 4
-            )
+            b = np.asarray(
+                [[x, y, x + w, y + h] for (x, y, w, h), _ in bb], np.float64
+            ).reshape(-1, 4)
             self.boxes.append(b)
             self.cls.append(np.asarray([c for _, c in bb], np.int64))
             self.size.append(size[iid])
@@ -58,10 +63,18 @@ class Boxes:
 
 
 def pipeline(
-    uri: str, lvis_json: str, batch: int = 16, seed: int = 0, mosaic: bool = True
+    uri: str,
+    lvis_json: str,
+    batch: int = 16,
+    seed: int = 0,
+    mosaic: bool = True,
 ) -> forebay.Pipeline:
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
+        forebay.Pipeline(
+            forebay.Plan(
+                forebay.Dataset(uri), global_batch_size=batch, seed=seed
+            )
+        )
         .image()
         .transform(forebay.ResizeShortestEdge(S, max_size=S, divisibility=S))
     )

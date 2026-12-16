@@ -13,7 +13,8 @@ import forebay
 forebay.index.files("data/ann_ds", "data/images/**/*.jpg")
 ds = forebay.Dataset("data/ann_ds")
 
-# A typical metadata table: one row per image, keyed by the same path the indexer recorded.
+# A typical metadata table: one row per image, keyed by the same path the
+# indexer recorded.
 rng = np.random.default_rng(0)
 tags = ["person", "car", "dog", "tree"]
 with open("data/ann_meta.csv", "w", newline="") as f:
@@ -29,8 +30,10 @@ with open("data/ann_meta.csv", "w", newline="") as f:
             ]
         )
 
-ann = forebay.annotations.annotate(ds, "meta")  # starts a new version of the annotation set "meta"
-ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")  # a column parsed from each row's key
+# starts a new version of the annotation set "meta"
+ann = forebay.annotations.annotate(ds, "meta")
+# a column parsed from each row's key
+ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")
 ann.from_table(
     "data/ann_meta.csv",
     on="path",
@@ -44,7 +47,8 @@ ann.derive("tier", lambda a: np.where(a["quality"] > 0.5, "high", "low"))
 print(ann.commit().split(".penstock/")[1])
 
 print(forebay.annotations.list_annotations(ds))
-a = forebay.attributes(ds)  # per-row numpy arrays, with each column's kind and names
+# per-row numpy arrays, with each column's kind and names
+a = forebay.attributes(ds)
 print({k: a.kinds[k].value for k in sorted(a.keys())})
 print("animal:", a.names["animal"], "| objects:", a.names["objects"])
 print(
@@ -57,13 +61,13 @@ print(
 # --8<-- [end:annotate]
 
 
-# --8<-- [start:sample]
-# `where` chooses the rows to sample and `weights` how often. Both read the annotations.
+# --8<-- [start:sample] `where` chooses the rows to sample and `weights` how
+# often. Both read the annotations.
 def uses(**plan_kw: Any) -> dict[str, int] | None:
-    """Count the animals in the first 40 batches of a plan built with `plan_kw`."""
-    warnings.simplefilter(
-        "ignore"
-    )  # oversampling the rare owls warns that every repeat is another read
+    """Count the animals in the first 40 batches of a plan built with
+    `plan_kw`."""
+    # oversampling the rare owls warns that every repeat is another read
+    warnings.simplefilter("ignore")
     plan = forebay.Plan(ds, global_batch_size=64, seed=0, **plan_kw)
     pipe = (
         forebay.Pipeline(plan)
@@ -85,7 +89,9 @@ print("where only:     ", uses(where=where))
 print("+ Balance:      ", uses(where=where, weights=forebay.Balance("animal")))
 print(
     "Mixture 50% owl:",
-    uses(where=where, weights=forebay.Mixture("animal", proportion={"owl": 0.5})),
+    uses(
+        where=where, weights=forebay.Mixture("animal", proportion={"owl": 0.5})
+    ),
 )
 # --8<-- [end:sample]
 

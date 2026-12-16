@@ -14,26 +14,33 @@ import forebay
 parser = argparse.ArgumentParser()
 parser.add_argument("--devices", type=int, default=1)
 parser.add_argument(
-    "--cpu", action="store_true", help="run on CPU processes (with --devices 2: two ranks)"
+    "--cpu",
+    action="store_true",
+    help="run on CPU processes (with --devices 2: two ranks)",
 )
 args = parser.parse_args()
 
-# The toy images, every 8th held out. Indexed once: Lightning's DDP starts the other ranks by running this
-# script again.
+# The toy images, every 8th held out. Indexed once: Lightning's DDP starts the
+# other ranks by running this script again.
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/lt_train/_forebay"):
     forebay.index.files(
-        "data/lt_train", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
+        "data/lt_train",
+        [f for i, f in enumerate(files) if i % 8],
+        path=forebay.index.PARENT,
     )
     forebay.index.files(
-        "data/lt_val", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
+        "data/lt_val",
+        [f for i, f in enumerate(files) if i % 8 == 0],
+        path=forebay.index.PARENT,
     )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 
 
 class Images(L.LightningDataModule):
     def setup(self, stage: str) -> None:
-        # The plan's rank is Lightning's: forebay gives each rank its share of every global batch.
+        # The plan's rank is Lightning's: forebay gives each rank its share of
+        # every global batch.
         world_size, rank = self.trainer.world_size, self.trainer.global_rank
         device = str(self.trainer.strategy.root_device)
         train = forebay.Plan(
@@ -43,12 +50,17 @@ class Images(L.LightningDataModule):
             world_size=world_size,
             rank=rank,
         )
-        # forebay.Epochs: one epoch per pass, batch dicts, and the epoch and position as checkpoint state
-        # (Lightning saves state_dict() and calls load_state_dict() on resume).
+        # forebay.Epochs: one epoch per pass, batch dicts, and the epoch and
+        # position as checkpoint state (Lightning saves state_dict() and calls
+        # load_state_dict() on resume).
         self.train = forebay.Epochs(
             forebay.Pipeline(train)
             .image()
-            .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+            .transform(
+                forebay.RandomResizedCrop(64),
+                forebay.HFlip(),
+                forebay.Normalize(*STATS),
+            )
             .to_torch(device)
         )
         val = forebay.Plan(
@@ -63,7 +75,11 @@ class Images(L.LightningDataModule):
         self.val = forebay.Epochs(
             forebay.Pipeline(val)
             .image()
-            .transform(forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(*STATS))
+            .transform(
+                forebay.Resize(73),
+                forebay.CenterCrop(64),
+                forebay.Normalize(*STATS),
+            )
             .to_torch(device, max_failures=0),
             advance=False,  # (an evaluation set passes over epoch 0 every time)
         )
@@ -106,10 +122,14 @@ def fit(steps: int, resume: str | None = None) -> tuple[L.Trainer, Classifier]:
         accelerator="cpu" if args.cpu else "auto",
         devices=args.devices,
         max_steps=steps,
-        accumulate_grad_batches=2,  # (max_steps counts optimizer steps: two batches each)
-        use_distributed_sampler=False,  # forebay shards by the plan's rank; Lightning must not as well
+        # (max_steps counts optimizer steps: two batches each)
+        accumulate_grad_batches=2,
+        # forebay shards by the plan's rank; Lightning must not as well
+        use_distributed_sampler=False,
         callbacks=[
-            L.pytorch.callbacks.ModelCheckpoint("ckpt", every_n_train_steps=5, save_top_k=-1)
+            L.pytorch.callbacks.ModelCheckpoint(
+                "ckpt", every_n_train_steps=5, save_top_k=-1
+            )
         ],
         logger=False,
         enable_progress_bar=False,
@@ -123,21 +143,32 @@ trainer, model = fit(10)
 rank = trainer.global_rank
 np.save(f"ckpt/rows-{rank}.npy", np.stack(model.rows))
 acc = float(trainer.callback_metrics["val_acc"])
-print(f"rank {rank}: {len(model.rows)} batches of {len(model.rows[0])}, val acc {acc:.2f}")
-# Again from the checkpoint at optimizer step 5 (batch 10 of this rank): the same rows from there on.
-step5 = max(glob.glob("ckpt/*step=5*.ckpt"), key=os.path.getmtime)  # (reruns add -v1, -v2, ...)
+print(
+    f"rank {rank}: {len(model.rows)} batches of {len(model.rows[0])}, val acc {acc:.2f}"
+)
+# Again from the checkpoint at optimizer step 5 (batch 10 of this rank): the
+# same rows from there on. (reruns add -v1, -v2, ...)
+step5 = max(glob.glob("ckpt/*step=5*.ckpt"), key=os.path.getmtime)
 again, resumed = fit(10, resume=step5)
-# (Optimizer steps of two batches, and one more at each epoch's odd last batch: compare the batches after the
-# checkpoint.)
+# (Optimizer steps of two batches, and one more at each epoch's odd last batch:
+# compare the batches after the checkpoint.)
 done = len(model.rows) - len(resumed.rows)
-same = all(np.array_equal(a, b) for a, b in zip(model.rows[done:], resumed.rows, strict=True))
+same = all(
+    np.array_equal(a, b)
+    for a, b in zip(model.rows[done:], resumed.rows, strict=True)
+)
 assert same
-print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")
+print(
+    f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}"
+)
 trainer.strategy.barrier()
 if rank == 0:
     every = [np.load(f"ckpt/rows-{r}.npy") for r in range(trainer.world_size)]
     disjoint = all(
-        len(np.unique(np.concatenate(step))) == sum(map(len, step)) for step in zip(*every)
+        len(np.unique(np.concatenate(step))) == sum(map(len, step))
+        for step in zip(*every)
     )
     assert disjoint
-    print(f"world size {len(every)}: no row is in two ranks' shares of a step: {disjoint}")
+    print(
+        f"world size {len(every)}: no row is in two ranks' shares of a step: {disjoint}"
+    )

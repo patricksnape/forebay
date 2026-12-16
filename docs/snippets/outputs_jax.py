@@ -7,7 +7,9 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=16, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()
-    .transform(forebay.RandomResizedCrop(128), forebay.HFlip(), forebay.Normalize())
+    .transform(
+        forebay.RandomResizedCrop(128), forebay.HFlip(), forebay.Normalize()
+    )
     .to_jax(0)
 )
 
@@ -20,8 +22,18 @@ def channel_means(x: jax.Array) -> jax.Array:
 for step, batch in pipe:
     x, y = batch["image"], batch["label"]  # jax.Arrays on the GPU, zero-copy
     if step == 0:
-        print(isinstance(x, jax.Array), x.dtype, x.shape, x.devices(), "|", y.dtype, y.shape)
+        print(
+            isinstance(x, jax.Array),
+            x.dtype,
+            x.shape,
+            x.devices(),
+            "|",
+            y.dtype,
+            y.shape,
+        )
     means = channel_means(x)  # JAX orders this work after forebay's writes
     if step == 3:
-        print(f"step {step}: channel means", [round(float(m), 2) for m in means])
+        print(
+            f"step {step}: channel means", [round(float(m), 2) for m in means]
+        )
         break

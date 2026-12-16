@@ -6,16 +6,22 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 import forebay
 from forebay.text import apply
 
-# 16 images, each with two alternative captions on separate lines: a sentence and a tag list.
+# 16 images, each with two alternative captions on separate lines: a sentence
+# and a tag list.
 paths = sorted(glob.glob(os.path.abspath("data/images/cat/*.jpg")))[:16]
-caption = [f"a cat sat on a mat\nanimal, cat, fur, whiskers, mat{i % 3}" for i in range(16)]
+caption = [
+    f"a cat sat on a mat\nanimal, cat, fur, whiskers, mat{i % 3}"
+    for i in range(16)
+]
 forebay.index.table(
-    "data/txt_ds", {"image": paths, "caption": caption}, files={"image": forebay.index.File()}
+    "data/txt_ds",
+    {"image": paths, "caption": caption},
+    files={"image": forebay.index.File()},
 )
 ds = forebay.Dataset("data/txt_ds")
 
-# The ops draw anew for each use, keyed by the use's draw key (batch["draw"]). Here is one
-# caption at 4 draw keys.
+# The ops draw anew for each use, keyed by the use's draw key (batch["draw"]).
+# Here is one caption at 4 draw keys.
 ops = (
     forebay.text.Choice(),
     forebay.text.TagShuffle(keep=1),
@@ -25,12 +31,24 @@ ops = (
 for draw in range(4):
     print(draw, "->", apply(caption[0], ops, draw))
 
-# A toy word-level tokenizer, so that the example needs no download. forebay.text.Tokenizer takes any
-# tokenizer.json.
+# A toy word-level tokenizer, so that the example needs no download.
+# forebay.text.Tokenizer takes any tokenizer.json.
 vocab = {
     w: i
     for i, w in enumerate(
-        ["[PAD]", "[UNK]", "a", "cat", "sat", "on", "mat", "animal", "fur", "whiskers", ","]
+        [
+            "[PAD]",
+            "[UNK]",
+            "a",
+            "cat",
+            "sat",
+            "on",
+            "mat",
+            "animal",
+            "fur",
+            "whiskers",
+            ",",
+        ]
     )
 }
 words = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
@@ -40,7 +58,9 @@ pipe = (
     forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0))
     .image()
     .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    .text("caption", *ops, tokenizer=forebay.text.Tokenizer(words, max_length=10))
+    .text(
+        "caption", *ops, tokenizer=forebay.text.Tokenizer(words, max_length=10)
+    )
     .to_numpy(0)
 )
 for step, batch in pipe:
@@ -53,7 +73,8 @@ for step, batch in pipe:
     print(batch["caption_tokens"][0])
     break
 
-# The captions are deterministic: the same plan gives the same captions on every run.
+# The captions are deterministic: the same plan gives the same captions on every
+# run.
 again = next(iter(pipe))[1]["caption"]
 same_captions = again == batch["caption"]
 assert same_captions

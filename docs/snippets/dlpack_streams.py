@@ -3,7 +3,10 @@ import cupy as cp
 import forebay
 
 plan = forebay.Plan(
-    forebay.Dataset("data/shapes/ds"), global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/shapes/ds"),
+    global_batch_size=16,
+    seed=0,
+    shuffle=forebay.Shuffle.NONE,
 )
 pipe = (
     forebay.Pipeline(plan)
@@ -11,15 +14,24 @@ pipe = (
     .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .to_dlpack(0)
 )
-stream = cp.cuda.Stream(non_blocking=True)  # any stream: one you create, torch's or a C library's
+# any stream: one you create, torch's or a C library's
+stream = cp.cuda.Stream(non_blocking=True)
 
 it = iter(pipe)
 _, batch = next(it)
 t = batch["image"]
-print(t, "| device", t.__dlpack_device__(), "| strides", t.strides, "| nbytes", t.nbytes)
+print(
+    t,
+    "| device",
+    t.__dlpack_device__(),
+    "| strides",
+    t.strides,
+    "| nbytes",
+    t.nbytes,
+)
 
-# forebay accepts 1 for the legacy default stream, 2 for the per-thread default stream, or a
-# CUstream. It does not accept 0.
+# forebay accepts 1 for the legacy default stream, 2 for the per-thread default
+# stream, or a CUstream. It does not accept 0.
 print("CuPy's null stream is", cp.cuda.Stream.null.ptr, "- pass 1 for it:")
 try:
     t.export(cp.cuda.Stream.null.ptr)
@@ -56,7 +68,8 @@ with t.export(stream.ptr) as view:  # `stream` waits for the batch to be ready
         cai_ours,
     )
     with stream:  # every use of the memory is queued on `stream`
-        mean = cp.asarray(view).mean()  # CuPy reads __cuda_array_interface__ (strides in bytes)
+        # CuPy reads __cuda_array_interface__ (strides in bytes)
+        mean = cp.asarray(view).mean()
 print("released:", view.released, "| mean:", round(float(mean), 2))
 try:
     view.ptr

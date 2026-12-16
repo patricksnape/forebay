@@ -12,10 +12,11 @@ import forebay
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", action="store_true")
-parser.add_argument("--resume", help="a state saved by an earlier run, to continue from")
-args = (
-    parser.parse_args()
-)  # (ranks come from the launcher: accelerate launch --num_processes N ...)
+parser.add_argument(
+    "--resume", help="a state saved by an earlier run, to continue from"
+)
+# (ranks come from the launcher: accelerate launch --num_processes N ...)
+args = parser.parse_args()
 
 accelerator = Accelerator(cpu=args.cpu, gradient_accumulation_steps=2)
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
@@ -29,16 +30,20 @@ STEPS = 10
 
 
 def train(resume: str | None) -> list[np.ndarray]:
-    """Train to optimizer step STEPS (from a saved state's step, when given); returns the rows of every batch."""
+    """Train to optimizer step STEPS (from a saved state's step, when given);
+    returns the rows of every batch."""
     torch.manual_seed(0)
     net = nn.Sequential(
         nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
         nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(1),
         nn.Flatten(), nn.Linear(32, 4),
     )  # fmt: skip
-    # The model and optimizer go through prepare(); the pipeline does not (prepare wraps torch DataLoaders, and
-    # forebay already gives each process its share of every global batch, on its device).
-    model, opt = accelerator.prepare(net, torch.optim.AdamW(net.parameters(), lr=3e-3))
+    # The model and optimizer go through prepare(); the pipeline does not
+    # (prepare wraps torch DataLoaders, and forebay already gives each process
+    # its share of every global batch, on its device).
+    model, opt = accelerator.prepare(
+        net, torch.optim.AdamW(net.parameters(), lr=3e-3)
+    )
     plan = forebay.Plan(
         forebay.Dataset("data/ac_train"),
         global_batch_size=32,
@@ -49,11 +54,15 @@ def train(resume: str | None) -> list[np.ndarray]:
     pipe = (
         forebay.Pipeline(plan)
         .image()
-        .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+        .transform(
+            forebay.RandomResizedCrop(64),
+            forebay.HFlip(),
+            forebay.Normalize(*STATS),
+        )
         .to_torch(str(accelerator.device))
     )
-    # save_state() / load_state() keep the pipeline's position with the weights (it has state_dict and
-    # load_state_dict).
+    # save_state() / load_state() keep the pipeline's position with the weights
+    # (it has state_dict and load_state_dict).
     accelerator.register_for_checkpointing(pipe)
     step = 0
     if resume:
@@ -63,7 +72,9 @@ def train(resume: str | None) -> list[np.ndarray]:
     for _, batch in pipe:  # (endless: epochs follow one another)
         rows.append(np.asarray(batch["row"]))
         with accelerator.accumulate(model):
-            accelerator.backward(F.cross_entropy(model(batch["image"]), batch["label"]))
+            accelerator.backward(
+                F.cross_entropy(model(batch["image"]), batch["label"])
+            )
             opt.step()
             opt.zero_grad()
         if accelerator.sync_gradients:  # (an optimizer step was taken)
@@ -82,12 +93,13 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {len(rows[0])}, state saved at optimizer step 5 (batch 10)"
     )
-    everyone = accelerator.gather(
-        torch.as_tensor(np.stack(rows))
-    )  # (every process's rows, stacked)
+    # (every process's rows, stacked)
+    everyone = accelerator.gather(torch.as_tensor(np.stack(rows)))
     if accelerator.is_main_process:
         steps = (
-            everyone.reshape(accelerator.num_processes, len(rows), -1).permute(1, 0, 2).flatten(1)
+            everyone.reshape(accelerator.num_processes, len(rows), -1)
+            .permute(1, 0, 2)
+            .flatten(1)
         )
         disjoint = all(len(s.unique()) == len(s) for s in steps)
         assert disjoint
@@ -97,6 +109,10 @@ if not args.resume:
         )
 else:
     first = np.load(f"ckpt-accelerate/rows-{rank}.npy")
-    same = all(np.array_equal(a, b) for a, b in zip(first[10:], rows, strict=True))
+    same = all(
+        np.array_equal(a, b) for a, b in zip(first[10:], rows, strict=True)
+    )
     assert same
-    print(f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}")
+    print(
+        f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}"
+    )

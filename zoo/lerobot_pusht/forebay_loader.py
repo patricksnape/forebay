@@ -1,12 +1,14 @@
-"""LeRobot's pusht dataset with diffusion-policy deltas, loaded with forebay as it is.
+"""LeRobot's pusht dataset with diffusion-policy deltas, loaded with forebay as
+it is.
 
-The AV1 mp4 is indexed in place: `index_files` writes a sidecar media index under the dataset
-directory and leaves the video untouched. The frames decode on the CPU with libdav1d, because
-NVDEC needs an Ampere or newer GPU for AV1. The batch holds:
+The AV1 mp4 is indexed in place: `index_files` writes a sidecar media index
+under the dataset directory and leaves the video untouched. The frames decode on
+the CPU with libdav1d, because NVDEC needs an Ampere or newer GPU for AV1. The
+batch holds:
 
 - `batch["video"]`: the frames at -0.1 s and 0 s from each anchor frame;
-- `batch["observation.state"]` and `batch["action"]`: the state and action chunks from the
-  parquet table, with `*_is_pad` flags.
+- `batch["observation.state"]` and `batch["action"]`: the state and action
+  chunks from the parquet table, with `*_is_pad` flags.
 """
 
 from typing import Any
@@ -55,14 +57,23 @@ def pipeline(
     return (
         forebay.Pipeline(
             forebay.Plan(
-                forebay.Dataset(index_uri), global_batch_size=batch, seed=seed, units=units
+                forebay.Dataset(index_uri),
+                global_batch_size=batch,
+                seed=seed,
+                units=units,
             )
         )
         .video(frames=len(img), offsets=img, decode=decode)
         .transform(forebay.Resize((96, 96)))
         .offsets(
-            d["state"], di["observation.state"], groups=ep, key="unit", out="observation.state"
+            d["state"],
+            di["observation.state"],
+            groups=ep,
+            key="unit",
+            out="observation.state",
         )
         .offsets(d["action"], di["action"], groups=ep, key="unit", out="action")
-        .tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=cpu_threads)))
+        .tuned(
+            forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=cpu_threads))
+        )
     )

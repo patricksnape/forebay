@@ -1,9 +1,11 @@
-"""OpenCLIP's image-text training input, loaded with forebay over the same webdataset shards.
+"""OpenCLIP's image-text training input, loaded with forebay over the same
+webdataset shards.
 
-`forebay.index.shards` indexes the tars in place, so each sample is a byte range into a shard.
-The image lane makes OpenCLIP's crop (a random resized crop for training, a short-side resize and
-centre crop for evaluation), `.augment` applies CLIP's normalisation, and `.text` tokenizes the
-captions with open_clip's tokenizer.
+`forebay.index.shards` indexes the tars in place, so each sample is a byte range
+into a shard. The image lane makes OpenCLIP's crop (a random resized crop for
+training, a short-side resize and centre crop for evaluation), `.augment`
+applies CLIP's normalisation, and `.text` tokenizes the captions with
+open_clip's tokenizer.
 """
 
 from collections.abc import Callable, Sequence
@@ -11,7 +13,10 @@ from typing import Any
 
 import forebay
 
-MEAN, STD = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
+MEAN, STD = (
+    (0.48145466, 0.4578275, 0.40821073),
+    (0.26862954, 0.26130258, 0.27577711),
+)
 
 
 def pipeline(
@@ -25,12 +30,19 @@ def pipeline(
     tokenize_workers: int = 4,
 ) -> forebay.Pipeline:
     p = forebay.Pipeline(
-        forebay.Plan(forebay.Dataset(root), global_batch_size=batch, seed=0, shuffle=shuffle)
+        forebay.Plan(
+            forebay.Dataset(root),
+            global_batch_size=batch,
+            seed=0,
+            shuffle=shuffle,
+        )
     )
     if train:
         p = p.image().transform(
             forebay.RandomResizedCrop(
-                224, scale=(0.9, 1.0), interpolation=forebay.Interpolation.BICUBIC
+                224,
+                scale=(0.9, 1.0),
+                interpolation=forebay.Interpolation.BICUBIC,
             ),
             forebay.HFlip(),
         )
@@ -39,12 +51,18 @@ def pipeline(
             forebay.Resize(224, interpolation=forebay.Interpolation.BICUBIC),
             forebay.CenterCrop(224),
         )
-    # The tokenizer runs in worker processes. On the consumer's thread its 20 ms per batch capped
-    # the primed loader near 9k samples/s.
+    # The tokenizer runs in worker processes. On the consumer's thread its 20 ms
+    # per batch capped the primed loader near 9k samples/s.
     return (
         p.transform(forebay.Normalize(MEAN, STD))
         .text(column, *ops, tokenizer=tokenizer)
         .tuned(
-            forebay.Tuning(text={f"{column}_tokens": forebay.tuning.Text(workers=tokenize_workers)})
+            forebay.Tuning(
+                text={
+                    f"{column}_tokens": forebay.tuning.Text(
+                        workers=tokenize_workers
+                    )
+                }
+            )
         )
     )

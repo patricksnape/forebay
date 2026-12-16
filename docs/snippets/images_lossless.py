@@ -5,9 +5,14 @@ from PIL import Image
 
 import forebay
 
-# 16 images stored losslessly twice: as FBZC (forebay.writer.encode_blob) and as PNG.
+# 16 images stored losslessly twice: as FBZC (forebay.writer.encode_blob) and as
+# PNG.
 src = [
-    np.asarray(Image.open(f"data/images/cat/{i:03d}.jpg").convert("RGB").resize((64, 64)))
+    np.asarray(
+        Image.open(f"data/images/cat/{i:03d}.jpg")
+        .convert("RGB")
+        .resize((64, 64))
+    )
     for i in range(16)
 ]
 os.makedirs("data/lossless", exist_ok=True)
@@ -16,15 +21,26 @@ for i, a in enumerate(src):
         f.write(forebay.writer.encode_blob(a))
     Image.fromarray(a).save(f"data/lossless/{i}.png")
 root = "data/lossless_ds"
-rows = {c: [os.path.abspath(f"data/lossless/{i}.{c}") for i in range(16)] for c in ("fbzc", "png")}
-forebay.index.table(root, rows, files={"fbzc": forebay.index.File(), "png": forebay.index.File()})
+rows = {
+    c: [os.path.abspath(f"data/lossless/{i}.{c}") for i in range(16)]
+    for c in ("fbzc", "png")
+}
+forebay.index.table(
+    root,
+    rows,
+    files={"fbzc": forebay.index.File(), "png": forebay.index.File()},
+)
 ds = forebay.Dataset(root)
-print(
-    {c: k.codec.value for c, k in forebay.kinds.kinds(ds).items()}
-)  # inferred from the extensions
+# inferred from the extensions
+print({c: k.codec.value for c, k in forebay.kinds.kinds(ds).items()})
 
-plan = forebay.Plan(ds, global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE)
-for column, fmt in (("fbzc", forebay.ImageFormat.FBZC), ("png", forebay.ImageFormat.AUTO)):
+plan = forebay.Plan(
+    ds, global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE
+)
+for column, fmt in (
+    ("fbzc", forebay.ImageFormat.FBZC),
+    ("png", forebay.ImageFormat.AUTO),
+):
     pipe = (
         forebay.Pipeline(plan)
         .image(column=column, format=fmt)
@@ -36,5 +52,7 @@ for column, fmt in (("fbzc", forebay.ImageFormat.FBZC), ("png", forebay.ImageFor
         size = os.path.getsize(f"data/lossless/0.{column}")
         exact = bool((got == np.stack(src)).all())
         assert exact
-        print(f"{column}: {tuple(batch[column].shape)} exact: {exact}, image 0 is {size} bytes")
+        print(
+            f"{column}: {tuple(batch[column].shape)} exact: {exact}, image 0 is {size} bytes"
+        )
         break

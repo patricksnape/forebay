@@ -6,8 +6,8 @@ import pyarrow.ipc as ipc
 
 import forebay
 
-# The manifest of the two WebDataset shards that snippets/ingest_shards.py indexes in place: its current version,
-# one file (a ZIP of Arrow tables).
+# The manifest of the two WebDataset shards that snippets/ingest_shards.py
+# indexes in place: its current version, one file (a ZIP of Arrow tables).
 manifest = zipfile.ZipFile(forebay.Dataset("data/ing_shards").manifest_path())
 print(manifest.namelist())
 
@@ -20,7 +20,8 @@ rows, objects = table("rows.arrow"), table("objects.arrow")
 print(rows.schema)
 print(rows.num_rows, "rows;", objects.num_rows, "objects")
 
-# A sample's bytes are the range [offset, offset + len) of its object, so one ranged read gets them.
+# A sample's bytes are the range [offset, offset + len) of its object, so one
+# ranged read gets them.
 r = rows.slice(3, 1).to_pylist()[0]
 # Object paths are relative to the store root.
 path = os.path.join(os.sep, objects["path"][r["image.object"]].as_py())
@@ -30,5 +31,10 @@ with open(path, "rb") as f:
 is_jpeg = jpeg[:2] == b"\xff\xd8"
 assert is_jpeg
 print(r, "->", os.path.basename(path), len(jpeg), "bytes, JPEG:", is_jpeg)
-# Which columns are blobs and how they decode: columns.arrow, one row per column.
-print(table("columns.arrow").select(["name", "role", "codec", "kind_role"]).to_pylist())
+# Which columns are blobs and how they decode: columns.arrow, one row per
+# column.
+print(
+    table("columns.arrow")
+    .select(["name", "role", "codec", "kind_role"])
+    .to_pylist()
+)

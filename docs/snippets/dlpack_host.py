@@ -3,7 +3,10 @@ import numpy as np
 import forebay
 
 plan = forebay.Plan(
-    forebay.Dataset("data/shapes/ds"), global_batch_size=16, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/shapes/ds"),
+    global_batch_size=16,
+    seed=0,
+    shuffle=forebay.Shuffle.NONE,
 )
 pipe = (
     forebay.Pipeline(plan)
@@ -20,11 +23,13 @@ try:
     t.reinterpret("float32", [7])
 except ValueError as e:
     print("ValueError:", e)
-# The same bytes as int32 words. This call consumes `t`, which the failed call left usable.
+# The same bytes as int32 words. This call consumes `t`, which the failed call
+# left usable.
 words = t.reinterpret("int32", [16, 3 * 64 * 64 // 4])
 print(words, words.nbytes)
 
-host = np.empty(words.nbytes, np.uint8)  # a writable C-contiguous buffer of nbytes
+# a writable C-contiguous buffer of nbytes
+host = np.empty(words.nbytes, np.uint8)
 words.copy_to_host(host)  # waits for the data and returns once it is copied
 print("copied", host.nbytes, "bytes; first row of pixels:", host[:6])
 try:

@@ -12,9 +12,14 @@ def rss_mb() -> int:
 
 
 def gpu_mb() -> int:
-    """The device memory the driver attributes to this process, its CUDA context included, in MB."""
+    """The device memory the driver attributes to this process, its CUDA context
+    included, in MB."""
     out = subprocess.run(
-        ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+        [
+            "nvidia-smi",
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ],
         capture_output=True,
         text=True,
     ).stdout

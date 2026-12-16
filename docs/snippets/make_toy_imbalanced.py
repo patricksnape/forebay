@@ -1,10 +1,8 @@
-# A toy imbalanced dataset, data/imb: 24 x 24 JPEGs in 4 classes (cat 240, dog 100, fox 50, owl 10).
-# Each image has these attributes:
-# - `label` and `kind`: the class, as a code and as a name.
-# - `origin`: web or internal.
-# - `group`: one of 20 groups.
-# - `quality`: a number between 0 and 1.
-# - `objects`: a tags column holding the class, and sometimes also a ball or a bone.
+# A toy imbalanced dataset, data/imb: 24 x 24 JPEGs in 4 classes (cat 240, dog
+# 100, fox 50, owl 10). Each image has these attributes: - `label` and `kind`:
+# the class, as a code and as a name. - `origin`: web or internal. - `group`:
+# one of 20 groups. - `quality`: a number between 0 and 1. - `objects`: a tags
+# column holding the class, and sometimes also a ball or a bone.
 import os
 
 import numpy as np
@@ -44,7 +42,10 @@ forebay.index.table(
     scalars=["label", "kind", "origin", "group", "quality"],
 )
 forebay.annotations.annotate(forebay.Dataset("data/imb"), "tags").from_table(
-    {"image": [r["image"] for r in rows], "objects": [r["objects"] for r in rows]},
+    {
+        "image": [r["image"] for r in rows],
+        "objects": [r["objects"] for r in rows],
+    },
     on="image",
     columns={"objects": forebay.annotations.Tags()},
 ).commit()

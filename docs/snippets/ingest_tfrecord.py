@@ -23,7 +23,8 @@ def field(num: int, payload: bytes) -> bytes:
 
 
 def example(feats: dict[str, tuple[str, Any]]) -> bytes:
-    """Encode a tf.Example from {key: (kind, value)} by hand, without TensorFlow."""
+    """Encode a tf.Example from {key: (kind, value)} by hand, without
+    TensorFlow."""
     entries = b""
     for key, (kind, v) in feats.items():
         if kind == "bytes":
@@ -53,15 +54,23 @@ forebay.index.tfrecord(
     "data/ing_tfr_ds",
     "data/ing_tfr/*.tfrecord",
     features={
-        "image/encoded": forebay.index.Bytes("image"),  # a blob inside the record
+        # a blob inside the record
+        "image/encoded": forebay.index.Bytes("image"),
         "image/class/label": forebay.index.Int("label"),  # a scalar column
-        "embedding": forebay.index.FloatList("emb", shape=(4,)),  # packed floats: a tensor blob
+        # packed floats: a tensor blob
+        "embedding": forebay.index.FloatList("emb", shape=(4,)),
     },
 )
 ds = forebay.Dataset("data/ing_tfr_ds")
-print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
+print(
+    sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows"
+)
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE))
+    forebay.Pipeline(
+        forebay.Plan(
+            ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE
+        )
+    )
     .tensor("emb", forebay.DType.FLOAT32, (4,))
     .fields("label")
     .to_torch("cuda:0")

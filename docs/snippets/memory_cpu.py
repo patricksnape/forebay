@@ -6,8 +6,8 @@ import torch
 
 import forebay
 
-# Called with arguments, the script is a child process that measures one pipeline in a fresh
-# process.
+# Called with arguments, the script is a child process that measures one
+# pipeline in a fresh process.
 if len(sys.argv) > 1:
     n = int(sys.argv[1])
     arena = float(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -15,7 +15,9 @@ if len(sys.argv) > 1:
         loader=forebay.tuning.Loader(max_batches_out=n),
         io=forebay.tuning.IO(read_arena_mb=arena),
     )
-    plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=128, seed=0)
+    plan = forebay.Plan(
+        forebay.Dataset("data/ds"), global_batch_size=128, seed=0
+    )
     pipe = (
         forebay.Pipeline(plan)
         .image()

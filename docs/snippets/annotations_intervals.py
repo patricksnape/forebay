@@ -4,7 +4,9 @@ import os
 import forebay
 
 root = "data/ann_vid"
-forebay.index.files(root, "data/videos/*/*.mp4", column="video", path=forebay.index.PARENT)
+forebay.index.files(
+    root, "data/videos/*/*.mp4", column="video", path=forebay.index.PARENT
+)
 ds = forebay.Dataset(root)
 videos = sorted(glob.glob(os.path.abspath("data/videos/*/*.mp4")))
 
@@ -21,11 +23,15 @@ ann.from_table(
     on="path",
     start="t0",
     end="t1",
-    columns={"action": forebay.annotations.Category(), "score": forebay.annotations.Numeric()},
+    columns={
+        "action": forebay.annotations.Category(),
+        "score": forebay.annotations.Numeric(),
+    },
 )
 ann.commit()
 
-# Each interval is a unit, so an epoch holds one clip from every interval that passes `where`.
+# Each interval is a unit, so an epoch holds one clip from every interval that
+# passes `where`.
 plan = forebay.Plan(
     ds,
     global_batch_size=4,
@@ -39,7 +45,14 @@ pipe = (
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
-print(pipe.steps_per_epoch() * 4, "units per epoch (8 videos x 2 intervals, half pass)")
+print(
+    pipe.steps_per_epoch() * 4,
+    "units per epoch (8 videos x 2 intervals, half pass)",
+)
 for step, batch in pipe:
-    print(tuple(batch["video"].shape), "starts (s):", batch["start"].round(2).tolist())
+    print(
+        tuple(batch["video"].shape),
+        "starts (s):",
+        batch["start"].round(2).tolist(),
+    )
     break

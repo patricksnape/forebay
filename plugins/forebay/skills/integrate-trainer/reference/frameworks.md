@@ -59,26 +59,33 @@ import forebay
 parser = argparse.ArgumentParser()
 parser.add_argument("--devices", type=int, default=1)
 parser.add_argument(
-    "--cpu", action="store_true", help="run on CPU processes (with --devices 2: two ranks)"
+    "--cpu",
+    action="store_true",
+    help="run on CPU processes (with --devices 2: two ranks)",
 )
 args = parser.parse_args()
 
-# The toy images, every 8th held out. Indexed once: Lightning's DDP starts the other ranks by running this
-# script again.
+# The toy images, every 8th held out. Indexed once: Lightning's DDP starts the
+# other ranks by running this script again.
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/lt_train/_forebay"):
     forebay.index.files(
-        "data/lt_train", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
+        "data/lt_train",
+        [f for i, f in enumerate(files) if i % 8],
+        path=forebay.index.PARENT,
     )
     forebay.index.files(
-        "data/lt_val", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
+        "data/lt_val",
+        [f for i, f in enumerate(files) if i % 8 == 0],
+        path=forebay.index.PARENT,
     )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 
 
 class Images(L.LightningDataModule):
     def setup(self, stage: str) -> None:
-        # The plan's rank is Lightning's: forebay gives each rank its share of every global batch.
+        # The plan's rank is Lightning's: forebay gives each rank its share of
+        # every global batch.
         world_size, rank = self.trainer.world_size, self.trainer.global_rank
         device = str(self.trainer.strategy.root_device)
         train = forebay.Plan(
@@ -88,12 +95,17 @@ class Images(L.LightningDataModule):
             world_size=world_size,
             rank=rank,
         )
-        # forebay.Epochs: one epoch per pass, batch dicts, and the epoch and position as checkpoint state
-        # (Lightning saves state_dict() and calls load_state_dict() on resume).
+        # forebay.Epochs: one epoch per pass, batch dicts, and the epoch and
+        # position as checkpoint state (Lightning saves state_dict() and calls
+        # load_state_dict() on resume).
         self.train = forebay.Epochs(
             forebay.Pipeline(train)
             .image()
-            .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+            .transform(
+                forebay.RandomResizedCrop(64),
+                forebay.HFlip(),
+                forebay.Normalize(*STATS),
+            )
             .to_torch(device)
         )
         val = forebay.Plan(
@@ -108,7 +120,11 @@ class Images(L.LightningDataModule):
         self.val = forebay.Epochs(
             forebay.Pipeline(val)
             .image()
-            .transform(forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(*STATS))
+            .transform(
+                forebay.Resize(73),
+                forebay.CenterCrop(64),
+                forebay.Normalize(*STATS),
+            )
             .to_torch(device, max_failures=0),
             advance=False,  # (an evaluation set passes over epoch 0 every time)
         )
@@ -151,10 +167,14 @@ def fit(steps: int, resume: str | None = None) -> tuple[L.Trainer, Classifier]:
         accelerator="cpu" if args.cpu else "auto",
         devices=args.devices,
         max_steps=steps,
-        accumulate_grad_batches=2,  # (max_steps counts optimizer steps: two batches each)
-        use_distributed_sampler=False,  # forebay shards by the plan's rank; Lightning must not as well
+        # (max_steps counts optimizer steps: two batches each)
+        accumulate_grad_batches=2,
+        # forebay shards by the plan's rank; Lightning must not as well
+        use_distributed_sampler=False,
         callbacks=[
-            L.pytorch.callbacks.ModelCheckpoint("ckpt", every_n_train_steps=5, save_top_k=-1)
+            L.pytorch.callbacks.ModelCheckpoint(
+                "ckpt", every_n_train_steps=5, save_top_k=-1
+            )
         ],
         logger=False,
         enable_progress_bar=False,
@@ -168,24 +188,35 @@ trainer, model = fit(10)
 rank = trainer.global_rank
 np.save(f"ckpt/rows-{rank}.npy", np.stack(model.rows))
 acc = float(trainer.callback_metrics["val_acc"])
-print(f"rank {rank}: {len(model.rows)} batches of {len(model.rows[0])}, val acc {acc:.2f}")
-# Again from the checkpoint at optimizer step 5 (batch 10 of this rank): the same rows from there on.
-step5 = max(glob.glob("ckpt/*step=5*.ckpt"), key=os.path.getmtime)  # (reruns add -v1, -v2, ...)
+print(
+    f"rank {rank}: {len(model.rows)} batches of {len(model.rows[0])}, val acc {acc:.2f}"
+)
+# Again from the checkpoint at optimizer step 5 (batch 10 of this rank): the
+# same rows from there on. (reruns add -v1, -v2, ...)
+step5 = max(glob.glob("ckpt/*step=5*.ckpt"), key=os.path.getmtime)
 again, resumed = fit(10, resume=step5)
-# (Optimizer steps of two batches, and one more at each epoch's odd last batch: compare the batches after the
-# checkpoint.)
+# (Optimizer steps of two batches, and one more at each epoch's odd last batch:
+# compare the batches after the checkpoint.)
 done = len(model.rows) - len(resumed.rows)
-same = all(np.array_equal(a, b) for a, b in zip(model.rows[done:], resumed.rows, strict=True))
+same = all(
+    np.array_equal(a, b)
+    for a, b in zip(model.rows[done:], resumed.rows, strict=True)
+)
 assert same
-print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")
+print(
+    f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}"
+)
 trainer.strategy.barrier()
 if rank == 0:
     every = [np.load(f"ckpt/rows-{r}.npy") for r in range(trainer.world_size)]
     disjoint = all(
-        len(np.unique(np.concatenate(step))) == sum(map(len, step)) for step in zip(*every)
+        len(np.unique(np.concatenate(step))) == sum(map(len, step))
+        for step in zip(*every)
     )
     assert disjoint
-    print(f"world size {len(every)}: no row is in two ranks' shares of a step: {disjoint}")
+    print(
+        f"world size {len(every)}: no row is in two ranks' shares of a step: {disjoint}"
+    )
 ```
 
 `python trainer_lightning.py` trains on one GPU, `--devices 4` on four, and `--devices 2 --cpu` on two CPU
@@ -222,7 +253,9 @@ import forebay
 parser = argparse.ArgumentParser()
 parser.add_argument("--devices", type=int, default=1)
 parser.add_argument(
-    "--cpu", action="store_true", help="run on CPU processes (with --devices 2: two ranks)"
+    "--cpu",
+    action="store_true",
+    help="run on CPU processes (with --devices 2: two ranks)",
 )
 args = parser.parse_args()
 
@@ -234,13 +267,16 @@ if not os.path.exists(
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 ACCUMULATE, STEPS = 2, 10
 
-fabric = L.Fabric(accelerator="cpu" if args.cpu else "auto", devices=args.devices)
+fabric = L.Fabric(
+    accelerator="cpu" if args.cpu else "auto", devices=args.devices
+)
 fabric.launch()
 
 
 def pipeline() -> forebay.Pipeline:
-    # The plan's rank is Fabric's: forebay gives each rank its share of every global batch, so the loop takes
-    # the pipeline as it is (no fabric.setup_dataloaders, which is for torch DataLoaders).
+    # The plan's rank is Fabric's: forebay gives each rank its share of every
+    # global batch, so the loop takes the pipeline as it is (no
+    # fabric.setup_dataloaders, which is for torch DataLoaders).
     plan = forebay.Plan(
         forebay.Dataset("data/fa_train"),
         global_batch_size=32,
@@ -251,13 +287,18 @@ def pipeline() -> forebay.Pipeline:
     return (
         forebay.Pipeline(plan)
         .image()
-        .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+        .transform(
+            forebay.RandomResizedCrop(64),
+            forebay.HFlip(),
+            forebay.Normalize(*STATS),
+        )
         .to_torch(str(fabric.device))
     )
 
 
 def train(resume: str | None = None) -> list[np.ndarray]:
-    """Train STEPS optimizer steps (from a checkpoint's step, when given); returns the rows of every batch."""
+    """Train STEPS optimizer steps (from a checkpoint's step, when given);
+    returns the rows of every batch."""
     torch.manual_seed(0)
     net = nn.Sequential(
         nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
@@ -268,10 +309,12 @@ def train(resume: str | None = None) -> list[np.ndarray]:
     pipe = pipeline()
     state = {"model": model, "optimizer": opt, "step": 0}
     if resume:
-        # The pipeline's position comes back among the entries `state` does not name (a Pipeline is a frozen
-        # dataclass, which fabric.save would try to rebuild, so the checkpoint holds its state_dict()).
+        # The pipeline's position comes back among the entries `state` does not
+        # name (a Pipeline is a frozen dataclass, which fabric.save would try to
+        # rebuild, so the checkpoint holds its state_dict()).
         rest = fabric.load(resume, state)
-        pipe.load_state_dict(rest["pipe"])  # (the loop continues from the saved step)
+        # (the loop continues from the saved step)
+        pipe.load_state_dict(rest["pipe"])
     rows: list[np.ndarray] = []
     batches = iter(pipe)  # (endless: epochs follow one another)
     while state["step"] < STEPS:
@@ -279,32 +322,44 @@ def train(resume: str | None = None) -> list[np.ndarray]:
             _, batch = next(batches)
             rows.append(np.asarray(batch["row"]))
             with fabric.no_backward_sync(model, enabled=k < ACCUMULATE - 1):
-                loss = F.cross_entropy(model(batch["image"]), batch["label"]) / ACCUMULATE
+                loss = (
+                    F.cross_entropy(model(batch["image"]), batch["label"])
+                    / ACCUMULATE
+                )
                 fabric.backward(loss)
         opt.step()
         opt.zero_grad()
         state["step"] += 1
         if state["step"] == 5:
-            fabric.save("ckpt-fabric/step5.ckpt", {**state, "pipe": pipe.state_dict()})
+            fabric.save(
+                "ckpt-fabric/step5.ckpt", {**state, "pipe": pipe.state_dict()}
+            )
     return rows
 
 
 first = train()
 resumed = train(resume="ckpt-fabric/step5.ckpt")
-same = all(np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True))
+same = all(
+    np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True)
+)
 assert same
 print(
     f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
 )
 mine = np.concatenate(first)
-everyone = fabric.all_gather(torch.as_tensor(mine))  # (every rank's rows, stacked)
+# (every rank's rows, stacked)
+everyone = fabric.all_gather(torch.as_tensor(mine))
 if fabric.global_rank == 0:
     steps = (
-        everyone.reshape(fabric.world_size, len(first), -1).permute(1, 0, 2).reshape(len(first), -1)
+        everyone.reshape(fabric.world_size, len(first), -1)
+        .permute(1, 0, 2)
+        .reshape(len(first), -1)
     )
     disjoint = all(len(s.unique()) == len(s) for s in steps)
     assert disjoint
-    print(f"world size {fabric.world_size}: no row is in two ranks' shares of a step: {disjoint}")
+    print(
+        f"world size {fabric.world_size}: no row is in two ranks' shares of a step: {disjoint}"
+    )
 ```
 
 ```text
@@ -333,10 +388,11 @@ import forebay
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", action="store_true")
-parser.add_argument("--resume", help="a state saved by an earlier run, to continue from")
-args = (
-    parser.parse_args()
-)  # (ranks come from the launcher: accelerate launch --num_processes N ...)
+parser.add_argument(
+    "--resume", help="a state saved by an earlier run, to continue from"
+)
+# (ranks come from the launcher: accelerate launch --num_processes N ...)
+args = parser.parse_args()
 
 accelerator = Accelerator(cpu=args.cpu, gradient_accumulation_steps=2)
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
@@ -350,16 +406,20 @@ STEPS = 10
 
 
 def train(resume: str | None) -> list[np.ndarray]:
-    """Train to optimizer step STEPS (from a saved state's step, when given); returns the rows of every batch."""
+    """Train to optimizer step STEPS (from a saved state's step, when given);
+    returns the rows of every batch."""
     torch.manual_seed(0)
     net = nn.Sequential(
         nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
         nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(1),
         nn.Flatten(), nn.Linear(32, 4),
     )  # fmt: skip
-    # The model and optimizer go through prepare(); the pipeline does not (prepare wraps torch DataLoaders, and
-    # forebay already gives each process its share of every global batch, on its device).
-    model, opt = accelerator.prepare(net, torch.optim.AdamW(net.parameters(), lr=3e-3))
+    # The model and optimizer go through prepare(); the pipeline does not
+    # (prepare wraps torch DataLoaders, and forebay already gives each process
+    # its share of every global batch, on its device).
+    model, opt = accelerator.prepare(
+        net, torch.optim.AdamW(net.parameters(), lr=3e-3)
+    )
     plan = forebay.Plan(
         forebay.Dataset("data/ac_train"),
         global_batch_size=32,
@@ -370,11 +430,15 @@ def train(resume: str | None) -> list[np.ndarray]:
     pipe = (
         forebay.Pipeline(plan)
         .image()
-        .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+        .transform(
+            forebay.RandomResizedCrop(64),
+            forebay.HFlip(),
+            forebay.Normalize(*STATS),
+        )
         .to_torch(str(accelerator.device))
     )
-    # save_state() / load_state() keep the pipeline's position with the weights (it has state_dict and
-    # load_state_dict).
+    # save_state() / load_state() keep the pipeline's position with the weights
+    # (it has state_dict and load_state_dict).
     accelerator.register_for_checkpointing(pipe)
     step = 0
     if resume:
@@ -384,7 +448,9 @@ def train(resume: str | None) -> list[np.ndarray]:
     for _, batch in pipe:  # (endless: epochs follow one another)
         rows.append(np.asarray(batch["row"]))
         with accelerator.accumulate(model):
-            accelerator.backward(F.cross_entropy(model(batch["image"]), batch["label"]))
+            accelerator.backward(
+                F.cross_entropy(model(batch["image"]), batch["label"])
+            )
             opt.step()
             opt.zero_grad()
         if accelerator.sync_gradients:  # (an optimizer step was taken)
@@ -403,12 +469,13 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {len(rows[0])}, state saved at optimizer step 5 (batch 10)"
     )
-    everyone = accelerator.gather(
-        torch.as_tensor(np.stack(rows))
-    )  # (every process's rows, stacked)
+    # (every process's rows, stacked)
+    everyone = accelerator.gather(torch.as_tensor(np.stack(rows)))
     if accelerator.is_main_process:
         steps = (
-            everyone.reshape(accelerator.num_processes, len(rows), -1).permute(1, 0, 2).flatten(1)
+            everyone.reshape(accelerator.num_processes, len(rows), -1)
+            .permute(1, 0, 2)
+            .flatten(1)
         )
         disjoint = all(len(s.unique()) == len(s) for s in steps)
         assert disjoint
@@ -418,9 +485,13 @@ if not args.resume:
         )
 else:
     first = np.load(f"ckpt-accelerate/rows-{rank}.npy")
-    same = all(np.array_equal(a, b) for a, b in zip(first[10:], rows, strict=True))
+    same = all(
+        np.array_equal(a, b) for a, b in zip(first[10:], rows, strict=True)
+    )
     assert same
-    print(f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}")
+    print(
+        f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}"
+    )
 ```
 
 ```text
@@ -464,14 +535,22 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PrinterCallback, Trainer, TrainerCallback, TrainingArguments
+from transformers import (
+    PrinterCallback,
+    Trainer,
+    TrainerCallback,
+    TrainingArguments,
+)
 
 import forebay
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", action="store_true")
-parser.add_argument("--resume", help="a checkpoint folder of an earlier run, to continue from")
-args = parser.parse_args()  # (ranks come from the launcher: torchrun --nproc_per_node N ...)
+parser.add_argument(
+    "--resume", help="a checkpoint folder of an earlier run, to continue from"
+)
+# (ranks come from the launcher: torchrun --nproc_per_node N ...)
+args = parser.parse_args()
 
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 targs = TrainingArguments(
@@ -482,47 +561,72 @@ targs = TrainingArguments(
     save_steps=5,
     eval_strategy="steps",
     eval_steps=5,
-    # (on resume the pipeline continues from its saved step, so nothing is skipped: Transformers 5 counts the batches
-    # already trained and asks get_resumed_dataloader below for the rest; Transformers 4 is told there is nothing to skip)
+    # (on resume the pipeline continues from its saved step, so nothing is
+    # skipped: Transformers 5 counts the batches already trained and asks
+    # get_resumed_dataloader below for the rest; Transformers 4 is told there is
+    # nothing to skip)
     ignore_data_skip=not hasattr(Trainer, "get_resumed_dataloader"),
-    label_names=["label"],  # (forebay's key: evaluation then goes through compute_loss)
+    # (forebay's key: evaluation then goes through compute_loss)
+    label_names=["label"],
     use_cpu=args.cpu,
     report_to=[],
     logging_strategy="no",
     disable_tqdm=True,
 )
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
-with targs.main_process_first():  # (indexed once, by the main process, before the others read it)
+# (indexed once, by the main process, before the others read it)
+with targs.main_process_first():
     if not os.path.exists("data/hf_train/_forebay"):
         forebay.index.files(
-            "data/hf_train", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
+            "data/hf_train",
+            [f for i, f in enumerate(files) if i % 8],
+            path=forebay.index.PARENT,
         )
         forebay.index.files(
-            "data/hf_val", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
+            "data/hf_val",
+            [f for i, f in enumerate(files) if i % 8 == 0],
+            path=forebay.index.PARENT,
         )
 
 
 def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
-    # The plan's rank is the Trainer's: forebay gives each process its share of every global batch.
+    # The plan's rank is the Trainer's: forebay gives each process its share of
+    # every global batch.
     world_size, rank = targs.world_size, targs.process_index
     if train:
         plan = forebay.Plan(
-            forebay.Dataset(dataset), global_batch_size=32, seed=0, world_size=world_size, rank=rank
+            forebay.Dataset(dataset),
+            global_batch_size=32,
+            seed=0,
+            world_size=world_size,
+            rank=rank,
         )
-        ops = (forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+        ops = (
+            forebay.RandomResizedCrop(64),
+            forebay.HFlip(),
+            forebay.Normalize(*STATS),
+        )
     else:
         plan = forebay.Plan(
-            forebay.Dataset(dataset), global_batch_size=16, seed=0, world_size=world_size, rank=rank,
+            forebay.Dataset(dataset), global_batch_size=16, seed=0,
+            world_size=world_size, rank=rank,
             shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
         )  # fmt: skip
-        ops = (forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(*STATS))
+        ops = (
+            forebay.Resize(73),
+            forebay.CenterCrop(64),
+            forebay.Normalize(*STATS),
+        )
     return forebay.Pipeline(plan).image().transform(*ops).to_torch(targs.device)
 
 
 class ForebayTrainer(Trainer):
-    """The Trainer with forebay's batches: the pipelines replace the datasets, samplers and DataLoaders."""
+    """The Trainer with forebay's batches: the pipelines replace the datasets,
+    samplers and DataLoaders."""
 
-    def __init__(self, *a: Any, train: forebay.Epochs, val: forebay.Epochs, **kw: Any) -> None:
+    def __init__(
+        self, *a: Any, train: forebay.Epochs, val: forebay.Epochs, **kw: Any
+    ) -> None:
         super().__init__(*a, **kw)
         self.train_batches, self.val_batches, self.rows = train, val, []
 
@@ -533,9 +637,12 @@ class ForebayTrainer(Trainer):
         return self.val_batches
 
     def get_resumed_dataloader(self, dataloader: Any, num_batches: int) -> Any:
-        # The Trainer resumes num_batches into the epoch; the pipeline is already there (PipelineState loaded it).
+        # The Trainer resumes num_batches into the epoch; the pipeline is
+        # already there (PipelineState loaded it).
         pipe = dataloader.pipe
-        done = pipe.state_dict()["step"] - pipe.epoch_bounds(dataloader.epoch)[0]
+        done = (
+            pipe.state_dict()["step"] - pipe.epoch_bounds(dataloader.epoch)[0]
+        )
         assert done == num_batches, (done, num_batches)
         return dataloader
 
@@ -554,23 +661,32 @@ class ForebayTrainer(Trainer):
 
 
 class PipelineState(TrainerCallback):
-    """Keeps the pipeline's position in every checkpoint, and restores it when the Trainer resumes."""
+    """Keeps the pipeline's position in every checkpoint, and restores it when
+    the Trainer resumes."""
 
     def __init__(self, batches: forebay.Epochs, resume: str | None) -> None:
         self.batches, self.resume = batches, resume
 
-    def on_save(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
+    def on_save(
+        self, args: TrainingArguments, state: Any, control: Any, **kw: Any
+    ) -> None:
         if state.is_world_process_zero:
             torch.save(
                 self.batches.state_dict(),
                 f"{args.output_dir}/checkpoint-{state.global_step}/forebay.pt",
             )
 
-    def on_train_begin(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
+    def on_train_begin(
+        self, args: TrainingArguments, state: Any, control: Any, **kw: Any
+    ) -> None:
         if (
             self.resume
-        ):  # (after the Trainer measured the epoch: the length it plans with is the full one)
-            self.batches.load_state_dict(torch.load(f"{self.resume}/forebay.pt"))
+            # (after the Trainer measured the epoch: the length it plans with is
+            # the full one)
+        ):
+            self.batches.load_state_dict(
+                torch.load(f"{self.resume}/forebay.pt")
+            )
 
 
 torch.manual_seed(0)
@@ -579,10 +695,13 @@ model = nn.Sequential(
     nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(1),
     nn.Flatten(), nn.Linear(32, 4),
 )  # fmt: skip
-# forebay.Epochs is the dataloader: the epoch the Trainer sets (set_epoch), its length after a resume (LEFT: the
-# steps left in that epoch, which is what the Trainer runs of it), batch dicts, and the epoch and position as state.
+# forebay.Epochs is the dataloader: the epoch the Trainer sets (set_epoch), its
+# length after a resume (LEFT: the steps left in that epoch, which is what the
+# Trainer runs of it), batch dicts, and the epoch and position as state.
 train, val = (
-    forebay.Epochs(pipeline("data/hf_train", train=True), length=forebay.EpochLength.LEFT),
+    forebay.Epochs(
+        pipeline("data/hf_train", train=True), length=forebay.EpochLength.LEFT
+    ),
     forebay.Epochs(pipeline("data/hf_val", train=False), advance=False),
 )
 trainer = ForebayTrainer(
@@ -590,12 +709,13 @@ trainer = ForebayTrainer(
     args=targs,
     train=train,
     val=val,
-    eval_dataset=val,  # (the Trainer wants one to evaluate every eval_steps; get_eval_dataloader returns it)
+    # (the Trainer wants one to evaluate every eval_steps; get_eval_dataloader
+    # returns it)
+    eval_dataset=val,
     callbacks=[PipelineState(train, args.resume)],
 )
-trainer.remove_callback(
-    PrinterCallback
-)  # (the Trainer's own log lines: this example prints its own)
+# (the Trainer's own log lines: this example prints its own)
+trainer.remove_callback(PrinterCallback)
 trainer.train(resume_from_checkpoint=args.resume)
 rows = np.stack(trainer.rows)
 rank = targs.process_index
@@ -605,11 +725,16 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {rows.shape[1]}, eval loss {loss:.2f}, checkpoint at step 5"
     )
+    # (every process's rows)
     everyone = trainer.accelerator.gather(
         torch.as_tensor(rows, device=targs.device)
-    )  # (every process's rows)
+    )
     if trainer.is_world_process_zero():
-        steps = everyone.reshape(targs.world_size, len(rows), -1).permute(1, 0, 2).flatten(1)
+        steps = (
+            everyone.reshape(targs.world_size, len(rows), -1)
+            .permute(1, 0, 2)
+            .flatten(1)
+        )
         disjoint = all(len(s.unique()) == len(s) for s in steps)
         assert disjoint
         print(
@@ -620,7 +745,9 @@ else:
     done = len(first) - len(rows)
     same = np.array_equal(first[done:], rows)
     assert same
-    print(f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}")
+    print(
+        f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}"
+    )
 ```
 
 ```text
@@ -660,8 +787,9 @@ and response records (`make_toy_lm.py`, which writes `data/lm-tok` and its token
 against an explicit cross-entropy of the same targets.
 
 ```python
-# A toy supervised fine-tuning set, tokenized into data/lm-tok: prompt / response records and a word-level
-# tokenizer (data/lm-tokenizer.json), so that the language-model examples need no download.
+# A toy supervised fine-tuning set, tokenized into data/lm-tok: prompt /
+# response records and a word-level tokenizer (data/lm-tokenizer.json), so that
+# the language-model examples need no download.
 import json
 import os
 
@@ -683,7 +811,9 @@ words = [
     "one",
     "six",
 ]
-tokenizer = Tokenizer(models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="[PAD]"))
+tokenizer = Tokenizer(
+    models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="[PAD]")
+)
 tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
 os.makedirs("data", exist_ok=True)
 tokenizer.save("data/lm-tokenizer.json")
@@ -695,9 +825,15 @@ pairs = [
 with open("data/lm.jsonl", "w") as f:
     for q, a in pairs * 200:
         f.write(json.dumps({"prompt": q, "response": a}) + "\n")
-# The prompt's ids count 0 in the loss mask; the response's and the end-of-document id (1) count 1.
+# The prompt's ids count 0 in the loss mask; the response's and the
+# end-of-document id (1) count 1.
 forebay.index.tokenize(
-    "data/lm-tok", "data/lm.jsonl", tokenizer, column="response", prompt="prompt", eos=1
+    "data/lm-tok",
+    "data/lm.jsonl",
+    tokenizer,
+    column="response",
+    prompt="prompt",
+    eos=1,
 )
 ```
 
@@ -743,8 +879,9 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
     """The model's loss over forebay's targets, and its logits."""
     t = batch["tokens"]  # (B, seq_len + 1): not shifted
     inputs, targets = t[:, :-1], t[:, 1:]
-    # The targets that count, already shifted: shift_labels tells the model not to shift them again. (labels= is
-    # what makes it compute a loss; shift_labels takes its place.)
+    # The targets that count, already shifted: shift_labels tells the model not
+    # to shift them again. (labels= is what makes it compute a loss;
+    # shift_labels takes its place.)
     labels = targets.masked_fill(batch["loss_mask"] == 0, -100)
     out = model(
         input_ids=inputs,
@@ -753,7 +890,8 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
         ].long(),  # (packed documents attend only within themselves)
         labels=labels,
         shift_labels=labels,
-        use_cache=False,  # (with a cache, the model ignores the documents in position_ids)
+        # (with a cache, the model ignores the documents in position_ids)
+        use_cache=False,
     )
     return out.loss, out.logits
 
@@ -761,23 +899,33 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
 step, batch = next(iter(pipe))
 loss, logits = forward(batch)
 t, mask = batch["tokens"], batch["loss_mask"]
-# The reference: cross-entropy of every target, weighted by the loss mask, over the counted targets.
-per_target = F.cross_entropy(logits.flatten(0, 1).float(), t[:, 1:].flatten(), reduction="none")
+# The reference: cross-entropy of every target, weighted by the loss mask, over
+# the counted targets.
+per_target = F.cross_entropy(
+    logits.flatten(0, 1).float(), t[:, 1:].flatten(), reduction="none"
+)
 reference = (per_target * mask.flatten()).sum() / mask.sum()
 torch.testing.assert_close(loss, reference)
 print(f"loss {loss.item():.4f} = explicit cross-entropy {reference.item():.4f}")
 
-# Each packed document trains as it would alone: its summed loss equals the documents' run one by one.
+# Each packed document trains as it would alone: its summed loss equals the
+# documents' run one by one.
 with torch.no_grad():
     alone = 0.0
     for i in range(t.shape[0]):
         # (each document, and the padding, starts at position 0)
-        starts = (batch["position_ids"][i] == 0).nonzero().flatten().tolist() + [t.shape[1] - 1]
+        starts = (
+            batch["position_ids"][i] == 0
+        ).nonzero().flatten().tolist() + [t.shape[1] - 1]
         for a, b in zip(starts, starts[1:]):
             doc = model(input_ids=t[i : i + 1, a:b], use_cache=False).logits[0]
-            ce = F.cross_entropy(doc.float(), t[i, a + 1 : b + 1], reduction="none")
+            ce = F.cross_entropy(
+                doc.float(), t[i, a + 1 : b + 1], reduction="none"
+            )
             alone += (ce * mask[i, a:b]).sum().item()
-torch.testing.assert_close(alone, (reference * mask.sum()).item(), rtol=1e-5, atol=1e-4)
+torch.testing.assert_close(
+    alone, (reference * mask.sum()).item(), rtol=1e-5, atol=1e-4
+)
 print(f"summed loss of the packed documents: {alone:.3f}, the same as apart")
 
 for step, batch in pipe.steps():
@@ -836,7 +984,8 @@ targs = TrainingArguments(
     lr_scheduler_type="constant",
     optim="adamw_torch",
     save_steps=2,
-    # (on resume the pipeline continues from its saved step: see trainer_transformers.py)
+    # (on resume the pipeline continues from its saved step: see
+    # trainer_transformers.py)
     ignore_data_skip=not hasattr(Trainer, "get_resumed_dataloader"),
     report_to=[],
     logging_strategy="no",
@@ -845,7 +994,8 @@ targs = TrainingArguments(
 
 
 def model_keys(batch: forebay.Batch) -> forebay.Batch:
-    """Add the keys a causal LM and the Trainer read: labels are forebay's targets, already shifted."""
+    """Add the keys a causal LM and the Trainer read: labels are forebay's
+    targets, already shifted."""
     t = batch["tokens"]
     labels = t[:, 1:].masked_fill(batch["loss_mask"] == 0, -100)
     # (the Trainer counts labels != -100 into num_items_in_batch)
@@ -875,14 +1025,16 @@ def model() -> torch.nn.Module:
     torch.manual_seed(0)
     lm = LlamaConfig(
         vocab_size=Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size(),
-        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        hidden_size=64, intermediate_size=128,
+        num_hidden_layers=2, num_attention_heads=4,
         num_key_value_heads=4, max_position_embeddings=64,
     )  # fmt: skip
     return AutoModelForCausalLM.from_config(lm)
 
 
 class ForebayTrainer(Trainer):
-    """The Trainer with a forebay pipeline in place of the dataset, sampler, collator and DataLoader."""
+    """The Trainer with a forebay pipeline in place of the dataset, sampler,
+    collator and DataLoader."""
 
     def __init__(self, *a: Any, batches: forebay.Epochs, **kw: Any) -> None:
         super().__init__(*a, **kw)
@@ -901,10 +1053,12 @@ class ForebayTrainer(Trainer):
         return_outputs: bool = False,
         num_items_in_batch: Any = None,
     ) -> Any:
-        # Only the model's keys. shift_labels: the labels are shifted already, so the model must not shift them;
-        # use_cache=False: with a cache the model ignores the documents in position_ids. The Trainer's own
-        # compute_loss then divides the summed loss by num_items_in_batch: the counted targets of the whole
-        # optimizer step, over every micro-batch and rank.
+        # Only the model's keys. shift_labels: the labels are shifted already,
+        # so the model must not shift them; use_cache=False: with a cache the
+        # model ignores the documents in position_ids. The Trainer's own
+        # compute_loss then divides the summed loss by num_items_in_batch: the
+        # counted targets of the whole optimizer step, over every micro-batch
+        # and rank.
         model_inputs = {
             "input_ids": inputs["input_ids"],
             "position_ids": inputs["position_ids"].long(),
@@ -912,29 +1066,43 @@ class ForebayTrainer(Trainer):
             "shift_labels": inputs["labels"],
             "use_cache": False,
         }
-        return super().compute_loss(model, model_inputs, return_outputs, num_items_in_batch)
+        return super().compute_loss(
+            model, model_inputs, return_outputs, num_items_in_batch
+        )
 
 
 class PipelineState(TrainerCallback):
-    """Keeps the pipeline's position in every checkpoint, and restores it when the Trainer resumes."""
+    """Keeps the pipeline's position in every checkpoint, and restores it when
+    the Trainer resumes."""
 
     def __init__(self, batches: forebay.Epochs, resume: str | None) -> None:
         self.batches, self.resume = batches, resume
 
-    def on_save(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
+    def on_save(
+        self, args: TrainingArguments, state: Any, control: Any, **kw: Any
+    ) -> None:
         if state.is_world_process_zero:
-            path = f"{args.output_dir}/checkpoint-{state.global_step}/forebay.pt"
+            path = (
+                f"{args.output_dir}/checkpoint-{state.global_step}/forebay.pt"
+            )
             torch.save(self.batches.state_dict(), path)
 
-    def on_train_begin(self, args: TrainingArguments, state: Any, control: Any, **kw: Any) -> None:
+    def on_train_begin(
+        self, args: TrainingArguments, state: Any, control: Any, **kw: Any
+    ) -> None:
         if self.resume:
-            self.batches.load_state_dict(torch.load(f"{self.resume}/forebay.pt"))
+            self.batches.load_state_dict(
+                torch.load(f"{self.resume}/forebay.pt")
+            )
 
 
 def train(resume: str | None = None) -> torch.nn.Module:
     batches = forebay.Epochs(pipeline(), length=forebay.EpochLength.LEFT)
     trainer = ForebayTrainer(
-        model=model(), args=targs, batches=batches, callbacks=[PipelineState(batches, resume)]
+        model=model(),
+        args=targs,
+        batches=batches,
+        callbacks=[PipelineState(batches, resume)],
     )
     trainer.remove_callback(PrinterCallback)
     trainer.train(resume_from_checkpoint=resume)
@@ -943,8 +1111,9 @@ def train(resume: str | None = None) -> torch.nn.Module:
 
 trained = train()
 
-# The reference: the same batches in a plain loop, each optimizer step's loss the cross-entropy of its counted
-# targets summed over its two micro-batches and divided by their number.
+# The reference: the same batches in a plain loop, each optimizer step's loss
+# the cross-entropy of its counted targets summed over its two micro-batches and
+# divided by their number.
 reference = model().to(targs.device)
 optimizer = torch.optim.AdamW(reference.parameters(), lr=1e-3, weight_decay=0.0)
 batches = pipeline().steps()
@@ -954,8 +1123,12 @@ for _ in range(4):
     for b in group:
         t = b["tokens"]
         pos = b["position_ids"].long()
-        logits = reference(input_ids=t[:, :-1], position_ids=pos, use_cache=False).logits
-        ce = F.cross_entropy(logits.flatten(0, 1), t[:, 1:].flatten(), reduction="none")
+        logits = reference(
+            input_ids=t[:, :-1], position_ids=pos, use_cache=False
+        ).logits
+        ce = F.cross_entropy(
+            logits.flatten(0, 1), t[:, 1:].flatten(), reduction="none"
+        )
         ((ce * b["loss_mask"].flatten()).sum() / counted).backward()
     torch.nn.utils.clip_grad_norm_(reference.parameters(), targs.max_grad_norm)
     optimizer.step()
@@ -967,7 +1140,9 @@ print("Trainer and the explicit loss trained the same weights")
 resumed = train(resume="ckpt-hf-lm/checkpoint-2")
 for a, b in zip(trained.parameters(), resumed.parameters()):
     torch.testing.assert_close(a, b)
-print("resumed from step 2: the same weights as the run that was not interrupted")
+print(
+    "resumed from step 2: the same weights as the run that was not interrupted"
+)
 ```
 
 ```text
@@ -994,7 +1169,12 @@ import datasets
 import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
-from transformers import AutoModelForCausalLM, LlamaConfig, PreTrainedTokenizerFast, PrinterCallback
+from transformers import (
+    AutoModelForCausalLM,
+    LlamaConfig,
+    PreTrainedTokenizerFast,
+    PrinterCallback,
+)
 from trl import SFTConfig, SFTTrainer
 
 import forebay
@@ -1006,20 +1186,25 @@ config = SFTConfig(
     learning_rate=1e-3,
     lr_scheduler_type="constant",
     optim="adamw_torch",
-    bf16=False,  # (float32, as the reference below trains: SFTConfig's default is bfloat16)
-    # forebay tokenizes and packs: TRL's own preparation of the dataset is turned off
+    # (float32, as the reference below trains: SFTConfig's default is bfloat16)
+    bf16=False,
+    # forebay tokenizes and packs: TRL's own preparation of the dataset is
+    # turned off
     dataset_kwargs={"skip_prepare_dataset": True},
     report_to=[],
     logging_strategy="no",
     save_strategy="no",
     disable_tqdm=True,
-    # (TRL's GPU loss kernel needs compute capability 8.0: on older GPUs this toy model trains on the CPU)
-    use_cpu=not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 0),
+    # (TRL's GPU loss kernel needs compute capability 8.0: on older GPUs this
+    # toy model trains on the CPU)
+    use_cpu=not torch.cuda.is_available()
+    or torch.cuda.get_device_capability() < (8, 0),
 )
 
 
 def model_keys(batch: forebay.Batch) -> forebay.Batch:
-    """Add the keys a causal LM and the Trainer read: labels are forebay's targets, already shifted."""
+    """Add the keys a causal LM and the Trainer read: labels are forebay's
+    targets, already shifted."""
     t = batch["tokens"]
     labels = t[:, 1:].masked_fill(batch["loss_mask"] == 0, -100)
     # (the Trainer counts labels != -100 into num_items_in_batch)
@@ -1049,14 +1234,16 @@ def model() -> torch.nn.Module:
     torch.manual_seed(0)
     lm = LlamaConfig(
         vocab_size=Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size(),
-        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        hidden_size=64, intermediate_size=128,
+        num_hidden_layers=2, num_attention_heads=4,
         num_key_value_heads=4, max_position_embeddings=64,
     )  # fmt: skip
     return AutoModelForCausalLM.from_config(lm)
 
 
 class ForebaySFTTrainer(SFTTrainer):
-    """TRL's SFTTrainer with a forebay pipeline in place of the dataset, its preparation, the collator and DataLoader."""
+    """TRL's SFTTrainer with a forebay pipeline in place of the dataset, its
+    preparation, the collator and DataLoader."""
 
     def __init__(self, *a: Any, batches: forebay.Epochs, **kw: Any) -> None:
         super().__init__(*a, **kw)
@@ -1072,25 +1259,31 @@ class ForebaySFTTrainer(SFTTrainer):
         return_outputs: bool = False,
         num_items_in_batch: Any = None,
     ) -> Any:
-        # The keys TRL's collator would give it, and shift_labels: TRL scores pre-shifted labels without shifting
-        # them again. TRL divides the summed loss by num_items_in_batch, which the Trainer counts from labels.
+        # The keys TRL's collator would give it, and shift_labels: TRL scores
+        # pre-shifted labels without shifting them again. TRL divides the summed
+        # loss by num_items_in_batch, which the Trainer counts from labels.
         model_inputs = {
             "input_ids": inputs["input_ids"],
             "position_ids": inputs["position_ids"].long(),
             "labels": inputs["labels"],
             "shift_labels": inputs["labels"],
         }
-        return super().compute_loss(model, model_inputs, return_outputs, num_items_in_batch)
+        return super().compute_loss(
+            model, model_inputs, return_outputs, num_items_in_batch
+        )
 
 
 tokenizer = PreTrainedTokenizerFast(
-    tokenizer_file="data/lm-tokenizer.json", pad_token="[PAD]", eos_token="[EOS]"
+    tokenizer_file="data/lm-tokenizer.json",
+    pad_token="[PAD]",
+    eos_token="[EOS]",
 )
 batches = forebay.Epochs(pipeline(), length=forebay.EpochLength.LEFT)
 trainer = ForebaySFTTrainer(
     model=model(),
     args=config,
-    # (SFTTrainer requires a dataset; forebay's pipeline replaces it, so a one-row placeholder stands in)
+    # (SFTTrainer requires a dataset; forebay's pipeline replaces it, so a
+    # one-row placeholder stands in)
     train_dataset=datasets.Dataset.from_dict({"input_ids": [[0]]}),
     processing_class=tokenizer,
     batches=batches,
@@ -1099,8 +1292,9 @@ trainer.remove_callback(PrinterCallback)
 trainer.train()
 trained = trainer.model
 
-# The reference: the same batches in a plain loop, each optimizer step's loss the cross-entropy of its counted
-# targets summed over its two micro-batches and divided by their number.
+# The reference: the same batches in a plain loop, each optimizer step's loss
+# the cross-entropy of its counted targets summed over its two micro-batches and
+# divided by their number.
 reference = model().to(config.device)
 optimizer = torch.optim.AdamW(reference.parameters(), lr=1e-3, weight_decay=0.0)
 batches = pipeline().steps()
@@ -1110,8 +1304,12 @@ for _ in range(4):
     for b in group:
         t = b["tokens"]
         pos = b["position_ids"].long()
-        logits = reference(input_ids=t[:, :-1], position_ids=pos, use_cache=False).logits
-        ce = F.cross_entropy(logits.flatten(0, 1), t[:, 1:].flatten(), reduction="none")
+        logits = reference(
+            input_ids=t[:, :-1], position_ids=pos, use_cache=False
+        ).logits
+        ce = F.cross_entropy(
+            logits.flatten(0, 1), t[:, 1:].flatten(), reduction="none"
+        )
         ((ce * b["loss_mask"].flatten()).sum() / counted).backward()
     torch.nn.utils.clip_grad_norm_(reference.parameters(), config.max_grad_norm)
     optimizer.step()
@@ -1137,9 +1335,8 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
-os.environ.setdefault(
-    "KERAS_BACKEND", "torch"
-)  # (Keras 3 on PyTorch: forebay's tensors are its tensors)
+# (Keras 3 on PyTorch: forebay's tensors are its tensors)
+os.environ.setdefault("KERAS_BACKEND", "torch")
 
 import keras
 import numpy as np
@@ -1150,10 +1347,14 @@ import forebay
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/ks_train/_forebay"):
     forebay.index.files(
-        "data/ks_train", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
+        "data/ks_train",
+        [f for i, f in enumerate(files) if i % 8],
+        path=forebay.index.PARENT,
     )
     forebay.index.files(
-        "data/ks_val", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
+        "data/ks_val",
+        [f for i, f in enumerate(files) if i % 8 == 0],
+        path=forebay.index.PARENT,
     )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -1161,8 +1362,14 @@ device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
     if train:
-        plan = forebay.Plan(forebay.Dataset(dataset), global_batch_size=32, seed=0)
-        ops = (forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+        plan = forebay.Plan(
+            forebay.Dataset(dataset), global_batch_size=32, seed=0
+        )
+        ops = (
+            forebay.RandomResizedCrop(64),
+            forebay.HFlip(),
+            forebay.Normalize(*STATS),
+        )
     else:
         plan = forebay.Plan(
             forebay.Dataset(dataset),
@@ -1171,28 +1378,37 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
             shuffle=forebay.Shuffle.NONE,
             last=forebay.Last.PARTIAL,
         )
-        ops = (forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(*STATS))
+        ops = (
+            forebay.Resize(73),
+            forebay.CenterCrop(64),
+            forebay.Normalize(*STATS),
+        )
     return forebay.Pipeline(plan).image().transform(*ops).to_torch(device)
 
 
-def batches(pipe: forebay.Pipeline, rows: list[np.ndarray]) -> Iterator[tuple[Any, Any]]:
-    """The pipeline as Keras's data: `(images, labels)`, NHWC as Keras's layers take them, epoch after epoch (an
-    epoch of fit() is `pipe.steps_per_epoch()` of them)."""
+def batches(
+    pipe: forebay.Pipeline, rows: list[np.ndarray]
+) -> Iterator[tuple[Any, Any]]:
+    """The pipeline as Keras's data: `(images, labels)`, NHWC as Keras's layers
+    take them, epoch after epoch (an epoch of fit() is `pipe.steps_per_epoch()`
+    of them)."""
     for _, b in pipe:
         rows.append(np.asarray(b["row"]))
         yield b["image"].permute(0, 2, 3, 1), b["label"]
 
 
 def evaluation(pipe: forebay.Pipeline) -> Iterator[tuple[Any, Any]]:
-    """The evaluation set, one pass per validation run (validation_steps of them)."""
+    """The evaluation set, one pass per validation run (validation_steps of
+    them)."""
     while True:
         for _, b in pipe.epoch(0):
             yield b["image"].permute(0, 2, 3, 1), b["label"]
 
 
 class SaveAtEpochEnd(keras.callbacks.Callback):
-    """Saves the model and the pipeline's position at the end of epoch `at`: fit() resumes at an epoch's start
-    (initial_epoch), so that is where the pipeline's position is kept."""
+    """Saves the model and the pipeline's position at the end of epoch `at`:
+    fit() resumes at an epoch's start (initial_epoch), so that is where the
+    pipeline's position is kept."""
 
     def __init__(self, pipe: forebay.Pipeline, at: int, path: str) -> None:
         super().__init__()
@@ -1208,8 +1424,10 @@ def model() -> keras.Model:
     keras.utils.set_random_seed(0)
     m = keras.Sequential([
         keras.Input((64, 64, 3)),
-        keras.layers.Conv2D(16, 3, padding="same", activation="relu"), keras.layers.MaxPooling2D(),
-        keras.layers.Conv2D(32, 3, padding="same", activation="relu"), keras.layers.GlobalAveragePooling2D(),
+        keras.layers.Conv2D(16, 3, padding="same", activation="relu"),
+        keras.layers.MaxPooling2D(),
+        keras.layers.Conv2D(32, 3, padding="same", activation="relu"),
+        keras.layers.GlobalAveragePooling2D(),
         keras.layers.Dense(4),
     ])  # fmt: skip
     m.compile(
@@ -1220,7 +1438,10 @@ def model() -> keras.Model:
     return m
 
 
-train_pipe, val_pipe = pipeline("data/ks_train", True), pipeline("data/ks_val", False)
+train_pipe, val_pipe = (
+    pipeline("data/ks_train", True),
+    pipeline("data/ks_val", False),
+)
 steps, rows = train_pipe.steps_per_epoch(0), []
 m = model()
 hist = m.fit(
@@ -1233,18 +1454,30 @@ hist = m.fit(
     validation_steps=val_pipe.steps_per_epoch(0),
     callbacks=[SaveAtEpochEnd(train_pipe, 1, "ckpt-keras-epoch1")],
 )
-print(f"{len(rows)} batches of {len(rows[0])}, val accuracy {hist.history['val_accuracy'][-1]:.2f}")
+print(
+    f"{len(rows)} batches of {len(rows[0])}, val accuracy {hist.history['val_accuracy'][-1]:.2f}"
+)
 
-# Resume after epoch 1: the saved model, and a new pipeline at the saved step; fit epochs 1 and 2 again.
+# Resume after epoch 1: the saved model, and a new pipeline at the saved step;
+# fit epochs 1 and 2 again.
 again, more = pipeline("data/ks_train", True), []
 again.load_state_dict(torch.load("ckpt-keras-epoch1.pt"))
 m = keras.models.load_model("ckpt-keras-epoch1.keras")
 m.fit(
-    batches(again, more), epochs=3, initial_epoch=1, steps_per_epoch=steps, verbose=0, shuffle=False
+    batches(again, more),
+    epochs=3,
+    initial_epoch=1,
+    steps_per_epoch=steps,
+    verbose=0,
+    shuffle=False,
 )
-same = all(np.array_equal(a, b) for a, b in zip(rows[steps:], more, strict=True))
+same = all(
+    np.array_equal(a, b) for a, b in zip(rows[steps:], more, strict=True)
+)
 assert same
-print(f"resumed after epoch 0: {len(more)} more batches, the same rows as the first run: {same}")
+print(
+    f"resumed after epoch 0: {len(more)} more batches, the same rows as the first run: {same}"
+)
 ```
 
 ```text
@@ -1284,20 +1517,27 @@ parser.add_argument("--cpu", action="store_true")
 args = parser.parse_args()
 if args.cpu:
     jax.config.update("jax_platforms", "cpu")
-if args.processes > 1:  # (one process per host; each one runs this script with its id)
-    jax.distributed.initialize("localhost:12355", args.processes, args.process_id)
+# (one process per host; each one runs this script with its id)
+if args.processes > 1:
+    jax.distributed.initialize(
+        "localhost:12355", args.processes, args.process_id
+    )
 
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if jax.process_index() == 0 and not os.path.exists("data/jx_train/_forebay"):
     forebay.index.files("data/jx_train", files, path=forebay.index.PARENT)
-multihost_utils.sync_global_devices("indexed")  # (the others wait for process 0's index)
+# (the others wait for process 0's index)
+multihost_utils.sync_global_devices("indexed")
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 
-# One global batch over every process's devices: forebay reads each process's share of it (the plan's rank is
-# the process), and make_array_from_process_local_data puts the shares together into one jax.Array.
+# One global batch over every process's devices: forebay reads each process's
+# share of it (the plan's rank is the process), and
+# make_array_from_process_local_data puts the shares together into one
+# jax.Array.
+# (data parallel)
 mesh = jax.make_mesh(
     (jax.device_count(),), ("data",), axis_types=(jax.sharding.AxisType.Auto,)
-)  # (data parallel)
+)
 batch_sharding = NamedSharding(mesh, PartitionSpec("data"))
 device = None if args.cpu else jax.local_devices()[0].id
 
@@ -1311,7 +1551,11 @@ def pipeline() -> forebay.Pipeline:
         rank=jax.process_index(),
     )
     pipe = forebay.Pipeline(plan).image()
-    pipe = pipe.transform(forebay.RandomResizedCrop(64), forebay.HFlip(), forebay.Normalize(*STATS))
+    pipe = pipe.transform(
+        forebay.RandomResizedCrop(64),
+        forebay.HFlip(),
+        forebay.Normalize(*STATS),
+    )
     return pipe.to_jax(device) if device is not None else pipe.to_numpy()
 
 
@@ -1327,7 +1571,9 @@ class CNN(nnx.Module):
 
 
 @nnx.jit
-def train_step(model: CNN, opt: nnx.Optimizer, x: jax.Array, y: jax.Array) -> jax.Array:
+def train_step(
+    model: CNN, opt: nnx.Optimizer, x: jax.Array, y: jax.Array
+) -> jax.Array:
     def loss(m: CNN) -> jax.Array:
         return optax.softmax_cross_entropy_with_integer_labels(m(x), y).mean()
 
@@ -1337,10 +1583,13 @@ def train_step(model: CNN, opt: nnx.Optimizer, x: jax.Array, y: jax.Array) -> ja
 
 
 def train(resume: str | None = None, steps: int = 20) -> list[np.ndarray]:
-    """Train `steps` batches (two per optimizer step), from a checkpoint when given; returns every batch's rows."""
+    """Train `steps` batches (two per optimizer step), from a checkpoint when
+    given; returns every batch's rows."""
     model = CNN(nnx.Rngs(0))
     opt = nnx.Optimizer(
-        model, optax.MultiSteps(optax.adamw(3e-3), every_k_schedule=2), wrt=nnx.Param
+        model,
+        optax.MultiSteps(optax.adamw(3e-3), every_k_schedule=2),
+        wrt=nnx.Param,
     )
     pipe, done = pipeline(), 0
     if resume:
@@ -1348,18 +1597,23 @@ def train(resume: str | None = None, steps: int = 20) -> list[np.ndarray]:
             saved = pickle.load(f)
         nnx.update(model, saved["model"])
         nnx.update(opt, saved["opt"])
-        pipe.load_state_dict(saved["pipe"])  # (the loop continues from the saved step)
+        # (the loop continues from the saved step)
+        pipe.load_state_dict(saved["pipe"])
         done = saved["batches"]
     rows = []
     for _, b in pipe:  # (endless: epochs follow one another)
         rows.append(np.asarray(b["row"]))
-        image = jnp.transpose(jnp.asarray(b["image"]), (0, 2, 3, 1))  # (NHWC for nnx.Conv)
+        # (NHWC for nnx.Conv)
+        image = jnp.transpose(jnp.asarray(b["image"]), (0, 2, 3, 1))
         x = jax.make_array_from_process_local_data(batch_sharding, image)
-        y = jax.make_array_from_process_local_data(batch_sharding, jnp.asarray(b["label"]))
+        y = jax.make_array_from_process_local_data(
+            batch_sharding, jnp.asarray(b["label"])
+        )
         train_step(model, opt, x, y)
         done += 1
         if done == 10 and jax.process_index() == 0:
-            # The model and optimizer state as host arrays, and the pipeline's position, after batch 10.
+            # The model and optimizer state as host arrays, and the pipeline's
+            # position, after batch 10.
             state = {
                 "model": jax.device_get(nnx.state(model)),
                 "opt": jax.device_get(nnx.state(opt)),
@@ -1376,18 +1630,25 @@ def train(resume: str | None = None, steps: int = 20) -> list[np.ndarray]:
 first = train()
 multihost_utils.sync_global_devices("saved")
 resumed = train(resume="ckpt-jax-batch10.pkl")
-same = all(np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True))
+same = all(
+    np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True)
+)
 assert same
 print(
     f"process {jax.process_index()}: {len(first)} batches of {len(first[0])}; resumed after batch 10, "
     f"same rows: {same}"
 )
-everyone = multihost_utils.process_allgather(np.stack(first))  # (every process's rows)
+# (every process's rows)
+everyone = multihost_utils.process_allgather(np.stack(first))
 if jax.process_index() == 0:
-    steps = np.moveaxis(np.asarray(everyone).reshape(jax.process_count(), len(first), -1), 0, 1)
+    steps = np.moveaxis(
+        np.asarray(everyone).reshape(jax.process_count(), len(first), -1), 0, 1
+    )
     disjoint = all(len(np.unique(s)) == s.size for s in steps)
     assert disjoint
-    print(f"world size {jax.process_count()}: no row is in two ranks' shares of a step: {disjoint}")
+    print(
+        f"world size {jax.process_count()}: no row is in two ranks' shares of a step: {disjoint}"
+    )
 ```
 
 ```text

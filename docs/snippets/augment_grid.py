@@ -9,7 +9,8 @@ dev = "cuda:0"
 
 
 class Annotations:
-    """Map stage: attach each sample's mask, box and points (by dataset row) as GPU columns."""
+    """Map stage: attach each sample's mask, box and points (by dataset row) as
+    GPU columns."""
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         rows = b["row"]
@@ -22,7 +23,8 @@ class Annotations:
 
 
 class MosaicBoxes:
-    """Map stage: attach each image's boxes and classes, in the resized image's pixels.
+    """Map stage: attach each image's boxes and classes, in the resized image's
+    pixels.
 
     Here the image is not resized."""
 
@@ -30,17 +32,26 @@ class MosaicBoxes:
         rows = b["row"]
         return {
             **b,
-            "boxes": [torch.from_numpy(annot["boxes"][r])[None].to(dev) for r in rows],
+            "boxes": [
+                torch.from_numpy(annot["boxes"][r])[None].to(dev) for r in rows
+            ],
             "cls": [torch.tensor([annot["cls"][r]], device=dev) for r in rows],
         }
 
 
 plan = forebay.Plan(
-    forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE
+    forebay.Dataset("data/shapes/ds"),
+    global_batch_size=8,
+    seed=0,
+    shuffle=forebay.Shuffle.NONE,
 )
 # Decode only: 128x128 uint8 images.
 plain = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128)))
-targets = {"mask": forebay.Role.MASK, "boxes": forebay.Role.BOXES, "points": forebay.Role.POINTS}
+targets = {
+    "mask": forebay.Role.MASK,
+    "boxes": forebay.Role.BOXES,
+    "points": forebay.Role.POINTS,
+}
 ROWS = {
     "original": plain,
     "RandomScaleCrop\nHFlip": plain.map(Annotations()).transform(
@@ -50,27 +61,37 @@ ROWS = {
     ),
     "RandomAffine": plain.transform(
         forebay.RandomAffine(
-            degrees=25, translate=(0.1, 0.1), scale=(0.8, 1.2), fill=(128, 128, 128)
+            degrees=25,
+            translate=(0.1, 0.1),
+            scale=(0.8, 1.2),
+            fill=(128, 128, 128),
         )
     ),
     "ColorJitter\nGrayscale": plain.transform(
         forebay.ColorJitter(0.5, 0.5, 0.5, 0.1), forebay.RandomGrayscale(0.25)
     ),
-    "RandAugment": plain.transform(forebay.RandAugment(m=9, n=2, mstd=0.5, p=1.0)),
+    "RandAugment": plain.transform(
+        forebay.RandAugment(m=9, n=2, mstd=0.5, p=1.0)
+    ),
     "Blur\nNoise": plain.transform(
-        forebay.GaussianBlur(9, (1.0, 3.0), p=0.5), forebay.RandomNoise((0.2, 0.5), p=0.5)
+        forebay.GaussianBlur(9, (1.0, 3.0), p=0.5),
+        forebay.RandomNoise((0.2, 0.5), p=0.5),
     ),
     "RandomErasing\nOcclude": plain.transform(
         forebay.RandomErasing(0.5, mode=forebay.EraseMode.RAND),
         forebay.Occlude(0.5, (1, 1), (20, 40)),
     ),
     "Mixup /\nCutMix": plain.transform(dtype=torch.float32).mixup(
-        forebay.Mixup(mode=forebay.MixupMode.PAIR, num_classes=4, label_smoothing=0.0)
+        forebay.Mixup(
+            mode=forebay.MixupMode.PAIR, num_classes=4, label_smoothing=0.0
+        )
     ),
     "Mosaic": (
         forebay.Pipeline(plan)
         .image()
-        .transform(forebay.ResizeShortestEdge(128, max_size=128, divisibility=128))
+        .transform(
+            forebay.ResizeShortestEdge(128, max_size=128, divisibility=128)
+        )
         .map(MosaicBoxes())
         .mosaic(forebay.Mosaic(imgsz=128))
     ),
@@ -96,13 +117,20 @@ for r, (name, pipe) in enumerate(ROWS.items()):
                 b["points"][i].tolist(), ((255, 0, 0), (0, 200, 0), (0, 0, 255))
             ):
                 d.ellipse(
-                    [px * scale - 5, py * scale - 5, px * scale + 5, py * scale + 5],
+                    [
+                        px * scale - 5,
+                        py * scale - 5,
+                        px * scale + 5,
+                        py * scale + 5,
+                    ],
                     outline=c,
                     width=2,
                 )
         if name == "Mosaic":
             for bx in b["boxes"][i].tolist():
-                d.rectangle([v * scale for v in bx], outline=(255, 220, 0), width=2)
+                d.rectangle(
+                    [v * scale for v in bx], outline=(255, 220, 0), width=2
+                )
         sheet.paste(cell, (LABEL + i * CELL, r * CELL))
     ImageDraw.Draw(sheet).multiline_text(
         (4, r * CELL + CELL // 2 - 12), name, fill="black", font=font

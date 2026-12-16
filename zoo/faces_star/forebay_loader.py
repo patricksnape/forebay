@@ -1,14 +1,15 @@
 """300VW face clips with STAR's augmentation, loaded with forebay.
 
-Each unit is a face track with its box, and the video lane crops each clip to the box with jitter.
-A map stage gathers each frame's 68 landmarks into output pixels, and `.augment` applies STAR's
-geometric augmentation with one draw per clip, moving the landmarks with it. The batch holds:
+Each unit is a face track with its box, and the video lane crops each clip to
+the box with jitter. A map stage gathers each frame's 68 landmarks into output
+pixels, and `.augment` applies STAR's geometric augmentation with one draw per
+clip, moving the landmarks with it. The batch holds:
 
 - `batch["video"]` (`batch["image"]` from `pipeline_frames`): the face clips;
 - `batch["lmk"]`: float32 [B, T, 68, 2], the landmarks in output pixels.
 
-`pipeline` reads the videos as they are. `pipeline_precrop` and `pipeline_frames` are two faster
-variants over other copies of the data.
+`pipeline` reads the videos as they are. `pipeline_precrop` and
+`pipeline_frames` are two faster variants over other copies of the data.
 """
 
 import json
@@ -21,18 +22,22 @@ import forebay
 
 from reference import FLIP_300W
 
-# STAR's geometric augmentation: a flip that swaps 300W's left and right landmarks, and an affine
-# warp with normally distributed rotation, scale and shift.
+# STAR's geometric augmentation: a flip that swaps 300W's left and right
+# landmarks, and an affine warp with normally distributed rotation, scale and
+# shift.
 GEO = (
     forebay.HFlip(0.5, pairs=FLIP_300W),
-    forebay.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist=forebay.Dist.NORMAL),
+    forebay.RandomAffine(
+        degrees=18, scale=0.1, translate=(0.05, 0.05), dist=forebay.Dist.NORMAL
+    ),
 )
 
 
 class Landmarks:
     """Map stage that moves each frame's landmarks into output pixels.
 
-    It adds `batch["lmk"]` (float32 [B, T, 68, 2]), found from `batch["frame"]` and `batch["crop"]`.
+    It adds `batch["lmk"]` (float32 [B, T, 68, 2]), found from `batch["frame"]`
+    and `batch["crop"]`.
     """
 
     def __init__(self, meta: str, size: int) -> None:
@@ -47,7 +52,9 @@ class Landmarks:
         fr, cr = b["frame"].cpu().numpy(), b["crop"].cpu().numpy()
         pts = np.stack(
             [
-                self.lm[self.vids[r]][np.clip(fr[i], 0, len(self.lm[self.vids[r]]) - 1)]
+                self.lm[self.vids[r]][
+                    np.clip(fr[i], 0, len(self.lm[self.vids[r]]) - 1)
+                ]
                 for i, r in enumerate(b["row"])
             ]
         )
@@ -56,7 +63,9 @@ class Landmarks:
             pts, cr[:, None], self.size, coords=forebay.Coords.INDEX
         )
         out = dict(b)
-        out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["video"].device)
+        out["lmk"] = torch.as_tensor(
+            pts.astype(np.float32), device=b["video"].device
+        )
         return out
 
 
@@ -81,7 +90,12 @@ def pipeline(
     )
     p = (
         forebay.Pipeline(
-            forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed, units=table)
+            forebay.Plan(
+                forebay.Dataset(uri),
+                global_batch_size=batch,
+                seed=seed,
+                units=table,
+            )
         )
         .video(
             frames=frames,
@@ -94,15 +108,18 @@ def pipeline(
         .map(Landmarks(meta, size))
     )
     if augment:
-        p = p.transform(*GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
+        p = p.transform(
+            *GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX}
+        )
     return p
 
 
 class PrecropLandmarks:
     """Map stage for `pipeline_precrop` that adds `batch["lmk"]`.
 
-    Each unit's landmarks go first into its pre-cut video's pixels and then into output pixels.
-    precrop.json gives each unit's source square [X0, Y0, S], which was scaled to `side`.
+    Each unit's landmarks go first into its pre-cut video's pixels and then into
+    output pixels. precrop.json gives each unit's source square [X0, Y0, S],
+    which was scaled to `side`.
     """
 
     def __init__(self, meta: str, size: int) -> None:
@@ -120,18 +137,24 @@ class PrecropLandmarks:
         pts = []
         for i, r in enumerate(b["row"]):
             v, f0, n, (x0, y0, s) = self.units[int(r)]
-            # Source pixels to the pre-cut video's pixels: its square [x0, y0, s] scaled to side.
+            # Source pixels to the pre-cut video's pixels: its square [x0, y0,
+            # s] scaled to side.
             src = self.lm[self.vids[v]][f0 + np.clip(fr[i], 0, n - 1)][None]
             pts.append(
                 forebay.geometric.crop_points(
-                    src, np.array([[x0, y0, s]]), self.side, coords=forebay.Coords.INDEX
+                    src,
+                    np.array([[x0, y0, s]]),
+                    self.side,
+                    coords=forebay.Coords.INDEX,
                 )[0]
             )
         pts = forebay.geometric.crop_points(
             np.stack(pts), cr[:, None], self.size, coords=forebay.Coords.INDEX
         )
         out = dict(b)
-        out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["video"].device)
+        out["lmk"] = torch.as_tensor(
+            pts.astype(np.float32), device=b["video"].device
+        )
         return out
 
 
@@ -146,18 +169,24 @@ def pipeline_precrop(
     augment: bool = True,
     decode: forebay.VideoDecode = forebay.VideoDecode.HYBRID,
 ) -> forebay.Pipeline:
-    """Read a primed dataset in which each unit is pre-cut as its own small video around its face.
+    """Read a primed dataset in which each unit is pre-cut as its own small
+    video around its face.
 
-    bench/loadbench's precrop_300vw makes the primed dataset: the box x 1.2 at 308^2, H.264, with a keyframe
-    every 0.5 s. Decoding then reads about 13% of the source frames' pixels. The face box is the
-    centred square, jittered and cropped as in `pipeline`.
+    bench/loadbench's precrop_300vw makes the primed dataset: the box x 1.2 at
+    308^2, H.264, with a keyframe every 0.5 s. Decoding then reads about 13% of
+    the source frames' pixels. The face box is the centred square, jittered and
+    cropped as in `pipeline`.
     """
     side = json.load(open(os.path.join(meta, "precrop.json")))["side"]
     b0 = side / 1.2
     box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
     n = len(json.load(open(os.path.join(meta, "precrop.json")))["units"])
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
+        forebay.Pipeline(
+            forebay.Plan(
+                forebay.Dataset(uri), global_batch_size=batch, seed=seed
+            )
+        )
         .video(
             frames=frames,
             stride=1,
@@ -169,14 +198,17 @@ def pipeline_precrop(
         .map(PrecropLandmarks(meta, size))
     )
     if augment:
-        p = p.transform(*GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
+        p = p.transform(
+            *GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX}
+        )
     return p
 
 
 class FrameLandmarks:
     """Map stage for `pipeline_frames` that adds `batch["lmk"]`.
 
-    The frames were ingested in frame order, so each row is a global frame index.
+    The frames were ingested in frame order, so each row is a global frame
+    index.
     """
 
     def __init__(self, meta: str, size: int) -> None:
@@ -185,7 +217,9 @@ class FrameLandmarks:
             os.path.basename(os.path.dirname(p))
             for p in open(os.path.join(meta, "videos.txt")).read().split()
         ]
-        counts = [len(os.listdir(os.path.join(meta, "frames", v))) for v in self.vids]
+        counts = [
+            len(os.listdir(os.path.join(meta, "frames", v))) for v in self.vids
+        ]
         self.first = np.concatenate([[0], np.cumsum(counts)[:-1]])
         self.row_video = np.repeat(np.arange(len(self.vids)), counts)
         self.size = size
@@ -199,13 +233,20 @@ class FrameLandmarks:
         f = rows - self.first[v]
         pts = np.stack(
             [
-                [self.lm[self.vids[v[i, j]]][f[i, j]] for j in range(rows.shape[1])]
+                [
+                    self.lm[self.vids[v[i, j]]][f[i, j]]
+                    for j in range(rows.shape[1])
+                ]
                 for i in range(rows.shape[0])
             ]
         )
-        pts = forebay.geometric.crop_points(pts, cr, self.size, coords=forebay.Coords.INDEX)
+        pts = forebay.geometric.crop_points(
+            pts, cr, self.size, coords=forebay.Coords.INDEX
+        )
         out = dict(b)
-        out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["image"].device)
+        out["lmk"] = torch.as_tensor(
+            pts.astype(np.float32), device=b["image"].device
+        )
         return out
 
 
@@ -236,17 +277,24 @@ def pipeline_frames(
     seed: int = 0,
     augment: bool = True,
 ) -> forebay.Pipeline:
-    """Read the canonical loader's own data: the pre-extracted JPEG frames, ingested in frame order.
+    """Read the canonical loader's own data: the pre-extracted JPEG frames,
+    ingested in frame order.
 
-    The image lane reads them as clips and decodes only each face box (a libjpeg-turbo region
-    decode with DCT scaling).
+    The image lane reads them as clips and decodes only each face box (a
+    libjpeg-turbo region decode with DCT scaling).
     """
     p = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed))
+        forebay.Pipeline(
+            forebay.Plan(
+                forebay.Dataset(uri), global_batch_size=batch, seed=seed
+            )
+        )
         .image(clips=forebay.Clips(frames, frame_units(meta), jitter=jitter))
         .transform(forebay.Resize((size, size)))
         .map(FrameLandmarks(meta, size))
     )
     if augment:
-        p = p.transform(*GEO, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX})
+        p = p.transform(
+            *GEO, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX}
+        )
     return p

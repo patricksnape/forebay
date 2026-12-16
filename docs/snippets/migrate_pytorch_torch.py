@@ -1,5 +1,5 @@
-# The torch recipe: an ImageFolder with RandomResizedCrop, a flip, ColorJitter and Normalize, read
-# through a DataLoader.
+# The torch recipe: an ImageFolder with RandomResizedCrop, a flip, ColorJitter
+# and Normalize, read through a DataLoader.
 import torch
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
@@ -47,6 +47,7 @@ def main() -> None:
         )
 
 
-# (the guard: DataLoader workers start by importing this module, under the forkserver and spawn start methods)
+# (the guard: DataLoader workers start by importing this module, under the
+# forkserver and spawn start methods)
 if __name__ == "__main__":
     main()

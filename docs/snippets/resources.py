@@ -5,14 +5,19 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=128, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()
-    .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+    .transform(
+        forebay.RandomResizedCrop(224),
+        forebay.HFlip(),
+        forebay.Normalize(MEAN, STD),
+    )
     .to_torch("cuda")
 )
 # Nothing is read beyond the manifest, and nothing is allocated.
 rep = pipe.resources()
 print(rep.text())
 
-# Short of pinned memory: fewer staging regions and a smaller read arena, compared before a run.
+# Short of pinned memory: fewer staging regions and a smaller read arena,
+# compared before a run.
 lean = pipe.tuned(
     forebay.Tuning(
         image=forebay.tuning.Image(staging_buffers=3),
@@ -20,4 +25,6 @@ lean = pipe.tuned(
     )
 )
 pinned = forebay.resources.Place.PINNED
-print(f"pinned: {rep.total(pinned) / 1e6:.0f} MB -> {lean.resources().total(pinned) / 1e6:.0f} MB")
+print(
+    f"pinned: {rep.total(pinned) / 1e6:.0f} MB -> {lean.resources().total(pinned) / 1e6:.0f} MB"
+)

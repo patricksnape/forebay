@@ -1,5 +1,5 @@
-# Two experiments in one process on one GPU. Each running pipeline owns its threads and buffers, so
-# the two split the machine's threads.
+# Two experiments in one process on one GPU. Each running pipeline owns its
+# threads and buffers, so the two split the machine's threads.
 import torch
 
 import forebay
@@ -17,7 +17,12 @@ def pipe(seed: int, threads: int) -> forebay.Pipeline:
             forebay.HFlip(),
             forebay.Normalize((0.5,) * 3, (0.25,) * 3),
         )
-        .to_torch("cuda:0", tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=threads)))
+        .to_torch(
+            "cuda:0",
+            tuning=forebay.Tuning(
+                loader=forebay.tuning.Loader(threads=threads)
+            ),
+        )
     )
 
 
@@ -30,7 +35,8 @@ def used_mb() -> float:
 half = max(cores() // 2, 1)
 # Experiments A and B have different seeds, so different orders and draws.
 a, b = pipe(0, half), pipe(1, half)
-torch.zeros(1, device="cuda")  # create the CUDA context first: it is not a pipeline's memory
+# create the CUDA context first: it is not a pipeline's memory
+torch.zeros(1, device="cuda")
 before = used_mb()
 ia = iter(a)
 (_, xa) = next(ia)
@@ -46,8 +52,14 @@ for _ in range(20):  # one training loop that steps both models
 ia.close(), ib.close()
 print("machine threads:", cores())
 for name, p in (("A", a), ("B", b)):
-    line = [x for x in p.explain(print_report=False).summary if x.startswith("decode:")][0]
-    print(name, "ran", line.split("; ")[-1].split(" decode")[0], "decode threads")
+    line = [
+        x
+        for x in p.explain(print_report=False).summary
+        if x.startswith("decode:")
+    ][0]
+    print(
+        name, "ran", line.split("; ")[-1].split(" decode")[0], "decode threads"
+    )
 same_rows = bool((xa["row"] == xb["row"]).all())
 assert not same_rows  # (other seeds: other rows)
 print("last step, same rows:", same_rows)

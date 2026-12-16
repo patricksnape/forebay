@@ -6,7 +6,8 @@ ds = forebay.Dataset("data/imb")
 
 
 def table(**plan: Any) -> None:
-    """Print the uses of each kind and origin in epoch 0 under the plan options `plan`."""
+    """Print the uses of each kind and origin in epoch 0 under the plan options
+    `plan`."""
     pipe = (
         forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
         .image()
@@ -30,11 +31,20 @@ def table(**plan: Any) -> None:
 print("as stored")
 table()
 print("Balance('kind') * Mixture('origin', proportion={'internal': 0.5})")
-table(weights=forebay.Balance("kind") * forebay.Mixture("origin", proportion={"internal": 0.5}))
-print("Balance('kind') * Mixture('origin', repeat={'internal': 3}), no epoch_size")
-table(weights=forebay.Balance("kind") * forebay.Mixture("origin", repeat={"internal": 3}))
+table(
+    weights=forebay.Balance("kind")
+    * forebay.Mixture("origin", proportion={"internal": 0.5})
+)
+print(
+    "Balance('kind') * Mixture('origin', repeat={'internal': 3}), no epoch_size"
+)
+table(
+    weights=forebay.Balance("kind")
+    * forebay.Mixture("origin", repeat={"internal": 3})
+)
 print("the same with epoch_size=400")
 table(
-    weights=forebay.Balance("kind") * forebay.Mixture("origin", repeat={"internal": 3}),
+    weights=forebay.Balance("kind")
+    * forebay.Mixture("origin", repeat={"internal": 3}),
     epoch_size=400,
 )

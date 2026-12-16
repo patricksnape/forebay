@@ -3,7 +3,8 @@ import os
 
 import forebay
 
-# A folder of videos, read in place with no ingest step. Labels come from the first sub-directory.
+# A folder of videos, read in place with no ingest step. Labels come from the
+# first sub-directory.
 folder = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
 plan = forebay.Plan(folder, global_batch_size=4, seed=0)
 pipe = (
@@ -28,10 +29,13 @@ for step, batch in itertools.islice(pipe, 2):
         batch["frame"][0].tolist(),
     )
 
-# The same videos indexed once. Indexing writes a manifest and a media index per file, and the files
-# stay where they are.
+# The same videos indexed once. Indexing writes a manifest and a media index per
+# file, and the files stay where they are.
 forebay.index.files(
-    "data/vds_demo", "data/videos/**/*.mp4", path=forebay.index.PARENT, column="media"
+    "data/vds_demo",
+    "data/videos/**/*.mp4",
+    path=forebay.index.PARENT,
+    column="media",
 )
 indexed = forebay.Dataset("data/vds_demo")
 print(sorted(os.listdir("data/vds_demo")))

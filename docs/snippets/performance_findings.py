@@ -1,8 +1,11 @@
-# Read explain() as data: its findings come with a kind, in order of estimated gain.
+# Read explain() as data: its findings come with a kind, in order of estimated
+# gain.
 import forebay
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0))
+    forebay.Pipeline(
+        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+    )
     .image()
     .transform(
         forebay.RandomResizedCrop(224),
@@ -12,13 +15,17 @@ pipe = (
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
-    batch["image"].mean()  # a training step that costs nothing, so the loader is the limit
+    # a training step that costs nothing, so the loader is the limit
+    batch["image"].mean()
     if step == 40:
         break
 
 report = pipe.explain(print_report=False)
 print(
-    "loader_bound:", report.loader_bound, "| kinds:", [k.value for k in forebay.options.FindingKind]
+    "loader_bound:",
+    report.loader_bound,
+    "| kinds:",
+    [k.value for k in forebay.options.FindingKind],
 )
 for f in report.findings:
     print(f"[{f.kind.value:7}] gain {f.gain:.1f}  {f.title}")

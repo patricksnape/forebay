@@ -11,8 +11,10 @@ pipe = (
 )
 
 for step, batch in pipe:
-    t = batch["image"]  # a forebay GpuTensor, which prints its shape, dtype, strides and nbytes
+    # a forebay GpuTensor, which prints its shape, dtype, strides and nbytes
+    t = batch["image"]
     print(t)
-    x = cp.from_dlpack(t)  # zero-copy, and CuPy's current stream waits for the batch
+    # zero-copy, and CuPy's current stream waits for the batch
+    x = cp.from_dlpack(t)
     print(type(x).__name__, x.dtype, x.shape, float(x.mean()))
     break

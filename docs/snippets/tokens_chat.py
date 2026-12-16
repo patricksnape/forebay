@@ -8,13 +8,28 @@ from transformers import PreTrainedTokenizerFast
 import forebay
 from forebay import writer
 
-# A toy word-level tokenizer and chat template, so that the example needs no download: any chat model's tokenizer
-# (transformers.AutoTokenizer.from_pretrained(...)) works, with its own template.
-words = ["[UNK]", "[EOS]", "<user>", "<assistant>", "hi", "hello", "bye", "goodbye"]
-backend = Tokenizer(models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="[UNK]"))
+# A toy word-level tokenizer and chat template, so that the example needs no
+# download: any chat model's tokenizer
+# (transformers.AutoTokenizer.from_pretrained(...)) works, with its own
+# template.
+words = [
+    "[UNK]",
+    "[EOS]",
+    "<user>",
+    "<assistant>",
+    "hi",
+    "hello",
+    "bye",
+    "goodbye",
+]
+backend = Tokenizer(
+    models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="[UNK]")
+)
 backend.pre_tokenizer = pre_tokenizers.Whitespace()
 tokenizer = PreTrainedTokenizerFast(
-    tokenizer_object=backend, eos_token="[EOS]", additional_special_tokens=["<user>", "<assistant>"]
+    tokenizer_object=backend,
+    eos_token="[EOS]",
+    additional_special_tokens=["<user>", "<assistant>"],
 )
 template = (
     "{% for m in messages %}{% if m['role'] == 'user' %}<user> {{ m['content'] }} "
@@ -34,12 +49,17 @@ with open("data/chat.jsonl", "w") as f:
         f.write(json.dumps({"messages": conversation}) + "\n")
 
 indexed = forebay.index.tokenize(
-    "data/chat-tok", "data/chat.jsonl", tokenizer, column=forebay.index.Chat("messages", template)
+    "data/chat-tok",
+    "data/chat.jsonl",
+    tokenizer,
+    column=forebay.index.Chat("messages", template),
 )
 plan = forebay.Plan(indexed.dataset, global_batch_size=4, seed=0)
 pipe = (
     forebay.Pipeline(plan)
-    .tokens(seq_len=64, packing=forebay.DocumentPacking(pad_id=0), loss_mask=True)
+    .tokens(
+        seq_len=64, packing=forebay.DocumentPacking(pad_id=0), loss_mask=True
+    )
     .to_numpy()
 )
 pipe.check()
@@ -47,7 +67,8 @@ step, batch = next(iter(pipe))
 targets, mask = batch["tokens"][:, 1:], batch["loss_mask"]
 print("counted ids:", [words[i] for i in targets[0][mask[0] == 1][:4]])
 
-# Rendered ids and assistant masks from a dataset (a TRL-processed split, or any iterable of dicts).
+# Rendered ids and assistant masks from a dataset (a TRL-processed split, or any
+# iterable of dicts).
 rows = tokenizer.apply_chat_template(
     [conversation] * 500,
     chat_template=template,
@@ -66,7 +87,9 @@ indexed = forebay.index.from_loader(
 plan = forebay.Plan(indexed.dataset, global_batch_size=4, seed=0)
 pipe = (
     forebay.Pipeline(plan)
-    .tokens(seq_len=64, packing=forebay.DocumentPacking(pad_id=0), loss_mask=True)
+    .tokens(
+        seq_len=64, packing=forebay.DocumentPacking(pad_id=0), loss_mask=True
+    )
     .to_numpy()
 )
 step, again = next(iter(pipe))

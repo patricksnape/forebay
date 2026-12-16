@@ -24,24 +24,30 @@ device = "cuda:0" if torch.cuda.is_available() else "cpu"
 amp_dtype = torch.float16 if device != "cpu" else torch.bfloat16
 torch.manual_seed(0)
 
-# --- data: every 8th toy image is held out for evaluation, and both sets are indexed in place ----
-# The paths are absolute, because relative paths would resolve against the dataset.
+# --- data: every 8th toy image is held out, and both sets are indexed in place
+# The paths are absolute: relative ones would resolve against the dataset.
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 forebay.index.files(
-    "data/train_ds", [f for i, f in enumerate(files) if i % 8], path=forebay.index.PARENT
+    "data/train_ds",
+    [f for i, f in enumerate(files) if i % 8],
+    path=forebay.index.PARENT,
 )
 forebay.index.files(
-    "data/val_ds", [f for i, f in enumerate(files) if i % 8 == 0], path=forebay.index.PARENT
+    "data/val_ds",
+    [f for i, f in enumerate(files) if i % 8 == 0],
+    path=forebay.index.PARENT,
 )
 
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
-BATCH, SIZE, RESIZE = 32, 64, 73  # (RESIZE: the evaluation short side before the centre crop)
+# (RESIZE: the evaluation short side before the centre crop)
+BATCH, SIZE, RESIZE = 32, 64, 73
 
 
 def train_pipe() -> forebay.Pipeline:
+    # shuffled, endless
     plan = forebay.Plan(
         forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0
-    )  # shuffled, endless
+    )
     return (
         forebay.Pipeline(plan)
         .image()
@@ -56,8 +62,8 @@ def train_pipe() -> forebay.Pipeline:
 
 
 def eval_pipe() -> forebay.Pipeline:
-    # Every image once per pass: 32 images in batches of 24 and 8, as Last.PARTIAL allows a smaller
-    # last batch.
+    # Every image once per pass: 32 images in batches of 24 and 8, as
+    # Last.PARTIAL allows a smaller last batch.
     plan = forebay.Plan(
         forebay.Dataset("data/val_ds"),
         global_batch_size=24,
@@ -68,7 +74,11 @@ def eval_pipe() -> forebay.Pipeline:
     return (
         forebay.Pipeline(plan)
         .image()
-        .transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(*STATS))
+        .transform(
+            forebay.Resize(RESIZE),
+            forebay.CenterCrop(SIZE),
+            forebay.Normalize(*STATS),
+        )
         .to_torch(device, max_failures=0)
     )
 
@@ -76,7 +86,10 @@ def eval_pipe() -> forebay.Pipeline:
 def make_model() -> nn.Module:
     def block(i: int, o: int) -> nn.Sequential:
         return nn.Sequential(
-            nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(), nn.MaxPool2d(2)
+            nn.Conv2d(i, o, 3, padding=1),
+            nn.BatchNorm2d(o),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
         )
 
     return nn.Sequential(
@@ -111,7 +124,8 @@ def fit(
     """
     model = make_model()
     opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
-    scaler = torch.amp.GradScaler("cuda", enabled=device != "cpu")  # fp16 needs it, bf16 does not
+    # fp16 needs it, bf16 does not
+    scaler = torch.amp.GradScaler("cuda", enabled=device != "cpu")
     train, val = train_pipe(), eval_pipe()
     steps_per_epoch = train.steps_per_epoch(0)
     if resume:
@@ -119,7 +133,8 @@ def fit(
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
         scaler.load_state_dict(ck["scaler"])
-        train.load_state_dict(ck["data"])  # the data continues at the checkpoint's step
+        # the data continues at the checkpoint's step
+        train.load_state_dict(ck["data"])
         print(
             f"resumed at step {ck['data']['step']} (epoch {ck['data']['step'] // steps_per_epoch})"
         )

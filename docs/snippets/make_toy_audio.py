@@ -1,6 +1,6 @@
-# Toy audio: 120 mono 8 kHz FLAC clips of 1 to 12 seconds, one tone each, indexed in place as the
-# dataset data/asr with their durations.
-# The files are listed with absolute paths, because relative paths resolve against the dataset
+# Toy audio: 120 mono 8 kHz FLAC clips of 1 to 12 seconds, one tone each,
+# indexed in place as the dataset data/asr with their durations. The files are
+# listed with absolute paths, because relative paths resolve against the dataset
 # directory.
 import os
 import subprocess

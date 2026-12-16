@@ -4,8 +4,9 @@ import numpy as np
 
 import forebay
 
-# Each pair of rows is a "clean" and a "final" render that share one flow file. The flow files have
-# a 12-byte header before their float32 payload, like a Middlebury .flo.
+# Each pair of rows is a "clean" and a "final" render that share one flow file.
+# The flow files have a 12-byte header before their float32 payload, like a
+# Middlebury .flo.
 root = "data/ing_table"
 os.makedirs(root, exist_ok=True)
 for i in range(4):
@@ -16,22 +17,39 @@ for i in range(4):
             f.write(np.full((4, 4), 10 * i, np.float32).tobytes())
 
 rows = [
-    {"img": f"{kind}{i}.bin", "flow": f"flow{i}.bin", "pass": kind, "scene": f"s{i}"}
+    {
+        "img": f"{kind}{i}.bin",
+        "flow": f"flow{i}.bin",
+        "pass": kind,
+        "scene": f"s{i}",
+    }
     for i in range(4)
     for kind in ("clean", "final")
 ]
 forebay.index.table(
-    root, rows, files={"img": forebay.index.File(), "flow": forebay.index.File(offset=12)}
+    root,
+    rows,
+    files={"img": forebay.index.File(), "flow": forebay.index.File(offset=12)},
 )
 
 ds = forebay.Dataset(root)
-print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
+print(
+    sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows"
+)
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE))
+    forebay.Pipeline(
+        forebay.Plan(
+            ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE
+        )
+    )
     .tensor("img", forebay.DType.FLOAT32, (4, 4))
     .tensor("flow", forebay.DType.FLOAT32, (4, 4))
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
-    print(batch["img"].shape, batch["img"][:, 0, 0].tolist(), batch["flow"][:, 0, 0].tolist())
+    print(
+        batch["img"].shape,
+        batch["img"][:, 0, 0].tolist(),
+        batch["flow"][:, 0, 0].tolist(),
+    )
     break

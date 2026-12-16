@@ -7,20 +7,36 @@ from forebay import writer
 
 os.makedirs("data", exist_ok=True)
 vectors = np.arange(24, dtype=np.float32).reshape(8, 3)
-with writer.Writer("data/random-vectors", {"x": writer.Blob()}, overwrite=True) as output:
+with writer.Writer(
+    "data/random-vectors", {"x": writer.Blob()}, overwrite=True
+) as output:
     output.write({"x": [row.tobytes() for row in vectors]})
-plan = forebay.Plan(forebay.Dataset("data/random-vectors"), global_batch_size=4, seed=0)
+plan = forebay.Plan(
+    forebay.Dataset("data/random-vectors"), global_batch_size=4, seed=0
+)
 
 
 def jitter(batch: forebay.Batch) -> forebay.Batch:
-    r = forebay.random.Random(batch["draw"])  # draws keyed by each sample's draw key
-    batch["x"] = batch["x"] * r.uniform(0.5, 1.5)[:, None]  # one factor per sample
+    # draws keyed by each sample's draw key
+    r = forebay.random.Random(batch["draw"])
+    # one factor per sample
+    batch["x"] = batch["x"] * r.uniform(0.5, 1.5)[:, None]
     return batch
 
 
-pipe = forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,)).map(jitter).to_numpy()
+pipe = (
+    forebay.Pipeline(plan)
+    .tensor("x", forebay.DType.FLOAT32, (3,))
+    .map(jitter)
+    .to_numpy()
+)
 step, batch = next(iter(pipe))
-again = forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,)).map(jitter).to_numpy()
+again = (
+    forebay.Pipeline(plan)
+    .tensor("x", forebay.DType.FLOAT32, (3,))
+    .map(jitter)
+    .to_numpy()
+)
 same = np.array_equal(batch["x"], next(iter(again))[1]["x"])
 assert same
 print("the same draws on a second run:", same)

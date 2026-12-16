@@ -7,7 +7,9 @@ primed = "data/vds_gop"
 def decoded_per_shown(uri: str, align: forebay.Align) -> float:
     """How many frames the plan decodes for each frame it shows."""
     pipe = (
-        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=0))
+        forebay.Pipeline(
+            forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=0)
+        )
         .video(frames=8, align=align)
         .transform(forebay.Resize((64, 64)))
     )
@@ -19,10 +21,12 @@ for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
         f"source, GOP 2 s, {align.name:8}: {decoded_per_shown(src, align)} frames decoded per frame shown"
     )
 
-# Find the GOP that suits these clips: re-encode a sample at each candidate and count the decoded
-# frames.
+# Find the GOP that suits these clips: re-encode a sample at each candidate and
+# count the decoded frames.
 pipe = (
-    forebay.Pipeline(forebay.Plan(forebay.Dataset(src), global_batch_size=4, seed=0))
+    forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(src), global_batch_size=4, seed=0)
+    )
     .video(frames=8)
     .transform(forebay.Resize((64, 64)))
 )
@@ -35,8 +39,8 @@ spec = forebay.writer.Video(
 )
 print(forebay.gop.choose_gop(pipe, spec).text())
 
-# Prime with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded and its index
-# rebuilt.
+# Prime with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded
+# and its index rebuilt.
 forebay.prime(src, primed, transcode={"media": forebay.writer.Video(gop=0.5)})
 for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
     print(
