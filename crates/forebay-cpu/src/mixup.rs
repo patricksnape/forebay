@@ -3,8 +3,8 @@
 use forebay_plan::augment::{MixupSpec, mixup_params};
 use rayon::prelude::*;
 
-use crate::simd::multiversion;
 use crate::{FloatElem, Result};
+use forebay_core::simd::multiversion;
 
 /// One batch's mix: the images ([B, CT, H, W] contiguous) and the draws as the kernel's tables.
 struct Mix<'a, T> {

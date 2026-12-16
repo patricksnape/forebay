@@ -16,8 +16,8 @@ use forebay_plan::augment::{
 };
 use rayon::prelude::*;
 
-use crate::simd::multiversion;
 use crate::{FloatElem, Planes, Result, rand, randaugment};
+use forebay_core::simd::multiversion;
 
 /// ColorJitter's op codes (forebay_plan::augment's cj_order; 4: not applied).
 const BRIGHTNESS: i32 = 0;

@@ -196,7 +196,7 @@ fn main() -> R<()> {
                 e.insert(Decoder::new(ctx.clone(), codec, DecoderConfig::default())?)
             }
         };
-        let kept = forebay_engine::video_clip::decode_clip(dec, v, &plan, &mut buf)?;
+        let kept = forebay_video::video_clip::decode_clip(dec, v, &plan, &mut buf)?;
         drop(buf); // back to the arena
         t_dec += t.elapsed().as_secs_f64();
         frames += kept.len();

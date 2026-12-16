@@ -1849,6 +1849,7 @@ dependencies = [
 name = "forebay-cpu"
 version = "0.1.0-rc.3"
 dependencies = [
+ "forebay-core",
  "forebay-plan",
  "half",
  "rayon",
@@ -1865,26 +1866,18 @@ dependencies = [
 name = "forebay-engine"
 version = "0.1.0-rc.3"
 dependencies = [
- "arrow",
  "cudarc",
- "ffmpeg-sys-next",
- "forebay-codec",
  "forebay-core",
- "forebay-cpu",
  "forebay-gpu",
- "forebay-index",
  "forebay-io",
- "forebay-manifest",
  "forebay-plan",
  "forebay-runtime",
  "forebay-source",
  "futures",
  "libc",
- "md-5 0.10.6",
  "object_store 0.14.2",
  "thiserror 2.0.21",
  "tokio",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2025,6 +2018,7 @@ dependencies = [
  "forebay-source",
  "forebay-tensor",
  "forebay-tokens",
+ "forebay-video",
  "forebay-zarr",
  "futures",
  "libc",
@@ -2097,6 +2091,31 @@ dependencies = [
  "futures",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "forebay-video"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "ffmpeg-sys-next",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-index",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "libc",
+ "md-5 0.10.6",
+ "object_store 0.14.2",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

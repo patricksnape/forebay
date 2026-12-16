@@ -1,6 +1,6 @@
 [package]
 name = "forebay-core"
-description = "Memory arenas and refcounted buffers, measurement helpers and the CPU cache topology."
+description = "Memory arenas and refcounted buffers, measurement helpers, the CPU cache topology and run-time SIMD dispatch."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

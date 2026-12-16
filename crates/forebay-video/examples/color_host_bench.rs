@@ -1,10 +1,10 @@
 //! Host colour conversion throughput (one thread): `convert_host` (vectorised) vs
 //! `convert_host_reference` (per pixel), 4:2:0 and 4:4:4 sources to 224 x 224 planar RGB.
-//!     cargo run --release -p forebay-engine --example color_host_bench [sw sh]
+//!     cargo run --release -p forebay-video --example color_host_bench [sw sh]
 use std::time::Instant;
 
-use forebay_engine::video_color::{HostPlanes, convert_host, convert_host_reference};
 use forebay_gpu::{ColorParams, Matrix};
+use forebay_video::video_color::{HostPlanes, convert_host, convert_host_reference};
 
 type Convert =
     fn(HostPlanes<'_>, usize, usize, &mut [u8], usize, usize, bool, &ColorParams, Option<[f32; 4]>);

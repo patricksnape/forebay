@@ -192,7 +192,7 @@ fn check_planes(planes: &HostPlanes<'_>, sw: usize, sh: usize) {
     }
 }
 
-forebay_cpu::multiversion!(fn convert_rows[](
+forebay_core::multiversion!(fn convert_rows[](
     planes: &HostPlanes<'_>, g: &Geometry, out: &mut [u8], dw: usize, dh: usize, planar: bool,
     cp: &ColorParams) => convert_rows_body);
 

@@ -21,7 +21,6 @@ pub mod mixup;
 pub mod mosaic;
 pub mod rand;
 pub mod randaugment;
-pub mod simd;
 
 pub use elem::{FloatElem, WarpElem};
 pub use half;

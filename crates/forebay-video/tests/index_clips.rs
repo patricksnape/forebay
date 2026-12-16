@@ -90,8 +90,7 @@ fn clips_from_containers_match_ffmpeg() {
             let t0 = 0.05 + k as f64 * 0.25;
             let plan = forebay_index::plan_clip(&ix, t0, t0 + 0.7).unwrap();
             let mut buf = data[plan.range.start as usize..plan.range.end as usize].to_vec();
-            for f in forebay_engine::video_clip::decode_clip(&mut dec, v, &plan, &mut buf).unwrap()
-            {
+            for f in forebay_video::video_clip::decode_clip(&mut dec, v, &plan, &mut buf).unwrap() {
                 let mut host = vec![0u8; f.data.len()];
                 dec.stream()
                     .memcpy_dtoh(&f.data, host.as_mut_slice())

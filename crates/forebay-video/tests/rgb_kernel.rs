@@ -1,7 +1,7 @@
 //! GPU test: fused NV12->RGB(+resize) kernel output == CPU reference applied to the decoder's NV12
 //! (|diff| <= 1 for float rounding differences between GPU and CPU). FOREBAY_GPU_TESTS=1 only.
-use forebay_engine::video_color::nv12_to_rgb_reference;
 use forebay_gpu::{Codec, ColorParams, Decoder, DecoderConfig, Matrix, Output};
+use forebay_video::video_color::nv12_to_rgb_reference;
 use std::process::Command;
 
 fn decode_all(es: &[u8], cfg: DecoderConfig) -> Vec<(u32, u32, Vec<u8>)> {

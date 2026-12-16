@@ -1,12 +1,10 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack; host
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
-use forebay_engine::{
-    Align, AudioOut, Crops, Short, SourceKind, Spacing, VideoConfig, VideoLane as VLane, VideoUnits,
-};
 use forebay_image::image::PreparedImage;
 use forebay_image::image::{
     Extra, ExtraCodec, ImageClips, ImageConfig, ImageLane as Lane, Resize, Source,
 };
+use forebay_plan::Align;
 use forebay_plan::Shuffle;
 use forebay_runtime::Rank;
 use forebay_runtime::device::{DType, DeviceTensor};
@@ -14,6 +12,9 @@ use forebay_source::example::{FailedStep, Policy};
 use forebay_source::{Engine, Start, Stop};
 use forebay_tensor::tensor::{
     PreparedTensor, TensorCodec, TensorConfig, TensorLane as TLane, TensorSpec,
+};
+use forebay_video::video::{
+    AudioOut, Crops, Short, SourceKind, Spacing, VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -2142,7 +2143,7 @@ fn video_cfg(
     whole: bool,
     unit_clamp: Option<Vec<(f64, f64)>>,
     blob: &str,
-) -> PyResult<forebay_engine::video::VideoConfig> {
+) -> PyResult<forebay_video::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
     cfg.unit_clamp = unit_clamp.map(std::sync::Arc::new);
     cfg.blob = blob.into();
@@ -2156,8 +2157,8 @@ fn video_cfg(
     });
     cfg.crop_jitter = crop_jitter;
     cfg.fit = match fit {
-        "squash" => forebay_engine::video::Fit::Squash,
-        "contain" => forebay_engine::video::Fit::Contain,
+        "squash" => forebay_video::video::Fit::Squash,
+        "contain" => forebay_video::video::Fit::Contain,
         f => {
             return Err(PyValueError::new_err(format!(
                 "fit {f:?}: 'squash' or 'contain'"
@@ -2224,7 +2225,7 @@ fn video_cfg(
                     "feats: rate > 0 (or None), rows > 0 and a non-empty row shape",
                 ));
             }
-            Ok(forebay_engine::FeatOut {
+            Ok(forebay_video::video::FeatOut {
                 column,
                 rate,
                 row_bytes: per as usize * dtype.size(),
@@ -2299,7 +2300,7 @@ fn video_cfg(
 /// What a video lane will read and decode, without a GPU (same arguments as VideoLane; resolve reads the media indexes).
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoPlanner {
-    planner: forebay_engine::video::VideoPlanner,
+    planner: forebay_video::video::VideoPlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -2466,7 +2467,7 @@ impl VideoPlanner {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let planner = py
-            .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
+            .detach(|| forebay_video::video::VideoPlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(VideoPlanner { planner, len })

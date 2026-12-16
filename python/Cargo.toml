@@ -24,6 +24,7 @@ forebay-manifest = { workspace = true }
 forebay-gpu = { workspace = true }
 forebay-engine = { workspace = true }
 forebay-image = { workspace = true }
+forebay-video = { workspace = true }
 forebay-runtime = { workspace = true }
 forebay-plan = { workspace = true, features = ["python"] }
 forebay-codec = { workspace = true, features = ["image"] }

@@ -11,6 +11,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+forebay-core = { workspace = true }
 forebay-plan = { workspace = true }
 rayon = "1"
 half = "2"

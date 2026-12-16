@@ -202,7 +202,7 @@ pub struct VideoConfig {
     /// pool and clips are composed from it (several clips of a video per read). With aspect
     /// buckets and no rule, batches are Homogeneous over the buckets.
     pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
-    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// GPU decoded pool (bytes; 0: off; see crate::video_pool): a clip's shown frames, decoded
     /// once at full resolution, serve every later use of the same frames of the same video (its own

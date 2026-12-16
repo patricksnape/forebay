@@ -4,9 +4,8 @@
 //!              [--frames 16] [--stride 2 | --fps 8] [--size 224] [--steps 30] [--sessions 1]
 //!              [--folder] [--align keyframe] [--segments LEN] [--short skip] [--buckets F:H:W,F:H:W]
 //!              [--no-index-cache] [--cpu N (libavcodec workers; --sessions 0 = CPU only)] [--dump FILE]
-use forebay_engine::{
-    Align, Crops, Short, SourceKind, Spacing, VideoConfig, VideoLane, VideoUnits,
-};
+use forebay_plan::Align;
+use forebay_video::video::{Crops, Short, SourceKind, Spacing, VideoConfig, VideoLane, VideoUnits};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

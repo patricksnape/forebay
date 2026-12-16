@@ -8,7 +8,7 @@ use forebay_plan::augment::{MosaicTables, mosaic_hsv_tables};
 use rayon::prelude::*;
 
 use crate::Result;
-use crate::simd::multiversion;
+use forebay_core::simd::multiversion;
 
 /// One batch's composition inputs.
 struct Compose<'a> {

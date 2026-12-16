@@ -154,7 +154,7 @@ The failure workloads fail about 1% of their samples at fixed rows, except `audi
 
 ## Which workloads exercise which code
 
-Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-image/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
+Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-image/src`, `crates/forebay-video/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
 in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
 change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
 starts with `image`, and so on.
@@ -182,9 +182,10 @@ starts with `image`, and so on.
 | `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
 | `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
 | `Pipeline._iter_patches`; `PatchLane`; `forebay-image` `patch.rs` | `patches*` |
-| `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
+| `Pipeline._iter_video`; `VideoLane`; `forebay-video` `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
-| engine `video_cpu.rs` and `forebay_codec::libav` (`CpuDecoder`: libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
+| `forebay-video` `video_cpu.rs` and `forebay_codec::libav` (`CpuDecoder`: libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
+| `forebay-core` `simd.rs` (`multiversion!`: the instruction set of the CPU stages and the video colour conversion) | `image-cpu`, `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
 | `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`, `size_columns`), `tuning.rs`, `trace.rs` (spans) | every workload |

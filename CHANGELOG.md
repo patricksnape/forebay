@@ -555,6 +555,13 @@ All notable changes to forebay are recorded here. The format follows
   `forebay_image::Error`. `forebay_engine::quiesce` no longer stops the image lanes' GPU library decodes: call
   `forebay_image::image::quiesce_gpu_decodes` after it. Like `forebay-engine`, `forebay-image` needs libjpeg-turbo
   and FFmpeg and is not in the workspace's default members.
+- The video lane moves from `forebay-engine` to the new `forebay-video` crate: `forebay_engine::video::X` (and the
+  root's `VideoLane`, `VideoBatch`, `VideoConfig`, `VideoUnits`, `AudioOut`, `FeatOut`, `Crops`, `Facts`, `Short`,
+  `SourceKind`, `Spacing`) is `forebay_video::video::X`, and `forebay_engine::video_clip` and `video_color` are
+  `forebay_video::video_clip` and `video_color`. Its errors are `forebay_video::Error`. `forebay-video` needs FFmpeg
+  and is not in the workspace's default members. The run-time selection of CPU code's instruction set moves from
+  `forebay-cpu` to `forebay-core`: `forebay_cpu::simd::X` and `forebay_cpu::multiversion!` are `forebay_core::simd::X`
+  and `forebay_core::multiversion!`.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

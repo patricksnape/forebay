@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         t_audio += ta.elapsed().as_secs_f64();
-        let kept = forebay_engine::video_clip::decode_clip(dec, v, &plan, &mut buf)?;
+        let kept = forebay_video::video_clip::decode_clip(dec, v, &plan, &mut buf)?;
         t_dec += t.elapsed().as_secs_f64();
         frames += kept.len();
         if let Some(dir) = &verify_dir {

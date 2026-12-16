@@ -1,5 +1,5 @@
-//! Run-time selection of the per-image bodies' instruction set ([`multiversion!`]), also used by
-//! other crates' CPU code (forebay_engine's host colour conversion of video frames).
+//! Run-time selection of CPU code's instruction set ([`multiversion!`]): forebay-cpu's per-image bodies and
+//! forebay-video's host colour conversion of video frames.
 
 /// Whether this CPU runs the AVX2 + FMA bodies (x86-64; detected once, then cached by std).
 #[cfg(target_arch = "x86_64")]
@@ -16,7 +16,7 @@ pub fn avx2_fma() -> bool {
 /// (a `mul_add` there becomes a libm call).
 ///
 /// ```ignore
-/// forebay_cpu::multiversion!(pub fn scale[](x: &mut [f32], k: f32) => scale_body);
+/// forebay_core::multiversion!(pub fn scale[](x: &mut [f32], k: f32) => scale_body);
 /// #[inline(always)]
 /// fn scale_body(x: &mut [f32], k: f32) {
 ///     for v in x {

@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         f.seek(SeekFrom::Start(plan.range.start))?;
         f.read_exact(&mut buf)?;
         bytes += buf.len() as u64;
-        let kept = forebay_engine::video_clip::decode_clip(&mut dec, v, &plan, &mut buf)?;
+        let kept = forebay_video::video_clip::decode_clip(&mut dec, v, &plan, &mut buf)?;
         fed += plan.video.len();
         let got = kept.len();
         for fr in kept {

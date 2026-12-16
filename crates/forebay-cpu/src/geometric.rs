@@ -8,8 +8,8 @@
 use forebay_plan::augment::{GeoOp, GeoParams, WARP_PARAMS, WarpFlag, geometric_params};
 use rayon::prelude::*;
 
-use crate::simd::multiversion;
 use crate::{Planes, Result, WarpElem};
+use forebay_core::simd::multiversion;
 
 /// A stage's geometric ops.
 #[derive(Clone, Debug)]

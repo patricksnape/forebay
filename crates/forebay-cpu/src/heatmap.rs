@@ -5,7 +5,7 @@
 use rayon::prelude::*;
 
 use crate::Result;
-use crate::simd::multiversion;
+use forebay_core::simd::multiversion;
 
 /// The heatmap encoder's options (forebay.heatmap.Heatmaps, resolved for a batch's sizes).
 #[derive(Clone, Debug)]

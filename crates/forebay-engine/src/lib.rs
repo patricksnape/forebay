@@ -1,28 +1,15 @@
-//! forebay lanes: everything that feeds one GPU. A lane pulls the planner's items ahead of time,
-//! reads their bytes through the forebay-io scheduler, decodes on its own CPU threads and GPU
-//! stream, and hands out finished device batches that carry a ready event (no host sync).
-//!
-//! It holds the video lane ([`video::VideoLane`]) and the stage executors ([`augment_exec`], [`geometric_exec`],
-//! [`kernel_exec`]); the image lane is forebay-image's.
+//! forebay's stage executors: the fused augment stage ([`augment_exec`]), the geometric targets
+//! ([`geometric_exec`]) and declarative Triton launches ([`kernel_exec`]) run from Rust on the GPU, and the
+//! offsets' uploads ([`offsets`]).
 pub mod augment_exec;
 mod exec_buf;
 pub mod geometric_exec;
 pub mod kernel_exec;
 pub mod offsets;
-pub mod video;
-pub mod video_clip;
-pub mod video_color;
-mod video_cpu;
-pub(crate) mod video_pool;
-mod video_source;
 
 pub use exec_buf::quiesce;
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;
-pub use video::{
-    AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
-    VideoLane, VideoUnits,
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
