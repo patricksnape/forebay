@@ -1,6 +1,6 @@
 """RAFT's optical-flow training input on Sintel, loaded with forebay.
 
-Each sample is an image pair with its flow. `.augment` applies RAFT's spatial
+Each sample is an image pair with its flow. `.transform` applies RAFT's spatial
 augmentation and, optionally, its photometric augmentation, and moves the flow
 through the same geometry as the images.
 """

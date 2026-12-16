@@ -3,7 +3,7 @@ webdataset shards.
 
 `forebay.index.shards` indexes the tars in place, so each sample is a byte range
 into a shard. The image lane makes OpenCLIP's crop (a random resized crop for
-training, a short-side resize and centre crop for evaluation), `.augment`
+training, a short-side resize and centre crop for evaluation), `.transform`
 applies CLIP's normalisation, and `.text` tokenizes the captions with
 open_clip's tokenizer.
 """

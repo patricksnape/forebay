@@ -135,7 +135,7 @@ if hasattr(_forebay, "quiesce"):
 from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
-#: A geometric op (.geometric / .augment), and the ops .augment takes in total (in this order: geometric,
+#: A geometric op (.transform), and the ops .transform takes in total (in this order: geometric,
 #: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize,
 #: RandomErasing, Occlude).
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
@@ -3231,7 +3231,7 @@ class Pipeline:
     def heatmaps(self, hm: Heatmaps) -> Pipeline:
         """Render landmark points as Gaussian heatmaps, with a `forebay.heatmap.Heatmaps` spec.
 
-        The stage reads the points in `batch[hm.column]`, `[B, K, 2]` or `[B, T, K, 2]` after `.augment`, and writes
+        The stage reads the points in `batch[hm.column]`, `[B, K, 2]` or `[B, T, K, 2]` after `.transform`, and writes
         `batch[hm.out]`, float32 `[B, K, H / stride, W / stride]` (with `T` after `B` for clips), where `(H, W)` is the
         size of `batch[hm.image]`. The Gaussians can be stretched along contours. The work is one GPU kernel, or native
         code on a CPU pipeline, and runs as a map stage.
@@ -3247,7 +3247,7 @@ class Pipeline:
         return replace(self, _maps=self._maps + (HeatmapStage(hm),))
 
     def mixup(self, mx: Mixup) -> Pipeline:
-        """Apply timm Mixup / CutMix (`forebay.mixup.Mixup`) on `batch[mx.column]` after `.augment`.
+        """Apply timm Mixup / CutMix (`forebay.mixup.Mixup`) on `batch[mx.column]` after `.transform`.
 
         Gives mixed images and `batch[mx.out]` soft targets `[B, num_classes]`; draws keyed by the draw key of the
         local batch's first sample (deterministic, resumable). Runs as a `.map` stage.

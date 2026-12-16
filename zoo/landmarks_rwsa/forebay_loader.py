@@ -3,8 +3,8 @@
 Each unit is one face: its image's row and RwSa's crop box from the tsv. The
 image lane reads each face as a one-frame clip, so only the face box is decoded
 (a libjpeg-turbo region decode with DCT scaling). A map stage moves the
-landmarks into the crop, `.augment` runs RwSa's whole augmentation in the fused
-kernels, and `.heatmaps` draws the heatmap labels on the GPU.
+landmarks into the crop, `.transform` runs RwSa's whole augmentation in the
+fused kernels, and `.heatmaps` draws the heatmap labels on the GPU.
 
 The batch holds:
 

@@ -1,7 +1,7 @@
 """The timm ImageNet training input, loaded with forebay.
 
 The image lane does timm's random resized crop and flip while decoding.
-`.augment` runs RandAugment on the lane's uint8 crops, then Normalize and
+`.transform` runs RandAugment on the lane's uint8 crops, then Normalize and
 RandomErasing in the fused kernels. `.mixup` mixes the batch and makes the soft
 targets.
 """

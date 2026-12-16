@@ -7,7 +7,7 @@ batches 64.
 
 forebay: the same Lance dataset, indexed in place. Its images are a plain binary column in Lance's legacy
 file format, so the manifest gives each PNG as a byte range and nothing is copied. The image lane decodes,
-and `.augment` flips and normalises on the GPU. forebay codes the string label by its sorted class names,
+and `.transform` flips and normalises on the GPU. forebay codes the string label by its sorted class names,
 which are the recipe's `CLASSES`.
 
 Data: the [CINIC-10 Lance dataset on Kaggle](https://www.kaggle.com/datasets/vipulmaheshwarii/cinic-10-lance-dataset)

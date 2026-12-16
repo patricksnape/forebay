@@ -3,7 +3,7 @@
 The dataset is read in place: its manifest gives each row's JPEG as a byte range
 in the Lance file. The image lane decodes each image at full size and resizes it
 to 128 x 128 on its CPU threads, whose filter is torchvision's antialiased
-bilinear, and `.augment` normalises it on the GPU. The text stage takes the
+bilinear, and `.transform` normalises it on the GPU. The text stage takes the
 longest of the image's captions and tokenises it with bert-base-cased in Rust,
 and a map stage adds the attention mask and token types that BERT takes.
 

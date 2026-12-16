@@ -2,7 +2,7 @@
 
 Each unit is a face track with its box, and the video lane crops each clip to
 the box with jitter. A map stage gathers each frame's 68 landmarks into output
-pixels, and `.augment` applies STAR's geometric augmentation with one draw per
+pixels, and `.transform` applies STAR's geometric augmentation with one draw per
 clip, moving the landmarks with it. The batch holds:
 
 - `batch["video"]` (`batch["image"]` from `pipeline_frames`): the face clips;

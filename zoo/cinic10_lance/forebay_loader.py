@@ -2,7 +2,7 @@
 
 The dataset is read in place: its manifest gives each row's PNG as a byte range
 in the Lance file, so nothing is copied. The image lane decodes the 32 x 32
-images, and `.augment` flips and normalises them on the GPU. The image lane
+images, and `.transform` flips and normalises them on the GPU. The image lane
 delivers the string label as codes numbering the sorted class names, which are
 the recipe's `CLASSES`.
 
