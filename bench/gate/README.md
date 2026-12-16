@@ -162,7 +162,7 @@ starts with `image`, and so on.
 | Code | Workloads |
 |---|---|
 | `Pipeline._timed`, `_pipelined`, `steps()`, the stats and the outer loop | every workload |
-| `Pipeline._iter_tokens`; `python/src/tokens.rs`; engine `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
+| `Pipeline._iter_tokens`; `python/src/tokens.rs`; `forebay-tokens` `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
 | plan `packing.rs` | `tokens-packed` |
 | `Pipeline._iter_tensors`; `TensorLane`; `forebay-tensor` `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric` |
 | `forebay-runtime` `rows.rs` `manifest_locs` | `tensor-*`, `image-tensor`, `image-geometric`, `tokens`, `tokens-packed` |

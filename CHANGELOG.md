@@ -532,6 +532,9 @@ All notable changes to forebay are recorded here. The format follows
   is gone: a build lists its decoders itself. The blob locations of a lane's columns are
   `forebay_runtime::rows::manifest_locs`. `forebay-tensor` builds without the CUDA toolkit or FFmpeg and is in the
   workspace's default members.
+- The token lane moves from `forebay-engine` to the new `forebay-tokens` crate: `forebay_engine::tokens::X` is
+  `forebay_tokens::tokens::X`, and its errors are `forebay_tokens::Error`. `forebay-tokens` builds without the CUDA
+  toolkit or FFmpeg and is in the workspace's default members.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

@@ -18,6 +18,7 @@ members = [
     "crates/forebay-source",
     "crates/forebay-pointcloud",
     "crates/forebay-tensor",
+    "crates/forebay-tokens",
     "crates/forebay-pipeline",
     "python",
 ]
@@ -37,6 +38,7 @@ default-members = [
     "crates/forebay-runtime",
     "crates/forebay-pointcloud",
     "crates/forebay-tensor",
+    "crates/forebay-tokens",
     "crates/forebay-pipeline",
 ]
 
@@ -67,6 +69,7 @@ forebay-runtime = { path = "crates/forebay-runtime", version = "=0.1.0-rc.3" }
 forebay-pointcloud = { path = "crates/forebay-pointcloud", version = "=0.1.0-rc.3" }
 forebay-source = { path = "crates/forebay-source", version = "=0.1.0-rc.3" }
 forebay-tensor = { path = "crates/forebay-tensor", version = "=0.1.0-rc.3" }
+forebay-tokens = { path = "crates/forebay-tokens", version = "=0.1.0-rc.3" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -1,12 +1,12 @@
 //! The token lane and its planner (LLM pretraining windows).
 use std::sync::Mutex;
 
-use forebay_engine::tokens::{
-    PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
-};
 use forebay_runtime::Rank;
 use forebay_runtime::device::Device;
 use forebay_source::{Engine, Start, Stop};
+use forebay_tokens::tokens::{
+    PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
 
@@ -43,7 +43,7 @@ fn token_cfg(
     manifest: Option<String>,
     column: &str,
     tuning: Option<&Bound<'_, PyDict>>,
-    docs: forebay_engine::tokens::DocSpec,
+    docs: forebay_tokens::tokens::DocSpec,
     fim: Option<Fim>,
     loss_mask: bool,
     packing: Option<i32>,
@@ -80,7 +80,7 @@ fn token_cfg(
     cfg.int64 = int64;
     cfg.last = crate::engine::parse_last(last)?;
     cfg.fim = fim.map(
-        |(rate, spm_rate, prefix, middle, suffix)| forebay_engine::tokens::FimSpec {
+        |(rate, spm_rate, prefix, middle, suffix)| forebay_tokens::tokens::FimSpec {
             rate,
             spm_rate,
             prefix,
@@ -198,7 +198,7 @@ impl TokenLane {
             manifest,
             column,
             tuning.as_ref(),
-            forebay_engine::tokens::DocSpec {
+            forebay_tokens::tokens::DocSpec {
                 eos,
                 cu_seqlens,
                 segment_ids,
@@ -357,7 +357,7 @@ impl TokenPlanner {
             manifest,
             column,
             tuning.as_ref(),
-            forebay_engine::tokens::DocSpec {
+            forebay_tokens::tokens::DocSpec {
                 eos,
                 cu_seqlens,
                 segment_ids,
@@ -375,20 +375,20 @@ impl TokenPlanner {
     }
 
     /// (documents, cut, lost) of a packing plan: its documents, those longer than a sample (cut to it), and the
-    /// cut ones that lose every supervised target to the cut (forebay_engine::tokens::cuts; reads the document
+    /// cut ones that lose every supervised target to the cut (forebay_tokens::tokens::cuts; reads the document
     /// index and the cut documents' loss masks).
     fn cuts(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
         let c = py
-            .detach(|| forebay_engine::tokens::cuts(&self.cfg))
+            .detach(|| forebay_tokens::tokens::cuts(&self.cfg))
             .map_err(err)?;
         Ok((c.documents, c.cut, c.lost))
     }
 
     /// Per source: (targets, supervised targets) of one pass over it in the stored order
-    /// (forebay_engine::tokens::supervision; reads the loss masks, and the ids when windows mask after eos).
+    /// (forebay_tokens::tokens::supervision; reads the loss masks, and the ids when windows mask after eos).
     fn supervision(&self, py: Python<'_>) -> PyResult<Vec<(u64, u64)>> {
         let v = py
-            .detach(|| forebay_engine::tokens::supervision(&self.cfg))
+            .detach(|| forebay_tokens::tokens::supervision(&self.cfg))
             .map_err(err)?;
         Ok(v.into_iter().map(|x| (x.targets, x.supervised)).collect())
     }
@@ -401,7 +401,7 @@ impl TokenPlanner {
 
     /// What the lane holds while it runs: its read arena, staging regions and output batches.
     fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        crate::engine::footprint_dicts(py, forebay_engine::tokens::footprint(&self.cfg))
+        crate::engine::footprint_dicts(py, forebay_tokens::tokens::footprint(&self.cfg))
     }
 
     /// The steps the lane reads ahead of the one it assembles.

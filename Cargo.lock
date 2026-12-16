@@ -1983,6 +1983,7 @@ dependencies = [
  "forebay-runtime",
  "forebay-source",
  "forebay-tensor",
+ "forebay-tokens",
  "futures",
  "libc",
  "object_store 0.13.2",
@@ -2034,6 +2035,24 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "forebay-tokens"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
  "thiserror 2.0.21",
  "tokio",
 ]
