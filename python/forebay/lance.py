@@ -7,9 +7,9 @@ ds = forebay.Dataset("s3://bucket/train.lance")
 
 Indexing adds a `_forebay` directory to the dataset, which records where each value is stored. Blob columns
 (`lance.blob.v2`) can be read in place, and so can plain binary columns of files in the legacy format (version 0.x).
-Plain binary columns of newer files cannot, because Lance encodes them in pages: store them as blob columns, or copy the
-dataset with [`forebay.prime`][forebay.prime]. Columns of numbers, booleans and strings, and lists of them, become
-attributes.
+Plain binary columns of newer files cannot, because Lance encodes them in pages: store them as blob columns, or copy
+the dataset with [`forebay.prime`][forebay.prime]. Columns of numbers, booleans and strings, and lists of them,
+become attributes.
 
 Needs pylance: `pip install 'forebay[lance]'`.
 """

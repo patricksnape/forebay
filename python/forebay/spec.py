@@ -506,9 +506,9 @@ class RepeatFactor(Term):
     )
     ```
 
-    A category that appears in a fraction `f` of the images has a repeat factor of `max(1, sqrt(thresh / f))`. Each image
-    is used as often as its rarest category asks for. No image is used less than once, so epochs become longer. This
-    matches detectron2's `RepeatFactorTrainingSampler`.
+    A category that appears in a fraction `f` of the images has a repeat factor of `max(1, sqrt(thresh / f))`. Each
+    image is used as often as its rarest category asks for. No image is used less than once, so epochs become
+    longer. This matches detectron2's `RepeatFactorTrainingSampler`.
 
     Args:
         attr: The column with each row's category, or its tags.
@@ -605,8 +605,8 @@ def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, e
 class Rule:
     """The base class of batch rules, for `Plan(rule=)`.
 
-    Use [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or [`PerBatch`][forebay.PerBatch]. Rules need a
-    window plan (`Plan(window=)`), which composes each batch from a pool of rows.
+    Use [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or [`PerBatch`][forebay.PerBatch].
+    Rules need a window plan (`Plan(window=)`), which composes each batch from a pool of rows.
 
     Args:
         attr: The column that the rule looks at. `None` uses the label.
@@ -753,8 +753,8 @@ class Intervals:
     )
     ```
 
-    The spans come from an annotation set added with `Annotator.from_table(start=, end=)`. Each span has the columns of its
-    annotation and those of its video, so filters, weights and rules can use both. See
+    The spans come from an annotation set added with `Annotator.from_table(start=, end=)`. Each span has the columns
+    of its annotation and those of its video, so filters, weights and rules can use both. See
     [Annotations](../guides/annotations.md).
 
     Args:
@@ -780,8 +780,8 @@ class TimeWindows:
         seconds: The length of a window, in seconds.
         stride: The time between the starts of two windows, in seconds. `None` places them back to back.
         within: The annotation set whose spans to cut. `None` cuts whole videos.
-        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window ends at the end of the
-            video or span. `None` means half of `seconds`."""
+        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window ends at the end of
+            the video or span. `None` means half of `seconds`."""
 
     seconds: float
     stride: float | None = None

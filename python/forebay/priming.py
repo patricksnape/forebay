@@ -31,22 +31,21 @@ pipe = forebay.Pipeline(
 
 Layout: `OUT/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
 `forebay.options.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
-epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous
-range. A blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes
-share) is stored once, at its first use; the other uses' slots are null. `OUT/_forebay` is the logical manifest: the dataset's rows (in the
-new order) pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row
-in the original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it).
-`OUT` may be local or `s3://` (`endpoint=`).
+epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous range. A
+blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes share) is stored
+once, at its first use; the other uses' slots are null. `OUT/_forebay` is the logical manifest: the dataset's rows
+(in the new order) pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
+original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it). `OUT` may be local or
+`s3://` (`endpoint=`).
 
 Transcodes per column, run on a worker pool: `forebay.writer.Image(codec, short_side / max_side, quality)` (JPEG /
 PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
-`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.writer.Video(gop, short_side, encoder)` (H.264 with a
-measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
-duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and
-compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
-`report.verify`; a failure publishes nothing (`VerifyFailed`). `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
-source, duplication).
-"""
+`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.writer.Video(gop, short_side, encoder)`
+(H.264 with a measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
+duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and compares
+them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones): `report.verify`; a failure
+publishes nothing (`VerifyFailed`). `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
+source, duplication). """
 from __future__ import annotations
 
 import concurrent.futures as cf
@@ -162,7 +161,9 @@ class PrimeKwargs(TypedDict, total=False):
 
 @dataclass
 class PrimeReport:
-    """What [`forebay.prime`][forebay.prime] or [`prime_for`][forebay.priming.prime_for] wrote, or would write in a dry run.
+    """What a prime wrote, or would write in a dry run.
+
+    [`forebay.prime`][forebay.prime] and [`prime_for`][forebay.priming.prime_for] return it.
 
     A value that several rows share is stored once, so the report distinguishes references from unique values.
 
@@ -174,10 +175,10 @@ class PrimeReport:
         source_bytes: The size of all referenced values in the source, counting shared ones each time.
         unique_bytes: The size of the unique values in the source.
         out_bytes: The size of the unique values as written, after re-encoding. 0 for a dry run.
-        stored_bytes: The size of the files on disk. It is larger than `out_bytes`, most of all when small values are stored
-            in small row groups. 0 for a dry run.
-        estimated_out_bytes: A dry run's estimate of `out_bytes`. It re-encodes a sample of the images, and counts videos at
-            their source size.
+        stored_bytes: The size of the files on disk. It is larger than `out_bytes`, most of all when small values
+            are stored in small row groups. 0 for a dry run.
+        estimated_out_bytes: A dry run's estimate of `out_bytes`. It re-encodes a sample of the images, and counts
+            videos at their source size.
         estimated_stored_bytes: A dry run's estimate of `stored_bytes`.
         transcoded: How each re-encoded column was encoded.
         out: The primed dataset's location.
@@ -348,9 +349,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     ```
 
     The result is an ordinary dataset, which `forebay.Dataset` opens. Its rows have new numbers;
-    [`forebay.source_rows`][forebay.source_rows] maps them to the original ones. Values that several rows share are stored
-    once. If priming is interrupted, the same call continues where it stopped, as long as the source has not changed. See
-    [Priming](../concepts/priming.md).
+    [`forebay.source_rows`][forebay.source_rows] maps them to the original ones. Values that several rows share are
+    stored once. If priming is interrupted, the same call continues where it stopped, as long as the source has not
+    changed. See [Priming](../concepts/priming.md).
 
     Args:
         src: The dataset to copy.
@@ -362,17 +363,18 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             Other columns are copied unchanged.
         group_rows: How many rows to store together. Match it to how the plan reads: the block size for
             `forebay.Blocks`, or 1 if each row is read on its own.
-        file_mb: The target size of each file, in MiB. `None` means 1024 on local disk, and 256 in an object store, where
-            a file is held in memory until it is uploaded.
+        file_mb: The target size of each file, in MiB. `None` means 1024 on local disk, and 256 in an object store,
+            where a file is held in memory until it is uploaded.
         dry_run: Only report what would be written, and estimate its size.
         endpoint: The URL of an S3-compatible service. `None` uses the source's.
         rows: Copy only these rows. `None` copies all of them.
         tmpdir: A directory for temporary files. `None` uses the system's.
-        verify: How many rows to decode from both datasets and compare. Copies and lossless encodings must match exactly,
-            and lossy ones must reach a PSNR of 30 dB. If they do not, the new version is not published. 0 skips this.
+        verify: How many rows to decode from both datasets and compare. Copies and lossless encodings must match
+            exactly, and lossy ones must reach a PSNR of 30 dB. If they do not, the new version is not published. 0
+            skips this.
         workers: The number of threads that re-encode. `None` uses the video transcode's `workers`, or 8.
-        passes: 1 reads each value when it is written. 2 first reads the source in its stored order, which is faster when
-            the source is slow to respond. `None` chooses by measuring the source.
+        passes: 1 reads each value when it is written. 2 first reads the source in its stored order, which is faster
+            when the source is slow to respond. `None` chooses by measuring the source.
 
     Returns:
         The report.
@@ -381,8 +383,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         VerifyFailed: The primed data does not match the source. The output keeps its previous version.
         RuntimeError: A source file changed during priming.
         TypeError: An option has the wrong type.
-        ValueError: `order` is neither a column nor a complete list of rows, a column cannot be re-encoded as asked, or
-            `out` is not writable storage."""
+        ValueError: `order` is neither a column nor a complete list of rows, a column cannot be re-encoded as asked,
+            or `out` is not writable storage."""
     if file_mb is None:  # (a file is built in memory before it is written; on a store it is also held while it uploads)
         file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
     out = location(out)
@@ -535,8 +537,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
 class VerifyFailed(RuntimeError):
     """Raised when primed data does not match its source.
 
-    The new version is not published, and the output keeps its previous version. The files that were written stay in `out`,
-    so that you can inspect them.
+    The new version is not published, and the output keeps its previous version. The files that were written stay in
+    `out`, so that you can inspect them.
 
     Attributes:
         report: The [`PrimeReport`][forebay.priming.PrimeReport], including the result of the check.
@@ -843,16 +845,17 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
 
     Args:
         pipe: The pipeline.
-        codec: The image format. `None` uses FBZC if nvCOMP is installed. Without it, JPEG for a lossy source and PNG for a
-            lossless one.
+        codec: The image format. `None` uses FBZC if nvCOMP is installed. Without it, JPEG for a lossy source and
+            PNG for a lossless one.
         store: Whether to store encoded images (`PrimeStore.COMPACT`) or decoded and resized ones (`OUTPUT`).
 
     Returns:
-        `(specs, lane, notes)`: how each column would be re-encoded, the settings of the image lane that would change, and
-        the reasons.
+        `(specs, lane, notes)`: how each column would be re-encoded, the settings of the image lane that would
+        change, and the reasons.
 
     Raises:
-        ValueError: `store` is `OUTPUT`, and the pipeline has random crops or a resize other than `Interpolation.AREA`.
+        ValueError: `store` is `OUTPUT`, and the pipeline has random crops or a resize other than
+            `Interpolation.AREA`.
         TypeError: `codec` or `store` is a string."""
     from forebay import _nvcomp_path
     from forebay.writer import Video
@@ -1196,25 +1199,28 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     fast = report.pipeline  # the same pipeline, reading the copy
     ```
 
-    Rows are stored in the order the pipeline reads them, and images and videos at the resolution it needs. Where several
-    formats are possible, forebay measures which one is faster on this machine.
+    Rows are stored in the order the pipeline reads them, and images and videos at the resolution it needs. Where
+    several formats are possible, forebay measures which one is faster on this machine.
 
-    Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] shows that decoding or small reads hold
-    training back. The copy suits only pipelines with the same output size and crops. See
+    Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] shows that decoding or small reads
+    hold training back. The copy suits only pipelines with the same output size and crops. See
     [Priming](../concepts/priming.md).
 
     Args:
         pipe: The pipeline to prime for.
         out: The directory, or `s3://` prefix, to write to.
-        codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the faster of JPEG and FBZC.
-        verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime]. If the pipeline has no
-            random crops, its output is also compared before and after. A failure withdraws the new version. 0 skips this.
-        frames: For FBZC, the size of each separately compressed frame, in KiB. `None` measures the best one for this GPU.
-        store: `PrimeStore.COMPACT` stores encoded images. `OUTPUT` stores the decoded and resized images, which need no
-            decoding but take about 2.5 times the space of FBZC. It needs a pipeline without random crops, and a resize
-            with `Interpolation.AREA`.
-        **kw: Other arguments of [`forebay.prime`][forebay.prime], such as `dry_run`, `rows` or `workers`. By default, only
-            the columns that the pipeline reads are copied.
+        codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the faster of JPEG and
+            FBZC.
+        verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime]. If the pipeline
+            has no random crops, its output is also compared before and after. A failure withdraws the new version.
+            0 skips this.
+        frames: For FBZC, the size of each separately compressed frame, in KiB. `None` measures the best one for
+            this GPU.
+        store: `PrimeStore.COMPACT` stores encoded images. `OUTPUT` stores the decoded and resized images, which
+            need no decoding but take about 2.5 times the space of FBZC. It needs a pipeline without random crops,
+            and a resize with `Interpolation.AREA`.
+        **kw: Other arguments of [`forebay.prime`][forebay.prime], such as `dry_run`, `rows` or `workers`. By
+            default, only the columns that the pipeline reads are copied.
 
     Returns:
         The report. Its `pipeline` reads the copy, and its `notes` explain the choices.
@@ -1486,7 +1492,8 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
 
     Args:
         source: A pipeline, to prime as `prime_for` does, or a dataset, to prime as `forebay.prime` does.
-        out: The directory, or `s3://` prefix, to write to. The plan is saved there, so the other steps need only this.
+        out: The directory, or `s3://` prefix, to write to. The plan is saved there, so the other steps need only
+            this.
         **kw: Further arguments for `prime_for` or `forebay.prime`, such as `codec`, `columns` or `file_mb`.
 
     Returns:
@@ -1505,8 +1512,8 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
 def pending(out: str, endpoint: str | None = None) -> list[Shard]:
     """Return the tasks that can run now, for a prime started with [`shard`][forebay.priming.shard].
 
-    The tasks can run at the same time. With two passes, call this again after the first round. An empty list means that
-    [`commit`][forebay.priming.commit] can run.
+    The tasks can run at the same time. With two passes, call this again after the first round. An empty list means
+    that [`commit`][forebay.priming.commit] can run.
 
     Args:
         out: The primed dataset's location.
@@ -1557,8 +1564,8 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
 def commit(out: str, endpoint: str | None = None) -> "Dataset":
     """Publish a primed dataset, once all of its tasks have run.
 
-    It first checks that every file is complete and that the source has not changed. Until it finishes, readers see the
-    previous version of the dataset.
+    It first checks that every file is complete and that the source has not changed. Until it finishes, readers see
+    the previous version of the dataset.
 
     Args:
         out: The primed dataset's location.

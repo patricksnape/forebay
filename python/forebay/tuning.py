@@ -42,9 +42,9 @@ class Loader:
         threads: The decode threads of each lane. The default is this process's share of the machine's cores.
         lookahead: How many batches ahead to start reading (default 4). More hides slow or uneven reads, and uses more
             memory. The video lane keeps at least 16 clips in flight, or 32 with hybrid decoding.
-        max_batches_out: How many finished batches each lane may hold (default 4). Lower it to save memory when batches
-            are large. If your loop keeps more batches than this, for example to accumulate gradients, forebay
-            allocates more instead of waiting.
+        max_batches_out: How many finished batches each lane may hold (default 4). Lower it to save memory when
+            batches are large. If your loop keeps more batches than this, for example to accumulate gradients,
+            forebay allocates more instead of waiting.
         prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop on helper threads.
             The default is 2, or 0 when the pipeline has Python functions that hold the GIL, which then run in the
             loop's thread. Each prefetched batch needs two more output buffers."""
@@ -77,18 +77,18 @@ class IO:
         part_mb: Split reads larger than this many MiB into parts fetched at the same time (default 8).
         max_inflight_mb: The most data requested but not yet received, in MiB (default 512). Set it to about the
             bandwidth multiplied by the round-trip time.
-        read_arena_mb: The host memory that each lane reads into, in MiB, allocated when the lane starts. By default it is
-            sized from the batches in flight for local images and audio (32 to 256), and is 256 otherwise, or 512 for
-            `.python`. Window plans need at least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller value
-            raises.
+        read_arena_mb: The host memory that each lane reads into, in MiB, allocated when the lane starts. By default
+            it is sized from the batches in flight for local images and audio (32 to 256), and is 256 otherwise, or
+            512 for `.python`. Window plans need at least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller
+            value raises.
         inline_first: Try each small read on the calling thread first. This helps when many small reads are already in
             the page cache, and hurts when reads are large. On by default only for tokens.
-        cache_mb: Cache this many MiB of a remote dataset locally (default 0, off). When the cache is full, it keeps the
-            data that the plan needs soonest.
-        cache_store: Where the cache is kept: on disk (`CacheStore.DISK`, the default), in memory (`RAM`), or on disk and
-            read directly into GPU memory (`GPU_DIRECT`).
-        cache_dir: The directory of an on-disk cache (default `~/.cache/forebay/data`). Later runs reuse it, and several
-            processes can share it.
+        cache_mb: Cache this many MiB of a remote dataset locally (default 0, off). When the cache is full, it keeps
+            the data that the plan needs soonest.
+        cache_store: Where the cache is kept: on disk (`CacheStore.DISK`, the default), in memory (`RAM`), or on
+            disk and read directly into GPU memory (`GPU_DIRECT`).
+        cache_dir: The directory of an on-disk cache (default `~/.cache/forebay/data`). Later runs reuse it, and
+            several processes can share it.
         cache_prefetch: Fill the cache ahead of time when the store is idle (default on)."""
 
     io_limit: int | None = None
@@ -192,8 +192,8 @@ class Pools:
     """Keep decoded data in host memory, so that later uses of it need no reading or decoding.
 
     Args:
-        decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default 0, off). When it is
-            full, it drops the data that the plan needs furthest ahead. The batches do not depend on it."""
+        decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default 0, off). When it
+            is full, it drops the data that the plan needs furthest ahead. The batches do not depend on it."""
 
     decoded_pool_mb: int | None = None
 
@@ -203,8 +203,8 @@ class Stages:
     """Set the threads that run transforms on a CPU pipeline.
 
     Args:
-        threads: The threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` (default: all of the process's cores).
-            They are separate from the decode threads. GPU pipelines do not use them."""
+        threads: The threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` (default: all of the process's
+            cores). They are separate from the decode threads. GPU pipelines do not use them."""
 
     threads: int | None = None
 
@@ -685,16 +685,16 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
     report.tuning.save("tuning.json")
     ```
 
-    It changes one setting at a time and runs the pipeline with each value. A value is kept only if it is clearly faster. A
-    value that uses too much memory is rejected, along with the larger ones.
+    It changes one setting at a time and runs the pipeline with each value. A value is kept only if it is clearly
+    faster. A value that uses too much memory is rejected, along with the larger ones.
 
     Tune the pipeline as it will run, with its output method, because the best settings for a GPU and a CPU differ. If
     training reads from the page cache, warm the cache first. See [Tuning](../concepts/tuning.md).
 
     Args:
         pipe: The pipeline.
-        grid: The values to try for each setting, such as `{"loader.threads": [4, 8, 12]}`. `None` chooses them for this
-            pipeline.
+        grid: The values to try for each setting, such as `{"loader.threads": [4, 8, 12]}`. `None` chooses them for
+            this pipeline.
         start: The settings to start from. `None` uses the pipeline's own.
         batches: The fewest batches per run.
         warmup: The batches before the clock starts.

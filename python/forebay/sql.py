@@ -10,9 +10,8 @@ rows = forebay.sql.query(
 )
 ```
 
-A table is a dict of columns. The engine is DataFusion, whose SQL is close to PostgreSQL's. Use `?` for values and pass
-them as arguments. A NaN in a floating-point column counts as NULL, which matches no comparison.
-"""
+A table is a dict of columns. The engine is DataFusion, whose SQL is close to PostgreSQL's. Use `?` for values and
+pass them as arguments. A NaN in a floating-point column counts as NULL, which matches no comparison. """
 from __future__ import annotations
 
 import math

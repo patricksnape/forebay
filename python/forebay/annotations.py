@@ -258,7 +258,8 @@ class Annotator:
         """Read columns from each row's file path, with a regular expression.
 
         ```python
-        ann.from_paths(r"/(?P<animal>[a-z]+)/")  # data/cat/001.jpg: animal = "cat"
+        # For /data/images/cat/001.jpg, animal is "cat".
+        ann.from_paths(r"/(?P<animal>[a-z]+)/[0-9]+[.]jpg$")
         ```
 
         A row whose path does not match gets no value.
@@ -305,8 +306,8 @@ class Annotator:
         Args:
             table: A `.csv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas DataFrame or a dict of lists.
             on: The table's column that holds the key.
-            columns: The columns to add and their kinds. `None` adds all of them, as `Numeric` for numbers and `Category`
-                for strings.
+            columns: The columns to add and their kinds. `None` adds all of them, as `Numeric` for numbers and
+                `Category` for strings.
             start: The column with the start of each span, in seconds.
             end: The column with the end of each span, in seconds.
             match: How to compare keys. `Match.BASENAME` compares only file names.
@@ -390,8 +391,8 @@ class Annotator:
     def from_label_studio(self, path: str, data_key: str | None = None) -> Self:
         """Add columns from a Label Studio JSON export.
 
-        Choices become a `Category`, or `Tags` if several can be chosen. Labels of rectangles and polygons become `Tags`.
-        Labels on a timeline become spans.
+        Choices become a `Category`, or `Tags` if several can be chosen. Labels of rectangles and polygons become
+        `Tags`. Labels on a timeline become spans.
 
         Args:
             path: The export file.
@@ -503,8 +504,8 @@ class Annotator:
 
         Args:
             name: The name of the new column.
-            fn: A function that takes a dict of NumPy arrays and returns one value per row. The dict holds this set's columns
-                and those of the dataset's other sets.
+            fn: A function that takes a dict of NumPy arrays and returns one value per row. The dict holds this
+                set's columns and those of the dataset's other sets.
             kind: The kind of the column. `None` uses `Numeric` for floats, and `Category` otherwise.
 
         Returns:
@@ -781,8 +782,8 @@ def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
     plan = forebay.Plan(ds, global_batch_size=256, where="quality > 0.5")
     ```
 
-    Annotations are columns stored next to the dataset, whose data does not change. Plans can filter and weight by them, and
-    `Pipeline.fields` delivers them. See [Annotations](../guides/annotations.md).
+    Annotations are columns stored next to the dataset, whose data does not change. Plans can filter and weight by
+    them, and `Pipeline.fields` delivers them. See [Annotations](../guides/annotations.md).
 
     Args:
         ds: The dataset or pack.
@@ -814,7 +815,9 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
 
 @dataclass
 class Attributes:
-    """The columns and annotations of a dataset, as NumPy arrays. [`forebay.attributes`][forebay.attributes] returns it.
+    """A dataset's columns and annotations, as NumPy arrays.
+
+    [`forebay.attributes`][forebay.attributes] returns it.
 
     ```python
     attrs = forebay.attributes(ds)
@@ -829,8 +832,8 @@ class Attributes:
         names: The values that the codes of each category or tags column stand for.
         intervals: The annotated spans of each interval set.
         rows: The number of rows.
-        stored: The dataset's own number and bool columns, in the types they were written with. Missing values are masked.
-            In `values`, the same columns are float64, or codes for integer `label` and `*_id` columns."""
+        stored: The dataset's own number and bool columns, in the types they were written with. Missing values are
+            masked. In `values`, the same columns are float64, or codes for integer `label` and `*_id` columns."""
 
     values: dict[str, NDArray]
     kinds: dict[str, AttrKind]

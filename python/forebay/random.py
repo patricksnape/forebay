@@ -10,8 +10,8 @@ def add_noise(sample):
     return {"x": x + 0.1 * rng.normal(size=x.shape)}
 ```
 
-For whole batches, `uniform(draws, op, k)` gives one number per sample. `op` tells your operations apart: use numbers from
-256, since forebay uses those below. `k` tells apart the draws of one operation, from 0 to 255.
+For whole batches, `uniform(draws, op, k)` gives one number per sample. `op` tells your operations apart: use
+numbers from 256, since forebay uses those below. `k` tells apart the draws of one operation, from 0 to 255.
 [Randomness](../concepts/randomness.md) explains which uses of a row share a key.
 
 The Rust engine and the Triton kernels compute exactly the same numbers:
@@ -121,7 +121,8 @@ def uniform(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: 
     """Draw `U[0, 1)` per draw key, keyed by `(draw key, op, k)` (splitmix64).
 
     Args:
-        draws: The draw key(s) of the sample(s): `batch["draw"]`, or a Python int (negative values are int64 bit patterns).
+        draws: The draw key(s) of the sample(s): `batch["draw"]`, or a Python int (negative values are int64 bit
+            patterns).
         op: Draw op id (`DrawOp`; ids from 256 up are yours).
         k: Index of the draw within the op.
 
@@ -185,12 +186,12 @@ class Random:
         return batch
     ```
 
-    Each call returns new numbers. A sample gets the same sequence on every machine, with any number of threads or GPUs, after
-    a resume, and in [`Pipeline.item_at`][forebay.Pipeline.item_at].
+    Each call returns new numbers. A sample gets the same sequence on every machine, with any number of threads or
+    GPUs, after a resume, and in [`Pipeline.item_at`][forebay.Pipeline.item_at].
 
     To make another library reproducible in the same way, pass it [`seed`][forebay.random.Random.seed],
-    [`numpy`][forebay.random.Random.numpy], [`torch`][forebay.random.Random.torch] or [`jax`][forebay.random.Random.jax].
-    For code that uses a global generator, such as torchvision's transforms, use
+    [`numpy`][forebay.random.Random.numpy], [`torch`][forebay.random.Random.torch] or
+    [`jax`][forebay.random.Random.jax]. For code that uses a global generator, such as torchvision's transforms, use
     [`seeded`][forebay.random.Random.seeded].
 
     Args:

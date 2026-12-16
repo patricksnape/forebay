@@ -52,13 +52,15 @@ class Resize:
 
     Args:
         size: One number resizes the short side to it and keeps the aspect ratio, as in torchvision. Follow it with
-            `CenterCrop`, because the images still differ in shape. `(height, width)` gives exactly that size. `None` uses
-            the shape of each batch's bucket, with `Pipeline.image(buckets=)` or `Pipeline.video(buckets=)`.
-        fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it, and `COVER` crops it.
+            `CenterCrop`, because the images still differ in shape. `(height, width)` gives exactly that size.
+            `None` uses the shape of each batch's bucket, with `Pipeline.image(buckets=)` or
+            `Pipeline.video(buckets=)`.
+        fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it, and `COVER`
+            crops it.
         interpolation: The resampling filter.
-        fill: The padding colour for video, as a grey level or `(r, g, b)` from 0 to 255. It also fills the parts of a crop
-            box that lie outside the frame. By default, padding is black, and crop boxes repeat the frame's edge. Images
-            are always padded with black."""
+        fill: The padding colour for video, as a grey level or `(r, g, b)` from 0 to 255. It also fills the parts of
+            a crop box that lie outside the frame. By default, padding is black, and crop boxes repeat the frame's
+            edge. Images are always padded with black."""
 
     size: int | tuple[int, int] | None
     fit: Fit = Fit.SQUASH

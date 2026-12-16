@@ -143,7 +143,8 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
     Args:
         dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
         files: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
-        format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy` NumPy, `.ds` datatrove).
+        format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy` NumPy, `.ds`
+            datatrove).
         dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files and for
             datatrove files without a `.metadata`, checked against the header otherwise.
         path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,

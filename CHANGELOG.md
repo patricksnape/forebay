@@ -240,6 +240,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The API reference is grouped by task, its signatures wrap to one parameter per line, and the main classes and
+  methods each open with a short example. The docstrings, and so `help()`, read the same way. Code samples in the
+  documentation fit the page at 80 columns.
 - Images beside tensors are joined natively: both lanes take one plan's steps, and every step's failures are
   settled once across them, so an unreadable image is replaced, whole, in both lanes (counted once) instead of
   raising, and later samples keep their positions. An image beside other lanes (tensors, other image columns) keeps

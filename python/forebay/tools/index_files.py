@@ -100,19 +100,19 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     ```
 
     The files stay where they are. Columns that are not files become attributes, for filters, weights and
-    [`Pipeline.fields`][forebay.Pipeline.fields]. Image sizes are read from the headers of local files. For videos, forebay
-    also stores an index of the frames.
+    [`Pipeline.fields`][forebay.Pipeline.fields]. Image sizes are read from the headers of local files. For videos,
+    forebay also stores an index of the frames.
 
     Args:
-        dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL. Relative paths in `rows` start
-            from here, and all files must be in the same store.
+        dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL. Relative paths in
+            `rows` start from here, and all files must be in the same store.
         rows: A list of dicts, a dict of lists, or a `.csv`, `.parquet` or `.jsonl` file.
         files: The columns that hold files. Leave it empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
         out: Where to write the manifest, if the dataset is read over HTTP. `None` writes it to the dataset.
         endpoint: The URL of an S3-compatible service.
-        key: The column that identifies rows. `None` uses the paths of the first file column, or row numbers if there are
-            no files.
+        key: The column that identifies rows. `None` uses the paths of the first file column, or row numbers if
+            there are no files.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
@@ -267,18 +267,20 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     plan = forebay.Plan(indexed.dataset, global_batch_size=256)
     ```
 
-    The files stay where they are. Image sizes are read from the headers of local JPEG, PNG and AVIF files. When the sizes
-    are known, batches also report each sample's crop box and flip, in `batch["crop"]` and `batch["flip"]`.
+    The files stay where they are. Image sizes are read from the headers of local JPEG, PNG and AVIF files. When the
+    sizes are known, batches also report each sample's crop box and flip, in `batch["crop"]` and `batch["flip"]`.
 
-    Use [`forebay.index.table`][forebay.index.table] for several files per row, parts of files, or labels from a table.
+    Use [`forebay.index.table`][forebay.index.table] for several files per row, parts of files, or labels from a
+        table.
 
     Args:
         dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL.
-        files: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or `.list` file with one path per
-            line. Relative paths in a list start from `dataset_uri`.
+        files: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or `.list` file with one path
+            per line. Relative paths in a list start from `dataset_uri`.
         column: The name of the column that holds the files.
-        path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses the first folder as the class,
-            and `PARENT` the folder that each file is in. Write a [`Template`][forebay.index.Template] for other layouts.
+        path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses the first folder as the
+            class, and `PARENT` the folder that each file is in. Write a [`Template`][forebay.index.Template] for
+            other layouts.
         out: Where to write the manifest, if the dataset is read over HTTP. `None` writes it to the dataset.
         endpoint: The URL of an S3-compatible service.
 

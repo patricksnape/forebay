@@ -3383,8 +3383,9 @@ class Pipeline:
         )
         ```
 
-        Adds `batch["heatmap"]`, one map per point: float32 `(B, K, H / stride, W / stride)`. Video clips have `T` after `B`. Add this
-        stage after the transforms that move the points. See [`Heatmaps`][forebay.Heatmaps] for the settings.
+        Adds `batch["heatmap"]`, one map per point: float32 `(B, K, H / stride, W / stride)`. Video clips have `T`
+        after `B`. Add this stage after the transforms that move the points. See [`Heatmaps`][forebay.Heatmaps] for
+        the settings.
 
         Args:
             hm: The heatmap settings.
@@ -6527,9 +6528,9 @@ def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generato
             train(batch)
     ```
 
-    Open the file at [ui.perfetto.dev](https://ui.perfetto.dev). It shows the work of the decode threads and the uploads. On
-    your own thread, `python.wait` is time spent waiting for data, and `python.step` is your training step. Nsight Systems
-    shows the same events without this call.
+    Open the file at [ui.perfetto.dev](https://ui.perfetto.dev). It shows the work of the decode threads and the
+    uploads. On your own thread, `python.wait` is time spent waiting for data, and `python.step` is your training
+    step. Nsight Systems shows the same events without this call.
 
     Args:
         path: The file to write, in Chrome's trace format.

@@ -344,12 +344,12 @@ class Tokenizer:
     tokenizer = forebay.text.Tokenizer.clip()
     ```
 
-    It does not hold Python's GIL, so a pipeline tokenizes the next batch while your loop runs. Longer texts are cut, keeping
-    the special tokens, and shorter ones are padded.
+    It does not hold Python's GIL, so a pipeline tokenizes the next batch while your loop runs. Longer texts are
+    cut, keeping the special tokens, and shorter ones are padded.
 
     Args:
-        source: A fast tokenizer from transformers, a `tokenizers.Tokenizer`, a `tokenizer.json` file or its directory, or
-            the name of a model on the Hugging Face Hub.
+        source: A fast tokenizer from transformers, a `tokenizers.Tokenizer`, a `tokenizer.json` file or its
+            directory, or the name of a model on the Hugging Face Hub.
         max_length: The number of tokens per text.
         pad_id: The token that pads short texts.
         threads: The number of threads to use for one batch.

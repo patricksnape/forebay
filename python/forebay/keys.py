@@ -1,8 +1,8 @@
 """The names of the entries that forebay writes into batches.
 
 Every batch has the entries in [`Meta`][forebay.keys.Meta], and each lane adds its own, such as those in
-[`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and `batch[forebay.keys.Meta.ROW]` are the
-same.
+[`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and `batch[forebay.keys.Meta.ROW]`
+are the same.
 
 Entries that belong to one of your columns are named after it. Functions such as
 [`length_of`][forebay.keys.length_of] return these names:
@@ -11,9 +11,8 @@ Entries that belong to one of your columns are named after it. Functions such as
 offsets = batch[forebay.keys.offsets_of("history")]  # batch["history_offsets"]
 ```
 
-Your own columns and stages cannot use a name that the pipeline's lanes write. A `.map` function must keep these entries
-as they are.
-"""
+Your own columns and stages cannot use a name that the pipeline's lanes write. A `.map` function must keep these
+entries as they are. """
 
 from __future__ import annotations
 

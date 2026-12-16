@@ -12,17 +12,15 @@ plan = forebay.Plan(
 )
 ```
 
-The union is a manifest only (nothing copied): rows of every dataset in order, object indices
-offset, each dataset's objects named as it is found now; blob columns and scalar columns are the
-union (missing values: empty blobs / nulls) plus a `dataset` category column. A number or bool column keeps the
-dtype it was written with; where the datasets wrote it in different dtypes, it takes NumPy's `result_type` of
-them (int32 and int16: int32), except that int64 and uint64 make int64 when every value fits, and a type that
-cannot hold every value exactly (an integer past 2**53 as a float) is refused. A dataset that lacks a number or
-bool column has nulls there (NaN in a float column). Declared categories stay categories, and a column that is text in every dataset
-that has it stays text. Mixtures, `where=`,
-rules, resume and `plan_view` then work across datasets like within one. All datasets live in one
-store (filesystem / bucket / host).
-"""
+The union is a manifest only (nothing copied): rows of every dataset in order, object indices offset, each dataset's
+objects named as it is found now; blob columns and scalar columns are the union (missing values: empty blobs /
+nulls) plus a `dataset` category column. A number or bool column keeps the dtype it was written with; where the
+datasets wrote it in different dtypes, it takes NumPy's `result_type` of them (int32 and int16: int32), except that
+int64 and uint64 make int64 when every value fits, and a type that cannot hold every value exactly (an integer past
+2**53 as a float) is refused. A dataset that lacks a number or bool column has nulls there (NaN in a float column).
+Declared categories stay categories, and a column that is text in every dataset that has it stays text. Mixtures,
+`where=`, rules, resume and `plan_view` then work across datasets like within one. All datasets live in one store
+(filesystem / bucket / host). """
 from __future__ import annotations
 
 import os

@@ -373,7 +373,8 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
             [`forebay.index.Preference`][forebay.index.Preference] spec: preference pairs, one table row each.
         prompt: The field holding each record's prompt, for supervised fine-tuning: the loss mask counts the
             response's ids only. `None` means pretraining text, in which every id counts.
-        eos: The id appended to every document. `None` appends nothing. Not allowed with `Chat`, whose template ends each turn.
+        eos: The id appended to every document. `None` appends nothing. Not allowed with `Chat`, whose template ends
+            each turn.
         shard_mb: The size of each shard, in MiB of ids.
         threads: Tokenizer threads for text columns. 0: one per core.
 

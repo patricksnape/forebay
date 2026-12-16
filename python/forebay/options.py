@@ -615,8 +615,8 @@ class OnError(Option):
 class FailedStep(Option):
     """Choose what happens when every sample of a step failed to read, for `to_torch(failed_step=)`.
 
-    When only some samples of a step fail, each is replaced by another sample of the same batch. This option applies when
-    there is none left to copy. The step keeps its number either way, so all ranks stay in step."""
+    When only some samples of a step fail, each is replaced by another sample of the same batch. This option applies
+    when there is none left to copy. The step keeps its number either way, so all ranks stay in step."""
     RAISE = "raise"
     """Raise a `RuntimeError` at that step."""
     DELIVER = "deliver"

@@ -232,8 +232,8 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
                rows: Iterable[int] | None = None, column: str | None = None) -> GopReport:
     """Find the best interval between keyframes for re-encoding a pipeline's videos, by measuring it.
 
-    Decoding a clip has to start at the keyframe before it. Keyframes that are close together save decoding, and make files
-    larger. The best balance depends on the length and position of the clips.
+    Decoding a clip has to start at the keyframe before it. Keyframes that are close together save decoding, and
+    make files larger. The best balance depends on the length and position of the clips.
 
     ```python
     spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO)
@@ -241,8 +241,9 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     print(report.text())
     ```
 
-    forebay encodes a few videos at each candidate interval, and counts the frames that the pipeline's clips would decode.
-    It chooses the interval that is cheapest to decode, among those whose files stay within `spec.budget` times the smallest.
+    forebay encodes a few videos at each candidate interval, and counts the frames that the pipeline's clips would
+    decode. It chooses the interval that is cheapest to decode, among those whose files stay within `spec.budget`
+    times the smallest.
 
     [`prime_for`][forebay.priming.prime_for] does this for you.
 

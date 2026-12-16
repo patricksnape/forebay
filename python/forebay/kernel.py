@@ -1,7 +1,7 @@
 """Run your own Triton kernels as stages of a pipeline, with [`Pipeline.kernel`][forebay.Pipeline.kernel].
 
-Write the Triton function as usual. Then declare, with a [`Kernel`][forebay.kernel.Kernel], what each of its parameters
-is bound to:
+Write the Triton function as usual. Then declare, with a [`Kernel`][forebay.kernel.Kernel], what each of its
+parameters is bound to:
 
 ```python
 @triton.jit
@@ -28,8 +28,8 @@ brighten_images = forebay.Kernel(
 pipe = pipe.kernel(brighten_images)  # adds batch["bright"]
 ```
 
-forebay compiles the kernel once for each data type and GPU, caches it on disk, and launches it for every batch without
-running Python.
+forebay compiles the kernel once for each data type and GPU, caches it on disk, and launches it for every batch
+without running Python.
 
 ## Bindings
 
@@ -51,16 +51,15 @@ Shapes, numbers and grids can depend only on the shapes of the inputs and on the
 
 ## Several kernels and random numbers
 
-Kernels in one stage run in order, and can read the outputs of earlier ones. Set `keep=False` on an output that the batch
-does not need. For random numbers, bind `DRAWS` and call `forebay.kernels.rand.uniform(draw, op, k)` in the kernel. The
-numbers are then the same after a resume and on any number of GPUs.
+Kernels in one stage run in order, and can read the outputs of earlier ones. Set `keep=False` on an output that the
+batch does not need. For random numbers, bind `DRAWS` and call `forebay.kernels.rand.uniform(draw, op, k)` in the
+kernel. The numbers are then the same after a resume and on any number of GPUs.
 
 ## Machines without a compiler
 
-List the data types in `Kernel(variants=)`, build the kernels ahead of time with `forebay.kernels.bundle`, and ship the
-directory. On the other machines, `forebay.kernels.cache(dir, compile=False)` loads from it, and a kernel that is missing
-raises `KernelNotCached`.
-"""
+List the data types in `Kernel(variants=)`, build the kernels ahead of time with `forebay.kernels.bundle`, and ship
+the directory. On the other machines, `forebay.kernels.cache(dir, compile=False)` loads from it, and a kernel that
+is missing raises `KernelNotCached`. """
 from __future__ import annotations
 
 import hashlib
@@ -388,8 +387,8 @@ Binding: TypeAlias = In | Out | NDArray | _Special | i64 | Expr | int | float | 
 class Kernel:
     """Declare a Triton kernel: its function, what its parameters are bound to, and how many programs to launch.
 
-    Pass it to [`Pipeline.kernel`][forebay.Pipeline.kernel], or try it on arrays with [`run`][forebay.kernel.run]. The top of
-    this page has an example and the list of bindings.
+    Pass it to [`Pipeline.kernel`][forebay.Pipeline.kernel], or try it on arrays with [`run`][forebay.kernel.run].
+    The top of this page has an example and the list of bindings.
 
     Args:
         fn: The `@triton.jit` function, or `"module:name"`.
@@ -398,8 +397,8 @@ class Kernel:
         constexprs: The value of each `tl.constexpr` parameter.
         num_warps: Triton's `num_warps`.
         name: A name for the kernel. `None` derives one from the function and the declaration.
-        variants: The data types of the input columns to compile ahead of time, as `{column: dtype}` dicts. Otherwise the
-            kernel is compiled when the first batch arrives.
+        variants: The data types of the input columns to compile ahead of time, as `{column: dtype}` dicts.
+            Otherwise the kernel is compiled when the first batch arrives.
 
     Raises:
         TypeError: `name` has the wrong type, or contains `{`."""
@@ -814,7 +813,8 @@ def run(kernels: Kernel | Iterable[Kernel], arrays: Mapping[str, Array], seed: i
         kernels: One kernel or several, run in order.
         arrays: The input columns, `{column: array}` (DLPack arrays on the GPU).
         seed: The plan seed, bound to `forebay.kernel.SEED`.
-        draws: The samples' draw keys, bound to `forebay.kernel.DRAWS` (in a pipeline, `batch["draw"]`). `None` binds no keys.
+        draws: The samples' draw keys, bound to `forebay.kernel.DRAWS` (in a pipeline, `batch["draw"]`). `None`
+            binds no keys.
 
     Returns:
         `{output column: array}` of the `keep=True` outputs, as arrays of the inputs' library.

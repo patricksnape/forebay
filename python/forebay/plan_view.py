@@ -121,9 +121,8 @@ class PlanView:
     samples, steps = view.to_pandas()
     ```
 
-    `samples` has one entry per planned sample and `steps` one per step.
-    [Querying the plan](../guides/plan-view.md#the-columns-of-each-lane) lists the columns, which depend on the kind of
-    data.
+    `samples` has one entry per planned sample and `steps` one per step. [Querying the
+    plan](../guides/plan-view.md#the-columns-of-each-lane) lists the columns, which depend on the kind of data.
 
     Args:
         samples: The columns of the samples table.
@@ -236,9 +235,10 @@ class PlanView:
         """Summarise which samples the steps use, and what they read.
 
         Returns:
-            A dict. It always has `steps`, `samples`, `epochs`, `epoch_fraction` and `distinct_units`. `gets_per_step`,
-            `gets_per_sample`, `mb_per_get` and `over_read` describe the requests. The rest depends on the data, such as
-            label counts for images and padding for audio. `labels_missing` lists labels that these steps never reach."""
+            A dict. It always has `steps`, `samples`, `epochs`, `epoch_fraction` and `distinct_units`.
+            `gets_per_step`, `gets_per_sample`, `mb_per_get` and `over_read` describe the requests. The rest depends
+            on the data, such as label counts for images and padding for audio. `labels_missing` lists labels that
+            these steps never reach."""
         sm, st = self.samples, self.steps
         n, steps = len(sm["step"]), len(st["step"])
         out = {
@@ -301,11 +301,11 @@ class PlanView:
         estimate = view.estimate(
             latency_ms=25, bandwidth_gbps=1, concurrency=64, step_ms=100
         )
-        print(estimate.samples_per_s, estimate.binding)
+        print(estimate["samples_per_s"], estimate["binding"])
         ```
 
-        Reading, decoding, copying to the GPU and training overlap, so the slowest of them sets the pace. Each stage is
-        modelled as:
+        Reading, decoding, copying to the GPU and training overlap, so the slowest of them sets the pace. Each stage
+        is modelled as:
 
         | stage | time per step |
         |---|---|
@@ -314,15 +314,16 @@ class PlanView:
         | copy to the GPU | bytes at `h2d_gbps` |
         | train | `step_ms` |
 
-        Without `decode_ms_per_sample`, decoding is estimated only for video, from a calibration of the GPU's decoder, and left
-        out for other data. Audio uses `decode_ms_per_audio_second` instead. Patches count only the chunks that have to be
-        decompressed. Data that a decoded pool already holds costs nothing.
+        Without `decode_ms_per_sample`, decoding is estimated only for video, from a calibration of the GPU's
+        decoder, and left out for other data. Audio uses `decode_ms_per_audio_second` instead. Patches count only
+        the chunks that have to be decompressed. Data that a decoded pool already holds costs nothing.
 
         Args:
-            latency_ms: The time to the first byte of a request. The default is 25 for object storage and 0.1 for local
-                files.
+            latency_ms: The time to the first byte of a request. The default is 25 for object storage and 0.1 for
+                local files.
             bandwidth_gbps: The read bandwidth, in GB/s. The default is 1 for object storage and 3 for local files.
-            concurrency: The number of requests in flight. The default is 64 for object storage and 16 for local files.
+            concurrency: The number of requests in flight. The default is 64 for object storage and 16 for local
+                files.
             decode_ms_per_sample: The time one thread takes to decode a sample.
             decode_threads: The number of decode threads.
             step_ms: The time of a training step. `None` uses the result of
