@@ -236,16 +236,6 @@ def make_data(data: Path, images: Path) -> None:
     print("data ready in", data)
 
 
-def _npy_bytes(a: Any) -> bytes:
-    import io
-
-    import numpy as np
-
-    buf = io.BytesIO()
-    np.save(buf, a)
-    return buf.getvalue()
-
-
 def _ply_bytes(points: Any, intensity: Any) -> bytes:
     """A binary little-endian PLY file of float32 x, y, z and intensity per vertex."""
     import numpy as np
@@ -260,18 +250,20 @@ def _make_decoded(data: Path) -> None:
     import numpy as np
     from forebay import writer
 
-    if not (data / "npy" / "_forebay").exists():
-        # (65536 rows, each a float32 .npy array of 8 to 64 rows of 16: about 150 MB)
+    if not (data / "npy-rows" / "_forebay").exists():
+        # (65536 rows, each a float32 array of 8 to 64 rows of 16 stored as its raw rows, the kind (None, 16): about
+        # 150 MB)
         n, group = 65536, 4096
 
         def arrays() -> Iterator[dict[str, Any]]:
             for g in range(n // group):
                 rng = np.random.default_rng(2000 + g)
                 lens = rng.integers(8, 65, group)
-                yield {"emb": [_npy_bytes(rng.standard_normal((int(k), 16), np.float32)) for k in lens],
+                yield {"emb": [rng.standard_normal((int(k), 16), np.float32) for k in lens],
                        "label": (np.arange(g * group, (g + 1) * group) % 1000).tolist()}
 
-        writer.write(str(data / "npy"), {"emb": writer.Blob(), "label": np.int64}, arrays(), group_rows=group)
+        writer.write(str(data / "npy-rows"), {"emb": writer.Tensor(np.float32, (None, 16)), "label": np.int64},
+                     arrays(), group_rows=group)
     if not (data / "pointcloud" / "_forebay").exists():
         # (2048 clouds of 1024 to 8192 points with an intensity each, in binary PLY: about 150 MB)
         n, group = 2048, 256
@@ -366,19 +358,23 @@ def _make_failing(data: Path, images: Path) -> None:
             t.write_bytes(v[:-4] if i % 100 == 37 else v)
             ts.append(str(t))
         forebay.index.table(str(data / "tensor-replace" / "ds"), {"t": ts}, files={"t": forebay.index.File()})
-    if not (data / "npy-replace" / "_forebay").exists():
-        # (16384 rows of npy's arrays, every 100th blob replaced by bytes of the same size that do not parse)
+    if not (data / "npy-rows-replace" / "_forebay").exists():
+        # (16384 rows of npy's arrays, every 100th blob cut by 4 bytes: not whole rows)
+        from forebay.kinds import Kind
+
         n, group = 16384, 4096
 
         def arrays() -> Iterator[dict[str, Any]]:
             for g in range(n // group):
                 rng = np.random.default_rng(2000 + g)
                 lens = rng.integers(8, 65, group)
-                blobs = [_npy_bytes(rng.standard_normal((int(k), 16), np.float32)) for k in lens]
-                yield {"emb": [bad(len(b)) if (g * group + j) % 100 == 37 else b for j, b in enumerate(blobs)],
+                blobs = [rng.standard_normal((int(k), 16), np.float32).tobytes() for k in lens]
+                yield {"emb": [b[:-4] if (g * group + j) % 100 == 37 else b for j, b in enumerate(blobs)],
                        "label": (np.arange(g * group, (g + 1) * group) % 1000).tolist()}
 
-        writer.write(str(data / "npy-replace"), {"emb": writer.Blob(), "label": np.int64}, arrays(), group_rows=group)
+        writer.write(str(data / "npy-rows-replace"), {"emb": writer.Blob(), "label": np.int64}, arrays(),
+                     group_rows=group, kinds={"emb": Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32,
+                                                          shape=(None, 16))})
 
 
 def _make_optional(data: Path, images: Path) -> None:
@@ -552,8 +548,8 @@ def _npy(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     # (ragged float32 arrays through the npy decoder, beside a scalar field, on the GPU)
-    plan = forebay.Plan(forebay.Dataset(str(data / "npy")), global_batch_size=256, seed=0)
-    dec = forebay.Decoder("npy", column="emb", options={"dtype": "float32", "row": [16]})
+    plan = forebay.Plan(forebay.Dataset(str(data / "npy-rows")), global_batch_size=256, seed=0)
+    dec = forebay.Decoder("npy", column="emb")
     return forebay.Pipeline(plan).lane(dec).fields("label").to_torch("cuda:0")
 
 
@@ -756,9 +752,9 @@ def _video_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
 def _npy_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
-    # (npy over rows of which every 100th blob does not parse: each replaced, whole, in its batch)
-    plan = forebay.Plan(forebay.Dataset(str(data / "npy-replace")), global_batch_size=256, seed=0)
-    dec = forebay.Decoder("npy", column="emb", options={"dtype": "float32", "row": [16]})
+    # (npy over rows of which every 100th blob is not whole rows: each replaced, whole, in its batch)
+    plan = forebay.Plan(forebay.Dataset(str(data / "npy-rows-replace")), global_batch_size=256, seed=0)
+    dec = forebay.Decoder("npy", column="emb")
     return (forebay.Pipeline(plan).lane(dec).fields("label")
             .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 

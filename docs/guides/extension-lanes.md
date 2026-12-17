@@ -33,7 +33,7 @@ offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows
 | Name | Decodes | Outputs | Options |
 |---|---|---|---|
 | `pointcloud` | binary little-endian PLY files | `points`: float32 `(N, 3)` per sample, ragged | `intensity=True` adds `intensity`: float32 `(N,)` |
-| `npy` | NumPy `.npy` arrays | the column's name: the array, its first axis ragged; null where a row has no bytes | `dtype=` (required), `row=` (the shape after the first axis) |
+| `npy` | raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` gives them: `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column | the column's name: the rows, ragged; null where a row has no bytes | none: the kind gives the dtype and row shape |
 | `image_tiles` | the images `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | the column's name: uint8 `(frames, 3, tile, tile)` per sample, ragged | `tile=` (default 512) |
 
 A decode lane runs alone or with `.fields(...)`. An unknown name or option fails when the pipeline is built, and the
@@ -65,7 +65,8 @@ use: a sample is then the same on any thread count, rank layout or resume.
 
 ## The point-cloud decoder
 
-A registration names the decoder and opens it from a spec: the column and the options. An option changes what the
+A registration names the decoder and opens it from a spec: the column, the options and the column's kind
+(`spec.kind`: codec, dtype and shape, as the dataset's manifest records them, or `None`). An option changes what the
 decoder delivers; anything that only changes speed belongs in `forebay.Tuning`. `spec.only` refuses unknown options.
 `open` returns the decoder's own type, so the engine that runs it is compiled for that type and calls `measure` and
 `decode` directly:

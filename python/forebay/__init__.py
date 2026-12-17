@@ -2524,7 +2524,8 @@ class Pipeline:
             points, offsets = batch["points"], batch[forebay.keys.offsets_of("points")]
         ```
 
-        A decode lane runs alone or with `.fields(...)`.
+        A decode lane runs alone or with `.fields(...)`. The decoder also gets its column's
+        [`Kind`][forebay.kinds.Kind] from the dataset's manifest.
 
         Args:
             decoder: The decoder and its column and options.
@@ -2534,18 +2535,22 @@ class Pipeline:
 
         Raises:
             ValueError: No decoder of this build has the name (the error lists those that exist), the decoder
-                refuses its options, or the pipeline already has a `.python` stage."""
+                refuses its options or its column's kind, or the pipeline already has a `.python` stage."""
         from forebay._decode import Decoded
+        from forebay.kinds import kinds
         from forebay.python_stage import _Python
 
         if not isinstance(decoder, Decoder):
             raise TypeError(f"Pipeline.lane: a forebay.Decoder, not {type(decoder).__name__}")
-        decoder.outputs()  # (checks the name and the options now, before anything is read)
+        src = self.plan.source
+        kind = (kinds(src).get(decoder.column) if isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST
+                else None)
+        decoder.outputs(kind)  # (checks the name, the options and the column's kind now, before anything is read)
         base = self._without_implicit_lane()
         if base._python is not None and base._decoder() is None:
             raise ValueError("forebay: Pipeline.lane on a pipeline with a .python stage or a window lane: a pipeline "
                              "has one of them")
-        return replace(base, _python=_Python(Decoded(decoder), (decoder.column,), on_error=OnError.REPLACE))
+        return replace(base, _python=_Python(Decoded(decoder, kind), (decoder.column,), on_error=OnError.REPLACE))
 
     def _bytes_sub(self) -> Self:
         """The one-lane pipeline of this pipeline's bytes columns (a lane of several)."""

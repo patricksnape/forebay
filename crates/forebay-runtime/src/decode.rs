@@ -65,7 +65,16 @@ impl<D: CpuDecoder + 'static> Registered for Registration<D> {
     }
 
     fn start(&self, spec: &Spec, cfg: ItemConfig) -> Result<Box<dyn ItemRunner>> {
-        let prepared = PreparedItems::new(open(self, spec)?, cfg)?;
+        // (the decoder opens once the dataset is: the spec takes the column's kind from its manifest)
+        let prepared = PreparedItems::open(
+            |src| {
+                open(
+                    self,
+                    &spec.clone().with_kind(src.kind(&spec.column).cloned()),
+                )
+            },
+            cfg,
+        )?;
         let feed = prepared.feed();
         Ok(Box::new(prepared.start(feed)?))
     }
@@ -390,10 +399,16 @@ pub struct PreparedItems<D> {
 impl<D: CpuDecoder + 'static> PreparedItems<D> {
     /// Open the row source of `cfg.rows` (the plan, the manifest, the reads) for `dec`.
     pub fn new(dec: D, cfg: ItemConfig) -> Result<Self> {
+        Self::open(|_| Ok(dec), cfg)
+    }
+
+    /// Open the row source of `cfg.rows`, then the decoder `dec` makes for it (from its manifest's kinds).
+    pub fn open(dec: impl FnOnce(&RowSource) -> Result<D>, cfg: ItemConfig) -> Result<Self> {
         let rank = cfg.rows.rank.rank;
+        let src = RowSource::new(cfg.rows)?;
         Ok(PreparedItems {
-            dec: Arc::new(dec),
-            src: Arc::new(RowSource::new(cfg.rows)?),
+            dec: Arc::new(dec(&src)?),
+            src: Arc::new(src),
             start_step: cfg.start_step,
             threads: cfg.threads,
             lookahead: cfg.lookahead,

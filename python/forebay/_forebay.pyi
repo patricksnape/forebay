@@ -2170,8 +2170,11 @@ def decoders() -> list[tuple[str, str]]:
 
 def decoder_outputs(
     name: str, column: str, options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
+    kind: tuple[str, str | None, Sequence[int | None] | None] | None = ...,
 ) -> list[tuple[str, str, bool, list[int], bool]]:
-    """The outputs decoder `name` declares: (name, dtype, ragged, dims or row shape, nullable) each."""
+    """The outputs decoder `name` declares: (name, dtype, ragged, dims or row shape, nullable) each.
+
+    `kind` is the column's kind: (codec, dtype, shape)."""
     ...
 
 

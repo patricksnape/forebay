@@ -20,7 +20,9 @@ All notable changes to forebay are recorded here. The format follows
   `item_at` and `batch_at`. A decoder declares fixed, ragged and nullable outputs; a ragged output arrives as its rows
   end to end beside `forebay.keys.offsets_of(name)` (`B + 1` offsets) and `forebay.keys.length_of(name)`.
   `forebay.Decoder.available()` lists the build's decoders: `pointcloud` (binary little-endian PLY, ragged float32
-  points) and `npy` (NumPy arrays, the first axis ragged). Unstable until 0.1.
+  points) and `npy` (raw rows, the first axis ragged, as the column's kind gives them: `.npy` files indexed by
+  `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column; no
+  options). A decoder gets its column's kind from the dataset's manifest. Unstable until 0.1.
 - The guide "Writing a lane for a new data type" shows how to add a decoder: the `CpuDecoder` trait of the
   `forebay-source` crate (forebay's neutral source interface), with the `forebay-pointcloud` crate as the worked
   example. Unstable until 0.1.
@@ -240,6 +242,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Performance: the `npy` decoder reads a column's rows as its kind gives them, with no header to parse per item,
+  and copies each item's bytes whole: 297k -> 311k samples/s and 16.1 -> 13.4 us of CPU per sample, and 289k ->
+  304k/s for its replacement workload, warm (Ryzen 5 3600, RTX 2060 SUPER, 32 GB). `forebay.Decoder("npy",
+  column=)` takes no options: a column of `.npy` files is indexed with `forebay.index.files` or `forebay.index.table`,
+  or written as `forebay.writer.Tensor(dtype, (None, ...))`.
 - `forebay.index.files` and `forebay.index.table` index a column of whole `.npy` files as their arrays' data: each
   header is read once, at index time, the manifest records the range of the data, and the column's kind is
   `Kind(forebay.Codec.RAW, dtype, (None, *row))`. A file of another dtype or row shape than the column's first, in

@@ -269,12 +269,15 @@ pub enum Value {
     Ints(Vec<i64>),
 }
 
-/// What a pipeline asks a decoder for: its blob column and its options. The spec decides the data, so a decoder
-/// keeps every choice that changes its output here; speed knobs belong to the engine's tuning.
+/// What a pipeline asks a decoder for: its blob column, its options and the column's kind. The spec decides the
+/// data, so a decoder keeps every choice that changes its output here; speed knobs belong to the engine's tuning.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spec {
     pub column: String,
     pub options: BTreeMap<String, Value>,
+    /// The column's kind as the dataset's manifest records it (the engine fills it in before it opens the
+    /// decoder); `None` when the manifest records none.
+    pub kind: Option<Kind>,
 }
 
 impl Spec {
@@ -282,7 +285,14 @@ impl Spec {
         Spec {
             column: column.into(),
             options: BTreeMap::new(),
+            kind: None,
         }
+    }
+
+    /// This spec with the column's kind.
+    pub fn with_kind(mut self, kind: Option<Kind>) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// This spec with option `key` set.

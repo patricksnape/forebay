@@ -107,11 +107,9 @@ class Data:
 
     @staticmethod
     def _arrays(d: Path) -> str:
-        """Row i: a .npy blob of `_array_of(i)` and a uid of 2**53 + i."""
-        from test_decoders import npy
-
-        writer.write(str(d), {"emb": writer.Blob(), "uid": np.int64},
-                     [{"emb": [npy(_array_of(i)) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
+        """Row i: `_array_of(i)` as raw rows (a ragged float32 tensor of rows of 4) and a uid of 2**53 + i."""
+        writer.write(str(d), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 4)), "uid": np.int64},
+                     [{"emb": [_array_of(i) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
         return str(d)
 
     @staticmethod
@@ -296,8 +294,8 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
                      [_tensor, _hist], 4),
     "pointcloud": ("clouds", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("pointcloud", column="cloud"))
                    .fields("uid"), [_clouds, _uid], 4),
-    "npy": ("arrays", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("npy", column="emb", options={
-        "dtype": "float32", "row": [4]})).fields("uid"), [_arrays, _uid], 4),
+    "npy": ("arrays", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("npy", column="emb")).fields("uid"),
+            [_arrays, _uid], 4),
     "image_tiles": ("chats", lambda p: forebay.Pipeline(p).lane(forebay.Decoder(
         "image_tiles", column=forebay.index.Chat.IMAGES)).fields(*forebay.index.Chat.COLUMNS), [_tiles], 4),
     "zarr": ("windows", lambda p: forebay.Pipeline(p).windows().fields("time", "lat", "lon"), [_window], 4),

@@ -141,8 +141,8 @@ several directories pool with `report OUT MORE ...`.
 | `patches-cpu` | `patches` on a CPU pipeline |
 | `zarr` | `.windows()` of a Zarr v3 array, decoded pool at 256 MiB, host |
 | `vlm` | `.lane(forebay.Decoder("image_tiles"))` with the chat list fields, GPU |
-| `npy` | `.lane(forebay.Decoder("npy"))`: ragged float32 arrays, with a scalar field, GPU |
-| `npy-replace` | `npy` with every 100th blob unparseable, replaced whole |
+| `npy` | `.lane(forebay.Decoder("npy"))`: ragged float32 arrays stored as raw rows (the kind `(None, 16)`), with a scalar field, GPU |
+| `npy-replace` | `npy` with every 100th blob 4 bytes short of whole rows, replaced whole |
 | `pointcloud` | `.lane(forebay.Decoder("pointcloud", options={"intensity": True}))`: binary PLY, GPU |
 | `video` | `.video(frames=16, decode=forebay.VideoDecode.NVDEC)` of synthetic H.264 clips, GPU |
 | `video-cpu` | `video` decoded by libavcodec on a CPU pipeline |

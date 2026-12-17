@@ -1,106 +1,71 @@
-//! The `npy` decoder: one NumPy `.npy` array per row, its first axis ragged.
+//! The `npy` decoder: a column of raw little-endian rows, its first axis ragged.
 //!
-//! A built-in decoder on the same extension point as any other (`forebay_source::decoder`): options `dtype` (a NumPy
-//! name, required) and `row` (the shape of one row along the first axis, default `[]`). Each array must be
-//! little-endian, C-ordered, of that dtype, with that row shape; its first axis is the sample's rows. A row with no
-//! bytes is a null sample.
-use forebay_codec::npy::Header;
+//! A built-in decoder on the same extension point as any other (`forebay_source::decoder`). It takes no options:
+//! the column's kind ([`Spec::kind`], from the dataset's manifest) gives the dtype and the shape of a row,
+//! `Kind(RAW, dtype, (None, *row))`. Such a column is a column of `.npy` files indexed by `forebay.index.files` or
+//! `forebay.index.table` (which read each header once and record the range of the array's data), or one written
+//! as `forebay.writer.Tensor(dtype, (None, *row))`. Each item is whole rows; a row with no bytes is a null sample.
 use forebay_source::decoder::{
-    CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
+    Codec, CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
+    shape_text,
 };
 
 pub const NPY: Registration<Npy> = Registration {
     name: "npy",
-    about: "NumPy .npy arrays, one per row, the first axis ragged: options dtype= (required) and row= (shape of a row)",
+    about: "raw little-endian rows, the first axis ragged, as the column's kind gives them (indexed .npy files, \
+            writer.Tensor(dtype, (None, ...))); no options",
     open,
 };
 
-fn open(spec: &Spec) -> Result<Npy, String> {
-    spec.only(&["dtype", "row"])?;
-    let name = spec.str("dtype", "")?;
-    let dtype = DType::parse(&name).ok_or_else(|| {
-        format!("option \"dtype\": {name:?} is not a NumPy dtype name (such as \"float32\")")
-    })?;
-    let row = spec
-        .ints("row", &[])?
-        .into_iter()
-        .map(|d| usize::try_from(d).map_err(|_| format!("option \"row\": negative size {d}")))
-        .collect::<Result<Vec<usize>, String>>()?;
-    Ok(Npy {
-        outputs: vec![Output::ragged(spec.column.clone(), dtype, &row).nullable()],
-        descr: descrs(dtype),
-        row,
-    })
-}
+/// How to make a column the decoder reads, for its errors.
+const HOW: &str = "index its .npy files with forebay.index.files or forebay.index.table, which read each \
+                   header once, or write it as forebay.writer.Tensor(dtype, (None, ...))";
 
-/// The `descr` strings a little-endian array of `dtype` has.
-fn descrs(dtype: DType) -> &'static [&'static str] {
-    match dtype {
-        DType::U8 => &["|u1", "<u1"],
-        DType::I16 => &["<i2"],
-        DType::U16 => &["<u2"],
-        DType::I32 => &["<i4"],
-        DType::I64 => &["<i8"],
-        DType::F32 => &["<f4"],
-        DType::F64 => &["<f8"],
-        DType::Bool => &["|b1"],
+fn open(spec: &Spec) -> Result<Npy, String> {
+    spec.only(&[])?;
+    let c = &spec.column;
+    let kind = spec
+        .kind
+        .as_ref()
+        .ok_or_else(|| format!("column {c:?} has no kind: {HOW}"))?;
+    if kind.codec != Codec::Raw {
+        return Err(format!(
+            "column {c:?} holds {} bytes, not raw rows: {HOW}",
+            kind.codec.name()
+        ));
     }
+    let name = kind.dtype.as_deref().unwrap_or_default();
+    let dtype = DType::parse(name).ok_or_else(|| {
+        format!("column {c:?}: dtype {name:?} is not one the npy decoder delivers")
+    })?;
+    let row: Vec<usize> = match kind.shape.as_deref() {
+        Some([_, rest @ ..]) => rest.iter().map(|d| d.unwrap_or(0)).collect(),
+        _ => {
+            return Err(format!(
+                "column {c:?}: shape {}: the npy decoder reads rows, a shape (None, *row)",
+                kind.shape.as_deref().map_or("None".into(), shape_text)
+            ));
+        }
+    };
+    let row_bytes = row.iter().product::<usize>() * dtype.size();
+    if row_bytes == 0 {
+        return Err(format!("column {c:?}: rows of shape {row:?} hold no bytes"));
+    }
+    Ok(Npy {
+        outputs: vec![Output::ragged(c.clone(), dtype, &row).nullable()],
+        row_bytes,
+    })
 }
 
 /// The `npy` decoder, as [`NPY`] opens it.
 pub struct Npy {
     outputs: Vec<Output>,
-    descr: &'static [&'static str],
-    row: Vec<usize>,
+    /// The bytes of one row.
+    row_bytes: usize,
 }
 
 fn corrupt(m: impl Into<String>) -> DecodeError {
     DecodeError::Corrupt(m.into())
-}
-
-impl Npy {
-    /// The rows of an array and where its data starts, checked against the declared dtype and row shape.
-    fn parse(&self, b: &[u8]) -> Result<(usize, usize), DecodeError> {
-        let h = Header::parse(b).map_err(|e| corrupt(e.to_string()))?;
-        if !self.descr.contains(&h.descr.as_str()) {
-            return Err(corrupt(format!(
-                "npy dtype {}, declared {} ({})",
-                h.descr,
-                self.outputs[0].dtype.name(),
-                self.descr.join(" or ")
-            )));
-        }
-        let shape = h.shape;
-        if h.fortran_order && shape.len() > 1 {
-            return Err(corrupt("npy array in Fortran order"));
-        }
-        let rows = match shape.split_first() {
-            None if self.row.is_empty() => 1,
-            Some((&n, rest)) if rest == self.row.as_slice() => n,
-            _ => {
-                return Err(corrupt(format!(
-                    "npy shape {shape:?}, declared (rows, {})",
-                    self.row
-                        .iter()
-                        .map(|d| d.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
-            }
-        };
-        let data = h.data_offset;
-        let need = rows
-            .checked_mul(self.outputs[0].elements() * self.outputs[0].dtype.size())
-            .and_then(|n| n.checked_add(data))
-            .ok_or_else(|| corrupt("npy shape overflows"))?;
-        if need > b.len() {
-            return Err(corrupt(format!(
-                "npy array needs {need} bytes, has {}",
-                b.len()
-            )));
-        }
-        Ok((rows, data))
-    }
 }
 
 impl CpuDecoder for Npy {
@@ -109,18 +74,47 @@ impl CpuDecoder for Npy {
     }
 
     fn measure(&self, item: &Item<'_>, rows: &mut [usize]) -> Outcome {
-        if !item.bytes.is_empty() {
-            rows[0] = self.parse(item.bytes)?.0;
+        let n = item.bytes.len();
+        if !n.is_multiple_of(self.row_bytes) {
+            return Err(corrupt(format!(
+                "npy: {n} bytes are not whole rows of {} bytes",
+                self.row_bytes
+            )));
         }
+        rows[0] = n / self.row_bytes;
         Ok(())
     }
 
     fn decode(&self, item: &Item<'_>, out: &mut Slots<'_>) -> Outcome {
-        if item.bytes.is_empty() {
+        let data = item.bytes;
+        if data.is_empty() {
             return out.set_null(0);
         }
-        let (_, at) = self.parse(item.bytes)?;
-        let data = &item.bytes[at..];
+        if data.len() != out.rows(0) * self.row_bytes {
+            return Err(DecodeError::Fatal(format!(
+                "npy: {} bytes for {} rows of {} bytes",
+                data.len(),
+                out.rows(0),
+                self.row_bytes
+            )));
+        }
+        // (little-endian hosts copy the rows' bytes; big-endian ones swap each element)
+        #[cfg(target_endian = "little")]
+        macro_rules! le {
+            ($t:ty, $n:literal) => {{
+                let s = out.get::<$t>(0)?;
+                // SAFETY: a number type has no invalid bit patterns; the view covers exactly the slice's bytes,
+                // borrowed mutably from it for this copy.
+                let dst = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        s.as_mut_ptr().cast::<u8>(),
+                        std::mem::size_of_val(s),
+                    )
+                };
+                dst.copy_from_slice(data);
+            }};
+        }
+        #[cfg(target_endian = "big")]
         macro_rules! le {
             ($t:ty, $n:literal) => {{
                 let s = out.get::<$t>(0)?;
@@ -130,10 +124,7 @@ impl CpuDecoder for Npy {
             }};
         }
         match self.outputs[0].dtype {
-            DType::U8 => {
-                let s = out.get::<u8>(0)?;
-                s.copy_from_slice(&data[..s.len()]);
-            }
+            DType::U8 => out.get::<u8>(0)?.copy_from_slice(data),
             DType::Bool => {
                 for (d, &c) in out.get::<bool>(0)?.iter_mut().zip(data) {
                     *d = c != 0;
@@ -153,91 +144,97 @@ impl CpuDecoder for Npy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forebay_source::decoder::{Sequential, Value, Values, decode_batch};
+    use forebay_source::decoder::{Kind, Sequential, Value, Values, decode_batch};
 
-    /// A version 1 `.npy` file.
-    fn npy(descr: &str, shape: &str, data: &[u8]) -> Vec<u8> {
-        let mut h = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
-        while (10 + h.len() + 1) % 64 != 0 {
-            h.push(' ');
-        }
-        h.push('\n');
-        let mut b = b"\x93NUMPY\x01\x00".to_vec();
-        b.extend_from_slice(&(h.len() as u16).to_le_bytes());
-        b.extend_from_slice(h.as_bytes());
-        b.extend_from_slice(data);
-        b
+    /// The spec of column `c` of raw rows of `dtype` and shape `row`, as the engine fills it from the manifest.
+    pub(crate) fn rows_of(c: &str, dtype: &str, row: &[usize]) -> Spec {
+        let shape = std::iter::once(None)
+            .chain(row.iter().map(|&d| Some(d)))
+            .collect();
+        Spec::new(c).with_kind(Some(
+            Kind::new(c, Codec::Raw, Some(dtype.into()), Some(shape)).unwrap(),
+        ))
     }
 
     fn f32s(v: &[f32]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 
+    fn item(b: &[u8]) -> Option<Item<'_>> {
+        Some(Item {
+            bytes: b,
+            row: 0,
+            draw: 0,
+        })
+    }
+
     #[test]
-    fn arrays_of_any_length_decode_and_an_empty_row_is_null() {
-        let spec = Spec::new("emb")
-            .with("dtype", Value::Str("float32".into()))
-            .with("row", Value::Ints(vec![2]));
-        let dec = open(&spec).unwrap();
-        let a = npy("<f4", "(2, 2)", &f32s(&[1.0, 2.0, 3.0, 4.0]));
-        let b = npy("<f4", "(0, 2)", &[]);
-        let bad = npy("<f8", "(1, 2)", &[0; 16]);
-        fn item(b: &[u8]) -> Option<Item<'_>> {
-            Some(Item {
-                bytes: b,
-                row: 0,
-                draw: 0,
-            })
-        }
+    fn rows_of_any_count_decode_and_an_empty_row_is_null() {
+        let dec = open(&rows_of("emb", "float32", &[2])).unwrap();
+        let a = f32s(&[1.0, 2.0, 3.0, 4.0]);
+        let part = f32s(&[1.0, 2.0, 3.0]);
         let got = decode_batch(
             &dec,
-            &[item(&a), item(&b), item(&[]), item(&bad)],
+            &[item(&a), item(&[]), item(&part), item(&a[8..])],
             &Sequential,
         )
         .unwrap();
         let c = &got.columns[0];
-        assert_eq!(c.values, Values::F32(vec![1.0, 2.0, 3.0, 4.0]));
-        assert_eq!(c.rows, vec![2, 0, 0, 0]);
-        assert_eq!(c.nulls, vec![false, false, true, false]);
+        assert_eq!(c.values, Values::F32(vec![1.0, 2.0, 3.0, 4.0, 3.0, 4.0]));
+        assert_eq!(c.rows, vec![2, 0, 0, 1]);
+        assert_eq!(c.nulls, vec![false, true, false, false]);
         assert!(
-            got.failed[3]
+            got.failed[2]
                 .as_deref()
                 .unwrap()
-                .contains("npy dtype <f8, declared float32")
+                .contains("npy: 12 bytes are not whole rows of 8 bytes")
         );
+        let i64s = open(&rows_of("x", "int64", &[])).unwrap();
+        let b: Vec<u8> = [-1i64, 1 << 60]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        let got = decode_batch(&i64s, &[item(&b)], &Sequential).unwrap();
+        assert_eq!(got.columns[0].values, Values::I64(vec![-1, 1 << 60]));
     }
 
     #[test]
-    fn a_wrong_row_shape_or_a_short_array_is_corrupt() {
-        let dec = open(&Spec::new("x").with("dtype", Value::Str("int64".into()))).unwrap();
-        let wide = npy("<i8", "(1, 3)", &[0; 24]);
-        let short = npy("<i8", "(4,)", &[0; 16]);
-        let ok = npy(
-            "<i8",
-            "(2,)",
-            &[1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0],
-        );
-        fn it(b: &[u8]) -> Option<Item<'_>> {
-            Some(Item {
-                bytes: b,
-                row: 0,
-                draw: 0,
-            })
-        }
-        let got = decode_batch(&dec, &[it(&wide), it(&short), it(&ok)], &Sequential).unwrap();
+    fn a_column_that_is_not_raw_rows_or_has_options_is_refused() {
+        let opaque =
+            Spec::new("emb").with_kind(Some(Kind::new("emb", Codec::Opaque, None, None).unwrap()));
+        let e = open(&opaque).err().unwrap();
         assert!(
-            got.failed[0]
-                .as_deref()
-                .unwrap()
-                .contains("npy shape [1, 3]")
+            e.contains("column \"emb\" holds opaque bytes, not raw rows: index its .npy files with forebay.index.files"),
+            "{e}"
         );
-        assert!(got.failed[1].as_deref().unwrap().contains("needs"));
-        assert_eq!(got.columns[0].values, Values::I64(vec![1, 2]));
         assert!(
-            open(&Spec::new("x"))
+            open(&Spec::new("emb"))
                 .err()
                 .unwrap()
-                .contains("not a NumPy dtype")
+                .contains("has no kind")
+        );
+        let fixed = Spec::new("x").with_kind(Some(
+            Kind::new("x", Codec::Raw, Some("float32".into()), Some(vec![])).unwrap(),
+        ));
+        assert!(
+            open(&fixed)
+                .err()
+                .unwrap()
+                .contains("shape (): the npy decoder reads rows")
+        );
+        let f16 = rows_of("x", "float16", &[4]);
+        assert!(
+            open(&f16)
+                .err()
+                .unwrap()
+                .contains("dtype \"float16\" is not one")
+        );
+        let opts = rows_of("x", "float32", &[4]).with("dtype", Value::Str("float32".into()));
+        assert!(
+            open(&opts)
+                .err()
+                .unwrap()
+                .contains("unknown option \"dtype\"")
         );
     }
 }
@@ -266,21 +263,8 @@ mod step_tests {
 
     /// A ragged npy step of four items: rows [1, 2, 0, 4] (7 values) with item 2 corrupt.
     fn npy_step() -> (DecodedStep, Vec<Output>) {
-        use forebay_source::decoder::{Spec, Value};
-        let spec = Spec::new("emb").with("dtype", Value::Str("float32".into()));
-        let dec = (NPY.open)(&spec).unwrap();
-        let arr = |n: usize, v: f32| {
-            let mut h = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({n},), }}");
-            while (10 + h.len() + 1) % 64 != 0 {
-                h.push(' ');
-            }
-            h.push('\n');
-            let mut b = b"\x93NUMPY\x01\x00".to_vec();
-            b.extend_from_slice(&(h.len() as u16).to_le_bytes());
-            b.extend_from_slice(h.as_bytes());
-            (0..n).for_each(|_| b.extend_from_slice(&v.to_le_bytes()));
-            b
-        };
+        let dec = (NPY.open)(&super::tests::rows_of("emb", "float32", &[])).unwrap();
+        let arr = |n: usize, v: f32| -> Vec<u8> { (0..n).flat_map(|_| v.to_le_bytes()).collect() };
         let bufs = [
             Some(arr(1, 1.0)),
             Some(arr(2, 2.0)),

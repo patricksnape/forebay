@@ -19,6 +19,7 @@ from forebay.options import DType
 if TYPE_CHECKING:
     from forebay import Pipeline, _Lane
     from forebay._outputs import Output
+    from forebay.kinds import Kind
 
 #: A decoder option's value.
 OptionValue: TypeAlias = bool | int | float | str | Sequence[int]
@@ -53,6 +54,15 @@ class Decoder:
     decoders are Rust code linked into forebay's build, listed by `forebay.Decoder.available()`; the guide
     "Writing a lane for a new data type" shows how to add one.
 
+    A decoder also reads its column's [`Kind`][forebay.kinds.Kind] from the dataset's manifest: `npy` takes no
+    options, and delivers the rows of a column of raw rows (`Kind(forebay.Codec.RAW, dtype, (None, *row))`: `.npy`
+    files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))`
+    column).
+
+    ```python
+    pipe = forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
+    ```
+
     Args:
         name: The decoder's registered name, such as `"pointcloud"` or `"npy"`.
         column: The blob column it decodes.
@@ -71,17 +81,23 @@ class Decoder:
 
         return dict(_forebay.decoders())
 
-    def outputs(self) -> list[DecoderOutput]:
-        """Return the outputs this decoder declares for its column and options.
+    def outputs(self, kind: Kind | None = None) -> list[DecoderOutput]:
+        """Return the outputs this decoder declares for its column, its options and the column's kind.
+
+        Args:
+            kind: The column's kind, as `forebay.kinds.kinds(dataset)[column]` gives it. `None`: the column has
+                none (a decoder that needs one refuses).
 
         Raises:
             ValueError: No decoder of this build has the name (the error lists those that exist), or the decoder
-                refuses the options."""
+                refuses the options or the kind."""
         from forebay import _forebay
 
+        k = None if kind is None else (kind.codec.value, None if kind.dtype is None else kind.dtype.value,
+                                       None if kind.shape is None else list(kind.shape))
         return [DecoderOutput(n, DType(dt), ragged, tuple(dims), nullable)
                 for n, dt, ragged, dims, nullable in _forebay.decoder_outputs(self.name, self.column,
-                                                                              dict(self.options))]
+                                                                              dict(self.options), k)]
 
 
 @dataclass(frozen=True)
@@ -89,6 +105,8 @@ class Decoded:
     """The function of a pipeline whose lane is a decoder (`Pipeline.lane`): the engine decodes, so it is never called."""
 
     decoder: Decoder
+    #: The decoder's column's kind in the pipeline's dataset (None without one).
+    kind: Kind | None = None
 
     def __call__(self, sample: dict[str, Any]) -> dict[str, Any]:
         """Raise: a decode lane runs in the engine.
@@ -103,11 +121,11 @@ class Decoded:
 
     def keys(self) -> dict[str, str]:
         """Every batch key the decoder's outputs write, with what writes it."""
-        return keys(self.decoder.outputs())
+        return keys(self.decoder.outputs(self.kind))
 
     def declarations(self) -> dict[str, Output]:
         """The declarations (`forebay._outputs`) of the decoder's batch keys."""
-        return declarations(self.decoder.outputs())
+        return declarations(self.decoder.outputs(self.kind))
 
 
 def keys(outputs: Sequence[DecoderOutput]) -> dict[str, str]:
