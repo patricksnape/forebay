@@ -240,6 +240,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A `forebay.kinds.Kind`'s shape may be ragged in its first axis, `(None, 16)`: any number of rows of 16. The
+  manifest stores the ragged axis as a null item of the shape, and `writer.Tensor(dtype, (None, 16))` records that
+  shape in its column's kind (it recorded none). A `None` past the first axis, in a `Kind` or a `writer.Tensor`, is
+  refused.
 - Performance: the gap across which reads of one file or object merge comes from where the data is: 16 KiB for local
   files and 256 KiB for remote stores (it was 256 KiB everywhere, 64 KiB in the image lane), for every lane;
   `forebay.tuning.IO(coalesce_kb=)` overrides it. Shuffled small rows of a local file no longer read the bytes between

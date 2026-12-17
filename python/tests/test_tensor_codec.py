@@ -58,7 +58,32 @@ def _check(b: dict) -> None:
 def test_the_kind_records_the_codec(tmp_path: Path) -> None:
     ks = kinds(_write(tmp_path / "ds", Codec.FBZC))
     assert ks["fixed"] == Kind(Codec.FBZC, dtype=DType.FLOAT32, shape=(4, 12))
-    assert ks["rag"].codec is Codec.FBZC and ks["rag"].shape is None
+    assert ks["rag"] == Kind(Codec.FBZC, dtype=DType.INT16, shape=(None, 3))
+
+
+def test_a_ragged_first_axis_round_trips_through_the_manifest(tmp_path: Path) -> None:
+    from forebay import _forebay
+
+    uri = _write(tmp_path / "ds", Codec.RAW)
+    want = {"fixed": Kind(Codec.RAW, dtype=DType.FLOAT32, shape=(4, 12)),
+            "rag": Kind(Codec.RAW, dtype=DType.INT16, shape=(None, 3)),
+            "bytes": Kind(Codec.RAW, dtype=DType.UINT8, shape=(6,))}
+    assert kinds(uri) == want
+    rust = _forebay.manifest_kinds(f"{uri}/_forebay")
+    assert rust == {c: (k.codec.value, k.dtype.value if k.dtype else None, list(k.shape or []))
+                    for c, k in want.items()}
+    # (a correction recorded with set_kinds is a ragged kind for both readers too)
+    forebay.kinds.set_kinds(uri, {"bytes": Kind(Codec.RAW, dtype=DType.UINT8, shape=(None,))})
+    assert kinds(uri)["bytes"].shape == (None,)
+    assert _forebay.manifest_kinds(f"{uri}/_forebay")["bytes"] == ("raw", "uint8", [None])
+
+
+def test_a_ragged_axis_past_the_first_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"only the first axis may be ragged"):
+        Kind(Codec.RAW, dtype=DType.FLOAT32, shape=(16, None))
+    with pytest.raises(ValueError, match=r"column 'v': Tensor shape \(16, None\): only the first axis may vary"):
+        writer.write(str(tmp_path / "ds"), {"v": writer.Tensor(DType.FLOAT32, (16, None))},
+                     [{"v": [np.zeros((16, 2), np.float32)]}])
 
 
 @pytest.mark.parametrize("codec", [Codec.JPEG, Codec.NPY])

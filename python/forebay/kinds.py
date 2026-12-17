@@ -41,21 +41,28 @@ class Kind:
         role: How the column behaves under joint geometric transforms ([`forebay.Role`][forebay.Role]).
         dtype: Element type of a raw tensor: an [`forebay.DType`][forebay.DType] or a NumPy / torch / JAX dtype.
             `None`: variable or decoded.
-        shape: Shape of a raw tensor. `None`: variable or decoded.
+        shape: Shape of a raw tensor. Its first axis is `None` when each row has its own length (a ragged tensor,
+            such as `(None, 16)`: any number of rows of 16). `None`: variable or decoded.
 
     Raises:
         TypeError: `codec`, `role` or `dtype` is a string or of the wrong type.
+        ValueError: An axis of `shape` past the first is `None`.
     """
     codec: Codec = Codec.OPAQUE
     role: Role = Role.NONE
     dtype: DType | None = None
-    shape: tuple[int, ...] | None = None
+    shape: tuple[int | None, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "codec", Codec.of(self.codec, "Kind(codec=)"))
         object.__setattr__(self, "role", Role.of(self.role, "Kind(role=)"))
         if self.dtype is not None:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
+        if self.shape is not None:
+            shape = tuple(None if d is None else int(d) for d in self.shape)
+            if None in shape[1:]:
+                raise ValueError(f"Kind(shape={shape}): only the first axis may be ragged (None)")
+            object.__setattr__(self, "shape", shape)
 
     def as_dict(self) -> JSON:
         """The dict form of the kind, with wire names (as columns.arrow / kinds.arrow store it)."""

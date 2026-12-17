@@ -4385,6 +4385,26 @@ fn manifest_blob_bytes(py: Python<'_>, dir: &str) -> PyResult<u64> {
     })
 }
 
+/// (codec, dtype, shape) of a column's kind as the manifest reader sees it; a ragged axis is None.
+type KindT = (&'static str, Option<String>, Option<Vec<Option<usize>>>);
+
+/// The blob columns' kinds of the local manifest in `dir` (a `_forebay` directory or a version), as the engine
+/// reads them: columns.arrow's, with kinds.arrow's corrections over them. For tests (lanes read their own).
+#[pyfunction]
+fn manifest_kinds(
+    py: Python<'_>,
+    dir: &str,
+) -> PyResult<std::collections::BTreeMap<String, KindT>> {
+    py.detach(|| forebay_manifest::read_meta(dir.as_ref()))
+        .map(|m| {
+            m.kinds
+                .into_iter()
+                .map(|(c, k)| (c, (k.codec.name(), k.dtype, k.shape)))
+                .collect()
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
@@ -4617,6 +4637,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_open, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_blob_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(manifest_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(decode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;

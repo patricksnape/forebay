@@ -75,7 +75,8 @@ class Tensor:
 
     Args:
         dtype: The element type ([`forebay.DType`][forebay.DType] or a NumPy dtype).
-        shape: Each array's shape; `None` for a dimension that varies between rows (a ragged tensor).
+        shape: Each array's shape; `None` for a first dimension that varies between rows (a ragged tensor, such as
+            `(None, 16)`). The column's `forebay.kinds.Kind` records the shape.
         codec: `forebay.Codec.RAW` stores the array's bytes. `forebay.Codec.FBZC` stores them as a chunked,
             lossless zstd blob ([`encode_blob`][forebay.writer.encode_blob], with the byte-shuffle filter for
             dtypes of more than one byte); the tensor lane decodes it on its CPU threads. Compression helps
@@ -459,15 +460,15 @@ def _blob_value(name: str, t: Any, v: Any) -> bytes:
     return bytes(v)
 
 
-def _kind_of(t: Any) -> "Kind | None":
+def _kind_of(name: str, t: Any) -> "Kind | None":
     """How a lane decodes a Tensor or Image column."""
     from forebay.kinds import Kind
 
     if isinstance(t, Tensor):
         dt = t.dtype if isinstance(t.dtype, DType) else DType(np.dtype(t.dtype).name)
-        dims = [int(s) for s in t.shape if s is not None]
-        fixed = tuple(dims) if len(dims) == len(t.shape) else None
-        return Kind(t.codec, dtype=dt, shape=fixed)
+        if None in t.shape[1:]:
+            raise ValueError(f"writer: column {name!r}: Tensor shape {t.shape}: only the first axis may vary (None)")
+        return Kind(t.codec, dtype=dt, shape=t.shape)
     if isinstance(t, Image):
         if t.codec is Codec.RAW:
             assert t.geometry is not None  # (checked in Image.__post_init__)
@@ -516,7 +517,7 @@ class Writer:
         self.out = out if "://" in out else os.path.abspath(out)
         self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
         self._schema_blobs = [c for c, t in schema.items() if isinstance(t, _BLOB_TYPES)]
-        derived = {c: k for c, t in schema.items() if (k := _kind_of(t)) is not None}
+        derived = {c: k for c, t in schema.items() if (k := _kind_of(c, t)) is not None}
         self.kinds = {**derived, **dict(kinds or {})}
         self.schema = dict(schema)
         if not overwrite and _exists(self.out, endpoint):
