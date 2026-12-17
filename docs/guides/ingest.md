@@ -379,7 +379,7 @@ shuffle reads.
 
 ```text
 256 images packed
-23 reads, 3.23 MB for 4 steps of 32 images
+80 reads, 1.01 MB for 4 steps of 32 images
 (32, 3, 64, 64) [0 3 3 1 3 2 0 2] [22. 34. 81. 62.]
 ```
 

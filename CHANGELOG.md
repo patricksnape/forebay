@@ -240,6 +240,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Performance: the gap across which reads of one file or object merge comes from where the data is: 16 KiB for local
+  files and 256 KiB for remote stores (it was 256 KiB everywhere, 64 KiB in the image lane), for every lane;
+  `forebay.tuning.IO(coalesce_kb=)` overrides it. Shuffled small rows of a local file no longer read the bytes between
+  them: npy decode 142k -> 297k samples/s and its replacement workload 92k -> 290k/s warm, reading 2.6 KB per sample
+  instead of 44 KB, and the CPU patches lane 2.8k -> 3.0k/s (Ryzen 5 3600, RTX 2060 SUPER, 32 GB).
 - Images beside tensors are joined natively: both lanes take one plan's steps, and every step's failures are
   settled once across them, so an unreadable image is replaced, whole, in both lanes (counted once) instead of
   raising, and later samples keep their positions. An image beside other lanes (tensors, other image columns) keeps

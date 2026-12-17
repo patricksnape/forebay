@@ -177,11 +177,16 @@ struct BlockReads {
     parts: Vec<Vec<(usize, std::ops::Range<u64>)>>,
 }
 
+/// How `sched` merges reads: (gap, largest merged read).
+fn merge_of(sched: &Scheduler) -> (u64, usize) {
+    (sched.coalesce_gap(), sched.config().max_coalesced)
+}
+
 fn block_reads(
     plan: &WindowPlan,
     reads: &UnitReads,
     b: usize,
-    cfg: &forebay_io::Config,
+    (gap, max): (u64, usize),
 ) -> BlockReads {
     let mut reqs = Vec::new();
     let mut counts = Vec::new();
@@ -194,7 +199,7 @@ fn block_reads(
         counts.push(r.len());
         reqs.extend(r);
     }
-    let groups = forebay_io::coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
+    let groups = forebay_io::coalesce(&reqs, gap, max);
     let mut run_of = vec![0; reqs.len()];
     for (g, (_, members)) in groups.iter().enumerate() {
         for &i in members {
@@ -234,7 +239,7 @@ fn attach_disk(
     disk: Option<LaneCache>,
 ) -> Option<LaneCache> {
     let dc = disk?;
-    let (p, rd, cfg) = (plan.clone(), reads.clone(), sched.config().clone());
+    let (p, rd, merge) = (plan.clone(), reads.clone(), merge_of(sched));
     let of_epoch: crate::plan_cache::ReadsIn = Arc::new(move |e| {
         let e = e as u32;
         (0..p.windows(e))
@@ -242,7 +247,7 @@ fn attach_disk(
                 let runs = p
                     .window_reads(e, w)
                     .into_iter()
-                    .flat_map(|(b, _)| block_reads(&p, &rd, b as usize, &cfg).runs)
+                    .flat_map(|(b, _)| block_reads(&p, &rd, b as usize, merge).runs)
                     .collect();
                 (clock(e, w), runs)
             })
@@ -321,12 +326,12 @@ impl WindowReader {
                 dc.advance(clock(e, w));
             }
             let range = plan.window_read_range(e, w);
-            let cfg = sched.config().clone();
+            let merge = merge_of(&sched);
             let mut reqs = Vec::new();
             // (read index, first unit, first run, the block's parts)
             let mut spans = Vec::new();
             for (i, (b, _)) in plan.window_reads(e, w).into_iter().enumerate() {
-                let br = block_reads(&plan, &reads, b as usize, &cfg);
+                let br = block_reads(&plan, &reads, b as usize, merge);
                 let first = plan.layout().block_units(b as usize).start;
                 spans.push((range.start + i as u32, first, reqs.len(), br.parts));
                 reqs.extend(br.runs);
@@ -497,11 +502,11 @@ impl RangeCache {
     ) -> Arc<WinBytes> {
         // Each block's merged runs (not per-request slices): a reader that merges adjacent ranges
         // of its own (clip frames) finds its merged range inside one run, as it lies in one unit.
-        let cfg = sched.config().clone();
+        let merge = merge_of(&sched);
         let runs: Vec<Read> = plan
             .window_reads(e, w)
             .into_iter()
-            .flat_map(|(b, _)| block_reads(&plan, &reads, b as usize, &cfg).runs)
+            .flat_map(|(b, _)| block_reads(&plan, &reads, b as usize, merge).runs)
             .collect();
         let got = sched.read_many(runs.clone()).await;
         let mut map: WinBytes = HashMap::new();

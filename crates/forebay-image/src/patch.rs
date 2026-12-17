@@ -1167,6 +1167,7 @@ impl PatchPlanner {
     pub fn tables(&self, start: u64, steps: u64) -> (PatchSampleTable, PatchStepTable) {
         let (cfg, m) = (&self.cfg, &self.model);
         let io = IoConfig::default();
+        let gap = cfg.tuning.gap(&*m.ds.transport);
         let (mut st, mut tt) = (PatchSampleTable::default(), PatchStepTable::default());
         let mut seen = std::collections::HashSet::new();
         let mut pl = forebay_runtime::decoded_pool::HostPlacement::<(u64, usize), ()>::new(
@@ -1223,14 +1224,14 @@ impl PatchPlanner {
                                 }
                             }
                         }
-                        for (g, _) in forebay_io::coalesce(&wr, io.coalesce_gap, io.max_coalesced) {
+                        for (g, _) in forebay_io::coalesce(&wr, gap, io.max_coalesced) {
                             gets += 1.0;
                             fetched += (g.range.end - g.range.start) as f64;
                         }
                     }
                 }
                 _ => {
-                    for (g, _) in forebay_io::coalesce(&all, io.coalesce_gap, io.max_coalesced) {
+                    for (g, _) in forebay_io::coalesce(&all, gap, io.max_coalesced) {
                         gets += 1.0;
                         fetched += (g.range.end - g.range.start) as f64;
                     }

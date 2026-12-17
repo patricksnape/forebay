@@ -3143,6 +3143,7 @@ pub(crate) fn tuning_of(
         remote_window: kwarg(d, "remote_window", None)?,
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
+        coalesce_gap: kwarg(d, "coalesce_gap", None)?,
         staging_buffers: kwarg(d, "staging_buffers", None)?,
         decode_chunk: kwarg(d, "decode_chunk", None)?,
         hw_jpeg_batch: kwarg(d, "hw_jpeg_batch", None)?,

@@ -46,7 +46,7 @@ print(t)   # Tuning(loader.threads=12, loader.lookahead=8, image.staging_buffers
 | Section | Fields | What they do |
 |---|---|---|
 | [`loader`][forebay.tuning.Loader] | `threads`, `lookahead`, `max_batches_out`, `prefetch` | decode or worker threads per lane; batches planned and read ahead; finished batches held; batches gathered and mapped ahead on helper threads |
-| [`io`][forebay.tuning.IO] | `io_limit`, `io_threads`, `part_mb`, `max_inflight_mb`, `inline_first`, `read_arena_mb`, `cache_mb`, `cache_store`, `cache_dir`, `cache_prefetch` | concurrent requests; worker threads of the IO runtime; the size above which a read is split into parallel parts; bytes requested but not yet received; whether single-part reads are polled on the caller first; every lane's read arena; the cache of a remote dataset, where it keeps the items (disk, RAM, or files read straight into GPU memory), its directory, and whether it fetches the plan's coming reads ahead |
+| [`io`][forebay.tuning.IO] | `io_limit`, `io_threads`, `part_mb`, `max_inflight_mb`, `coalesce_kb`, `inline_first`, `read_arena_mb`, `cache_mb`, `cache_store`, `cache_dir`, `cache_prefetch` | concurrent requests; worker threads of the IO runtime; the size above which a read is split into parallel parts; bytes requested but not yet received; the gap across which reads of one file or object merge into one request; whether single-part reads are polled on the caller first; every lane's read arena; the cache of a remote dataset, where it keeps the items (disk, RAM, or files read straight into GPU memory), its directory, and whether it fetches the plan's coming reads ahead |
 | [`image`][forebay.tuning.Image] | `staging_mb`, `staging_buffers`, `decode_chunk`, `hw_jpeg_batch`, `hw_jpeg_workers`, `gpu_huffman_px`, `gpu_pool_mb` | size and number of the pinned staging buffers; decode jobs per pull; batched nvJPEG (`jpeg=forebay.Jpeg.HARDWARE`); the image size above which nvJPEG decodes Huffman on the GPU (`jpeg=forebay.Jpeg.GPU`); the GPU decoded pool for window plans |
 | [`video`][forebay.tuning.Video] | `sessions`, `cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`, `gpu_pool_mb` | NVDEC sessions; CPU decode workers for CPU or hybrid decode, and their priority against the sessions; VRAM for hybrid output; the GPU decoded pool |
 | [`tensor`][forebay.tuning.Tensor] | `chunk_mb`, `local_staged_mb`, `remote_staged_mb`, `local_window`, `remote_window` | the streaming chunk; bytes staged in flight (small for local files, so chunks stay in L3; latency x bandwidth for remote ones); chunks in flight per read |
@@ -54,6 +54,12 @@ print(t)   # Tuning(loader.threads=12, loader.lookahead=8, image.staging_buffers
 | [`stages`][forebay.tuning.Stages] | `threads` | worker threads of the built-in stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; each pipeline has its own pool, which defaults to all cores |
 | [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight` | the `.python(fn)` lane: threads calling `fn`, steps planned ahead, and steps whose reads run at once |
 | `text` | `{out: `[`Text`][forebay.tuning.Text]`(workers)}` | tokenizer processes for each `.text` stage, keyed by its output name (`out=`, default `f"{column}_tokens"`) |
+
+`io.coalesce_kb` applies to every lane. Two reads of one file or object merge into one request when at most
+this many KiB lie between them, and the request also reads those bytes. The default comes from where the
+data is: 16 KiB for local files, where a read costs a system call and every byte of the gap is copied, and
+256 KiB for remote stores, where each request costs a round trip. Raise it for hard disks and network
+filesystems, where a seek or a request costs more than reading the gap.
 
 A pipeline can have several text stages, each with its own knob, so `text` is keyed by the name each stage
 already has: its output key. A `text` entry that names no stage of the pipeline raises an error.

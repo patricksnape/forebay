@@ -167,6 +167,49 @@ async fn read_many_coalesces_nearby_ranges() {
     assert_eq!(st.overread_bytes, 500 + 100);
 }
 
+/// The coalescing gap comes from the transport (local files 16 KiB, remote stores 256 KiB, wrappers
+/// their inner one's), and `Config::coalesce_gap` overrides it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn coalesce_gap_from_the_transport() {
+    use forebay_io::{InflateTransport, Transport};
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gap-files");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f"), expected("f", 0, 1 << 20)).unwrap();
+    let file: Arc<dyn Transport> = Arc::new(FileTransport::new(&dir));
+    let sim: Arc<dyn Transport> = Arc::new(SimStore::new(fast_sim()));
+    assert_eq!(file.coalesce_gap(), 16 << 10);
+    assert_eq!(sim.coalesce_gap(), 256 << 10);
+    assert_eq!(
+        InflateTransport::new(Arc::new(FileTransport::new(&dir))).coalesce_gap(),
+        16 << 10
+    );
+    assert_eq!(
+        Faulty::new(SimStore::new(fast_sim()), 0.0, 0.0, 1).coalesce_gap(),
+        256 << 10
+    );
+    // Three 1 KiB reads 8 KiB, then 64 KiB, apart: on a local file only the near pair merges, unless
+    // the config's gap covers the far one too.
+    let reads = vec![
+        Read::new("f", 0..1024),
+        Read::new("f", 9216..10_240),
+        Read::new("f", 75_776..76_800),
+    ];
+    for (gap, merged, over) in [(None, 1, 8192), (Some(64 << 10), 2, 8192 + 65_536)] {
+        let cfg = Config {
+            coalesce_gap: gap,
+            ..Default::default()
+        };
+        assert_eq!(cfg.gap(&*file), gap.unwrap_or(16 << 10));
+        let s = Scheduler::new(file.clone(), Arena::heap(16 << 20), cfg);
+        assert_eq!(s.coalesce_gap(), gap.unwrap_or(16 << 10));
+        for (r, b) in reads.iter().zip(s.read_many(reads.clone()).await) {
+            assert!(b.unwrap()[..] == expected("f", r.range.start, r.len())[..]);
+        }
+        let st = s.stats();
+        assert_eq!((st.coalesced_reads, st.overread_bytes), (merged, over));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn survives_slowdown_storm() {
     let sim = SimConfig {

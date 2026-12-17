@@ -420,6 +420,8 @@ pub struct TensorPlanner {
     plan: Arc<Plan<PerSample>>,
     /// Each step's rows: the groups the lane's IO task takes.
     groups: RowGroups,
+    /// The coalescing gap of the lane's reads.
+    gap: u64,
 }
 
 impl TensorPlanner {
@@ -471,7 +473,8 @@ impl TensorPlanner {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (_, _, locs, labels) = open_tensors(&cfg, &rt)?;
+        let (ds, _, locs, labels) = open_tensors(&cfg, &rt)?;
+        let gap = cfg.tuning.gap(&*ds.transport);
         if locs.is_empty() {
             return Err(Error::Other("empty dataset".into()));
         }
@@ -481,6 +484,7 @@ impl TensorPlanner {
         let groups = row_groups(&cfg, &plan, window.as_ref());
         Ok(TensorPlanner {
             groups,
+            gap,
             window,
             cfg,
             locs,
@@ -552,7 +556,7 @@ impl TensorPlanner {
                         }
                     }
                 }
-                for (gr, _) in forebay_io::coalesce(&reqs, io.coalesce_gap, io.max_coalesced) {
+                for (gr, _) in forebay_io::coalesce(&reqs, self.gap, io.max_coalesced) {
                     gets += 1.0;
                     fetched += (gr.range.end - gr.range.start) as f64;
                 }

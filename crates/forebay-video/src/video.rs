@@ -2500,6 +2500,7 @@ impl VideoPlanner {
             items.iter().map(|_| None).collect()
         };
         let io = IoConfig::default();
+        let gap = m.sched.coalesce_gap();
         // Frames the lane feeds, from the media of up to `media_sample` clips spread over the view.
         let upper: Vec<u32> = planned
             .iter()
@@ -2631,8 +2632,7 @@ impl VideoPlanner {
                 gets = if wmode.is_some() {
                     0 // served from the resident window
                 } else {
-                    forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced).len()
-                        as u32
+                    forebay_io::coalesce_disjoint(&reqs, gap, io.max_coalesced).len() as u32
                 };
             }
             st.ok.push(p.is_some());
@@ -2677,16 +2677,14 @@ impl VideoPlanner {
                             ));
                         }
                     }
-                    for (g, _) in forebay_io::coalesce(&wr, io.coalesce_gap, io.max_coalesced) {
+                    for (g, _) in forebay_io::coalesce(&wr, gap, io.max_coalesced) {
                         tt.gets[i] += 1.0;
                         tt.fetched[i] += (g.range.end - g.range.start) as f64;
                     }
                 }
             } else {
                 // As the lane reads a clip: its ranges merged (read_many_mut), not across clips.
-                for (g, _) in
-                    forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced)
-                {
+                for (g, _) in forebay_io::coalesce_disjoint(&reqs, gap, io.max_coalesced) {
                     tt.gets[i] += 1.0;
                     tt.fetched[i] += (g.range.end - g.range.start) as f64;
                 }

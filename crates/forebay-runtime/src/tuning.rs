@@ -23,6 +23,9 @@ pub struct Tuning {
     pub inline_first: Option<bool>,
     /// Cap on bytes requested but not yet received.
     pub max_inflight_bytes: Option<usize>,
+    /// Merge reads of one object at most this many bytes apart into one request, for every lane
+    /// (default: the transport's, `forebay_io::Transport::coalesce_gap`).
+    pub coalesce_gap: Option<u64>,
     /// Image lane: pinned staging regions (batches between IO and upload at once; default 6).
     pub staging_buffers: Option<usize>,
     /// Image lane: decode jobs a decode thread takes per pull from the shared queue (default 1). Each
@@ -92,6 +95,12 @@ impl Tuning {
             .build()
     }
 
+    /// The coalescing gap of a lane's reads through `transport`: `coalesce_gap`, else the
+    /// transport's (what the lane's scheduler uses; for plans that count merged reads).
+    pub fn gap(&self, transport: &dyn forebay_io::Transport) -> u64 {
+        self.io(forebay_io::Config::default()).gap(transport)
+    }
+
     /// `c` with the scheduler knobs set here applied.
     pub fn io(&self, mut c: forebay_io::Config) -> forebay_io::Config {
         if let Some(v) = self.part_size {
@@ -103,6 +112,32 @@ impl Tuning {
         if let Some(v) = self.max_inflight_bytes {
             c.max_inflight_bytes = v;
         }
+        if let Some(v) = self.coalesce_gap {
+            c.coalesce_gap = Some(v);
+        }
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gap_is_the_transports_unless_tuned() {
+        let file = forebay_io::FileTransport::new("/");
+        assert_eq!(Tuning::default().gap(&file), 16 << 10);
+        assert_eq!(
+            Tuning::default()
+                .io(forebay_io::Config::default())
+                .coalesce_gap,
+            None
+        );
+        let t = Tuning {
+            coalesce_gap: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(t.gap(&file), 0);
+        assert_eq!(t.io(forebay_io::Config::default()).coalesce_gap, Some(0));
     }
 }

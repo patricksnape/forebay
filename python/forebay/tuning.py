@@ -80,6 +80,11 @@ class IO:
             overhead per request.
         max_inflight_mb: The MiB requested but not yet received, at most (default 512). Set it to about the
             target bandwidth multiplied by the round-trip time.
+        coalesce_kb: Merge reads of one file or object at most this many KiB apart into one request, which
+            also reads the bytes between them (default: 16 for local files, 256 for remote stores). A request to
+            a remote store costs a round trip, worth hundreds of KiB of transfer, so wide gaps save requests. A
+            local read costs a system call and every byte of the gap is still copied, so on an SSD a small gap
+            is best. Raise it where a seek costs more than reading the gap: hard disks and network filesystems.
         inline_first: Poll a read of one part once on the calling task before handing it to the runtime
             (default off; on in the token lane). This helps readers of many small reads whose data is in the page
             cache, and hurts callers that issue many large reads from one task.
@@ -109,6 +114,7 @@ class IO:
     io_threads: int | None = None
     part_mb: float | None = None
     max_inflight_mb: float | None = None
+    coalesce_kb: float | None = None
     read_arena_mb: float | None = None
     inline_first: bool | None = None
     cache_mb: float | None = None
@@ -381,7 +387,9 @@ class Tuning:
         kw = dict(io_threads=io.io_threads, part_size=b(io.part_mb), chunk=b(te.chunk_mb),
                   local_staged=b(te.local_staged_mb), remote_staged=b(te.remote_staged_mb),
                   local_window=te.local_window, remote_window=te.remote_window, inline_first=io.inline_first,
-                  max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
+                  max_inflight_bytes=b(io.max_inflight_mb),
+                  coalesce_gap=None if io.coalesce_kb is None else int(io.coalesce_kb * 1024),
+                  staging_buffers=im.staging_buffers,
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
                   gpu_huffman_px=im.gpu_huffman_px,
                   read_arena=b(io.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,

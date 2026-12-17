@@ -9,10 +9,11 @@ def test_as_kw_units_and_none():
     t = fb.Tuning(io=fb.tuning.IO(io_threads=4, part_mb=2, inline_first=True), tensor=fb.tuning.Tensor(local_staged_mb=8))
     assert t.as_kw() == {"io_threads": 4, "part_size": 2 << 20, "local_staged": 8 << 20, "inline_first": True}
     assert fb.Tuning().as_kw() == {} and str(fb.Tuning()) == "Tuning(defaults)"
+    assert fb.Tuning(io=fb.tuning.IO(coalesce_kb=0.5)).as_kw() == {"coalesce_gap": 512}
 
 
 def test_save_load(tmp_path):
-    t = fb.Tuning(io=fb.tuning.IO(io_threads=6), tensor=fb.tuning.Tensor(remote_staged_mb=128, remote_window=16))
+    t = fb.Tuning(io=fb.tuning.IO(io_threads=6, coalesce_kb=64), tensor=fb.tuning.Tensor(remote_staged_mb=128, remote_window=16))
     p = t.save(str(tmp_path / "sub" / "t.json"), note="test")
     assert fb.Tuning.load(p) == t
     (tmp_path / "bad.json").write_text('{"tuning": {"io_thread": 3}}')

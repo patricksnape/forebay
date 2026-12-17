@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +165,32 @@ def test_npy_arrays_decode_ragged_and_an_empty_row_is_null(tmp_path: Path) -> No
     np.testing.assert_array_equal(b[is_null_of("emb")], rows == 3)
     with pytest.raises(ValueError, match="not a NumPy dtype"):
         forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
+
+
+def _io(summary: str) -> tuple[int, float]:
+    """(requests, MB read) of a lane's IO summary."""
+    m = re.match(r"(\d+) reads \(\d+ parts, ([\d.]+) MB\)", summary)
+    assert m, summary
+    return int(m.group(1)), float(m.group(2))
+
+
+def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> None:
+    # 256 rows of 8 KiB in one local file, shuffled: rows of a step lie ~128 KiB apart, beyond a local file's
+    # 16 KiB gap, so an epoch reads about the rows' bytes; a 4 MiB gap merges each step into one read of most of
+    # the file (a few steps past the epoch are read ahead too).
+    data = [npy(np.full((2048,), r, np.float32)) for r in range(256)]
+    writer.write(str(tmp_path / "ds"), {"emb": writer.Blob()}, [{"emb": data}])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=16, seed=0)
+    dec = forebay.Decoder("npy", column="emb", options={"dtype": "float32", "row": []})
+    got = {}
+    for kb in (None, 4096):
+        p = forebay.Pipeline(plan).lane(dec).tuned(forebay.Tuning(io=forebay.tuning.IO(coalesce_kb=kb))).to_numpy()
+        rows = [int(r) for _, b in p.epoch(0) for r in np.asarray(b["row"])]
+        assert sorted(rows) == list(range(256))
+        got[kb] = _io(p.stats()["io"][0])
+    (n_local, mb_local), (n_wide, mb_wide) = got[None], got[4096]
+    assert n_local > 150 and mb_local < 4.0, got
+    assert n_wide < n_local / 10 and mb_wide > 5 * mb_local, got
 
 
 def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:

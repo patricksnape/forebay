@@ -332,11 +332,11 @@ fn run(a: Args) -> R<()> {
         hedge: None,
         initial_limit: if a.source == "s3" { a.s3_limit } else { 16 },
         max_limit: 1024,
-        coalesce_gap: if a.block_kb > 0 || a.block_items > 0 {
+        coalesce_gap: Some(if a.block_kb > 0 || a.block_items > 0 {
             a.coalesce_kb << 10
         } else {
             0
-        },
+        }),
         max_coalesced: 8 << 20,
         ..Default::default()
     };

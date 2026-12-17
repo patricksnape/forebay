@@ -27,16 +27,18 @@ file, as they would be in a shard on S3, and each order plans the same 8 steps o
 
 ```text
 plan                  reads  MB read
-forebay.Shuffle.GLOBAL        54     6.21
-forebay.Runs(8)               26     1.73
+forebay.Shuffle.GLOBAL       162     2.07
+forebay.Runs(8)               30     1.54
 forebay.Blocks(16, 4)         14     1.54
 forebay.Shuffle.NONE           8     1.54
 forebay.StorageWindow(reuse=2)        1     1.54
 ```
 
-The global order touches 256 scattered images. The read scheduler coalesces nearby ranges into 54 GETs,
-but those GETs also fetch the bytes between the wanted images, so they read 6.2 MB for 1.5 MB of images.
-Runs and blocks read only what they use. On a real dataset the gap grows with its size: a global shuffle
+The global order touches 256 scattered images. The read scheduler merges ranges of one file at most 16 KiB
+apart, into 162 reads, and a merged read also fetches the bytes between the wanted images, so they read 2.1 MB
+for 1.5 MB of images. A remote store merges across 256 KiB (`forebay.tuning.IO(coalesce_kb=)` sets it), where
+the same order is 9 GETs that read 11.4 MB. Runs and blocks read only what they use. On a real dataset the gap
+grows with its size: a global shuffle
 over a 1 TB dataset in 100 MB shards has almost no neighbours to coalesce.
 
 ## Is it random enough?

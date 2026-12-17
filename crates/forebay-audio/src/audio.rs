@@ -829,6 +829,8 @@ pub struct AudioPlanner {
     model: AudioModel,
     /// First step of each epoch walked so far (buckets and budgets: see epoch_first_step).
     epoch_starts: std::sync::Mutex<Vec<u64>>,
+    /// The coalescing gap of the lane's reads.
+    gap: u64,
 }
 
 impl AudioPlanner {
@@ -908,8 +910,9 @@ impl AudioPlanner {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (_, model) = open_audio(&cfg, &rt, true)?;
+        let (ds, model) = open_audio(&cfg, &rt, true)?;
         Ok(AudioPlanner {
+            gap: cfg.tuning.gap(&*ds.transport),
             cfg,
             model,
             epoch_starts: std::sync::Mutex::new(vec![0]),
@@ -1001,7 +1004,7 @@ impl AudioPlanner {
                 for (blk, _) in wp.window_reads(b.epoch, b.window) {
                     reqs.extend(wp.read_units(blk as usize).map(read));
                 }
-                for (gr, _) in forebay_io::coalesce(&reqs, io.coalesce_gap, io.max_coalesced) {
+                for (gr, _) in forebay_io::coalesce(&reqs, self.gap, io.max_coalesced) {
                     gets += 1.0;
                     fetched += (gr.range.end - gr.range.start) as f64;
                 }
@@ -1103,7 +1106,7 @@ impl AudioPlanner {
                 .window
                 .unwrap_or_else(|| secs.iter().cloned().fold(0.0, f64::max));
             let valid: f64 = secs.iter().sum();
-            let groups = forebay_io::coalesce(&reqs, io.coalesce_gap, io.max_coalesced);
+            let groups = forebay_io::coalesce(&reqs, self.gap, io.max_coalesced);
             tt.step.push(s);
             tt.bucket.push(items.first().map_or(0, |i| i.2));
             tt.samples.push(items.len() as u32);

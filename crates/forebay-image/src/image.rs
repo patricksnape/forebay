@@ -620,10 +620,6 @@ pub struct ImageConfig {
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
     pub order: Option<forebay_plan::Order>,
-    /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
-    /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
-    /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
-    pub coalesce_gap: u64,
     /// GPU decoded pool (window plans, item mode, GPU resize): device bytes holding whole decoded
     /// images, so further uses of a read are cut from it without a decode (forebay_runtime::decoded_pool).
     /// Images then always decode whole at full resolution (no region decode / DCT scaling), so the
@@ -690,7 +686,6 @@ impl ImageConfig {
             staging_bytes: 0,
             max_batches_out: 4,
             io_limit: 16,
-            coalesce_gap: 64 << 10,
             merge_batches: 0,
             window: None,
             weights: None,
@@ -3271,6 +3266,10 @@ struct ReadModel {
     clips: Option<Arc<ImageClips>>,
     xlocs: Option<XLocs>,
     n_items: u64,
+    /// How the lane's scheduler merges reads of one batch: whole runs with block shuffle, whole
+    /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
+    /// often a few bytes apart). The gap is the tuning's, else the transport's.
+    gap: u64,
     max_coalesced: usize,
     /// Batches the lane merges reads over.
     group: usize,
@@ -3714,9 +3713,10 @@ impl ImagePlanner {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (_, objects, idx, dataset) = open_source(&cfg, &rt)?;
+        let (transport, objects, idx, dataset) = open_source(&cfg, &rt)?;
         let xlocs = extra_locs(&cfg, dataset.as_ref().map(|d| d.manifest.as_path()))?;
-        Self::from_parts(cfg, Arc::new(idx), Arc::new(objects), xlocs)
+        let gap = cfg.tuning.gap(&*transport);
+        Self::from_parts(cfg, Arc::new(idx), Arc::new(objects), xlocs, gap)
     }
 
     fn from_parts(
@@ -3724,6 +3724,7 @@ impl ImagePlanner {
         idx: Arc<Items>,
         objects: Arc<Vec<Arc<str>>>,
         xlocs: Option<XLocs>,
+        gap: u64,
     ) -> Result<Self> {
         let n = idx.len() as u64;
         if n == 0 {
@@ -3750,6 +3751,7 @@ impl ImagePlanner {
                 clips,
                 xlocs,
                 n_items,
+                gap,
                 max_coalesced: MAX_COALESCED,
                 group,
             },
@@ -3851,7 +3853,7 @@ impl ImagePlanner {
                 spans.push((step, in_range, k, reqs.len()..reqs.len() + step_reqs.len()));
                 reqs.extend(step_reqs);
             }
-            let groups = forebay_io::coalesce(&reqs, cfg.coalesce_gap, m.max_coalesced);
+            let groups = forebay_io::coalesce(&reqs, m.gap, m.max_coalesced);
             let mut owner = vec![0usize; reqs.len()];
             for (si, span) in spans.iter().enumerate() {
                 for i in span.3.clone() {
@@ -4039,7 +4041,7 @@ impl ImagePlanner {
                         }
                     }
                 }
-                for (gr, _) in forebay_io::coalesce(&reqs, cfg.coalesce_gap, m.max_coalesced) {
+                for (gr, _) in forebay_io::coalesce(&reqs, m.gap, m.max_coalesced) {
                     gets += 1.0;
                     fetched += (gr.range.end - gr.range.start) as f64;
                 }
@@ -4094,7 +4096,7 @@ impl ImagePlanner {
         let m = &self.model;
         let cfg = &self.cfg;
         let plan = image_plan(cfg, m.n_items, shuffle.unwrap_or(cfg.shuffle));
-        let gap = gap.unwrap_or(cfg.coalesce_gap);
+        let gap = gap.unwrap_or(m.gap);
         let window = match (window, shuffle) {
             (0, None) => m.group,
             (0, Some(sh)) => {
@@ -4263,8 +4265,13 @@ impl PreparedImage {
         // Planned items: images, or clip units.
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
         let plan = Arc::new(image_plan(&cfg, n_items, cfg.shuffle));
-        let planner =
-            ImagePlanner::from_parts(cfg.clone(), idx.clone(), objects.clone(), xlocs.clone())?;
+        let planner = ImagePlanner::from_parts(
+            cfg.clone(),
+            idx.clone(),
+            objects.clone(),
+            xlocs.clone(),
+            cfg.tuning.gap(&*transport),
+        )?;
         Ok(PreparedImage {
             cfg,
             rt,
@@ -4336,7 +4343,6 @@ where
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
-            coalesce_gap: cfg.coalesce_gap,
             max_coalesced: MAX_COALESCED,
             ..Default::default()
         });
