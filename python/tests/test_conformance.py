@@ -54,7 +54,7 @@ class Data:
     def get(self, name: str) -> str:
         if name not in self._made:
             d = self.root / name
-            d.mkdir()
+            d.mkdir(exist_ok=True)  # (a builder that skipped left its directory; it skips again)
             self._made[name] = getattr(self, f"_{name}")(d)
         return self._made[name]
 
