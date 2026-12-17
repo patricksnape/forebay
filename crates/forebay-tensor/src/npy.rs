@@ -4,6 +4,7 @@
 //! name, required) and `row` (the shape of one row along the first axis, default `[]`). Each array must be
 //! little-endian, C-ordered, of that dtype, with that row shape; its first axis is the sample's rows. A row with no
 //! bytes is a null sample.
+use forebay_codec::npy::Header;
 use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
@@ -57,55 +58,20 @@ fn corrupt(m: impl Into<String>) -> DecodeError {
     DecodeError::Corrupt(m.into())
 }
 
-/// The value of `key` in a `.npy` header's dict: the text after `'key':` up to the next `,` at depth 0 or the end.
-fn field<'h>(header: &'h str, key: &str) -> Result<&'h str, DecodeError> {
-    let at = header
-        .find(&format!("'{key}':"))
-        .ok_or_else(|| corrupt(format!("npy header has no {key}")))?;
-    let rest = header[at + key.len() + 3..].trim_start();
-    let mut depth = 0;
-    for (i, ch) in rest.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' | '}' if depth == 0 => return Ok(rest[..i].trim()),
-            _ => {}
-        }
-    }
-    Ok(rest.trim())
-}
-
 impl Npy {
     /// The rows of an array and where its data starts, checked against the declared dtype and row shape.
     fn parse(&self, b: &[u8]) -> Result<(usize, usize), DecodeError> {
-        if b.len() < 10 || &b[..6] != b"\x93NUMPY" {
-            return Err(corrupt("not a .npy array"));
-        }
-        let (len, start) = match b[6] {
-            1 => (u16::from_le_bytes([b[8], b[9]]) as usize, 10),
-            2 | 3 if b.len() >= 12 => (u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as usize, 12),
-            v => return Err(corrupt(format!("npy version {v}"))),
-        };
-        let header = b
-            .get(start..start + len)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .ok_or_else(|| corrupt("npy header"))?;
-        let descr = field(header, "descr")?.trim_matches(|c| c == '\'' || c == '"');
-        if !self.descr.contains(&descr) {
+        let h = Header::parse(b).map_err(|e| corrupt(e.to_string()))?;
+        if !self.descr.contains(&h.descr.as_str()) {
             return Err(corrupt(format!(
-                "npy dtype {descr}, declared {} ({})",
+                "npy dtype {}, declared {} ({})",
+                h.descr,
                 self.outputs[0].dtype.name(),
                 self.descr.join(" or ")
             )));
         }
-        let shape: Vec<usize> = field(header, "shape")?
-            .trim_matches(|c| c == '(' || c == ')')
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.parse::<usize>().map_err(|_| corrupt("npy shape")))
-            .collect::<Result<_, _>>()?;
-        if field(header, "fortran_order")? != "False" && shape.len() > 1 {
+        let shape = h.shape;
+        if h.fortran_order && shape.len() > 1 {
             return Err(corrupt("npy array in Fortran order"));
         }
         let rows = match shape.split_first() {
@@ -122,7 +88,7 @@ impl Npy {
                 )));
             }
         };
-        let data = start + len;
+        let data = h.data_offset;
         let need = rows
             .checked_mul(self.outputs[0].elements() * self.outputs[0].dtype.size())
             .and_then(|n| n.checked_add(data))

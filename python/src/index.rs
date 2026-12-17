@@ -1,5 +1,5 @@
 //! Media indexing (no CUDA needed).
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -84,7 +84,43 @@ fn summary<'py>(
     Ok((PyBytes::new(py, &ix.to_bytes()), d))
 }
 
+/// The bytes a `.npy` header takes, its data offset, from the file's first 12 bytes (forebay_codec::npy).
+#[pyfunction]
+fn npy_header_len(head: &[u8]) -> PyResult<usize> {
+    forebay_codec::npy::Header::len(head).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// (descr, dtype or None, big-endian, shape, Fortran order, data offset, data bytes) of a `.npy` header.
+type NpyHeaderT = (
+    String,
+    Option<&'static str>,
+    bool,
+    Vec<usize>,
+    bool,
+    usize,
+    usize,
+);
+
+/// The header at the start of `head`: at least its first `npy_header_len` bytes (forebay_codec::npy).
+#[pyfunction]
+fn npy_header(head: &[u8]) -> PyResult<NpyHeaderT> {
+    let h = forebay_codec::npy::Header::parse(head)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let (dtype, big, n) = (h.dtype(), h.big_endian(), h.data_len().unwrap_or(0));
+    Ok((
+        h.descr,
+        dtype,
+        big,
+        h.shape,
+        h.fortran_order,
+        h.data_offset,
+        n,
+    ))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ingest, m)?)?;
+    m.add_function(wrap_pyfunction!(npy_header_len, m)?)?;
+    m.add_function(wrap_pyfunction!(npy_header, m)?)?;
     m.add_function(wrap_pyfunction!(ingest_bytes, m)?)
 }

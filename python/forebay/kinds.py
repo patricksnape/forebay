@@ -11,7 +11,8 @@ New data types compose from the parts instead of being enumerated:
 - layout: dtype and shape for raw tensors (`None`: variable / decoded).
 
 The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` -> jpeg image, `.flo`
--> raw float32 vector_field after its 12-byte header, `.npy` -> npy, ...). `set_kinds(ds, {...})`
+-> raw float32 vector_field after its 12-byte header, a whole `.npy` file -> raw rows of its dtype after its
+header, ...). `set_kinds(ds, {...})`
 records corrections as `kinds.arrow` in a new manifest version; `kinds(ds)` merges
 both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a primed dataset picks
 transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).

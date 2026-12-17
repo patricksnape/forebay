@@ -167,6 +167,61 @@ def test_npy_arrays_decode_ragged_and_an_empty_row_is_null(tmp_path: Path) -> No
         forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
 
 
+def _npy_file(path: Path, a: np.ndarray, version: tuple[int, int] = (1, 0)) -> str:
+    with open(path, "wb") as f:
+        np.lib.format.write_array(f, a, version=version)
+    return str(path)
+
+
+def test_npy_headers_of_every_version_parse_and_bad_ones_are_refused() -> None:
+    from forebay import _forebay
+
+    a = np.arange(6, dtype="<u2").reshape(3, 2)
+    for v in ((1, 0), (2, 0), (3, 0)):
+        b = io.BytesIO()
+        np.lib.format.write_array(b, a, version=v)
+        raw = b.getvalue()
+        n = _forebay.npy_header_len(raw[:12])
+        assert _forebay.npy_header(raw) == ("<u2", "uint16", False, [3, 2], False, n, 12)
+        assert raw[n:] == a.tobytes()
+    with pytest.raises(ValueError, match="not a .npy array"):
+        _forebay.npy_header(b"\x89PNG\r\n\x1a\n" + bytes(100))
+    with pytest.raises(ValueError, match="truncated: it needs 128 bytes"):
+        _forebay.npy_header(npy(a)[:40])
+
+
+def test_indexed_npy_files_hold_exactly_their_data_as_ragged_rows(tmp_path: Path) -> None:
+    arrays = [np.full((r, 4), r, np.float32) for r in range(1, 6)]
+    paths = [_npy_file(tmp_path / f"{r}.npy", a, (1, 0) if r % 2 else (2, 0)) for r, a in enumerate(arrays)]
+    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, files={"emb": forebay.index.File()})
+    assert forebay.kinds.kinds(ix.dataset)["emb"] == forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32,
+                                                                       shape=(None, 4))
+    plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).raw_bytes("emb").to_numpy().epoch(0)))
+    assert b["emb"] == [a.tobytes() for a in arrays]
+
+
+@pytest.mark.parametrize("bad, match", [
+    (np.zeros((2, 4), np.float64), r"1\.npy: float64 rows of shape \(4,\), but the column's first file .*0\.npy has "
+                                   r"float32 rows of shape \(4,\)"),
+    (np.zeros((2, 5), np.float32), r"1\.npy: float32 rows of shape \(5,\)"),
+    (np.asfortranarray(np.zeros((2, 4), np.float32)), r"1\.npy: an array in Fortran order"),
+    (np.zeros((2, 4), ">f4"), r"1\.npy: big-endian data \(>f4\)"),
+    (np.zeros((2, 4), "<c8"), r"1\.npy: dtype <c8 is not a number type"),
+    (b"not an array at all", r"1\.npy: not a \.npy array"),
+    (npy(np.zeros((2, 4), np.float32))[:-4], r"1\.npy: truncated: its header needs 160 bytes, the file has 156"),
+])
+def test_an_npy_file_unlike_the_columns_first_is_refused_at_index_time(tmp_path: Path, bad: Any, match: str) -> None:
+    first = _npy_file(tmp_path / "0.npy", np.zeros((3, 4), np.float32))
+    other = tmp_path / "1.npy"
+    if isinstance(bad, bytes):
+        other.write_bytes(bad)
+    else:
+        _npy_file(other, bad)
+    with pytest.raises(ValueError, match=r"forebay.index: column 'emb': .*" + match):
+        forebay.index.files(str(tmp_path / "ds"), [first, str(other)], column="emb")
+
+
 def _io(summary: str) -> tuple[int, float]:
     """(requests, MB read) of a lane's IO summary."""
     m = re.match(r"(\d+) reads \(\d+ parts, ([\d.]+) MB\)", summary)

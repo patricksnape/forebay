@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+from forebay.tools import _npy
 from forebay.tools._indexed import Indexed
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location
@@ -52,7 +53,10 @@ class File:
         offset: Bytes to skip at the start of each file (a header, e.g. `12` for a `.flo` payload).
         length: Bytes to read after `offset`. `None`: to the end of the file.
         root: The directory or URI relative paths resolve against. `None`: the dataset.
-        kind: The [`Kind`][forebay.kinds.Kind] of the column. `None`: inferred from the first file's extension.
+        kind: The [`Kind`][forebay.kinds.Kind] of the column. `None`: inferred from the first file's extension. A
+            column of whole `.npy` files is read as their arrays' data: each file's header is read once, when the
+            column is indexed, and the kind is raw rows of the arrays' dtype, the first axis ragged
+            (`Kind(forebay.Codec.RAW, dtype, (None, *row))`).
         path: Fields to read from each file's path (`forebay.index.Template`), added as columns. `None`: none.
     """
 
@@ -102,8 +106,9 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         `.manifest_path`.
 
     Raises:
-        ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
-            the files are not all in the dataset's store.
+        ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, the files
+            are not all in the dataset's store, or a column's `.npy` file is not an array of the column's first
+            file's dtype and row shape, little-endian and in C order (the error names the file).
     """
     return _index_table(dataset_uri, rows, files, scalars, out, endpoint, key)
 
@@ -179,6 +184,13 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
         refs[c] = out_c
     uris = sorted({r[0] for c in refs for r in refs[c] if r is not None})
     M.check_same_store(dataset_uri, uris)
+    # (.npy file columns: each header is read once, and the column holds the arrays' data as raw rows)
+    npy_kinds: dict[str, Kind] = {}
+    for c, spec in files.items():
+        whole = [r for r in refs[c] if r is not None]
+        if spec.kind is None and whole and all(
+                r[0].lower().endswith(".npy") and r[1] == 0 and r[2] is None for r in whole):
+            refs[c], npy_kinds[c] = _npy.column_ranges(c, refs[c], endpoint)
     need = sorted({r[0] for c in refs for r in refs[c] if r is not None and r[2] is None})
     size = dict(zip(need, M.sizes(need, endpoint)))
     obj = {u: i for i, u in enumerate(uris)}
@@ -221,7 +233,8 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
     maybe_kinds: dict[str, Kind | None] = {}
     for c, spec in files.items():
         first_ref = next((r for r in refs[c] if r is not None), None)
-        maybe_kinds[c] = spec.kind if spec.kind is not None else (infer(first_ref[0], first_ref[1]) if first_ref else None)
+        maybe_kinds[c] = spec.kind if spec.kind is not None else npy_kinds.get(c) or (
+            infer(first_ref[0], first_ref[1]) if first_ref else None)
     kinds = {c: k for c, k in maybe_kinds.items() if k is not None}
     cats = [*categories, *(k for spec in files.values() if spec.path is not None for k in spec.path.categories())]
     return M.write_indexed(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds,
@@ -273,8 +286,10 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
         `.manifest_path`.
 
     Raises:
-        ValueError: No files matched, `files` is not a glob / list file / list, or `label` is
-            a path that does not match `path`.
+        ValueError: No files matched, `files` is not a glob / list file / list, `label` is a path that does
+            not match `path`, or a `.npy` file is not an array of the first file's dtype and row shape,
+            little-endian and in C order (`.npy` files are indexed as their arrays' data, as
+            [`forebay.index.table`][forebay.index.table] indexes them).
     """
     paths = _paths(files, endpoint)
     if not paths:

@@ -415,7 +415,10 @@ transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors
 of 16 values.
 
 The indexers infer the kind from the extension. For example, `.jpg` is a JPEG image, a `.flo` file read at
-offset 12 is a raw `float32` vector field, and `.npy`, `.mp4` and `.flac` are recognised too. Anything
+offset 12 is a raw `float32` vector field, and a `.npy` file is raw rows of its array's dtype: the indexer reads
+each header once and records the range of the array's data, with the kind `(None, *row)`. A `.npy` file of
+another dtype or row shape than the column's first, in Fortran order or big-endian, is refused, and the error names it. `.mp4` and
+`.flac` are recognised too. Anything
 unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds.kinds(ds)`][forebay.kinds.kinds] reads the
 kinds, and [`forebay.kinds.set_kinds(ds, {...})`][forebay.kinds.set_kinds] records corrections as a new manifest version,
 which later versions keep.

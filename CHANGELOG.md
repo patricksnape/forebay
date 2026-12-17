@@ -240,6 +240,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.index.files` and `forebay.index.table` index a column of whole `.npy` files as their arrays' data: each
+  header is read once, at index time, the manifest records the range of the data, and the column's kind is
+  `Kind(forebay.Codec.RAW, dtype, (None, *row))`. A file of another dtype or row shape than the column's first, in
+  Fortran order, big-endian, truncated or not a `.npy` array is refused at index time, and the error names it.
 - A `forebay.kinds.Kind`'s shape may be ragged in its first axis, `(None, 16)`: any number of rows of 16. The
   manifest stores the ragged axis as a null item of the shape, and `writer.Tensor(dtype, (None, 16))` records that
   shape in its column's kind (it recorded none). A `None` past the first axis, in a `Kind` or a `writer.Tensor`, is
