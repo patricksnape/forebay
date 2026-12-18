@@ -253,7 +253,8 @@ def _io(summary: str) -> tuple[int, float]:
 def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> None:
     # 256 rows of 8 KiB in one local file, shuffled: rows of a step lie ~128 KiB apart, beyond a local file's
     # 16 KiB gap, so an epoch reads about the rows' bytes; a 4 MiB gap merges each step into one read of most of
-    # the file (a few steps past the epoch are read ahead too).
+    # the file (steps past the epoch are read ahead too, as many as the lane's timing allows, so the merged count
+    # is bounded loosely).
     data = [np.full((2048,), r, np.float32) for r in range(256)]
     writer.write(str(tmp_path / "ds"), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None,))}, [{"emb": data}])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=16, seed=0)
@@ -266,7 +267,7 @@ def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> No
         got[kb] = _io(p.stats()["io"][0])
     (n_local, mb_local), (n_wide, mb_wide) = got[None], got[4096]
     assert n_local > 150 and mb_local < 4.0, got
-    assert n_wide < n_local / 10 and mb_wide > 5 * mb_local, got
+    assert n_wide < n_local / 5 and mb_wide > 5 * mb_local, got
 
 
 def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
