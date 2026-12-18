@@ -65,10 +65,10 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
             (t.steps_in_flight if t and t.steps_in_flight else 2))
 
 
-def pinned_mb(pipe: Pipeline) -> int:
-    """The pinned staging (MiB) of a decode or window lane on a GPU: `Tuning.python.pinned_mb`, else 256."""
+def pinned_mb(pipe: Pipeline) -> int | None:
+    """The pinned staging (MiB) of a decode or window lane on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
     t = pipe._tuning.python if pipe._tuning is not None else None
-    return t.pinned_mb if t and t.pinned_mb is not None else 256
+    return t.pinned_mb if t else None
 
 
 @dataclass(frozen=True)
@@ -126,7 +126,7 @@ class _Python:
     worker_init: Callable[[Worker], Any] | None = None
 
 
-def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of whatever fn returns)
+def default_collate(items: Sequence[Any], pinned: bool = False) -> Any:  # (the collated structure of fn's returns)
     """Collate the results of `fn` into a batch.
 
     Numpy arrays and torch tensors are stacked, numbers become a numpy array, dicts and tuples
@@ -134,16 +134,25 @@ def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of 
 
     Args:
         items: One result of `fn` per sample, in plan order.
+        pinned: Stack arrays and CPU tensors into torch tensors in pinned host memory, which a GPU copies from
+            directly (the stage on a GPU sets it; needs torch with CUDA).
 
     Returns:
         The collated structure, shaped like one item.
     """
     x = items[0]
     if isinstance(x, dict):
-        return {k: default_collate([it[k] for it in items]) for k in x}
+        return {k: default_collate([it[k] for it in items], pinned) for k in x}
     if isinstance(x, tuple):
-        return tuple(default_collate(list(z)) for z in zip(*items))
+        return tuple(default_collate(list(z), pinned) for z in zip(*items))
     if isinstance(x, np.ndarray):
+        dt = _torch_dtype(x.dtype) if pinned else None
+        if dt is not None:
+            import torch
+
+            out = torch.empty((len(items), *x.shape), dtype=dt, pin_memory=True)
+            np.stack(items, out=out.numpy())
+            return out
         return np.stack(items)
     if not isinstance(x, bool) and isinstance(x, numbers.Number):
         return np.asarray(items)
@@ -151,10 +160,23 @@ def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of 
         import torch
 
         if isinstance(x, torch.Tensor):
+            if pinned and x.device.type == "cpu":
+                return torch.stack(list(items), out=torch.empty((len(items), *x.shape), dtype=x.dtype,
+                                                                pin_memory=True))
             return torch.stack(list(items))
     except ImportError:
         pass
     return list(items)
+
+
+def _torch_dtype(dtype: np.dtype[Any]) -> torch.dtype | None:
+    """The torch dtype of a NumPy dtype (None: torch has none, such as objects and strings)."""
+    import torch
+
+    try:
+        return torch.from_numpy(np.empty(0, dtype)).dtype
+    except (TypeError, ValueError):
+        return None
 
 
 def _none_of(obj: Any) -> Any:
@@ -186,7 +208,7 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
     if isinstance(obj, torch.Tensor):
         if cpu or obj.device.type != "cpu":
             return obj.to(dev)
-        return pinned_copy(obj).to(dev, non_blocking=True)
+        return (obj if obj.is_pinned() else pinned_copy(obj)).to(dev, non_blocking=True)
     return obj
 
 
@@ -398,7 +420,9 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
             if table:
                 batch = {}
             else:
-                batch = (spec.collate or default_collate)(outs)
+                # (default collate on a GPU: arrays stacked straight into pinned memory, copied from there)
+                batch = (spec.collate(outs) if spec.collate is not None
+                         else default_collate(outs, pinned=dev is not None and dev.type == "cuda"))
                 if empty:
                     batch = _none_of(batch)
                 if dev is not None:
