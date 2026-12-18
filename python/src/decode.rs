@@ -164,13 +164,13 @@ impl Column {
     }
 }
 
-/// A lane's GPU from its `device` argument (a CUDA ordinal; None: the CPU) and `pinned_mb` (the pinned staging it
-/// decodes into, in MiB; None: sized from the steps the lane holds).
+/// A lane's GPU from its `device` argument (a CUDA ordinal; None: the CPU) and `pinned_bytes` (the pinned staging it
+/// decodes into; None: sized from the steps the lane holds).
 pub(crate) fn lane_gpu(kw: Option<&Bound<'_, PyDict>>) -> PyResult<Option<LaneGpu>> {
     let Some(d) = kwarg(kw, "device", None::<usize>)? else {
         return Ok(None);
     };
-    let cap = kwarg(kw, "pinned_mb", None::<usize>)?.map(|mb| mb << 20);
+    let cap = kwarg(kw, "pinned_bytes", None::<usize>)?;
     LaneGpu::new(d, cap).map(Some).map_err(err)
 }
 
@@ -200,8 +200,8 @@ pub struct DecodeLane {
 
 #[pymethods]
 impl DecodeLane {
-    /// `device` (kw): the CUDA ordinal the outputs are uploaded to (None: host outputs); `pinned_mb` (kw): the pinned
-    /// staging the outputs are decoded into on a GPU, in MiB (None: sized from the steps the lane holds).
+    /// `device` (kw): the CUDA ordinal the outputs are uploaded to (None: host outputs); `pinned_bytes` (kw): the
+    /// pinned staging the outputs are decoded into on a GPU (None: sized from the steps the lane holds).
     #[new]
     #[pyo3(signature = (name, column, uri, batch, options=None, **kw))]
     fn new(

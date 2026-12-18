@@ -158,7 +158,7 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
 @pytest.mark.filterwarnings("ignore:forebay. .* sample")
 @pytest.mark.parametrize("pinned_mb", [None, 0])
 def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: Path,
-                                                                             pinned_mb: int | None) -> None:
+                                                                             pinned_mb: float | None) -> None:
     # (default staging: windows cut into pinned memory; 0: none fits, every step goes through pageable memory)
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m", WINDOW)

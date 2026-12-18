@@ -328,7 +328,7 @@ def _host(b: dict[str, Any]) -> dict[str, np.ndarray]:
 @pytest.mark.filterwarnings("ignore:forebay. .* failed to read or decode")
 @pytest.mark.parametrize("pinned_mb", [None, 0, 1])
 def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: Path, corrupt: str,
-                                                                       pinned_mb: int | None) -> None:
+                                                                       pinned_mb: float | None) -> None:
     # (default staging: every step decodes into pinned memory; 0: none fits, every step goes through pageable memory;
     # 1 MiB: some steps fit, the rest do not, while steps decoded ahead hold it)
     rng = np.random.default_rng(1)
@@ -357,7 +357,7 @@ def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: 
 
 @gpu
 @pytest.mark.parametrize("pinned_mb", [None, 0])
-def test_a_gpu_decode_lane_closes_mid_stream(tmp_path: Path, pinned_mb: int | None) -> None:
+def test_a_gpu_decode_lane_closes_mid_stream(tmp_path: Path, pinned_mb: float | None) -> None:
     # (its decode thread uploads steps ahead of the loop: closing with them in flight drains them)
     torch = pytest.importorskip("torch")
     rows = [np.full((1 + r % 50, 256), r, np.float32).tobytes() for r in range(400)]

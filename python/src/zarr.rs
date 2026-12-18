@@ -20,8 +20,8 @@ pub struct WindowLane {
 
 #[pymethods]
 impl WindowLane {
-    /// `device` (kw): the CUDA ordinal the windows are uploaded to (None: host windows); `pinned_mb` (kw): the pinned
-    /// staging the windows are cut into on a GPU, in MiB.
+    /// `device` (kw): the CUDA ordinal the windows are uploaded to (None: host windows); `pinned_bytes` (kw): the
+    /// pinned staging the windows are cut into on a GPU (None: sized from the steps the lane holds).
     /// `array`: (shape, chunks, item bytes, big endian, codecs ("zstd" / "blosc", as written), fill value (one
     /// element, little-endian), array directory, key encoding ("default" / "v2"), key separator, each chunk's stored
     /// bytes in C order (int64, -1: not stored)); `window`: (size, start, stride, counts) per dimension.

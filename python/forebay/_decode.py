@@ -171,7 +171,7 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
         `(step, batch)` in plan order.
     """
     from forebay import _forebay, _resolve_fields
-    from forebay.python_stage import knobs, pinned_mb
+    from forebay.python_stage import knobs, pinned_bytes
 
     spec = pipe._python
     assert spec is not None and isinstance(spec.fn, Decoded)
@@ -182,7 +182,7 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
                               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
                               steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
-                              device=pipe._device, pinned_mb=pinned_mb(pipe))
+                              device=pipe._device, pinned_bytes=pinned_bytes(pipe))
     kw.update(pipe._spec_kw())
     lane = _forebay.DecodeLane(dec.name, dec.column, p.source.uri, p.local_batch_size, dict(dec.options), **kw)
     lanes.append(lane)

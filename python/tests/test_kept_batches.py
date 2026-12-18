@@ -116,7 +116,7 @@ def test_python_rows(images: str, device: str) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("pinned_mb", [None, 0])
-def test_decode_lane(tmp_path: Any, device: str, pinned_mb: int | None) -> None:
+def test_decode_lane(tmp_path: Any, device: str, pinned_mb: float | None) -> None:
     # (on a GPU the outputs are decoded into pinned staging, reused once their upload completes; 0: none)
     rows = [np.full((1 + r % 5, 8), r, np.float32).tobytes() for r in range(40)]
     kind = fb.kinds.Kind(fb.Codec.RAW, dtype=fb.DType.FLOAT32, shape=(None, 8))

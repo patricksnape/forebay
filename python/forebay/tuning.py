@@ -236,7 +236,7 @@ class Python:
     threads: int | None = None
     lookahead: int | None = None
     steps_in_flight: int | None = None
-    pinned_mb: int | None = None
+    pinned_mb: float | None = None
 
 
 @dataclass(frozen=True)

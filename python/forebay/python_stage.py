@@ -65,10 +65,10 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
             (t.steps_in_flight if t and t.steps_in_flight else 2))
 
 
-def pinned_mb(pipe: Pipeline) -> int | None:
-    """The pinned staging (MiB) of a decode or window lane on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
+def pinned_bytes(pipe: Pipeline) -> int | None:
+    """The pinned staging (bytes) of a decode or window lane on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
     t = pipe._tuning.python if pipe._tuning is not None else None
-    return t.pinned_mb if t else None
+    return None if t is None or t.pinned_mb is None else int(t.pinned_mb * (1 << 20))
 
 
 @dataclass(frozen=True)
