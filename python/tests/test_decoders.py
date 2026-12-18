@@ -318,3 +318,60 @@ def test_clouds_arrive_on_the_gpu(clouds: str) -> None:
     host = {k: (v.cpu().numpy() if hasattr(v, "cpu") else v) for k, v in b.items()}
     host["label"] = host["row"]
     _check_clouds(host)
+
+
+def _host(b: dict[str, Any]) -> dict[str, np.ndarray]:
+    return {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v)) for k, v in b.items()}
+
+
+@gpu
+@pytest.mark.filterwarnings("ignore:forebay. .* failed to read or decode")
+@pytest.mark.parametrize("pinned_mb", [None, 0, 1])
+def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: Path, corrupt: str,
+                                                                       pinned_mb: int | None) -> None:
+    # (default staging: every step decodes into pinned memory; 0: none fits, every step goes through pageable memory;
+    # 1 MiB: some steps fit, the rest do not, while steps decoded ahead hold it)
+    rng = np.random.default_rng(1)
+    rows = [rng.standard_normal((int(n), 64)).astype(np.float32).tobytes() for n in rng.integers(0, 200, 96)]
+    rows[7] = rows[7][:-4]  # (not whole rows: replaced whole, from another example of its step)
+    kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 64))
+    writer.write(str(tmp_path / "rows"), {"emb": writer.Blob()}, [{"emb": rows}], kinds={"emb": kind})
+    tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb, lookahead=6))
+    for ds, dec in ((str(tmp_path / "rows"), forebay.Decoder("npy", column="emb")),
+                    (corrupt, forebay.Decoder("pointcloud", column="cloud"))):
+        plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=3)
+        cpu = [_host(b) for _, b in forebay.Pipeline(plan).lane(dec).to_numpy().epoch(0)]
+        keys = [key for o in dec.outputs(forebay.kinds.kinds(ds).get(dec.column))
+                for key in (o.name, offsets_of(o.name), length_of(o.name), is_null_of(o.name))]
+        got = []
+        for _, b in forebay.Pipeline(plan).lane(dec).to_torch("cuda:0", tuning=tuning).epoch(0):
+            assert all(b[k].is_cuda for k in keys if k in b)
+            got.append(_host(b))
+        assert len(got) == len(cpu)
+        for x, y in zip(cpu, got):
+            for k in [*keys, "row", "failures"]:
+                if k in x:
+                    assert y[k].dtype == x[k].dtype, k
+                    np.testing.assert_array_equal(y[k], x[k], err_msg=k)
+
+
+@gpu
+@pytest.mark.parametrize("pinned_mb", [None, 0])
+def test_a_gpu_decode_lane_closes_mid_stream(tmp_path: Path, pinned_mb: int | None) -> None:
+    # (its decode thread uploads steps ahead of the loop: closing with them in flight drains them)
+    torch = pytest.importorskip("torch")
+    rows = [np.full((1 + r % 50, 256), r, np.float32).tobytes() for r in range(400)]
+    kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 256))
+    writer.write(str(tmp_path / "rows"), {"emb": writer.Blob()}, [{"emb": rows}], kinds={"emb": kind})
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "rows")), global_batch_size=16, seed=1)
+    tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb))
+    for _ in range(2):
+        it = forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb")).to_torch("cuda:0", tuning=tuning).steps()
+        for _ in range(3):
+            _, b = next(it)
+            off = b[offsets_of("emb")].cpu().numpy()
+            rows_ = b["row"].tolist() if hasattr(b["row"], "tolist") else list(b["row"])
+            for i, r in enumerate(rows_):
+                assert (b["emb"][off[i]:off[i + 1]] == r).all()
+        it.close()
+        torch.cuda.synchronize()

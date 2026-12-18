@@ -171,7 +171,7 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
         `(step, batch)` in plan order.
     """
     from forebay import _forebay, _resolve_fields
-    from forebay.python_stage import knobs
+    from forebay.python_stage import knobs, pinned_mb
 
     spec = pipe._python
     assert spec is not None and isinstance(spec.fn, Decoded)
@@ -181,7 +181,8 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
                               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
-                              steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value)
+                              steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
+                              device=pipe._device, pinned_mb=pinned_mb(pipe))
     kw.update(pipe._spec_kw())
     lane = _forebay.DecodeLane(dec.name, dec.column, p.source.uri, p.local_batch_size, dict(dec.options), **kw)
     lanes.append(lane)
@@ -189,8 +190,10 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     lib = pipe._lib
     fails_out = pipe._state.get("_fails")
 
-    def array(col: _forebay.Column, shape: Sequence[int]) -> Any:
-        return lib.device(np.frombuffer(col, np.dtype(col.dtype)).reshape(shape))
+    def array(col: _forebay.Column | _forebay.GpuTensor, shape: Sequence[int]) -> Any:
+        if isinstance(col, _forebay.Column):
+            return lib.device(np.frombuffer(col, np.dtype(col.dtype)).reshape(shape))
+        return lib.wrap(col)  # (a GPU lane's output, uploaded on its stream)
 
     while True:
         step, rows, positions, epochs, draws, failures, outs = lane.next()

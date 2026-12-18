@@ -57,8 +57,9 @@ interface. Its extension crate depends on `forebay-source` alone, never on the e
   exactly as long as the item's rows. A slot of the wrong dtype is an error, never a reinterpretation.
 
 The engine allocates each output once per batch and hands each item its own slice, so a decoder writes in place and
-allocates nothing per item. The engine calls both methods from several threads at once, so a decoder keeps no state
-between items.
+allocates nothing per item. On a GPU pipeline the outputs are pinned host memory, which the engine uploads from with
+no further copy ([`forebay.tuning.Python(pinned_mb=)`][forebay.tuning.Python] sizes it). The engine calls both
+methods from several threads at once, so a decoder keeps no state between items.
 
 An item is its bytes, its dataset row and its draw key. The draw key is the only source of randomness a decoder may
 use: a sample is then the same on any thread count, rank layout or resume.

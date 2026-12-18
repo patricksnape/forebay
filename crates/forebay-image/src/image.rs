@@ -3255,7 +3255,7 @@ struct LaneCuda {
     /// Status location of the batch being assembled (decode_gpu -> finish).
     pending_status: Option<(usize, usize)>,
     /// The batches' labels and fields on the GPU.
-    uploads: forebay_runtime::device::SmallUploads,
+    uploads: forebay_runtime::device::Uploads,
 }
 
 struct ReadModel {

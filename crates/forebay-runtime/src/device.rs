@@ -153,6 +153,22 @@ impl DType {
     }
 }
 
+impl From<forebay_source::decoder::DType> for DType {
+    fn from(d: forebay_source::decoder::DType) -> DType {
+        use forebay_source::decoder::DType as D;
+        match d {
+            D::U8 => DType::U8,
+            D::I16 => DType::I16,
+            D::U16 => DType::U16,
+            D::I32 => DType::I32,
+            D::I64 => DType::I64,
+            D::F32 => DType::F32,
+            D::F64 => DType::F64,
+            D::Bool => DType::Bool,
+        }
+    }
+}
+
 struct Free {
     buf: CudaSlice<u8>,
     /// Recorded on the consumer's stream when it released the buffer.
@@ -1178,16 +1194,40 @@ impl Drop for Imported {
     }
 }
 
-/// Uploads of small per-item values (labels, dataset fields) on a lane stream: each into a device buffer of its own
-/// (not pooled: a consumer may keep a batch's labels), copied from pinned staging that is reused once its copy
-/// completes (a pageable copy would wait for the batch's kernels queued before it).
+/// A lane's uploads of host values on its stream: each into a device buffer of its own (not pooled: a consumer may
+/// keep a batch's labels or outputs). Values in pinned memory ([`Staging`]) are copied from where they are, and kept
+/// until their copy completes; others are copied into pinned staging of the uploads', reused once its copy completes
+/// (a pageable copy would wait for the batch's kernels queued before it).
 #[derive(Default)]
-pub struct SmallUploads {
+pub struct Uploads {
     free: Vec<PinnedRegion>,
-    inflight: std::collections::VecDeque<(CudaEvent, PinnedRegion)>,
+    inflight: std::collections::VecDeque<(CudaEvent, Held)>,
 }
 
-impl SmallUploads {
+/// Host memory an upload in flight copies from.
+enum Held {
+    /// The uploads' own staging (reused once the copy completes).
+    Staging(PinnedRegion),
+    /// Pinned values (given back to their staging when dropped, once the copy completes).
+    Values {
+        _values: forebay_source::decoder::Values,
+    },
+}
+
+impl Uploads {
+    /// Staging and values whose copies have completed go back.
+    fn reclaim(&mut self) {
+        while self
+            .inflight
+            .front()
+            .is_some_and(|(ev, _)| ev.is_complete())
+        {
+            if let (_, Held::Staging(r)) = self.inflight.pop_front().unwrap() {
+                self.free.push(r);
+            }
+        }
+    }
+
     /// `bytes` on `stream`'s device, ready once an event recorded on `stream` after this call completes.
     pub fn upload(
         &mut self,
@@ -1195,14 +1235,7 @@ impl SmallUploads {
         stream: &Arc<CudaStream>,
         bytes: &[u8],
     ) -> Result<CudaSlice<u8>> {
-        while self
-            .inflight
-            .front()
-            .is_some_and(|(ev, _)| ev.is_complete())
-        {
-            let (_, r) = self.inflight.pop_front().unwrap();
-            self.free.push(r);
-        }
+        self.reclaim();
         let n = bytes.len().max(8);
         // The smallest free region that holds the bytes; else a new one, rounded up to a power of two so that
         // uploads whose sizes vary from batch to batch (lists) reuse it.
@@ -1221,11 +1254,46 @@ impl SmallUploads {
         stream.memcpy_htod(&host[..], &mut dst)?;
         let done = ctx.new_event(None)?;
         done.record(stream)?;
-        self.inflight.push_back((done, region));
+        self.inflight.push_back((done, Held::Staging(region)));
         Ok(dst)
     }
 
-    /// `values` as int64 on the device (see [`SmallUploads::upload`]).
+    /// `values` on `stream`'s device, ready once an event recorded on `stream` after this call completes. Pinned
+    /// values are copied from where they are and held until the copy completes. Others (past a [`Staging`]'s cap)
+    /// are copied straight from their pageable memory, which the driver stages before the call returns, with no
+    /// pinned memory of the uploads': they come back, free to reuse.
+    pub fn values(
+        &mut self,
+        ctx: &Arc<CudaContext>,
+        stream: &Arc<CudaStream>,
+        values: forebay_source::decoder::Values,
+    ) -> Result<(CudaSlice<u8>, Option<forebay_source::decoder::Values>)> {
+        self.reclaim();
+        let bytes = values.as_bytes();
+        // SAFETY: written by the copy below before any reader (the batch's ready event follows it).
+        let mut dst = unsafe { stream.alloc::<u8>(bytes.len().max(8)) }?;
+        stream.memcpy_htod(bytes, &mut dst)?;
+        if !values.is_pinned() {
+            return Ok((dst, Some(values)));
+        }
+        // (from page-locked memory: asynchronous; the values stay in `inflight` until the copy completes)
+        let done = ctx.new_event(None)?;
+        done.record(stream)?;
+        self.inflight
+            .push_back((done, Held::Values { _values: values }));
+        Ok((dst, None))
+    }
+
+    /// Bytes of the uploads' own pinned staging (free and in flight).
+    pub fn staged_bytes(&self) -> usize {
+        let held = self.inflight.iter().filter_map(|(_, h)| match h {
+            Held::Staging(r) => Some(r.len()),
+            Held::Values { .. } => None,
+        });
+        self.free.iter().map(PinnedRegion::len).chain(held).sum()
+    }
+
+    /// `values` as int64 on the device (see [`Uploads::upload`]).
     pub fn upload_i64(
         &mut self,
         ctx: &Arc<CudaContext>,
@@ -1234,6 +1302,160 @@ impl SmallUploads {
     ) -> Result<CudaSlice<u8>> {
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         self.upload(ctx, stream, &bytes)
+    }
+}
+
+impl Drop for Uploads {
+    /// The copies in flight finish before their host memory is freed or given back.
+    fn drop(&mut self) {
+        for (ev, _) in &self.inflight {
+            let _ = ev.synchronize();
+        }
+    }
+}
+
+/// Pinned staging a lane on a GPU decodes its outputs into ([`forebay_source::decoder::Values::Lent`]), so that
+/// their uploads ([`Uploads::values`]) copy from it directly: regions in size classes ([`region_bytes`]), each given
+/// back when the values in it are dropped (after their upload completes) and reused, up to a cap in all. A request
+/// the cap leaves no room for gets none (the lane then decodes into host memory): a decode never waits for pinned
+/// memory. The cap is fixed, or sized by the lane from the steps it holds ([`Staging::hold`]).
+pub struct Staging {
+    /// None: plain host memory (as [`PinnedRegion::new`]).
+    ctx: Option<Arc<CudaContext>>,
+    cap: AtomicUsize,
+    /// The cap was given: [`Staging::hold`] leaves it.
+    fixed: bool,
+    /// (free regions, bytes of every region made: free and lent)
+    state: Mutex<(Vec<PinnedRegion>, usize)>,
+}
+
+impl Staging {
+    /// Staging pinned for `ctx`'s GPU (None: plain host memory), of `cap` bytes at most; None: sized by the lane
+    /// ([`Staging::hold`]; nothing before it).
+    pub fn new(ctx: Option<Arc<CudaContext>>, cap: Option<usize>) -> Arc<Staging> {
+        Arc::new(Staging {
+            ctx,
+            cap: AtomicUsize::new(cap.unwrap_or(0)),
+            fixed: cap.is_some(),
+            state: Mutex::new((Vec::new(), 0)),
+        })
+    }
+
+    /// A sized staging's cap grows to `bytes` (what the steps its lane holds take); a fixed cap stays.
+    pub fn hold(&self, bytes: usize) {
+        if !self.fixed {
+            self.cap.fetch_max(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// The cap in effect.
+    pub fn cap(&self) -> usize {
+        self.cap.load(Ordering::Relaxed)
+    }
+
+    /// A region of at least `bytes`: a free one of its size class ([`region_bytes`]) or the next, else a new one
+    /// of its size class when the cap has room (free regions that do not fit are freed to make it); None when it has
+    /// none.
+    pub fn lend(self: &Arc<Self>, bytes: usize) -> Option<Box<dyn Region>> {
+        let need = region_bytes(bytes);
+        let mut g = self.state.lock().unwrap();
+        // (a free region much larger than the request stays for a request of its size)
+        let fit = (0..g.0.len())
+            .filter(|&i| g.0[i].len() >= need && g.0[i].len() < 2 * need)
+            .min_by_key(|&i| g.0[i].len());
+        if let Some(i) = fit {
+            let r = g.0.swap_remove(i);
+            return Some(self.lent(r));
+        }
+        while g.1 + need > self.cap() {
+            let r = g.0.pop()?;
+            g.1 -= r.len();
+        }
+        g.1 += need;
+        drop(g);
+        match PinnedRegion::new(self.ctx.as_ref(), need) {
+            Ok(r) => Some(self.lent(r)),
+            Err(_) => {
+                self.state.lock().unwrap().1 -= need;
+                None
+            }
+        }
+    }
+
+    fn lent(self: &Arc<Self>, r: PinnedRegion) -> Box<dyn Region> {
+        Box::new(LentRegion {
+            region: Some(r),
+            home: Arc::downgrade(self),
+        })
+    }
+
+    /// Bytes of pinned memory made (free and lent).
+    pub fn bytes(&self) -> usize {
+        self.state.lock().unwrap().1
+    }
+}
+
+/// Where a lane on a GPU puts its steps: its context, its own stream (its decode side uploads each step on it, ahead
+/// of the consumer) and the pinned staging its outputs are decoded into.
+#[derive(Clone)]
+pub struct LaneGpu {
+    pub ctx: Arc<CudaContext>,
+    pub stream: Arc<CudaStream>,
+    pub staging: Arc<Staging>,
+}
+
+impl LaneGpu {
+    /// CUDA device `ordinal`, a new stream on it, and staging of `cap` bytes (None: sized by the lane).
+    pub fn new(ordinal: usize, cap: Option<usize>) -> Result<LaneGpu> {
+        let ctx = CudaContext::new(ordinal)?;
+        let stream = ctx.new_stream()?;
+        Ok(LaneGpu {
+            staging: Staging::new(Some(ctx.clone()), cap),
+            ctx,
+            stream,
+        })
+    }
+}
+
+/// The bytes of a [`Staging`] region for a request of `bytes`: rounded up to a granule, and to a sixteenth of the
+/// largest power of two in it, so that requests of nearby sizes share regions (sixteen size classes per doubling, at
+/// most ~6% unused) and a cap holds as many steps as their bytes allow.
+pub fn region_bytes(bytes: usize) -> usize {
+    let g = forebay_core::GRANULE;
+    let n = bytes.max(g);
+    let floor = 1usize << (usize::BITS - 1 - n.leading_zeros());
+    let step = (floor / 16).max(g);
+    n.div_ceil(step) * step
+}
+
+/// A [`Staging`] region lent out: back to the staging when dropped (freed when the staging is gone).
+struct LentRegion {
+    region: Option<PinnedRegion>,
+    home: std::sync::Weak<Staging>,
+}
+
+impl Drop for LentRegion {
+    fn drop(&mut self) {
+        let r = self.region.take().unwrap();
+        if let Some(h) = self.home.upgrade() {
+            h.state.lock().unwrap().0.push(r);
+        }
+    }
+}
+
+// SAFETY: a PinnedRegion, owned by this value until it drops.
+unsafe impl Region for LentRegion {
+    fn as_ptr(&self) -> *mut u8 {
+        self.region.as_ref().unwrap().as_ptr()
+    }
+    fn len(&self) -> usize {
+        self.region.as_ref().unwrap().len()
+    }
+    fn is_pinned(&self) -> bool {
+        self.region.as_ref().unwrap().is_pinned()
+    }
+    fn kind(&self) -> &'static str {
+        "staging"
     }
 }
 
@@ -1357,7 +1579,7 @@ pub fn field_tensors(
     idx: &[u64],
     valid: usize,
     shape: &[i64],
-    mut cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &mut SmallUploads)>,
+    mut cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &mut Uploads)>,
 ) -> Result<Vec<FieldPart>> {
     let mut out = Vec::with_capacity(cols.len());
     let mut put = |name: &str, bytes: Vec<u8>, dtype: DType, shape: Vec<i64>| -> Result<()> {
@@ -1538,5 +1760,60 @@ mod tests {
         drop(held);
         taker.join().unwrap().unwrap();
         assert_eq!(free.0.alive.load(Ordering::SeqCst), 1);
+    }
+
+    /// Staging lends a free region that fits, else a new one while the cap has room (freeing free regions too small
+    /// to make it), and none past the cap; a lent region comes back when dropped.
+    #[test]
+    fn staging_reuses_its_regions_and_lends_none_past_its_cap() {
+        let g = forebay_core::GRANULE;
+        let st = Staging::new(None, Some(4 * g));
+        let a = st.lend(10).unwrap();
+        assert_eq!((a.len(), st.bytes()), (g, g));
+        let p = a.as_ptr();
+        drop(a);
+        let b = st.lend(g).unwrap();
+        assert_eq!((b.as_ptr(), st.bytes()), (p, g));
+        let c = st.lend(2 * g).unwrap();
+        assert_eq!((c.len(), st.bytes()), (2 * g, 3 * g));
+        assert!(st.lend(2 * g).is_none(), "past the cap");
+        drop(b);
+        // (the free region is too small for 2 granules: it goes, making room for a new one)
+        let d = st.lend(2 * g).unwrap();
+        assert_eq!((d.len(), st.bytes()), (2 * g, 4 * g));
+        drop((c, d));
+        assert_eq!(st.bytes(), 4 * g);
+        assert!(Staging::new(None, Some(0)).lend(1).is_none());
+        // (a region lent out when its staging goes is freed when dropped)
+        let e = st.lend(1).unwrap();
+        drop(st);
+        drop(e);
+    }
+
+    /// Regions are sized to their request's class, not its power of two: a cap holds as many requests as their bytes
+    /// allow, and nearby sizes share a class.
+    #[test]
+    fn staging_regions_are_sized_by_class_not_power_of_two() {
+        let g = forebay_core::GRANULE;
+        for bytes in [1, g, g + 1, 87_500_000, (64 << 20) + 1, 1 << 30] {
+            let r = region_bytes(bytes);
+            assert!(r >= bytes && r.is_multiple_of(g), "{bytes}: {r}");
+            assert!(r <= g.max(bytes + bytes / 16 + g), "{bytes}: {r}");
+        }
+        assert_eq!(region_bytes(87_000_000), region_bytes(87_500_000));
+        let st = Staging::new(None, Some(256 << 20));
+        let held: Vec<_> = (0..4).map_while(|_| st.lend(87_500_000)).collect();
+        // (84 MiB each: three fit, where powers of two (128 MiB) held two)
+        assert_eq!(held.len(), 3);
+        assert!(st.bytes() <= 256 << 20);
+        // (a sized staging lends nothing until its lane sizes it, and keeps the largest size it was given)
+        let sized = Staging::new(None, None);
+        assert!(sized.lend(1).is_none());
+        sized.hold(3 * g);
+        sized.hold(2 * g);
+        assert_eq!(sized.cap(), 3 * g);
+        assert!(sized.lend(2 * g).is_some());
+        st.hold(1 << 30);
+        assert_eq!(st.cap(), 256 << 20, "a given cap stays");
     }
 }

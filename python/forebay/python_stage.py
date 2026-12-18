@@ -65,6 +65,12 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
             (t.steps_in_flight if t and t.steps_in_flight else 2))
 
 
+def pinned_mb(pipe: Pipeline) -> int:
+    """The pinned staging (MiB) of a decode or window lane on a GPU: `Tuning.python.pinned_mb`, else 256."""
+    t = pipe._tuning.python if pipe._tuning is not None else None
+    return t.pinned_mb if t and t.pinned_mb is not None else 256
+
+
 @dataclass(frozen=True)
 class BytesOf:
     """The function of `Pipeline.raw_bytes`: a sample's columns, as `bytes`, collated into one list per column."""

@@ -125,6 +125,7 @@ mod tests {
                 lookahead: 2,
                 steps_in_flight: 3,
                 failures,
+                gpu: None,
             }
         }
 
@@ -241,6 +242,51 @@ mod tests {
             e.finish().unwrap();
             let mut again = started(First::new(), config(&dir, 0, Policy::default()));
             assert_eq!(again.next_batch().unwrap().step, 0);
+        }
+
+        /// A GPU lane's steps arrive uploaded by its decode thread (the consumer only takes them), the same values as
+        /// on the host whether they fit the staging (sized from the steps held) or not (a cap of 0: every step from
+        /// pageable memory), and the lane finishes mid-stream with steps and copies in flight. FOREBAY_GPU_TESTS=1.
+        #[test]
+        fn a_gpu_lane_uploads_each_step_on_its_decode_thread() {
+            if std::env::var("FOREBAY_GPU_TESTS").as_deref() != Ok("1") {
+                eprintln!("skipped (set FOREBAY_GPU_TESTS=1)");
+                return;
+            }
+            let dir = dataset("gpu", &blobs(40, |r| r % 9 == 4));
+            let mut host = started(First::new(), config(&dir, 0, Policy::default()));
+            let want: Vec<DecodedStep> = (0..8).map(|_| host.next_batch().unwrap()).collect();
+            host.finish().unwrap();
+            for cap in [None, Some(0)] {
+                let gpu = forebay_runtime::device::LaneGpu::new(0, cap).unwrap();
+                let mut cfg = config(&dir, 0, Policy::default());
+                cfg.gpu = Some(gpu.clone());
+                let mut lane = started(First::new(), cfg);
+                for w in &want {
+                    let s = lane.next_batch().unwrap();
+                    assert!(s.decoded.columns.is_empty(), "uploaded before delivery");
+                    assert_eq!((s.step, &s.rows, s.failures), (w.step, &w.rows, w.failures));
+                    let t = &s.device[0].values;
+                    assert_eq!(t.shape, vec![4]);
+                    let mut got = vec![0u8; t.bytes()];
+                    t.ready.synchronize().unwrap();
+                    t.copy_to_host(&mut got).unwrap();
+                    let got: Vec<i64> = got
+                        .chunks(8)
+                        .map(|b| i64::from_le_bytes(b.try_into().unwrap()))
+                        .collect();
+                    assert_eq!(got, values(w));
+                }
+                let cap_bytes = gpu.staging.cap();
+                assert!(gpu.staging.bytes() <= cap_bytes);
+                if cap.is_none() {
+                    assert!(cap_bytes > 0, "sized from the steps held");
+                }
+                // (mid-stream: steps decoded and uploaded ahead are dropped with their copies done)
+                lane.finish().unwrap();
+                drop(lane);
+                gpu.stream.synchronize().unwrap();
+            }
         }
     }
 }

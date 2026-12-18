@@ -221,11 +221,17 @@ class Python:
     Args:
         threads: The threads that call your function, run the decoder or cut the windows (default 8).
         lookahead: How many steps ahead to plan (default 4).
-        steps_in_flight: How many steps to read at once (default 2)."""
+        steps_in_flight: How many steps to read at once (default 2).
+        pinned_mb: A decode or window lane on a GPU: the pinned host memory, in MiB, that it decodes the outputs
+            (or cuts the windows) into and uploads them from (default 256). Steps decoded ahead and uploads in flight
+            hold it. Past it, a step's outputs go to pageable memory and are copied once more on upload; a decode
+            never waits for it.
+    """
 
     threads: int | None = None
     lookahead: int | None = None
     steps_in_flight: int | None = None
+    pinned_mb: int | None = None
 
 
 @dataclass(frozen=True)

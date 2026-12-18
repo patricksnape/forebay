@@ -7,7 +7,7 @@ use cudarc::driver::CudaContext;
 
 use crate::exec_buf::ExecStream;
 use crate::{Error, ExecResult as Result};
-use forebay_runtime::device::{DType, DeviceTensor, SmallUploads};
+use forebay_runtime::device::{DType, DeviceTensor, Uploads};
 
 /// The rows of a values array `[N, ...]`, `row_bytes` each, and per row its group's `[start, end)`.
 pub struct Rows<'a> {
@@ -47,7 +47,7 @@ impl Rows<'_> {
 pub struct HostUploads {
     ctx: Arc<CudaContext>,
     es: ExecStream,
-    small: SmallUploads,
+    small: Uploads,
 }
 
 impl HostUploads {
@@ -55,7 +55,7 @@ impl HostUploads {
         ctx.bind_to_thread()?;
         Ok(HostUploads {
             es: ExecStream::new(&ctx)?,
-            small: SmallUploads::default(),
+            small: Uploads::default(),
             ctx,
         })
     }

@@ -436,7 +436,7 @@ impl<D> std::fmt::Debug for Registration<D> {
 }
 
 /// An output's values for a whole batch.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub enum Values {
     U8(Vec<u8>),
     I16(Vec<i16>),
@@ -446,6 +446,103 @@ pub enum Values {
     F32(Vec<f32>),
     F64(Vec<f64>),
     Bool(Vec<bool>),
+    /// Values in memory the engine lends ([`Buffers`]), such as a GPU lane's pinned staging.
+    Lent(Lent),
+}
+
+/// Values of one dtype at the start of a region the engine lends: the region goes back to the engine when the
+/// values are dropped.
+pub struct Lent {
+    dtype: DType,
+    len: usize,
+    mem: Box<dyn forebay_core::Region>,
+}
+
+impl Lent {
+    /// `n` zeros of `dtype` at the start of `mem`; `mem` back when it is too small or not aligned for `dtype`.
+    pub fn zeros(
+        dtype: DType,
+        n: usize,
+        mem: Box<dyn forebay_core::Region>,
+    ) -> Result<Lent, Box<dyn forebay_core::Region>> {
+        let fits = n.checked_mul(dtype.size()).is_some_and(|b| b <= mem.len());
+        if !fits || !(mem.as_ptr() as usize).is_multiple_of(dtype.size()) {
+            return Err(mem);
+        }
+        let mut l = Lent { dtype, len: n, mem };
+        l.bytes_mut().fill(0);
+        Ok(l)
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the region holds at least len * size bytes (checked when lent) and lives as long as self.
+        unsafe { std::slice::from_raw_parts(self.mem.as_ptr(), self.len * self.dtype.size()) }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `bytes`; the region is lent to this value alone.
+        unsafe { std::slice::from_raw_parts_mut(self.mem.as_ptr(), self.len * self.dtype.size()) }
+    }
+
+    /// The values as one typed slice.
+    fn slot(&mut self) -> SlotMut<'_> {
+        let (p, n) = (self.mem.as_ptr(), self.len);
+        macro_rules! arm {
+            ($($v:ident: $t:ty),*) => {
+                // SAFETY: the region holds n values of the dtype, aligned for it (checked when lent), zeroed or
+                // written through slices of this type only (every bit pattern of the numeric types is a value;
+                // bools are written as bools).
+                match self.dtype { $(DType::$v => SlotMut::$v(unsafe { std::slice::from_raw_parts_mut(p as *mut $t, n) }),)* }
+            };
+        }
+        arm!(U8: u8, I16: i16, U16: u16, I32: i32, I64: i64, F32: f32, F64: f64, Bool: bool)
+    }
+}
+
+impl std::fmt::Debug for Lent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Lent({}, {} values, {})",
+            self.dtype.name(),
+            self.len,
+            self.mem.kind()
+        )
+    }
+}
+
+impl Clone for Values {
+    /// A copy in host memory (lent values are copied out of the engine's region).
+    fn clone(&self) -> Values {
+        macro_rules! arm {
+            ($($v:ident),*) => {
+                match self {
+                    $(Values::$v(x) => Values::$v(x.clone()),)*
+                    Values::Lent(_) => {
+                        let mut v = Values::zeros(self.dtype(), self.len());
+                        v.as_bytes_mut().copy_from_slice(self.as_bytes());
+                        v
+                    }
+                }
+            };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+    }
+}
+
+impl PartialEq for Values {
+    /// The same dtype and values, wherever they live (lent values compare by their bytes).
+    fn eq(&self, other: &Values) -> bool {
+        macro_rules! arm {
+            ($($v:ident),*) => {
+                match (self, other) {
+                    $((Values::$v(a), Values::$v(b)) => a == b,)*
+                    _ => self.dtype() == other.dtype() && self.as_bytes() == other.as_bytes(),
+                }
+            };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+    }
 }
 
 /// One item's slice of an output.
@@ -516,11 +613,19 @@ impl Values {
         }
     }
 
-    /// These values' memory as `n` zeros (same dtype): it allocates only when the capacity is short.
+    /// These values' memory as `n` zeros (same dtype): it allocates only when the capacity is short (lent values
+    /// then become host values).
     pub fn rezero(&mut self, n: usize) {
         macro_rules! arm {
             ($($v:ident),*) => {
-                match self { $(Values::$v(x) => { x.clear(); x.resize(n, Default::default()); })* }
+                match self {
+                    $(Values::$v(x) => { x.clear(); x.resize(n, Default::default()); })*
+                    Values::Lent(l) if n * l.dtype.size() <= l.mem.len() => {
+                        l.len = n;
+                        l.bytes_mut().fill(0);
+                    }
+                    Values::Lent(l) => *self = Values::zeros(l.dtype, n),
+                }
             };
         }
         arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
@@ -529,14 +634,19 @@ impl Values {
     /// Elements the values hold room for without allocating.
     pub fn capacity(&self) -> usize {
         macro_rules! arm {
-            ($($v:ident),*) => { match self { $(Values::$v(x) => x.capacity(),)* } };
+            ($($v:ident),*) => {
+                match self {
+                    $(Values::$v(x) => x.capacity(),)*
+                    Values::Lent(l) => l.mem.len() / l.dtype.size(),
+                }
+            };
         }
         arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
     }
 
     pub fn dtype(&self) -> DType {
         macro_rules! arm {
-            ($($v:ident),*) => { match self { $(Values::$v(_) => DType::$v,)* } };
+            ($($v:ident),*) => { match self { $(Values::$v(_) => DType::$v,)* Values::Lent(l) => l.dtype } };
         }
         arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
     }
@@ -544,7 +654,7 @@ impl Values {
     /// Elements.
     pub fn len(&self) -> usize {
         macro_rules! arm {
-            ($($v:ident),*) => { match self { $(Values::$v(x) => x.len(),)* } };
+            ($($v:ident),*) => { match self { $(Values::$v(x) => x.len(),)* Values::Lent(l) => l.len } };
         }
         arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
     }
@@ -553,10 +663,62 @@ impl Values {
         self.len() == 0
     }
 
+    /// Whether the values live in page-locked memory (lent by a GPU lane), which a GPU copies from directly.
+    pub fn is_pinned(&self) -> bool {
+        matches!(self, Values::Lent(l) if l.mem.is_pinned())
+    }
+
     /// The values' memory, for handing them to another language: `len() * dtype().size()` bytes.
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
         macro_rules! arm {
-            ($($v:ident),*) => { match self { $(Values::$v(x) => x.as_mut_ptr() as *mut u8,)* } };
+            ($($v:ident),*) => {
+                match self { $(Values::$v(x) => x.as_mut_ptr() as *mut u8,)* Values::Lent(l) => l.mem.as_ptr() }
+            };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+    }
+
+    /// The values' bytes, little-endian (bools as 0 / 1).
+    pub fn as_bytes(&self) -> &[u8] {
+        fn of<T>(x: &[T]) -> &[u8] {
+            // SAFETY: the element types are plain numbers and bools: no padding, every byte initialised.
+            unsafe { std::slice::from_raw_parts(x.as_ptr().cast::<u8>(), std::mem::size_of_val(x)) }
+        }
+        macro_rules! arm {
+            ($($v:ident),*) => { match self { $(Values::$v(x) => of(x),)* Values::Lent(l) => l.bytes() } };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+    }
+
+    /// The values' bytes, to write in place. Private: a bool may only be written as 0 or 1, which every caller
+    /// does by copying the bytes of other values of the same dtype.
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        fn of<T>(x: &mut [T]) -> &mut [u8] {
+            // SAFETY: as in `as_bytes`; callers write valid values of the type.
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    x.as_mut_ptr().cast::<u8>(),
+                    std::mem::size_of_val(x),
+                )
+            }
+        }
+        macro_rules! arm {
+            ($($v:ident),*) => {
+                match self { $(Values::$v(x) => of(x),)* Values::Lent(l) => l.bytes_mut() }
+            };
+        }
+        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+    }
+
+    /// The values as a slice of `T`, to write in place (None: they hold another dtype).
+    pub fn as_mut<T: Element>(&mut self) -> Option<&mut [T]> {
+        T::of(self.slot())
+    }
+
+    /// The values as one typed slice.
+    fn slot(&mut self) -> SlotMut<'_> {
+        macro_rules! arm {
+            ($($v:ident),*) => { match self { $(Values::$v(x) => SlotMut::$v(x),)* Values::Lent(l) => l.slot() } };
         }
         arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
     }
@@ -577,24 +739,27 @@ impl Values {
                 .collect()
         }
         macro_rules! arm {
-            ($($v:ident),*) => { match self { $(Values::$v(x) => cut(x, lens, SlotMut::$v),)* } };
+            ($($v:ident),*) => { match self.slot() { $(SlotMut::$v(x) => cut(x, lens, SlotMut::$v),)* } };
         }
         arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
     }
 
-    /// The elements of `ranges`, concatenated.
-    fn gather(&self, ranges: &[std::ops::Range<usize>]) -> Values {
-        fn take<T: Copy>(x: &[T], ranges: &[std::ops::Range<usize>]) -> Vec<T> {
-            let mut out = Vec::with_capacity(ranges.iter().map(|r| r.len()).sum());
-            for r in ranges {
-                out.extend_from_slice(&x[r.clone()]);
-            }
-            out
+    /// The elements of `ranges`, concatenated, in values from `buffers`.
+    fn gather<B: Buffers + ?Sized>(
+        &self,
+        ranges: &[std::ops::Range<usize>],
+        buffers: &B,
+    ) -> Values {
+        let size = self.dtype().size();
+        let mut out = buffers.zeros(self.dtype(), ranges.iter().map(|r| r.len()).sum());
+        let (src, dst) = (self.as_bytes(), out.as_bytes_mut());
+        let mut at = 0;
+        for r in ranges {
+            let n = r.len() * size;
+            dst[at..at + n].copy_from_slice(&src[r.start * size..r.end * size]);
+            at += n;
         }
-        macro_rules! arm {
-            ($($v:ident),*) => { match self { $(Values::$v(x) => Values::$v(take(x, ranges)),)* } };
-        }
-        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+        out
     }
 }
 
@@ -709,7 +874,8 @@ pub struct Decoded {
 
 impl Decoded {
     /// Give every failed item no rows, zero values and no null (after [`decode_items`]; [`decode_batch`] does it).
-    pub fn clear_failed(&mut self, outputs: &[Output]) {
+    /// An output that loses rows is copied into values from `buffers`.
+    pub fn clear_failed<B: Buffers + ?Sized>(&mut self, outputs: &[Output], buffers: &B) {
         if self.failed.iter().all(Option::is_none) {
             return;
         }
@@ -725,7 +891,7 @@ impl Decoded {
                         .filter(|&i| !fail[i])
                         .map(|i| off[i] as usize * e..off[i + 1] as usize * e)
                         .collect();
-                    c.values = c.values.gather(&ranges);
+                    c.values = c.values.gather(&ranges, buffers);
                 }
                 for (r, &f) in c.rows.iter_mut().zip(&fail) {
                     if f {
@@ -751,8 +917,14 @@ impl Decoded {
         self.failed.iter().map(Option::is_some).collect()
     }
 
-    /// Make slot `i` of every output a copy of slot `src[i]` (a failed example replaced by another, whole).
-    pub fn substitute(&mut self, outputs: &[Output], src: &[usize]) {
+    /// Make slot `i` of every output a copy of slot `src[i]` (a failed example replaced by another, whole), in
+    /// values from `buffers`.
+    pub fn substitute<B: Buffers + ?Sized>(
+        &mut self,
+        outputs: &[Output],
+        src: &[usize],
+        buffers: &B,
+    ) {
         for (c, o) in self.columns.iter_mut().zip(outputs) {
             if !c.nulls.is_empty() {
                 c.nulls = src.iter().map(|&j| c.nulls[j]).collect();
@@ -764,11 +936,11 @@ impl Decoded {
                     .iter()
                     .map(|&j| off[j] as usize * e..off[j + 1] as usize * e)
                     .collect();
-                c.values = c.values.gather(&ranges);
+                c.values = c.values.gather(&ranges, buffers);
                 c.rows = src.iter().map(|&j| c.rows[j]).collect();
             } else {
                 let ranges: Vec<_> = src.iter().map(|&j| j * e..(j + 1) * e).collect();
-                c.values = c.values.gather(&ranges);
+                c.values = c.values.gather(&ranges, buffers);
             }
         }
     }
@@ -789,8 +961,9 @@ impl Parallel for Sequential {
     }
 }
 
-/// Where a batch step takes the values of its outputs: `n` zeros of a dtype, from a new allocation ([`Fresh`]) or
-/// a buffer an earlier batch gave back.
+/// Where a batch step takes the values of its outputs: `n` zeros of a dtype, from a new allocation ([`Fresh`]), a
+/// buffer an earlier batch gave back, or memory the engine lends ([`Values::Lent`]: a GPU lane's pinned staging,
+/// which its upload copies from directly).
 pub trait Buffers: Sync {
     fn zeros(&self, dtype: DType, n: usize) -> Values;
 }
@@ -827,7 +1000,7 @@ pub fn decode_batch<D: CpuDecoder + ?Sized, P: Parallel>(
     par: &P,
 ) -> Result<Decoded, String> {
     let mut d = decode_items(dec, items, par)?;
-    d.clear_failed(dec.outputs());
+    d.clear_failed(dec.outputs(), &Fresh);
     Ok(d)
 }
 
@@ -972,15 +1145,10 @@ pub fn decode_items_in<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>
 impl Values {
     /// Overwrite the elements from `at` with `v`'s (same dtype).
     fn overwrite(&mut self, at: usize, v: &Values) {
-        macro_rules! arm {
-            ($($t:ident),*) => {
-                match (self, v) {
-                    $((Values::$t(a), Values::$t(b)) => a[at..at + b.len()].copy_from_slice(b),)*
-                    _ => unreachable!("overwrite: dtypes differ"),
-                }
-            };
-        }
-        arm!(U8, I16, U16, I32, I64, F32, F64, Bool)
+        debug_assert_eq!(self.dtype(), v.dtype(), "overwrite: dtypes differ");
+        let size = self.dtype().size();
+        let src = v.as_bytes();
+        self.as_bytes_mut()[at * size..at * size + src.len()].copy_from_slice(src);
     }
 }
 
@@ -1092,10 +1260,59 @@ mod tests {
         assert_eq!(d.columns[0].values, Values::U16(vec![1, 2, 9]));
         assert_eq!(d.columns[0].rows, vec![2, 0, 0, 1, 0]);
         let outs = Toy::new().0;
-        d.substitute(&outs, &[0, 3, 3, 3, 0]);
+        d.substitute(&outs, &[0, 3, 3, 3, 0], &Fresh);
         assert_eq!(d.columns[0].values, Values::U16(vec![1, 2, 9, 9, 9, 1, 2]));
         assert_eq!(d.columns[0].offsets(), vec![0, 2, 3, 4, 5, 7]);
         assert_eq!(d.columns[1].values, Values::I64(vec![2, 1, 1, 1, 2]));
+    }
+
+    /// Every output's values in a region of their own (as a GPU lane lends its pinned staging).
+    struct Lending;
+
+    impl Buffers for Lending {
+        fn zeros(&self, dtype: DType, n: usize) -> Values {
+            let mem = Box::new(forebay_core::HeapRegion::new(n * dtype.size()));
+            Values::Lent(Lent::zeros(dtype, n, mem).ok().unwrap())
+        }
+    }
+
+    #[test]
+    fn values_in_lent_memory_equal_values_on_the_heap() {
+        let bufs = vec![enc(&[1, 2]), vec![254], enc(&[9]), vec![], vec![255]];
+        let outs = Toy::new().0;
+        let src = [0, 2, 2, 3, 0];
+        let mut heap = decode_items(&Toy::new(), &items(&bufs), &Sequential).unwrap();
+        let mut lent = decode_items_in(&Toy::new(), &items(&bufs), &Sequential, &Lending).unwrap();
+        assert!(matches!(lent.columns[0].values, Values::Lent(_)));
+        assert_eq!(lent, heap);
+        let mut cleared = lent.clone();
+        cleared.clear_failed(&outs, &Lending);
+        assert_eq!(
+            cleared,
+            decode_batch(&Toy::new(), &items(&bufs), &Sequential).unwrap()
+        );
+        lent.substitute(&outs, &src, &Lending);
+        heap.substitute(&outs, &src, &Fresh);
+        assert!(matches!(lent.columns[0].values, Values::Lent(_)));
+        assert_eq!(lent.columns, heap.columns);
+        assert_eq!(
+            lent.columns[0].values.as_bytes(),
+            heap.columns[0].values.as_bytes()
+        );
+        // (a copy lives on the heap)
+        assert!(matches!(lent.clone().columns[0].values, Values::U16(_)));
+    }
+
+    #[test]
+    fn lent_memory_too_small_is_refused_and_outgrown_values_move_to_the_heap() {
+        let mem = Box::new(forebay_core::HeapRegion::new(4096));
+        let Err(mem) = Lent::zeros(DType::F64, 513, mem) else {
+            panic!("513 f64 fit in 4096 bytes")
+        };
+        let mut v = Values::Lent(Lent::zeros(DType::F64, 512, mem).ok().unwrap());
+        assert_eq!(v.capacity(), 512);
+        v.rezero(600);
+        assert!(matches!(v, Values::F64(ref x) if x.len() == 600));
     }
 
     #[test]
@@ -1107,11 +1324,11 @@ mod tests {
         let mut raw = decode_items(&Toy::new(), &items(&bufs), &Sequential).unwrap();
         assert_eq!(raw.columns[0].rows, vec![2, 1, 1, 0, 0]);
         assert_eq!(cleared.columns[0].values, Values::U16(vec![1, 2, 9]));
-        cleared.substitute(&outs, &src);
-        raw.substitute(&outs, &src);
+        cleared.substitute(&outs, &src, &Fresh);
+        raw.substitute(&outs, &src, &Fresh);
         assert_eq!(raw.columns, cleared.columns);
         let mut again = decode_items(&Toy::new(), &items(&bufs), &Sequential).unwrap();
-        again.clear_failed(&outs);
+        again.clear_failed(&outs, &Fresh);
         assert_eq!(
             again,
             decode_batch(&Toy::new(), &items(&bufs), &Sequential).unwrap()

@@ -1747,7 +1747,7 @@ pub struct TensorLane {
     next: u64,
     n: u64,
     /// The batches' fields on the GPU.
-    uploads: forebay_runtime::device::SmallUploads,
+    uploads: forebay_runtime::device::Uploads,
     /// Each row's tensor locations: ragged columns' lengths.
     locs: Arc<Locs>,
     /// Shared with whoever may close the lane (see [`Stop`]).

@@ -1759,7 +1759,7 @@ struct VideoCuda {
     /// Decoded pool: the kernels hits are converted with (on the lane stream).
     pool_kernels: Option<crate::video_pool::Kernels>,
     /// The batches' labels and fields on the GPU.
-    uploads: forebay_runtime::device::SmallUploads,
+    uploads: forebay_runtime::device::Uploads,
 }
 
 /// What the lane is reading (for `explain`).

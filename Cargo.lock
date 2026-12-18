@@ -2041,6 +2041,9 @@ dependencies = [
 [[package]]
 name = "forebay-source"
 version = "0.1.0-rc.3"
+dependencies = [
+ "forebay-core",
+]
 
 [[package]]
 name = "forebay-tensor"

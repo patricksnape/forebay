@@ -430,7 +430,7 @@ struct AudioCuda {
     pool: BufferPool,
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
     /// The batches' fields on the GPU.
-    uploads: forebay_runtime::device::SmallUploads,
+    uploads: forebay_runtime::device::Uploads,
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;

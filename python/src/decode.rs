@@ -8,11 +8,12 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 use std::sync::{Arc, Mutex};
 
-use forebay_runtime::decode::{ItemRunner, Registered, ValuePool};
+use forebay_runtime::decode::{DeviceOutput, ItemRunner, Registered, ValuePool};
+use forebay_runtime::device::{BatchTensor, LaneGpu};
 use forebay_source::Stop;
 use forebay_source::decoder::{Codec, Kind, Shape, Spec, Value, Values};
 
-use crate::engine::{Unattached, err, kwarg, open_lane, row_config};
+use crate::engine::{LaneTensor, Unattached, err, kwarg, open_lane, row_config};
 
 // --8<-- [start:registry]
 /// Every decoder of this build, by name.
@@ -163,12 +164,34 @@ impl Column {
     }
 }
 
+/// A lane's GPU from its `device` argument (a CUDA ordinal; None: the CPU) and `pinned_mb` (the pinned staging it
+/// decodes into, in MiB; None: sized from the steps the lane holds).
+pub(crate) fn lane_gpu(kw: Option<&Bound<'_, PyDict>>) -> PyResult<Option<LaneGpu>> {
+    let Some(d) = kwarg(kw, "device", None::<usize>)? else {
+        return Ok(None);
+    };
+    let cap = kwarg(kw, "pinned_mb", None::<usize>)?.map(|mb| mb << 20);
+    LaneGpu::new(d, cap).map(Some).map_err(err)
+}
+
+/// A decode lane's engine.
+struct Lane {
+    run: Box<dyn ItemRunner>,
+}
+
+/// A step's outputs: host values (a CPU lane) or device tensors.
+enum Outputs {
+    Host(Vec<forebay_source::decoder::Column>, Arc<ValuePool>),
+    Device(Vec<DeviceOutput>),
+}
+
 /// A decode lane: a decoder of this build on forebay's plan, reads and threads (its engine,
-/// [`forebay_runtime::decode::ItemEngine`], compiled for the decoder's type).
+/// [`forebay_runtime::decode::ItemEngine`], compiled for the decoder's type). On a GPU it decodes into pinned staging
+/// and uploads each step's outputs.
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<Box<dyn ItemRunner>>>>,
+    lane: Unattached<Mutex<Option<Lane>>>,
     /// The engine's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     /// Each output: (name, ragged, dims or row shape, nullable).
@@ -177,6 +200,8 @@ pub struct DecodeLane {
 
 #[pymethods]
 impl DecodeLane {
+    /// `device` (kw): the CUDA ordinal the outputs are uploaded to (None: host outputs); `pinned_mb` (kw): the pinned
+    /// staging the outputs are decoded into on a GPU, in MiB (None: sized from the steps the lane holds).
     #[new]
     #[pyo3(signature = (name, column, uri, batch, options=None, **kw))]
     fn new(
@@ -190,6 +215,7 @@ impl DecodeLane {
     ) -> PyResult<Self> {
         let reg = registered(name)?;
         let spec = spec(column, options)?;
+        let gpu = lane_gpu(kw)?;
         let cfg = forebay_runtime::decode::ItemConfig {
             rows: row_config(uri, batch, vec![column.to_string()], kw)?,
             start_step: kwarg(kw, "start_step", 0u64)?,
@@ -201,9 +227,10 @@ impl DecodeLane {
                 false,
             )
             .map_err(err)?,
+            gpu,
         };
-        let lane = py.detach(|| reg.start(&spec, cfg)).map_err(err)?;
-        let outputs = lane
+        let run = py.detach(|| reg.start(&spec, cfg)).map_err(err)?;
+        let outputs = run
             .outputs()
             .iter()
             .map(|o| {
@@ -215,52 +242,80 @@ impl DecodeLane {
             })
             .collect();
         Ok(DecodeLane {
-            stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            stop: run.stop_handle(),
+            lane: Unattached::new(Mutex::new(Some(Lane { run }))),
             outputs,
         })
     }
 
-    /// The next step: (step, rows, positions, epochs, draws, failures, outputs). Each output is (key, Column,
-    /// shape); a ragged output adds its offsets (B + 1) and lengths (B) as int64 Columns, and a nullable one its
-    /// null mask (bool), under the keys the caller gives them.
+    /// The next step: (step, rows, positions, epochs, draws, failures, outputs). Each output is (key, values, shape);
+    /// a ragged output adds its offsets (B + 1) and lengths (B) as int64, and a nullable one its null mask (bool),
+    /// under the keys the caller gives them. Values are Columns on the CPU and device tensors on a GPU.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let (s, pool) = open_lane(py, &self.lane, "decode", |l| {
-            l.next_step().map(|s| (s, l.buffers()))
+        // (a GPU lane's decode thread uploaded the step ahead: it arrives as device tensors with their ready event)
+        let (s, outs) = open_lane(py, &self.lane, "decode", |l| {
+            let mut s = l.run.next_step()?;
+            let outs = if s.device.is_empty() {
+                Outputs::Host(std::mem::take(&mut s.decoded.columns), l.run.buffers())
+            } else {
+                Outputs::Device(std::mem::take(&mut s.device))
+            };
+            Ok::<_, forebay_runtime::Error>((s, outs))
         })?
         .map_err(err)?;
         let n = s.rows.len();
-        let outs = PyList::empty(py);
-        for ((name, ragged, dims, nullable), c) in self.outputs.iter().zip(s.decoded.columns) {
-            let lead = if *ragged {
-                c.rows.iter().sum::<usize>()
-            } else {
-                n
-            };
-            let shape: Vec<i64> = std::iter::once(lead as i64)
-                .chain(dims.iter().map(|&d| d as i64))
-                .collect();
-            let pooled = |values: Values| Column {
-                values,
-                pool: Some(pool.clone()),
-            };
-            let offsets = ragged.then(|| {
-                let lens: Vec<i64> = c.rows.iter().map(|&r| r as i64).collect();
-                (
-                    Column::new(Values::I64(c.offsets())),
-                    Column::new(Values::I64(lens)),
-                )
-            });
-            let nulls = (*nullable).then(|| Column::new(Values::Bool(c.nulls)));
-            outs.append((
-                name.as_str(),
-                Bound::new(py, pooled(c.values))?,
-                shape,
-                offsets
-                    .map(|(o, l)| -> PyResult<_> { Ok((Bound::new(py, o)?, Bound::new(py, l)?)) })
-                    .transpose()?,
-                nulls.map(|m| Bound::new(py, m)).transpose()?,
-            ))?;
+        let list = PyList::empty(py);
+        let gpu = |t| LaneTensor::from(BatchTensor::Cuda(t));
+        match outs {
+            Outputs::Device(outs) => {
+                for ((name, ..), o) in self.outputs.iter().zip(outs) {
+                    let shape = o.values.shape.clone();
+                    list.append((
+                        name.as_str(),
+                        gpu(o.values),
+                        shape,
+                        o.ragged.map(|(a, b)| (gpu(a), gpu(b))),
+                        o.nulls.map(gpu),
+                    ))?;
+                }
+            }
+            Outputs::Host(cols, pool) => {
+                for ((name, ragged, dims, nullable), c) in self.outputs.iter().zip(cols) {
+                    let lead = if *ragged {
+                        c.rows.iter().sum::<usize>()
+                    } else {
+                        n
+                    };
+                    let shape: Vec<i64> = std::iter::once(lead as i64)
+                        .chain(dims.iter().map(|&d| d as i64))
+                        .collect();
+                    let offsets = ragged.then(|| {
+                        let lens: Vec<i64> = c.rows.iter().map(|&r| r as i64).collect();
+                        (
+                            Column::new(Values::I64(c.offsets())),
+                            Column::new(Values::I64(lens)),
+                        )
+                    });
+                    let nulls = (*nullable).then(|| Column::new(Values::Bool(c.nulls)));
+                    list.append((
+                        name.as_str(),
+                        Bound::new(
+                            py,
+                            Column {
+                                values: c.values,
+                                pool: Some(pool.clone()),
+                            },
+                        )?,
+                        shape,
+                        offsets
+                            .map(|(o, l)| -> PyResult<_> {
+                                Ok((Bound::new(py, o)?, Bound::new(py, l)?))
+                            })
+                            .transpose()?,
+                        nulls.map(|m| Bound::new(py, m)).transpose()?,
+                    ))?;
+                }
+            }
         }
         (
             s.step,
@@ -269,14 +324,14 @@ impl DecodeLane {
             s.epochs,
             s.draws.into_iter().map(|d| d as i64).collect::<Vec<i64>>(),
             s.failures,
-            outs,
+            list,
         )
             .into_pyobject(py)
     }
 
     fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
         open_lane(py, &self.lane, "decode", |l| {
-            l.source().scheduler().stats().to_string()
+            l.run.source().scheduler().stats().to_string()
         })
     }
 
@@ -293,7 +348,7 @@ impl DecodeLane {
             let Some(mut l) = self.lane.lock().unwrap().take() else {
                 return Ok(());
             };
-            let r = l.finish();
+            let r = l.run.finish();
             drop(l);
             r
         })

@@ -11,6 +11,9 @@
 //! ([`forebay_source::decoder::decode_batch`]). `D` is a type parameter from the registration to the per-item calls,
 //! so they are direct calls.
 //!
+//! For a lane that delivers to a GPU the outputs are decoded into pinned staging ([`ItemConfig::staging`]), and
+//! [`upload_outputs`] copies each step's to the device straight from it.
+//!
 //! A build lists its decoders as [`Registered`] values (each a [`Registration<D>`]): the only dynamic call is the one
 //! that opens and starts the engine, and one per step through [`ItemRunner`].
 //!
@@ -21,8 +24,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use cudarc::driver::{CudaContext, CudaSlice, CudaStream};
 use forebay_source::decoder::{
-    Buffers, CpuDecoder, DType, Decoded, Item, Output, Parallel, Registration, Spec, Values,
+    Buffers, CpuDecoder, DType, Decoded, Item, Lent, Output, Parallel, Registration, Shape, Spec,
+    Values,
 };
 use forebay_source::example::Policy;
 use forebay_source::{
@@ -30,6 +35,7 @@ use forebay_source::{
     Reports, Start, Stop,
 };
 
+use crate::device::{DType as DeviceDType, DeviceTensor, LaneGpu, Staging, Uploads, region_bytes};
 use crate::group::{PlanFeed, RowGroups, RowSelection};
 use crate::rows::{RowConfig, RowSource, RowUse};
 use crate::{Error, Result};
@@ -125,6 +131,10 @@ pub struct ItemConfig {
     pub steps_in_flight: usize,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: Policy,
+    /// A lane on a GPU: its outputs are decoded into its pinned staging and uploaded by the decode thread, ahead of
+    /// the consumer ([`DecodedStep::device`]); the staging is sized from the steps held when its cap is not given.
+    /// None: host outputs.
+    pub gpu: Option<LaneGpu>,
 }
 
 /// One delivered step: the slots' examples (after any replacement) and the decoded outputs.
@@ -138,7 +148,10 @@ pub struct DecodedStep {
     pub failures: usize,
     /// Failed examples delivered zeroed, with their planned identity (slots; see [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
+    /// The outputs on the host (empty once uploaded).
     pub decoded: Decoded,
+    /// A GPU lane's outputs, uploaded on its stream (ready with their event); empty on the host.
+    pub device: Vec<DeviceOutput>,
 }
 
 impl Batch for DecodedStep {
@@ -149,6 +162,131 @@ impl Batch for DecodedStep {
     fn valid(&self) -> usize {
         self.rows.len()
     }
+}
+
+/// One output of a step on a GPU ([`upload_outputs`]): its values, a ragged output's offsets and lengths, a nullable
+/// output's null mask.
+pub struct DeviceOutput {
+    pub values: DeviceTensor,
+    pub ragged: Option<(DeviceTensor, DeviceTensor)>,
+    pub nulls: Option<DeviceTensor>,
+}
+
+/// The outputs of a step of `n` examples uploaded on `stream`, ready once an event recorded after the uploads
+/// completes. Values decoded into pinned staging are copied from where they are; values past its cap are copied from
+/// their pageable memory and given back to `pool` for later steps.
+pub fn upload_outputs(
+    decoded: Decoded,
+    outputs: &[Output],
+    n: usize,
+    ctx: &Arc<CudaContext>,
+    stream: &Arc<CudaStream>,
+    up: &mut Uploads,
+    pool: &ValuePool,
+) -> Result<Vec<DeviceOutput>> {
+    let mut parts = Vec::with_capacity(outputs.len());
+    for (o, c) in outputs.iter().zip(decoded.columns) {
+        let dims = match &o.shape {
+            Shape::Fixed(d) | Shape::Ragged(d) => d,
+        };
+        let lead = if o.is_ragged() {
+            c.rows.iter().sum()
+        } else {
+            n
+        };
+        let shape: Vec<i64> = std::iter::once(lead as i64)
+            .chain(dims.iter().map(|&d| d as i64))
+            .collect();
+        let ragged = o.is_ragged().then(|| (c.offsets(), c.rows.clone()));
+        let (buf, back) = up.values(ctx, stream, c.values)?;
+        if let Some(v) = back {
+            pool.give(v);
+        }
+        let values = (buf, shape, o.dtype.into());
+        let ragged = if let Some((offsets, rows)) = ragged {
+            let lens: Vec<i64> = rows.iter().map(|&r| r as i64).collect();
+            Some((
+                (
+                    up.upload_i64(ctx, stream, &offsets)?,
+                    vec![offsets.len() as i64],
+                    DeviceDType::I64,
+                ),
+                (
+                    up.upload_i64(ctx, stream, &lens)?,
+                    vec![n as i64],
+                    DeviceDType::I64,
+                ),
+            ))
+        } else {
+            None
+        };
+        let nulls = if o.nullable {
+            let bytes: Vec<u8> = c.nulls.iter().map(|&b| b as u8).collect();
+            Some((
+                up.upload(ctx, stream, &bytes)?,
+                vec![n as i64],
+                DeviceDType::Bool,
+            ))
+        } else {
+            None
+        };
+        parts.push((values, ragged, nulls));
+    }
+    let ready = Arc::new(ctx.new_event(None)?);
+    ready.record(stream)?;
+    let tensor = |(buf, shape, dtype): (CudaSlice<u8>, Vec<i64>, DeviceDType)| {
+        DeviceTensor::owned(
+            ctx.clone(),
+            buf,
+            stream.clone(),
+            shape,
+            None,
+            dtype,
+            ready.clone(),
+        )
+    };
+    Ok(parts
+        .into_iter()
+        .map(|(v, r, m)| DeviceOutput {
+            values: tensor(v),
+            ragged: r.map(|(a, b)| (tensor(a), tensor(b))),
+            nulls: m.map(tensor),
+        })
+        .collect())
+}
+
+/// Upload a decoded step to a GPU lane's stream, after sizing its staging (when the lane sizes it) to `held` steps
+/// of this one's bytes: its outputs move to [`DecodedStep::device`].
+fn upload_step<D: CpuDecoder + ?Sized>(
+    mut s: DecodedStep,
+    dec: &D,
+    gpu: &LaneGpu,
+    held: usize,
+    up: &mut Uploads,
+    pool: &ValuePool,
+) -> Result<DecodedStep> {
+    let bytes: usize = s
+        .decoded
+        .columns
+        .iter()
+        .map(|c| region_bytes(c.values.as_bytes().len()))
+        .sum();
+    gpu.staging.hold(held.saturating_mul(bytes));
+    gpu.ctx.bind_to_thread()?;
+    let decoded = Decoded {
+        columns: std::mem::take(&mut s.decoded.columns),
+        failed: Vec::new(),
+    };
+    s.device = upload_outputs(
+        decoded,
+        dec.outputs(),
+        s.rows.len(),
+        &gpu.ctx,
+        &gpu.stream,
+        up,
+        pool,
+    )?;
+    Ok(s)
 }
 
 /// A step's real uses and their bytes (None: unreadable).
@@ -207,14 +345,14 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
         })?;
     match settled {
         forebay_source::example::Resolution::Intact | forebay_source::example::Resolution::Lost => {
-            decoded.clear_failed(dec.outputs());
+            decoded.clear_failed(dec.outputs(), buffers);
         }
         forebay_source::example::Resolution::Zeroed => {
-            decoded.clear_failed(dec.outputs());
+            decoded.clear_failed(dec.outputs(), buffers);
             zeroed = (0..n).filter(|&i| failed[i]).collect();
         }
         forebay_source::example::Resolution::Substituted(src) => {
-            decoded.substitute(dec.outputs(), &src);
+            decoded.substitute(dec.outputs(), &src, buffers);
             uses = forebay_source::example::gather(&uses, Some(&src));
         }
     }
@@ -227,6 +365,7 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
         failures,
         zeroed,
         decoded,
+        device: Vec::new(),
     })
 }
 
@@ -309,7 +448,8 @@ impl JoinPart for ReportedStep {
                 }
                 cx.charge(need)
                     .map_err(|e| Error::Other(format!("decoder: {e}")))?;
-                step.decoded.substitute(&outputs, src);
+                step.decoded
+                    .substitute(&outputs, src, &forebay_source::decoder::Fresh);
                 step.rows = gather(&step.rows, Some(src));
                 step.positions = gather(&step.positions, Some(src));
                 step.epochs = gather(&step.epochs, Some(src));
@@ -321,24 +461,37 @@ impl JoinPart for ReportedStep {
     }
 }
 
-/// Output buffers given back by the consumer of an engine's steps, reused by later steps: a step's values are
-/// zeroed in place and allocate only when a buffer is short. It keeps at most `keep` buffers; more are freed.
+/// Where a step's output values go: on a lane that uploads to a GPU, into its pinned [`Staging`] (decoded in place
+/// and copied to the device from there); otherwise, and past the staging's cap, into host buffers given back by the
+/// consumer and reused by later steps: a step's values are zeroed in place and allocate only when a buffer is short.
+/// It keeps at most `keep` host buffers; more are freed.
 pub struct ValuePool {
     free: Mutex<Vec<Values>>,
     keep: usize,
+    staging: Option<Arc<Staging>>,
 }
 
 impl ValuePool {
+    /// Host buffers, `keep` of them reused.
     pub fn new(keep: usize) -> Self {
         ValuePool {
             free: Mutex::new(Vec::with_capacity(keep)),
             keep,
+            staging: None,
         }
     }
 
-    /// Give `v` back once nothing reads it.
+    /// Values in `staging` while it has room, else host buffers as [`ValuePool::new`].
+    pub fn pinned(keep: usize, staging: Arc<Staging>) -> Self {
+        ValuePool {
+            staging: Some(staging),
+            ..ValuePool::new(keep)
+        }
+    }
+
+    /// Give `v` back once nothing reads it (lent values go back to their staging when dropped).
     pub fn give(&self, v: Values) {
-        if v.capacity() == 0 {
+        if v.capacity() == 0 || matches!(v, Values::Lent(_)) {
             return;
         }
         let mut f = self.free.lock().unwrap();
@@ -355,6 +508,13 @@ impl ValuePool {
 
 impl Buffers for ValuePool {
     fn zeros(&self, dtype: DType, n: usize) -> Values {
+        if let Some(st) = &self.staging
+            && n > 0
+            && let Some(mem) = st.lend(n * dtype.size())
+            && let Ok(l) = Lent::zeros(dtype, n, mem)
+        {
+            return Values::Lent(l);
+        }
         let got = {
             let mut f = self.free.lock().unwrap();
             // (the smallest buffer of the dtype that fits, else its largest: it grows once)
@@ -393,6 +553,7 @@ pub struct PreparedItems<D> {
     lookahead: usize,
     steps_in_flight: usize,
     failures: Policy,
+    gpu: Option<LaneGpu>,
     rank: u64,
 }
 
@@ -414,6 +575,7 @@ impl<D: CpuDecoder + 'static> PreparedItems<D> {
             lookahead: cfg.lookahead,
             steps_in_flight: cfg.steps_in_flight,
             failures: cfg.failures,
+            gpu: cfg.gpu,
             rank,
         })
     }
@@ -449,9 +611,16 @@ where
             lookahead,
             steps_in_flight,
             failures,
+            gpu,
             rank,
             ..
         } = self;
+        if gpu.is_some() && failures == Policy::Report {
+            return Err(Error::Other(
+                "decode: a lane that reports its failures to a join keeps its outputs on the host"
+                    .into(),
+            ));
+        }
         let generation = feed.generation();
         let stop = Stop::new();
         let pool = Pool(
@@ -495,14 +664,20 @@ where
         }
         let (tx, rx) = sync_channel::<Result<DecodedStep>>(lookahead.max(1));
         // (the steps decoded ahead, read, decoding and held by the consumer: each output's buffers of a few steps)
-        let values = Arc::new(ValuePool::new(
-            (lookahead.max(1) + n + 4) * dec.outputs().len(),
-        ));
+        let keep = (lookahead.max(1) + n + 4) * dec.outputs().len();
+        let values = Arc::new(match &gpu {
+            Some(g) => ValuePool::pinned(keep, g.staging.clone()),
+            None => ValuePool::new(keep),
+        });
+        // (what a GPU lane's staging is sized to hold: the steps decoded ahead, read, decoding and held)
+        let held = lookahead.max(1) + n + 2;
         let (dec2, stop2, values2) = (dec.clone(), stop.clone(), values.clone());
         handles.push(
             std::thread::Builder::new()
                 .name("forebay-decode".into())
                 .spawn(move || {
+                    // (dropped when the thread ends: the copies in flight finish first)
+                    let mut uploads = Uploads::default();
                     for k in 0.. {
                         if stop2.is_stopped() {
                             return;
@@ -513,9 +688,13 @@ where
                             .and_then(|r| r);
                         let out = got.and_then(|r| {
                             let _span = crate::trace::span(c"decode.step");
-                            decode_step(
+                            let s = decode_step(
                                 &*dec2, &pool, &*values2, failures, r.step, &r.uses, &r.bufs,
-                            )
+                            )?;
+                            match &gpu {
+                                Some(g) => upload_step(s, &*dec2, g, held, &mut uploads, &values2),
+                                None => Ok(s),
+                            }
                         });
                         let end = out.is_err();
                         if tx.send(out).is_err() || end {
@@ -803,6 +982,49 @@ mod tests {
 
     fn buf(b: &[u8]) -> Option<Vec<u8>> {
         Some(b.to_vec())
+    }
+
+    /// A pool lending staging decodes into it while it has room, and into host buffers past it: the values are the
+    /// same either way, replacements included.
+    #[test]
+    fn values_in_staging_or_past_its_cap_decode_alike() {
+        let dec = First(vec![Output::fixed("x", DType::I64, &[])]);
+        let bufs = [buf(&[5]), buf(&[0]), None, buf(&[7])];
+        let want = decode_step(
+            &dec,
+            &Sequential,
+            &Fresh,
+            Policy::default(),
+            3,
+            &uses(4),
+            &bufs,
+        )
+        .unwrap();
+        for cap in [0, 1 << 20] {
+            let pool = ValuePool::pinned(4, Staging::new(None, Some(cap)));
+            let s = decode_step(
+                &dec,
+                &Sequential,
+                &pool,
+                Policy::default(),
+                3,
+                &uses(4),
+                &bufs,
+            )
+            .unwrap();
+            assert_eq!(
+                matches!(s.decoded.columns[0].values, Values::Lent(_)),
+                cap > 0
+            );
+            assert_eq!(s.decoded, want.decoded);
+            assert_eq!((s.rows, s.failures), (want.rows.clone(), want.failures));
+            pool.give(s.decoded.columns.into_iter().next().unwrap().values);
+            assert_eq!(
+                pool.held(),
+                usize::from(cap == 0),
+                "lent values go back to their staging"
+            );
+        }
     }
 
     #[test]

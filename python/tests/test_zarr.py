@@ -5,6 +5,7 @@ chunk replacing its windows whole. Skipped without zarr, numcodecs, xarray and d
 from __future__ import annotations
 
 import collections
+import os
 from pathlib import Path
 from typing import Any
 
@@ -151,3 +152,24 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
             want = _values()[t:t + 8, la:la + 16, lo:lo + 16]
             np.testing.assert_array_equal(b["t2m"][i], want)
     assert failures == 1
+
+
+@pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+@pytest.mark.filterwarnings("ignore:forebay. .* sample")
+@pytest.mark.parametrize("pinned_mb", [None, 0])
+def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: Path,
+                                                                             pinned_mb: int | None) -> None:
+    # (default staging: windows cut into pinned memory; 0: none fits, every step goes through pageable memory)
+    store = _store(tmp_path, _codecs()["zstd"])
+    ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m", WINDOW)
+    chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
+    chunk.write_bytes(b"\0" * chunk.stat().st_size)  # (its windows are replaced whole)
+    plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0)
+    cpu = list(forebay.Pipeline(plan).windows().to_numpy().epoch(0))
+    tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb))
+    gpu = list(forebay.Pipeline(plan).windows().to_torch("cuda:0", tuning=tuning).epoch(0))
+    assert len(gpu) == len(cpu)
+    for (_, x), (_, y) in zip(cpu, gpu):
+        assert y["t2m"].is_cuda and y["t2m"].dtype.itemsize == 4
+        np.testing.assert_array_equal(y["t2m"].cpu().numpy(), x["t2m"])
+        np.testing.assert_array_equal(np.asarray(y["row"]), np.asarray(x["row"]))

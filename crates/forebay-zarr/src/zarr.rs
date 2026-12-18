@@ -17,8 +17,10 @@ use std::sync::{Arc, Mutex};
 use forebay_io::Read;
 
 use crate::{Error, Result};
+use forebay_runtime::decode::ValuePool;
 use forebay_runtime::decoded_pool::{HostPlacement, HostUse, StepUses};
 use forebay_runtime::rows::{RowConfig, RowSource, RowUse};
+use forebay_source::decoder::{Buffers, DType, Values};
 
 /// A bytes-to-bytes codec of the array, as written (decoding runs them in reverse).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +298,10 @@ pub struct ZarrConfig {
     /// The decoded pool's bytes (0: off).
     pub pool_bytes: u64,
     pub failures: forebay_source::example::Policy,
+    /// A lane on a GPU: the windows are cut into its pinned staging and uploaded by the cutting thread, ahead of the
+    /// consumer ([`WindowStep::device`]); the staging is sized from the steps held when its cap is not given. None:
+    /// host windows.
+    pub gpu: Option<forebay_runtime::device::LaneGpu>,
 }
 
 /// One delivered step.
@@ -306,8 +312,10 @@ pub struct WindowStep {
     pub epochs: Vec<u32>,
     pub draws: Vec<u64>,
     pub failures: usize,
-    /// The windows, `(B, *size)` elements, little-endian.
-    pub data: Vec<u8>,
+    /// The windows, `(B, *size)` elements, little-endian bytes (empty once uploaded).
+    pub data: Values,
+    /// A GPU lane's windows: the bytes on its stream, ready with their event.
+    pub device: Option<forebay_runtime::device::DeviceTensor>,
 }
 
 /// How a step gets one of its chunks.
@@ -446,13 +454,27 @@ impl ZarrLane {
             .spawn(move || read_steps(&io, start, pool_bytes, &rtx))?;
         let dec = shared.clone();
         let policy = cfg.failures;
+        // (on a GPU, host windows past the staging's cap come back once uploaded, for later steps)
+        // (what a GPU lane's staging is sized to hold: the steps cut ahead, read and held)
+        let held = cfg.lookahead.max(1) + cfg.steps_in_flight.max(1) + 2;
+        let values = match &cfg.gpu {
+            Some(g) => ValuePool::pinned(held, g.staging.clone()),
+            None => ValuePool::new(0),
+        };
+        let gpu = cfg.gpu;
         std::thread::Builder::new()
             .name("forebay-zarr".into())
             .spawn(move || {
+                // (dropped when the thread ends: the copies in flight finish first)
+                let mut uploads = forebay_runtime::device::Uploads::default();
                 for got in rrx {
                     let out = got.and_then(|r| {
                         let _span = forebay_runtime::trace::span(c"zarr.step");
-                        cut_step(&dec, &pool, policy, r)
+                        let s = cut_step(&dec, &pool, &values, policy, r)?;
+                        match &gpu {
+                            Some(g) => upload_step(s, g, held, &mut uploads, &values),
+                            None => Ok(s),
+                        }
                     });
                     let stop = out.is_err();
                     if tx.send(out).is_err() || stop {
@@ -581,6 +603,7 @@ type Chunk = std::result::Result<Option<Arc<Vec<u8>>>, String>;
 fn cut_step(
     sh: &Shared,
     pool: &rayon::ThreadPool,
+    values: &ValuePool,
     policy: forebay_source::example::Policy,
     r: ReadStep,
 ) -> Result<WindowStep> {
@@ -635,7 +658,8 @@ fn cut_step(
         .collect();
     let wbytes = sh.window.elements() as usize * a.item;
     let n = uses.len();
-    let mut data = vec![0u8; n * wbytes];
+    let mut values = values.zeros(DType::U8, n * wbytes);
+    let data = values.as_mut::<u8>().expect("bytes");
     let failed: Vec<bool> = pool.install(|| {
         data.par_chunks_mut(wbytes.max(1))
             .zip(uses.par_iter().zip(per_use.par_iter()))
@@ -699,8 +723,42 @@ fn cut_step(
         epochs: uses.iter().map(|u| u.epoch).collect(),
         draws: uses.iter().map(|u| u.draw).collect(),
         failures,
-        data,
+        data: values,
+        device: None,
     })
+}
+
+/// Upload a step's windows to a GPU lane's stream, after sizing its staging (when the lane sizes it) to `held`
+/// steps of this one's bytes; host windows past the staging's cap go back to `pool`.
+fn upload_step(
+    mut s: WindowStep,
+    gpu: &forebay_runtime::device::LaneGpu,
+    held: usize,
+    up: &mut forebay_runtime::device::Uploads,
+    pool: &ValuePool,
+) -> Result<WindowStep> {
+    use forebay_runtime::device::{DType as DeviceDType, DeviceTensor, region_bytes};
+    let n = s.data.len();
+    gpu.staging.hold(held.saturating_mul(region_bytes(n)));
+    let cuda = forebay_runtime::Error::from;
+    gpu.ctx.bind_to_thread().map_err(cuda)?;
+    let data = std::mem::replace(&mut s.data, Values::U8(Vec::new()));
+    let (buf, back) = up.values(&gpu.ctx, &gpu.stream, data)?;
+    if let Some(v) = back {
+        pool.give(v);
+    }
+    let ready = Arc::new(gpu.ctx.new_event(None).map_err(cuda)?);
+    ready.record(&gpu.stream).map_err(cuda)?;
+    s.device = Some(DeviceTensor::owned(
+        gpu.ctx.clone(),
+        buf,
+        gpu.stream.clone(),
+        vec![n as i64],
+        None,
+        DeviceDType::U8,
+        ready,
+    ));
+    Ok(s)
 }
 
 #[cfg(test)]

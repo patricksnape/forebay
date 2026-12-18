@@ -268,7 +268,7 @@ def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
         `(step, batch)` in plan order.
     """
     from forebay import _forebay, _resolve_fields
-    from forebay.python_stage import knobs
+    from forebay.python_stage import knobs, pinned_mb
 
     spec = pipe._python
     assert spec is not None and isinstance(spec.fn, Windowed)
@@ -281,7 +281,8 @@ def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
                               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
                               steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
-                              pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0)
+                              pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
+                              device=pipe._device, pinned_mb=pinned_mb(pipe))
     kw.update(pipe._spec_kw())
     lens = np.load(os.path.join(p.source.uri, CHUNKS))
     array = (side["shape"], side["chunks"], np.dtype(side["dtype"]).itemsize, bool(side["big_endian"]),
@@ -297,7 +298,11 @@ def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     while True:
         step, rows, positions, epochs, draws, failures, data = lane.next()
         r = np.asarray(rows, np.int64)
-        b: dict[str, Any] = {w.name: lib.device(np.frombuffer(data, dtype).reshape((len(rows), *w.shape)))}
+        if isinstance(data, _forebay.Column):
+            win = lib.device(np.frombuffer(data, dtype).reshape((len(rows), *w.shape)))
+        else:  # (a GPU lane's windows, uploaded on its stream as bytes)
+            win = lib.bytes_as(lib.wrap(data), w.dtype.value, w.shape)
+        b: dict[str, Any] = {w.name: win}
         if fields:
             b.update({k: lib.device(v[r]) for k, v in fields.items()})
         b.update({Meta.ROW.value: r, Meta.POSITION.value: np.asarray(positions, np.int64),

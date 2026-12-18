@@ -3,13 +3,15 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
+use forebay_runtime::device::BatchTensor;
 use forebay_source::decoder::Values;
 use forebay_zarr::zarr::{ArraySpec, Codec, KeyEncoding, WindowSpec, ZarrConfig};
 
-use crate::decode::Column;
-use crate::engine::{err, kwarg, row_config};
+use crate::decode::{Column, lane_gpu};
+use crate::engine::{LaneTensor, err, kwarg, row_config};
 
-/// A window lane over the array an index of `forebay.index.zarr` describes.
+/// A window lane over the array an index of `forebay.index.zarr` describes. On a GPU it cuts the windows into pinned
+/// staging and uploads each step's.
 #[pyclass(module = "forebay._forebay")]
 pub struct WindowLane {
     /// None once closed: `close` frees the lane at once, not when the object is collected.
@@ -18,6 +20,8 @@ pub struct WindowLane {
 
 #[pymethods]
 impl WindowLane {
+    /// `device` (kw): the CUDA ordinal the windows are uploaded to (None: host windows); `pinned_mb` (kw): the pinned
+    /// staging the windows are cut into on a GPU, in MiB.
     /// `array`: (shape, chunks, item bytes, big endian, codecs ("zstd" / "blosc", as written), fill value (one
     /// element, little-endian), array directory, key encoding ("default" / "v2"), key separator, each chunk's stored
     /// bytes in C order (int64, -1: not stored)); `window`: (size, start, stride, counts) per dimension.
@@ -93,6 +97,7 @@ impl WindowLane {
                 false,
             )
             .map_err(err)?,
+            gpu: lane_gpu(kw)?,
         };
         let lane = py
             .detach(|| forebay_zarr::zarr::ZarrLane::new(cfg))
@@ -102,11 +107,22 @@ impl WindowLane {
         })
     }
 
-    /// The next step: (step, rows, positions, epochs, draws, failures, windows). `windows` is a buffer of the
-    /// step's windows, C order, little-endian.
+    /// The next step: (step, rows, positions, epochs, draws, failures, windows). `windows` holds the step's windows,
+    /// C order, little-endian: a Column of bytes on the CPU, a uint8 device tensor on a GPU.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let lane = self.lane.get()?;
-        let s = py.detach(|| lane.next()).map_err(err)?;
+        // (a GPU lane's cutting thread uploaded the step ahead: its windows arrive as a device tensor)
+        let mut s = py.detach(|| lane.next()).map_err(err)?;
+        let windows = match s.device.take() {
+            Some(t) => LaneTensor::from(BatchTensor::Cuda(t))
+                .into_pyobject(py)?
+                .into_any(),
+            None => Bound::new(
+                py,
+                Column::new(std::mem::replace(&mut s.data, Values::U8(vec![]))),
+            )?
+            .into_any(),
+        };
         (
             s.step,
             s.rows,
@@ -114,7 +130,7 @@ impl WindowLane {
             s.epochs,
             s.draws.into_iter().map(|d| d as i64).collect::<Vec<i64>>(),
             s.failures,
-            Bound::new(py, Column::new(Values::U8(s.data)))?,
+            windows,
         )
             .into_pyobject(py)
     }
