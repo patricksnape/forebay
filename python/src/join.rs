@@ -2,10 +2,11 @@
 //! report their failed examples, and a [`Join`] settles every step's failures once and resolves every lane with the
 //! same decision (`forebay_pipeline::join`).
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use forebay_image::image::{ImageBatch, ImageLane as Lane};
 use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
+use forebay_plan::WindowPlan;
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{
     Branch, BranchOf, Decision, Export, Feed, Group, Recovery, Staged, Stop, Tap, fanout,
@@ -19,7 +20,9 @@ use crate::engine::{ImageLane, TensorLane, err, image_next, tensor_next};
 type RowFeed = PlanFeed<RowGroups>;
 
 /// The groups of one plan, shared by the lanes of a join: each lane opened with `feed=` takes its own tap, and every
-/// group is planned once. Every lane must plan the same first group (checked as each lane opens).
+/// group is planned once. A window plan is built once too: the first lane's, which every later lane reads
+/// ([`JoinFeed::window`]). Every lane must plan the same first group, its window batch included (checked as each
+/// lane opens).
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct JoinFeed {
     state: Mutex<FeedState>,
@@ -28,6 +31,8 @@ pub struct JoinFeed {
 struct FeedState {
     branches: usize,
     first: Option<Group<RowSelection>>,
+    /// The first lane's window plan.
+    window: Option<Arc<WindowPlan>>,
     taps: VecDeque<Tap<RowFeed>>,
 }
 
@@ -44,6 +49,7 @@ impl JoinFeed {
             state: Mutex::new(FeedState {
                 branches,
                 first: None,
+                window: None,
                 taps: VecDeque::new(),
             }),
         })
@@ -51,6 +57,11 @@ impl JoinFeed {
 }
 
 impl JoinFeed {
+    /// The window plan of the lanes already opened (the first lane's), for the next lane to read.
+    pub(crate) fn window(&self) -> Option<Arc<WindowPlan>> {
+        self.state.lock().unwrap().window.clone()
+    }
+
     /// The next lane's tap. `check` is the lane's own feed: its first group must be the first lane's. The first
     /// lane's `feed` becomes the shared one.
     pub(crate) fn tap(
@@ -62,6 +73,7 @@ impl JoinFeed {
         let mut st = self.state.lock().unwrap();
         match &st.first {
             None => {
+                st.window = feed.plan().window().cloned();
                 st.taps = fanout(feed, st.branches).into();
                 st.first = Some(g);
             }
@@ -70,7 +82,8 @@ impl JoinFeed {
                     && f.slots == g.slots
                     && f.valid_prefix == g.valid_prefix
                     && f.selection.rows() == g.selection.rows()
-                    && f.selection.positions() == g.selection.positions();
+                    && f.selection.positions() == g.selection.positions()
+                    && f.selection.window == g.selection.window;
                 if !same {
                     return Err(forebay_runtime::Error::Other(format!(
                         "join: a lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",

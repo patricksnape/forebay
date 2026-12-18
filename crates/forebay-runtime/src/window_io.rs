@@ -29,6 +29,9 @@ pub struct WindowSpec {
     /// Bytes of each unit to cut blocks by, instead of the lane's own: lanes of one multi-lane
     /// pipeline pass the rows' total over every lane's columns, so they all plan the same windows.
     pub unit_bytes: Option<Arc<Vec<u64>>>,
+    /// A plan another lane of the join built from this spec: the lane reads it instead of building its own, so
+    /// every lane of the join takes one plan's groups.
+    pub plan: Option<Arc<WindowPlan>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,17 @@ pub fn check_arena(spec: &WindowSpec, tuned: Option<usize>) -> Result<()> {
             need.div_ceil(1 << 20),
         ))),
         _ => Ok(()),
+    }
+}
+
+/// The plan `spec` shares (another lane of the join built it), when it has one: it must cover the lane's `units`.
+pub fn shared_plan(spec: &WindowSpec, units: u64) -> Result<Option<Arc<WindowPlan>>> {
+    match &spec.plan {
+        Some(p) if p.layout().units() != units => Err(Error::Other(format!(
+            "join: the shared window plan covers {} units, this lane {units}",
+            p.layout().units()
+        ))),
+        p => Ok(p.clone()),
     }
 }
 
@@ -554,4 +568,33 @@ impl forebay_io::Cache for RangeCache {
     }
 
     fn put(&self, _object: &str, _offset: u64, _data: &[u8]) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> WindowSpec {
+        WindowSpec {
+            reuse: 1,
+            pool_bytes: 4,
+            block_bytes: 2,
+            rule: RuleSpec::None,
+            groups: None,
+            unit_bytes: None,
+            plan: None,
+        }
+    }
+
+    #[test]
+    fn a_shared_plan_is_read_as_is_and_must_cover_the_lanes_units() {
+        let mut s = spec();
+        assert!(shared_plan(&s, 6).unwrap().is_none());
+        let built = Arc::new(
+            build_plan(7, 2, &s, &[1; 6], Repeats::once(6), || Arc::new(vec![0; 6])).unwrap(),
+        );
+        s.plan = Some(built.clone());
+        assert!(Arc::ptr_eq(&shared_plan(&s, 6).unwrap().unwrap(), &built));
+        assert!(shared_plan(&s, 5).is_err());
+    }
 }

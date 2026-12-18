@@ -205,3 +205,134 @@ def test_cameras_without_failures_are_unchanged(cameras: str, tmp_path: Path) ->
     got = [b["row"].tolist() for _, b in forebay.Pipeline(plan).video(frames=2).video(frames=2, column="side")
            .to_numpy().epoch(0)]
     assert got == [[0, 2, 3], [4, 5, 0]]
+
+
+# A join on a storage window: every lane reads one window plan, built once by the first lane, through the shared feed.
+
+#: Rows of the windowed join, and each row's tensor bytes (a few rows per 1 MiB block, two blocks per 2 MiB pool).
+WINDOW_ROWS, MASK = 32, 256 * 1024
+
+
+@pytest.fixture(scope="module")
+def windowed(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """32 rows: an image of grey r and a 256 KiB tensor of byte r."""
+    root = tmp_path_factory.mktemp("join-window")
+    table: dict[str, list[Any]] = {"image": [], "mask": []}
+    for r in range(WINDOW_ROWS):
+        image, mask = root / f"{r}.png", root / f"{r}.bin"
+        Image.new("RGB", (16, 16), (r, r, r)).save(image)
+        mask.write_bytes(bytes([r]) * MASK)
+        table["image"].append(str(image))
+        table["mask"].append(str(mask))
+    forebay.index.table(str(root / "ds"), table, files={"image": forebay.index.File(), "mask": forebay.index.File()})
+    return str(root / "ds")
+
+
+def _device(device: str) -> None:
+    if device == "gpu":
+        if os.environ.get("FOREBAY_GPU_TESTS") != "1":
+            pytest.skip("needs FOREBAY_GPU_TESTS=1")
+        pytest.importorskip("torch")
+
+
+def _window_join(ds: str, device: str, image: bool = True, tensor: bool = True, **plan: Any) -> forebay.Pipeline:
+    p = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=0,
+                     window=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1), **plan)
+    pipe = forebay.Pipeline(p)
+    if image:
+        pipe = pipe.image().transform(forebay.Resize((16, 16)))
+    if tensor:
+        pipe = pipe.tensor("mask", forebay.DType.UINT8, (MASK,))
+    return pipe.to_torch("cuda:0") if device == "gpu" else pipe.to_numpy()
+
+
+def _host(x: Any) -> np.ndarray:
+    return np.asarray(x.cpu() if hasattr(x, "cpu") else x)
+
+
+def _one_example_per_slot(b: dict[str, Any]) -> None:
+    """The image's grey level, the tensor's byte and the row agree in every slot."""
+    rows = _host(b["row"])
+    np.testing.assert_array_equal(_host(b["image"]).reshape(len(rows), -1)[:, 0], rows)
+    np.testing.assert_array_equal(_host(b["mask"])[:, 0], rows)
+
+
+def _rows(pipe: forebay.Pipeline, steps: int) -> list[list[int]]:
+    it = pipe.epoch(0)
+    try:
+        return [_host(b["row"]).tolist() for _, (_, b) in zip(range(steps), it)]
+    finally:
+        it.close()
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_a_windowed_join_delivers_its_preview(windowed: str, device: str) -> None:
+    """Image and tensor on one storage window: delivery is the plan view, every step, and with reuse=1 the epoch
+    holds every row once; the image alone previews and delivers its own (image-sized) windows the same way."""
+    _device(device)
+    pipe = _window_join(windowed, device)
+    view = pipe.plan_view(steps=WINDOW_ROWS // 4).samples["row"].reshape(-1, 4).tolist()
+    got = []
+    for _, b in pipe.epoch(0):
+        _one_example_per_slot(b)
+        assert int(b["failures"]) == 0
+        got.append(_host(b["row"]).tolist())
+    assert got == view and sorted(r for rows in got for r in rows) == list(range(WINDOW_ROWS))
+    alone = _window_join(windowed, device, tensor=False)
+    assert _rows(alone, 3) == alone.plan_view(steps=3).samples["row"].reshape(-1, 4).tolist()
+
+
+def test_a_windowed_join_resumes_mid_window(windowed: str) -> None:
+    """A checkpoint taken inside a window (its second step still to come) resumes that step and the rest as the
+    uninterrupted run delivers them."""
+    pipe = _window_join(windowed, "cpu")
+    windows = pipe.plan_view(steps=WINDOW_ROWS // 4).steps["window"].tolist()
+    k = next(s for s in range(1, len(windows)) if windows[s] == windows[s - 1])  # (step k: its window's second)
+    it = pipe.steps()
+    try:
+        before = [_host(next(it)[1]["row"]).tolist() for _ in range(k)]
+        state = pipe.state_dict()
+        rest = [(s, _host(b["row"]).tolist()) for _, (s, b) in zip(range(3), it)]
+    finally:
+        it.close()
+    again = _window_join(windowed, "cpu")
+    again.load_state_dict(state)
+    it2 = again.steps()
+    try:
+        resumed = [(s, _host(b["row"]).tolist()) for _, (s, b) in zip(range(3), it2)]
+    finally:
+        it2.close()
+    assert state["step"] == k and len(before) == k
+    assert resumed == rest and resumed[0][0] == k
+
+
+def test_windowed_join_ranks_split_the_single_rank_plan(windowed: str) -> None:
+    """Two ranks of a windowed join each deliver their half of every step of the one-rank plan."""
+    whole = _rows(_window_join(windowed, "cpu"), 4)
+    for rank in range(2):
+        got = _rows(_window_join(windowed, "cpu", world_size=2, rank=rank), 4)
+        assert got == [rows[2 * rank:2 * rank + 2] for rows in whole]
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_a_failed_image_in_a_windowed_join_is_replaced_in_both_lanes(windowed: str, device: str) -> None:
+    """An unreadable image keeps its slot, and the join replaces the example, whole, in both lanes (counted once)."""
+    _device(device)
+    pipe = _window_join(windowed, device)
+    planned = pipe.plan_view(steps=2).samples["row"].reshape(-1, 4).tolist()
+    bad = planned[0][2]
+    forebay._forebay.inject_failures(io_rows=[bad])
+    try:
+        it = pipe.epoch(0)
+        try:
+            (s0, b0), (s1, b1) = next(it), next(it)
+        finally:
+            it.close()
+    finally:
+        forebay._forebay.inject_failures()
+    assert (s0, s1, int(b0["failures"]), int(b1["failures"])) == (0, 1, 1, 0)
+    rows0 = _host(b0["row"]).tolist()
+    assert bad not in rows0 and rows0[:2] == planned[0][:2] and rows0[3] == planned[0][3]
+    assert _host(b1["row"]).tolist() == planned[1]
+    for b in (b0, b1):
+        _one_example_per_slot(b)

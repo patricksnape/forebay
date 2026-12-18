@@ -3741,7 +3741,12 @@ impl ImagePlanner {
         let group = merge_batches(&cfg, &idx, merge_arena(&cfg));
         let window = match &cfg.window {
             None => None,
-            Some(spec) => Some(Arc::new(window_plan(&cfg, spec, &idx, clips.as_deref())?)),
+            Some(spec) => Some(
+                match forebay_runtime::window_io::shared_plan(spec, n_items)? {
+                    Some(p) => p,
+                    None => Arc::new(window_plan(&cfg, spec, &idx, clips.as_deref())?),
+                },
+            ),
         };
         Ok(ImagePlanner {
             model: ReadModel {
@@ -4302,7 +4307,7 @@ impl PreparedImage {
         let start_pos = self.cfg.start_position.unwrap_or(self.cfg.start_step * b);
         let groups = RowGroups::new(
             self.plan.clone(),
-            None,
+            self.planner.model.window.clone(),
             b,
             self.cfg.rank,
             self.cfg.seed,
@@ -4313,8 +4318,9 @@ impl PreparedImage {
 }
 
 /// The ordinary reader (item mode, no window plan) takes its groups from the feed on its IO task, `group` steps
-/// per coalesced read, so the feed must be ready (it never waits). Window plans and clips are read from the window
-/// plan and the clip units, as the planner previews them.
+/// per coalesced read, and the window reader takes each step's window batch from it (so every lane of a join reads
+/// one window plan); the feed must be ready (it never waits). Clips are read from the clip units, as the planner
+/// previews them.
 impl<F> Start<F> for PreparedImage
 where
     F: ReadyFeed<Selection = RowSelection> + Send + 'static,
@@ -4640,8 +4646,23 @@ where
                     disk,
                 );
                 let g_global = batch as u64 * rank.size;
-                for s in start.. {
-                    let b = wp.rank_batch(s, rank.size, rank.rank);
+                let mut feed = feed;
+                loop {
+                    // (the feed's group: its window batch, as every lane of a join takes it; a group the feed
+                    // cannot make ends the lane with its error)
+                    let b = match feed.take_group() {
+                        Ok(h) => h.borrow().selection.window.clone(),
+                        Err(e) => {
+                            *fatal_io.lock().unwrap() = Some(e.to_string());
+                            return;
+                        }
+                    };
+                    let Some(b) = b else {
+                        *fatal_io.lock().unwrap() =
+                            Some("a window plan's groups keep its batch".into());
+                        return;
+                    };
+                    let s = b.step;
                     let Some(parts) = reader.batch(&b).await else {
                         return;
                     };

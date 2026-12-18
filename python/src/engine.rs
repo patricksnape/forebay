@@ -1217,6 +1217,7 @@ fn window_spec(
         rule,
         groups: groups.map(std::sync::Arc::new),
         unit_bytes: None,
+        plan: None,
     }))
 }
 
@@ -1642,6 +1643,10 @@ impl ImageLane {
             ));
         }
         let shared = crate::join::shared(feed.as_ref(), report_failures)?;
+        // (a later lane of a join reads the window plan its first lane built)
+        if let (Some(j), Some(w)) = (shared, cfg.window.as_mut()) {
+            w.plan = j.window();
+        }
         let lane = py
             .detach(|| {
                 let prepared = PreparedImage::new(cfg)?;
@@ -3829,6 +3834,10 @@ impl TensorLane {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
         let shared = crate::join::shared(feed.as_ref(), report_failures)?;
+        // (a later lane of a join reads the window plan its first lane built)
+        if let (Some(j), Some(w)) = (shared, cfg.plan_window.as_mut()) {
+            w.plan = j.window();
+        }
         let lane = py
             .detach(|| {
                 let prepared = PreparedTensor::new(cfg)?;

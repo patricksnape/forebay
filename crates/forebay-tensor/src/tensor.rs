@@ -249,6 +249,9 @@ fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_p
         return Ok(None);
     };
     let n = locs.len() as u64;
+    if let Some(p) = forebay_runtime::window_io::shared_plan(spec, n)? {
+        return Ok(Some(p));
+    }
     // (window plans size their windows by every row's bytes: one pass over the rows)
     let lens: Vec<u64> = (0..n)
         .map(|r| locs.row(r).iter().map(|l| l.2 as u64).sum())

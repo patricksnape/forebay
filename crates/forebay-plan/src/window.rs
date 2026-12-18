@@ -239,6 +239,18 @@ pub struct WindowPlan {
     last: Last,
 }
 
+impl std::fmt::Debug for WindowPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowPlan")
+            .field("seed", &self.cfg.seed)
+            .field("global_batch", &self.cfg.global_batch)
+            .field("reuse", &self.cfg.reuse)
+            .field("units", &self.layout.units())
+            .field("last", &self.last)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Epochs kept composed: the one being delivered, the next one read ahead, and the one before for late readers.
 const EPOCHS_KEPT: usize = 3;
 

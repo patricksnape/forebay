@@ -34,6 +34,11 @@ impl<P: GroupPlan> PlanFeed<P> {
     pub fn new(plan: P, cursor: P::Cursor) -> Self {
         PlanFeed { plan, cursor }
     }
+
+    /// The planner the groups come from.
+    pub fn plan(&self) -> &P {
+        &self.plan
+    }
 }
 
 impl<P: GroupPlan> Feed for PlanFeed<P> {
@@ -105,6 +110,11 @@ impl RowGroups {
     /// The rank's slots per step.
     pub fn local(&self) -> u64 {
         self.local
+    }
+
+    /// The window plan the groups are a window plan's batches of.
+    pub fn window(&self) -> Option<&Arc<WindowPlan>> {
+        self.window.as_ref()
     }
 
     /// The group of step `s` (the cursor's group, without advancing a cursor).
