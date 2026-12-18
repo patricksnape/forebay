@@ -2,8 +2,9 @@
 //!
 //! Each row's `audio` blob is a whole audio file (FLAC, MP3, Ogg, ...). IO reads a batch's blobs in
 //! one `read_many` (byte budget reserved in step order, as in the image lane); decode threads decode
-//! each file (Symphonia), downmix and resample it (windowed sinc) and write float32 samples into the
-//! batch's pinned staging; `next_batch` uploads each clip into its row of a pooled [B, T] device
+//! each file (Symphonia), downmix and resample it (windowed sinc) straight into the batch's pinned
+//! staging as float32 (a clip cut to a random window, or kept by the decoded pool, is resampled whole and
+//! its samples copied into the staging); `next_batch` uploads each clip into its row of a pooled [B, T] device
 //! buffer (T = the batch's longest clip, or the fixed window), zero-padded. Lengths come with the
 //! batch.
 //!
@@ -270,11 +271,16 @@ struct Job {
 /// Decode, downmix and resample a file into `planes` ([C, total]); total samples per channel.
 fn decode_planes(file: &[u8], shape: Shape, planes: &mut Vec<f32>) -> Option<usize> {
     let a = forebay_codec::audio::decode_file(file).ok()?;
-    let frames = a.frames() as f64 * shape.rate as f64 / a.sample_rate.max(1) as f64;
-    let total = (frames.round() as usize).min(shape.max_samples);
+    let total = clip_samples(&a, shape);
     planes.resize(shape.channels as usize * total, 0.0f32);
     forebay_codec::audio::resample_into(&a, shape.rate, shape.channels, planes);
     Some(total)
+}
+
+/// The samples per channel of decoded clip `a` at the lane's rate, cut to `max_samples`.
+fn clip_samples(a: &forebay_codec::audio::Audio, shape: Shape) -> usize {
+    let frames = a.frames() as f64 * shape.rate as f64 / a.sample_rate.max(1) as f64;
+    (frames.round() as usize).min(shape.max_samples)
 }
 
 /// splitmix64 keyed by (seed, position): the clip's window draw.
@@ -346,8 +352,38 @@ fn decode_worker(
                 Err(HostUse::Miss) => {
                     let file = job.file.as_ref()?;
                     stats.bytes.fetch_add(file.len() as u64, Relaxed);
-                    let t = decode_planes(file, shape, &mut planes)?;
-                    (&planes[..], t)
+                    let a = forebay_codec::audio::decode_file(file).ok()?;
+                    let total = clip_samples(&a, shape);
+                    if !matches!(shape.window, Some(w) if total > w) {
+                        // No window to draw: the clip is resampled straight into its slot, cut to it.
+                        let (ch, cap) = (shape.channels as usize, b.caps[job.slot]);
+                        let len = total.min(cap);
+                        // SAFETY: as for the copy below: slot `job.slot` owns its C planes of caps[slot] floats
+                        // from offs[slot] in the staging region, and only this job writes them.
+                        let dst = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                (b.staging.as_ptr() as *mut f32).add(b.offs[job.slot]),
+                                ch * cap,
+                            )
+                        };
+                        forebay_codec::audio::resample_planes(
+                            &a,
+                            shape.rate,
+                            shape.channels,
+                            len,
+                            cap,
+                            dst,
+                        );
+                        return Some(len);
+                    }
+                    planes.resize(shape.channels as usize * total, 0.0f32);
+                    forebay_codec::audio::resample_into(
+                        &a,
+                        shape.rate,
+                        shape.channels,
+                        &mut planes,
+                    );
+                    (&planes[..], total)
                 }
             };
             let ch = shape.channels as usize;

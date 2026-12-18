@@ -132,7 +132,22 @@ pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
 /// `out / gcd(in, out)` values (one at 48 -> 16 kHz, 160 at 44.1 -> 16 kHz). The taps of each phase are
 /// computed once per call, and every output sample is a dot product with its phase's taps.
 pub fn resample_into(a: &Audio, rate: u32, channels: u32, out: &mut [f32]) {
-    let (ch_in, n) = (a.channels.max(1) as usize, out.len() / channels as usize);
+    let n = out.len() / channels as usize;
+    resample_planes(a, rate, channels, n, n, out);
+}
+
+/// [`resample_into`], the planes `stride` samples apart in `out` (plane `c` is `out[c * stride..c * stride + n]`;
+/// samples between the planes are left as they are). The first `n` samples of a plane are the same whatever `n`:
+/// a clip cut to `n` samples can be resampled straight into a slot of that size.
+pub fn resample_planes(
+    a: &Audio,
+    rate: u32,
+    channels: u32,
+    n: usize,
+    stride: usize,
+    out: &mut [f32],
+) {
+    let ch_in = a.channels.max(1) as usize;
     let frames = a.frames();
     let filter = (a.sample_rate != rate).then(|| Polyphase::new(a.sample_rate, rate));
     let mut src = vec![0f32; frames];
@@ -146,7 +161,7 @@ pub fn resample_into(a: &Audio, rate: u32, channels: u32, out: &mut [f32]) {
                 row[c.min(ch_in - 1)]
             };
         }
-        let plane = &mut out[c * n..(c + 1) * n];
+        let plane = &mut out[c * stride..c * stride + n];
         match &filter {
             None => {
                 for (i, o) in plane.iter_mut().enumerate() {
@@ -327,6 +342,39 @@ mod tests {
                 .map(|(g, w)| (g - w).abs())
                 .fold(0f32, f32::max);
             assert!(err < 1e-6, "{from} -> {to}: max error {err}");
+        }
+    }
+
+    /// Planes resampled into a strided slot, cut short, are the first samples of the whole planes, and leave the
+    /// slot's samples between them as they were.
+    #[test]
+    fn strided_planes_cut_short_are_the_start_of_the_whole_ones() {
+        let samples: Vec<f32> = (0..2 * 3000)
+            .map(|i| ((i * 7919) % 1000) as f32 / 1000.0)
+            .collect();
+        let a = Audio {
+            sample_rate: 44100,
+            channels: 2,
+            samples,
+        };
+        for (to, ch) in [(16000u32, 1u32), (16000, 2), (44100, 2)] {
+            let total = 3000 * to as usize / 44100;
+            let mut whole = vec![0f32; ch as usize * total];
+            resample_into(&a, to, ch, &mut whole);
+            let (n, stride) = (total - 7, total + 5);
+            let mut slot = vec![-1f32; ch as usize * stride];
+            resample_planes(&a, to, ch, n, stride, &mut slot);
+            for c in 0..ch as usize {
+                assert_eq!(
+                    slot[c * stride..c * stride + n],
+                    whole[c * total..c * total + n]
+                );
+                assert!(
+                    slot[c * stride + n..(c + 1) * stride]
+                        .iter()
+                        .all(|&v| v == -1.0)
+                );
+            }
         }
     }
 
