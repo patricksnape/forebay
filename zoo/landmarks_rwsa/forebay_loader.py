@@ -98,7 +98,6 @@ class Landmarks:
             self.lmk[unit], crop, self.size, coords=forebay.Coords.INDEX
         )
         out["image"] = b["image"][:, 0]
-        out["crop"] = crop
         out["lmk"] = torch.as_tensor(
             pts.astype(np.float32), device=b["image"].device
         )

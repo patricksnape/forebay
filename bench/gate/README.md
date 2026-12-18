@@ -109,6 +109,52 @@ intervals. The paired run decides: it passes when its ratio is at least 0.98. A 
 20 pairs is unresolved when other measures got worse; find the cause before merging. Runs of the same builds in
 several directories pool with `report OUT MORE ...`.
 
+## Check that a change delivers the same samples
+
+`schedules.py` records what a build delivers, step by step, so that a later build can be checked against it
+before its speed is compared. Speed is only comparable between builds that deliver the same samples.
+
+```sh
+$FROZEN bench/gate/schedules.py capture --out SCHED/old --manifests SCHED/manifests-old
+$CANDIDATE bench/gate/schedules.py capture --out SCHED/new
+python bench/gate/schedules.py compare SCHED/old SCHED/new
+```
+
+`capture` runs each *case* in a fresh process of the interpreter that runs it. `schedules.py list` names the
+cases, in four groups:
+
+- `gate-*`: every workload above, on its gate data;
+- `conformance-*-cpu`, `conformance-*-cuda`: each executor of `python/tests/test_conformance.py`, on its small
+  datasets (made once under `--fixtures`);
+- `probe-*`: a windowed join of an image and a tensor; packed documents of 6, 6, 4 and 4 tokens with seeds 0 and 1
+  over three epochs (each sample's `source_epoch`); 12 short audio clips under a duration budget over four epochs,
+  on one rank and on each of two ranks; and a state saved on one rank and loaded on two, whose halves of each step
+  must join into the straight run's step, pixels included;
+- `zoo-*`: each zoo entry's pipeline as its `bench.py` measures it as-is, when its data is under `--zoo`
+  (`zoo/entries.py`); a case whose data is missing, or whose index the build cannot read, is skipped and
+  named.
+
+Per case, `DIR/<case>.jsonl` holds a header (the build, a hash of the case's definition, each epoch's first and
+end step, the rows `plan_view` plans for the first steps, and the identity of the data), one line per delivered
+step and a footer. Each case records the first 8 steps (`--steps`) of epochs 0 and 1, or every step of the epochs
+it names when they are short. It then builds the pipeline again, loads the state saved halfway through epoch 0 and
+records the rest of those steps. A step's line describes every batch entry: its type, dtype, shape and device, a
+SHA-256 of its bytes, and its values (`row`, `position`, `epoch` and `draw` at any size, other integer entries such
+as offsets up to 4,096 elements) or summary statistics (decoded media and floating-point entries). The footer says whether the
+resumed steps equal the straight ones and whether the delivered rows equal the planned ones.
+
+An entry is *exact* unless it holds floating-point values or decoded media (`TOLERANT` in `schedules.py`: images,
+video, audio and heatmaps). `compare` requires the same steps, entries, dtypes and shapes, the same digest of every
+exact entry, and, for a tolerant entry whose digest differs, statistics within `--rtol` and `--atol`. It prints
+each case's first differences, and exits with 1 when a case differs and 2 when a case is missing from the new
+capture.
+
+`DIR/digest.json` holds each case's *schedule* digest (its exact entries and epoch bounds) and *fixture* digest (its
+data's identity), and one digest of each kind over every case. Two builds that deliver the same samples from the
+same data have the same digests. A dataset indexed again changes the fixture digest but not the schedule digest.
+`--manifests DIR` keeps a copy of the manifest directory (`_forebay`) of each local dataset a case reads, so the
+indexes a capture came from survive a new index of the data.
+
 ## Workloads
 
 | Workload | Pipeline |
