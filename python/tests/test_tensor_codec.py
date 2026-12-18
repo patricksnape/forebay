@@ -136,8 +136,11 @@ def _big_ragged(i: int) -> np.ndarray:
 
 
 @gpu
-@pytest.mark.parametrize("decompress", [Decompress.GPU, Decompress.CPU])
-def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(tmp_path: Path, decompress: Decompress) -> None:
+@pytest.mark.parametrize(("decompress", "pinned_mb"), [(Decompress.GPU, None), (Decompress.CPU, None),
+                                                       (Decompress.CPU, 0), (Decompress.CPU, 0.1)])
+def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(tmp_path: Path, decompress: Decompress,
+                                                                 pinned_mb: float | None) -> None:
+    # (decoded on the CPU into pinned staging: all of it (default), none (0), or some, the rest pageable (0.1 MiB))
     torch = pytest.importorskip("torch")
     n = 40
     schema_raw = {"big": writer.Tensor(DType.FLOAT32, (96, 128)), "rag": writer.Tensor(DType.FLOAT32, (None, 4000)),
@@ -152,9 +155,10 @@ def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(tmp_path: Path,
 
     def pipe(name: str, dec: Decompress) -> forebay.Pipeline:
         plan = forebay.Plan(forebay.Dataset(str(tmp_path / name)), global_batch_size=16, seed=5)
+        tuning = forebay.Tuning(tensor=forebay.tuning.Tensor(pinned_mb=pinned_mb))
         return (forebay.Pipeline(plan).tensor("big", DType.FLOAT32, (96, 128), decompress=dec)
                 .tensor("rag", DType.FLOAT32, (7, 4000), ragged=True, decompress=dec)
-                .tensor("u8", DType.UINT8, (30001,), decompress=dec).to_torch("cuda"))
+                .tensor("u8", DType.UINT8, (30001,), decompress=dec).to_torch("cuda", tuning=tuning))
 
     raw, packed = iter(pipe("raw", Decompress.AUTO)), iter(pipe("z", decompress))
     for _ in range(6):

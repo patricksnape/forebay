@@ -5,7 +5,9 @@
 //! once; a copier thread copies each chunk straight into its place in the device batch tensor as it
 //! lands and releases the chunk when the copy completes, so a whole tensor is never staged in host
 //! memory and the staged bytes stay cache-resident (D1). Batches carry a ready event. How many
-//! bytes are in flight is the main knob: see [`inflight`].
+//! bytes are in flight is the main knob: see [`inflight`]. A compressed (FBZC) item decoded on the CPU
+//! for a device batch goes into the lane's pinned staging ([`Staging`], `Tuning::tensor_pinned`), which
+//! its copy reads directly.
 //!
 //! On [`Device::Cpu`] no CUDA context exists: the arena is plain host memory, the copier copies
 //! each chunk into a host batch buffer (handed out as a [`HostTensor`] that returns to the lane
@@ -27,10 +29,12 @@ use crate::{Error, Result};
 use forebay_core::arena::Region;
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_runtime::dataset::Dataset;
+use forebay_runtime::decode::ValuePool;
 use forebay_runtime::device::{
-    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
+    BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Staging, Waiting,
 };
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
+use forebay_source::decoder::{Buffers, DType as SourceDType, Values};
 use forebay_source::{
     Decision, Engine, Group, GroupKey, JoinPart, ReadyFeed, Recovery, Reports, Start, Stop,
 };
@@ -718,8 +722,9 @@ impl Delivered {
 enum Decoded {
     /// Decoded straight into its slot (host batches): this many bytes.
     InSlot(usize),
-    /// Decoded into memory of its own, to copy into the slot.
-    Heap(Vec<u8>),
+    /// Decoded into memory of its own (on a GPU, the lane's pinned staging while it has room), to copy into the
+    /// slot.
+    Own(Values),
 }
 
 thread_local! {
@@ -728,15 +733,17 @@ thread_local! {
 }
 
 /// Decode a compressed item (`blob`, the stored bytes) of `spec`: into `slot` (the item's slot, a host batch) when
-/// given, else into memory of its own. None: the blob is corrupt or its decoded size does not fit the spec.
+/// given, else into memory of its own from `values`. None: the blob is corrupt or its decoded size does not fit the
+/// spec.
 fn decode_item(
     spec: &TensorSpec,
     blob: &[u8],
     slot: Option<forebay_core::BufMut>,
+    values: &impl Buffers,
 ) -> Option<Decoded> {
     if blob.is_empty() {
         // (an absent value: no rows)
-        return spec.fits(0).then(|| Decoded::Heap(Vec::new()));
+        return spec.fits(0).then(|| Decoded::Own(Values::U8(Vec::new())));
     }
     let total = forebay_codec::parse(blob).ok()?.total;
     if !spec.fits(total) {
@@ -751,9 +758,9 @@ fn decode_item(
                 Some(Decoded::InSlot(total))
             }
             None => {
-                let mut v = vec![0u8; total];
-                forebay_codec::decode_into(blob, &mut v, &mut sc).ok()?;
-                Some(Decoded::Heap(v))
+                let mut v = values.zeros(SourceDType::U8, total);
+                forebay_codec::decode_into(blob, v.as_mut::<u8>()?, &mut sc).ok()?;
+                Some(Decoded::Own(v))
             }
         }
     })
@@ -773,11 +780,12 @@ async fn decode_blocking(
     spec: TensorSpec,
     blob: Option<Buf>,
     slot: Option<forebay_core::BufMut>,
+    values: Arc<ValuePool>,
 ) -> Option<Decoded> {
     let _permit = slots.acquire_owned().await.ok()?;
     tokio::task::spawn_blocking(move || {
         let bytes: &[u8] = blob.as_deref().unwrap_or(&[]);
-        decode_item(&spec, bytes, slot)
+        decode_item(&spec, bytes, slot, &*values)
     })
     .await
     .ok()
@@ -792,6 +800,7 @@ async fn compressed_msg(
     at: (u64, usize, usize),
     blob: Option<Option<Buf>>,
     slot_buf: Option<forebay_core::BufMut>,
+    values: Arc<ValuePool>,
 ) -> Msg {
     let (step, slot, col) = at;
     let blob = match blob {
@@ -806,7 +815,7 @@ async fn compressed_msg(
         Some(b) => b,
         None => return Msg::Fail { step, slot, col },
     };
-    match decode_blocking(slots, spec, blob, slot_buf).await {
+    match decode_blocking(slots, spec, blob, slot_buf, values).await {
         Some(data) => Msg::Decoded {
             step,
             slot,
@@ -931,7 +940,8 @@ struct Copier {
     batch: usize,
     /// What a failed example becomes.
     policy: forebay_source::example::Policy,
-    inflight: VecDeque<(CudaEvent, Buf)>,
+    /// Copies in flight and the host memory each copies from.
+    inflight: VecDeque<(CudaEvent, Held)>,
     /// Retired copies' events, recorded again for later chunks (creating and destroying an event per chunk takes
     /// a driver lock).
     spare: Vec<CudaEvent>,
@@ -939,10 +949,20 @@ struct Copier {
     host_dsts: HostDsts,
     /// GPU decompression of the columns that have it (None: no column does).
     gpu: Option<GpuDecode>,
+    /// Where compressed items decoded on the CPU go before their copy into a device batch.
+    values: Arc<ValuePool>,
     /// Compressed items waiting for the next decompression call.
     queued: Vec<Queued>,
     /// Why the copier stopped (a group that lost every example, a failed copy): the consumer's error.
     fault: Fault,
+}
+
+/// Host memory a copy in flight reads.
+enum Held {
+    /// A streamed chunk (pinned arena memory).
+    Chunk { _buf: Buf },
+    /// A compressed item decoded into pinned staging (given back when dropped).
+    Decoded { _values: Values },
 }
 
 /// The copier's error, for the consumer that finds it stopped.
@@ -1409,7 +1429,7 @@ impl Copier {
                             ))?,
                         };
                         ev.record(stream)?;
-                        self.inflight.push_back((ev, buf));
+                        self.inflight.push_back((ev, Held::Chunk { _buf: buf }));
                     }
                     // SAFETY: host batch: [dst, dst + n) lies inside the tensor's region (slot
                     // `slot`, offset `at` < tb), which only this copier writes until hand-out.
@@ -1461,20 +1481,24 @@ impl Copier {
                 let dst = p.ptrs[col] + (slot * tb) as u64;
                 let n = match &data {
                     Decoded::InSlot(n) => *n,
-                    Decoded::Heap(v) => v.len(),
+                    Decoded::Own(v) => v.len(),
                 };
-                if let Decoded::Heap(v) = &data
+                if n < tb {
+                    zero(cuda.as_deref(), dst + n as u64, tb - n);
+                }
+                if let Decoded::Own(v) = data
                     && n > 0
                 {
+                    let bytes = v.as_bytes();
                     match cuda.as_deref() {
-                        Some((_, stream)) => {
-                            // SAFETY: the copy from pageable memory is staged before the call returns, so `v`
-                            // may be dropped after; [dst, dst + n) is this item's slot (n <= tb, checked by
-                            // the decode) in the batch tensor.
+                        Some((ctx, stream)) => {
+                            // SAFETY: [dst, dst + n) is this item's slot (n <= tb, checked by the decode) in the
+                            // batch tensor. From pageable memory the copy is staged before the call returns; pinned
+                            // values stay in `inflight` until the event recorded after the copy completes.
                             let r = unsafe {
                                 sys::cuMemcpyHtoDAsync_v2(
                                     dst,
-                                    v.as_ptr().cast(),
+                                    bytes.as_ptr().cast(),
                                     n,
                                     stream.cu_stream(),
                                 )
@@ -1482,16 +1506,24 @@ impl Copier {
                             if r != sys::CUresult::CUDA_SUCCESS {
                                 return Err(Error::Other(format!("H2D: {r:?}")));
                             }
+                            if v.is_pinned() {
+                                let ev = match self.spare.pop() {
+                                    Some(ev) => ev,
+                                    None => ctx.new_event(Some(
+                                        cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                                    ))?,
+                                };
+                                ev.record(stream)?;
+                                self.inflight.push_back((ev, Held::Decoded { _values: v }));
+                            }
                         }
                         // SAFETY: host batch: this item's slot, which only this copier writes until hand-out.
                         None => unsafe {
-                            std::ptr::copy_nonoverlapping(v.as_ptr(), dst as *mut u8, n)
+                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, n)
                         },
                     }
                 }
-                if n < tb {
-                    zero(cuda.as_deref(), dst + n as u64, tb - n);
-                }
+                let p = self.pending(step)?;
                 p.lens[k] = n;
                 p.got[k] = tb;
                 p.left -= tb;
@@ -1514,7 +1546,7 @@ impl Copier {
                         });
                         return Ok(None);
                     }
-                    Admit::Cpu => match decode_item(&self.specs[col], &buf, None) {
+                    Admit::Cpu => match decode_item(&self.specs[col], &buf, None, &*self.values) {
                         Some(data) => Msg::Decoded {
                             step,
                             slot,
@@ -1904,6 +1936,18 @@ where
             }
             _ => None,
         };
+        // Compressed items decoded on the CPU for a device batch: into pinned staging, which the copier's copies
+        // read directly (host batches decode into their slots).
+        let values = Arc::new(match &ctx {
+            Some(c) => ValuePool::pinned(
+                0,
+                Staging::new(
+                    Some(c.clone()),
+                    Some(cfg.tuning.tensor_pinned.unwrap_or(256 << 20)),
+                ),
+            ),
+            None => ValuePool::new(0),
+        });
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Msg>(256);
         let host_dsts: HostDsts = Arc::default();
         let (done_tx, done_rx) =
@@ -1921,6 +1965,7 @@ where
                 steps: BTreeMap::new(),
                 host_dsts: host_dsts.clone(),
                 gpu: gpu_decode,
+                values: values.clone(),
                 queued: Vec::new(),
                 fault: fault.clone(),
             };
@@ -1950,7 +1995,7 @@ where
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
-            let slots3 = decode_slots.clone();
+            let (slots3, values3) = (decode_slots.clone(), values.clone());
             let (plan3, fault3) = (plan.clone(), fault.clone());
             let disk = forebay_runtime::plan_cache::for_dataset(
                 &cfg.tuning,
@@ -2016,6 +2061,7 @@ where
                                     (s, slot, col),
                                     buf.map(Some),
                                     None,
+                                    values3.clone(),
                                 ));
                                 continue;
                             }
@@ -2217,16 +2263,27 @@ where
                                     .and_then(|t| t[col][slot].take());
                                 let read =
                                     Read::new(objects[o as usize].clone(), off..off + len as u64);
-                                let (sched, spec, slots) =
-                                    (sched.clone(), s.clone(), decode_slots.clone());
+                                let (sched, spec, slots, values) = (
+                                    sched.clone(),
+                                    s.clone(),
+                                    decode_slots.clone(),
+                                    values.clone(),
+                                );
                                 return futures::stream::once(async move {
                                     let blob = if len == 0 {
                                         Some(None)
                                     } else {
                                         sched.read(read).await.ok().map(Some)
                                     };
-                                    compressed_msg(slots, spec, (step, slot, col), blob, slot_buf)
-                                        .await
+                                    compressed_msg(
+                                        slots,
+                                        spec,
+                                        (step, slot, col),
+                                        blob,
+                                        slot_buf,
+                                        values,
+                                    )
+                                    .await
                                 })
                                 .boxed();
                             }
@@ -2832,6 +2889,7 @@ impl Drop for TensorLane {
 mod codec_tests {
     use super::*;
     use forebay_codec::Filter;
+    use forebay_source::decoder::Fresh;
 
     fn spec(shape: Vec<i64>, ragged: bool) -> TensorSpec {
         TensorSpec {
@@ -2851,7 +2909,7 @@ mod codec_tests {
 
     fn heap(d: Option<Decoded>) -> Option<Vec<u8>> {
         match d? {
-            Decoded::Heap(v) => Some(v),
+            Decoded::Own(v) => Some(v.as_bytes().to_vec()),
             Decoded::InSlot(_) => None,
         }
     }
@@ -2872,41 +2930,76 @@ mod codec_tests {
     fn a_fixed_item_decodes_to_its_bytes() {
         let vals: Vec<f32> = (0..8).map(|i| i as f32 * 0.5).collect();
         let want: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let got = heap(decode_item(&spec(vec![8], false), &blob(&vals), None)).unwrap();
+        let got = heap(decode_item(
+            &spec(vec![8], false),
+            &blob(&vals),
+            None,
+            &Fresh,
+        ))
+        .unwrap();
         assert_eq!(got, want);
     }
 
     #[test]
     fn a_wrong_decoded_size_is_refused() {
         let b = blob(&[1.0; 7]);
-        assert!(decode_item(&spec(vec![8], false), &b, None).is_none());
+        assert!(decode_item(&spec(vec![8], false), &b, None, &Fresh).is_none());
         // (ragged: 3 rows of 2 floats fit up to 4 rows, 7 floats are not whole rows)
-        assert!(decode_item(&spec(vec![4, 2], true), &b, None).is_none());
-        assert!(decode_item(&spec(vec![4, 2], true), &blob(&[1.0; 10]), None).is_none());
-        let ok = heap(decode_item(&spec(vec![4, 2], true), &blob(&[1.0; 6]), None)).unwrap();
+        assert!(decode_item(&spec(vec![4, 2], true), &b, None, &Fresh).is_none());
+        assert!(decode_item(&spec(vec![4, 2], true), &blob(&[1.0; 10]), None, &Fresh).is_none());
+        let ok = heap(decode_item(
+            &spec(vec![4, 2], true),
+            &blob(&[1.0; 6]),
+            None,
+            &Fresh,
+        ))
+        .unwrap();
         assert_eq!(ok.len(), 24);
     }
 
     #[test]
     fn an_empty_item_is_no_rows_for_a_ragged_column_only() {
         assert_eq!(
-            heap(decode_item(&spec(vec![4, 2], true), &[], None)),
+            heap(decode_item(&spec(vec![4, 2], true), &[], None, &Fresh)),
             Some(vec![])
         );
-        assert!(decode_item(&spec(vec![8], false), &[], None).is_none());
+        assert!(decode_item(&spec(vec![8], false), &[], None, &Fresh).is_none());
     }
 
     #[test]
     fn a_corrupt_blob_is_refused() {
         let mut b = blob(&[2.0; 8]);
-        assert!(decode_item(&spec(vec![8], false), b"not a blob at all, really", None).is_none());
+        assert!(
+            decode_item(
+                &spec(vec![8], false),
+                b"not a blob at all, really",
+                None,
+                &Fresh
+            )
+            .is_none()
+        );
         let n = b.len();
         for x in &mut b[n - 8..] {
             *x ^= 0xff;
         }
-        assert!(decode_item(&spec(vec![8], false), &b, None).is_none());
+        assert!(decode_item(&spec(vec![8], false), &b, None, &Fresh).is_none());
         b.truncate(n / 2);
-        assert!(decode_item(&spec(vec![8], false), &b, None).is_none());
+        assert!(decode_item(&spec(vec![8], false), &b, None, &Fresh).is_none());
+    }
+
+    #[test]
+    fn an_item_decodes_into_staging_while_it_has_room() {
+        let vals: Vec<f32> = (0..8).map(|i| i as f32 * 0.25).collect();
+        let want: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        for cap in [0, 1 << 20] {
+            let pool = ValuePool::pinned(0, Staging::new(None, Some(cap)));
+            let d = decode_item(&spec(vec![8], false), &blob(&vals), None, &pool);
+            let Some(Decoded::Own(v)) = d else {
+                panic!("decoded into memory of its own")
+            };
+            assert_eq!(matches!(v, Values::Lent(_)), cap > 0);
+            assert_eq!(v.as_bytes(), &want[..]);
+        }
     }
 
     #[test]
@@ -2914,7 +3007,7 @@ mod codec_tests {
         let arena = forebay_core::Arena::heap(1 << 12);
         let slot = arena.alloc_blocking(64).unwrap();
         let vals: Vec<f32> = (0..6).map(|i| i as f32).collect();
-        let d = decode_item(&spec(vec![4, 2], true), &blob(&vals), Some(slot));
+        let d = decode_item(&spec(vec![4, 2], true), &blob(&vals), Some(slot), &Fresh);
         assert!(matches!(d, Some(Decoded::InSlot(24))));
     }
 }

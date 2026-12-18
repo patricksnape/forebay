@@ -183,6 +183,9 @@ class Tensor:
             multiplied by the bandwidth.
         local_window: For local files, the chunks in flight for each streamed read (default 2).
         remote_window: For remote stores, the chunks in flight for each streamed read (default 8).
+        pinned_mb: On a GPU, the pinned host memory, in MiB, that the items of a `forebay.Codec.FBZC` column
+            decompressed on the CPU go into, for their upload (default 256). Past it an item is decompressed into
+            pageable memory and copied once more on upload.
     """
 
     chunk_mb: float | None = None
@@ -190,6 +193,7 @@ class Tensor:
     remote_staged_mb: float | None = None
     local_window: int | None = None
     remote_window: int | None = None
+    pinned_mb: float | None = None
 
 
 @dataclass(frozen=True)
@@ -223,9 +227,10 @@ class Python:
         lookahead: How many steps ahead to plan (default 4).
         steps_in_flight: How many steps to read at once (default 2).
         pinned_mb: A decode or window lane on a GPU: the pinned host memory, in MiB, that it decodes the outputs
-            (or cuts the windows) into and uploads them from (default 256). Steps decoded ahead and uploads in flight
-            hold it. Past it, a step's outputs go to pageable memory and are copied once more on upload; a decode
-            never waits for it.
+            (or cuts the windows) into and uploads them from, ahead of the loop. The default sizes it to the steps
+            the lane holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so far (the first
+            step goes through pageable memory). Past it, a step's outputs go to pageable memory and are copied once
+            more on upload; a decode never waits for it.
     """
 
     threads: int | None = None
@@ -369,7 +374,8 @@ class Tuning:
         io, im, te, vi = self.io, self.image, self.tensor, self.video
         kw = dict(io_threads=io.io_threads, part_size=b(io.part_mb), chunk=b(te.chunk_mb),
                   local_staged=b(te.local_staged_mb), remote_staged=b(te.remote_staged_mb),
-                  local_window=te.local_window, remote_window=te.remote_window, inline_first=io.inline_first,
+                  local_window=te.local_window, remote_window=te.remote_window, tensor_pinned=b(te.pinned_mb),
+                  inline_first=io.inline_first,
                   max_inflight_bytes=b(io.max_inflight_mb),
                   coalesce_gap=None if io.coalesce_kb is None else int(io.coalesce_kb * 1024),
                   staging_buffers=im.staging_buffers,

@@ -19,6 +19,9 @@ pub struct Tuning {
     /// Chunks in flight per streamed read, local / remote (tensor lane).
     pub local_window: Option<usize>,
     pub remote_window: Option<usize>,
+    /// Tensor lane on a GPU: the pinned memory (bytes) its compressed items decoded on the CPU go into, for their
+    /// upload (default 256 MiB; past it an item decodes into pageable memory and is copied once more).
+    pub tensor_pinned: Option<usize>,
     /// Poll single-part reads once on the caller's task first (sequential readers).
     pub inline_first: Option<bool>,
     /// Cap on bytes requested but not yet received.

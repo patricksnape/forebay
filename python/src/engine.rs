@@ -3141,6 +3141,7 @@ pub(crate) fn tuning_of(
         remote_staged: kwarg(d, "remote_staged", None)?,
         local_window: kwarg(d, "local_window", None)?,
         remote_window: kwarg(d, "remote_window", None)?,
+        tensor_pinned: kwarg(d, "tensor_pinned", None)?,
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
         coalesce_gap: kwarg(d, "coalesce_gap", None)?,

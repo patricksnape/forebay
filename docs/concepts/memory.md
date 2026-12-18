@@ -61,10 +61,13 @@ The other lanes keep pinned regions too:
   decompression, which stages compressed chunks;
 - video keeps 3 audio regions when `.audio` is on;
 - the tensor lane stages `tensor.local_staged_mb` (8 MiB) or `tensor.remote_staged_mb` (64 MiB) of chunks
-  in flight, not whole batches;
-- decode lanes (`Pipeline.lane`) and window lanes (`Pipeline.windows`) decode into pinned regions on a GPU, up to
-  `python.pinned_mb` (256 MiB): the steps decoded ahead and the uploads in flight hold them. A step past it is
-  decoded into pageable memory and copied once more when uploaded.
+  in flight, not whole batches, and decompresses FBZC items on the CPU into pinned regions on a GPU, up to
+  `tensor.pinned_mb` (256 MiB);
+- decode lanes (`Pipeline.lane`) and window lanes (`Pipeline.windows`) decode into pinned regions on a GPU and
+  upload each step ahead of the loop, so the steps held ahead also hold device memory (a step's outputs each). The
+  pinned regions are sized to the steps held: `(python.lookahead + python.steps_in_flight + 2)` times the largest
+  step's bytes so far, or `python.pinned_mb` when set. A step past it is decoded into pageable memory and copied
+  once more when uploaded.
 
 !!! note "Pinned memory is counted when it is touched"
     A pinned region is page-locked, so the kernel will not swap it, but the resident set counts its pages
@@ -247,7 +250,7 @@ The window plan's knobs are on `StorageWindow`.
 | `io.read_arena_mb` | every lane's read arena | image and audio: 32 to 256 MiB from the work in flight; otherwise 256 MiB (Python stage 512), more for window plans | many large files per batch (raise it); containers (lower it) |
 | `io.max_inflight_mb` | bytes requested and not yet received | 512 | remote stores: about bandwidth x latency |
 | `tensor.local_staged_mb`, `tensor.remote_staged_mb` | the tensor lane's bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep the local one small so chunks stay in cache |
-| `python.pinned_mb` | the pinned memory a decode or window lane on a GPU decodes into | 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
+| `python.pinned_mb`, `tensor.pinned_mb` | the pinned memory that a decode or window lane, or the tensor lane's CPU decompression, decodes into on a GPU | python: sized to the steps held; tensor: 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
 | `pools.decoded_pool_mb` | the host decoded pool for audio and patches | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |
 | `video.gpu_pool_mb`, `image.gpu_pool_mb` | the GPU decoded pool in VRAM (video; images with a window plan) | 0 (off) | frames or images repeat (keyframe-aligned clips, oversampled rows) and VRAM is spare |
 | `video.hybrid_extra_mb` | VRAM for the output batches that the CPU workers decode ahead in hybrid video decode | 1024 | VRAM is tight (lower it) |
