@@ -32,6 +32,7 @@ use arrow::ipc::convert::fb_to_schema;
 use arrow::ipc::reader::{FileDecoder, read_footer_length};
 use arrow::ipc::root_as_footer;
 use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
+use forebay_source::decoder::{Codec, Kind};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ pub const META: &str = "meta.arrow";
 pub const GROUPS: &str = "groups.arrow";
 pub const INDEX: &str = "index.arrow";
 pub const COLUMNS: &str = "columns.arrow";
+/// Kind corrections (`forebay.kinds.set_kinds`): the columns of columns.arrow's kind, one row per corrected column.
+pub const KINDS: &str = "kinds.arrow";
 
 /// A zstd-compressing IPC writer (the manifest's on-disk format).
 fn compressed_writer(path: &Path, schema: &Schema) -> Result<FileWriter<File>, ManifestError> {
@@ -298,6 +301,9 @@ pub struct Meta {
     /// `bool`): columns.arrow's `dtype`, which the readers keep. [`ManifestWriter::finish`] records the rows'
     /// schema's type for a column not named here.
     pub dtypes: BTreeMap<String, String>,
+    /// Each blob column's kind that the manifest records (columns.arrow), with the corrections of kinds.arrow
+    /// over them; a column without a codec is absent.
+    pub kinds: BTreeMap<String, Kind>,
     pub rows: u64,
     pub builder: String,
 }
@@ -435,8 +441,8 @@ impl ManifestWriter {
 }
 
 /// Write `meta.arrow` (one row) and `columns.arrow` (one row per column: name, role and kind) into `dir`; meta.arrow
-/// goes last, so a manifest is complete once it exists. A blob's kind is left unset (the Python writers record
-/// them); a scalar column's `dtype` is its [`Meta::dtypes`] entry, and a [`Meta::category_columns`] column has the
+/// goes last, so a manifest is complete once it exists. A blob's kind is its [`Meta::kinds`] entry (unset without
+/// one); a scalar column's `dtype` is its [`Meta::dtypes`] entry, and a [`Meta::category_columns`] column has the
 /// role `category`.
 pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
     use arrow::array::{Int32Array, Int64Builder, ListBuilder, UInt32Array as U32};
@@ -463,10 +469,21 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
         })
         .collect();
     let n = names.len();
-    let none = || Arc::new(StringArray::from(vec![None::<&str>; n])) as ArrayRef;
+    let kind = |c: &String| {
+        meta.blob_columns
+            .contains(c)
+            .then(|| meta.kinds.get(c.as_str()))
+            .flatten()
+    };
     let mut shape = ListBuilder::new(Int64Builder::new());
-    for _ in 0..n {
+    let mut ndim = Vec::with_capacity(n);
+    for c in &names {
+        let s = kind(c).and_then(|k| k.shape.as_ref());
+        for d in s.into_iter().flatten() {
+            shape.values().append_option(d.map(|d| d as i64));
+        }
         shape.append(true);
+        ndim.push(s.map_or(-1, |s| s.len() as i32));
     }
     let cs = Arc::new(Schema::new(vec![
         Field::new("name", DataType::Utf8, true),
@@ -488,16 +505,18 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
                 names.iter().map(|s| s.as_str()),
             )),
             Arc::new(StringArray::from_iter_values(roles.iter().copied())),
-            none(),
-            none(),
+            Arc::new(StringArray::from_iter(
+                names.iter().map(|c| kind(c).map(|k| k.codec.name())),
+            )),
+            Arc::new(StringArray::from(vec![None::<&str>; n])),
             Arc::new(StringArray::from_iter(names.iter().map(|c| {
                 if meta.blob_columns.contains(c) {
-                    None
+                    kind(c).and_then(|k| k.dtype.as_deref())
                 } else {
                     meta.dtypes.get(c.as_str()).map(String::as_str)
                 }
             }))),
-            Arc::new(Int32Array::from(vec![-1; n])),
+            Arc::new(Int32Array::from(ndim)),
             Arc::new(shape.finish()),
         ],
     )?;
@@ -626,9 +645,80 @@ fn read_meta_of(files: &Files) -> Result<Meta, ManifestError> {
             .filter(|((_, r), d)| r.as_str() != "blob" && !d.is_empty())
             .map(|((n, _), d)| (n.clone(), d.clone()))
             .collect(),
+        kinds: {
+            let mut k = kinds_of(&c, Some(&meta_blobs(&names, &roles)))?;
+            if files.exists(KINDS) {
+                k.extend(kinds_of(&files.small(KINDS)?, None)?);
+            }
+            k
+        },
         rows: u64_of("rows")?,
         builder: s(&m, "builder")?.remove(0),
     })
+}
+
+/// The blob columns of columns.arrow's names and roles.
+fn meta_blobs(names: &[String], roles: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .zip(roles)
+        .filter(|(_, r)| r.as_str() == "blob")
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The kinds of a table of kinds (columns.arrow or kinds.arrow: `name`, `codec`, `dtype`, `ndim`, `shape`), of the
+/// rows of `only` (every row: `None`) that have a codec. A shape item that is null is a ragged axis; one past the
+/// first axis, or an unknown codec, is refused naming the column.
+fn kinds_of(
+    t: &RecordBatch,
+    only: Option<&[String]>,
+) -> Result<BTreeMap<String, Kind>, ManifestError> {
+    use arrow::array::AsArray;
+    use arrow::datatypes::{Int32Type, Int64Type};
+
+    let col = |name: &str| {
+        t.column_by_name(name)
+            .ok_or_else(|| ManifestError::Invalid(format!("kinds: no column {name}")))
+    };
+    let (names, codecs) = (
+        col("name")?.as_string::<i32>(),
+        col("codec")?.as_string::<i32>(),
+    );
+    let dtypes = arrow::compute::cast(col("dtype")?, &DataType::Utf8)?;
+    let dtypes = dtypes.as_string::<i32>();
+    let ndim = arrow::compute::cast(col("ndim")?, &DataType::Int32)?;
+    let ndim = ndim.as_primitive::<Int32Type>();
+    let shapes = col("shape")?.as_list::<i32>();
+    let mut out = BTreeMap::new();
+    for i in 0..t.num_rows() {
+        let name = names.value(i);
+        if codecs.is_null(i) || only.is_some_and(|o| !o.iter().any(|c| c == name)) {
+            continue;
+        }
+        let codec = Codec::parse(codecs.value(i)).ok_or_else(|| {
+            ManifestError::Invalid(format!(
+                "column {name:?}: unknown codec {:?}",
+                codecs.value(i)
+            ))
+        })?;
+        let shape = (ndim.is_valid(i) && ndim.value(i) >= 0)
+            .then(|| {
+                let v = shapes.value(i);
+                let v = v.as_primitive::<Int64Type>();
+                v.iter()
+                    .map(|d| d.map(usize::try_from).transpose())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| {
+                        ManifestError::Invalid(format!("column {name:?}: a negative shape"))
+                    })
+            })
+            .transpose()?;
+        let dtype = dtypes.is_valid(i).then(|| dtypes.value(i).to_string());
+        let k = Kind::new(name, codec, dtype, shape).map_err(ManifestError::Invalid)?;
+        out.insert(name.to_string(), k);
+    }
+    Ok(out)
 }
 
 /// An integer column read per row (labels, image sizes): the manifest's own `Int64` arrays (no copy), or coded
@@ -1663,6 +1753,52 @@ mod tests {
         assert_eq!(
             d.as_primitive::<arrow::datatypes::Float64Type>().value(0),
             299.9
+        );
+    }
+
+    #[test]
+    fn blob_kinds_round_trip_with_a_ragged_first_axis() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = |codec, dtype: Option<&str>, shape: Option<Vec<Option<usize>>>| Kind {
+            codec,
+            dtype: dtype.map(String::from),
+            shape,
+        };
+        let mut meta = Meta {
+            format_version: FORMAT_VERSION,
+            dataset_uri: "x".into(),
+            blob_columns: ["emb", "fixed", "image", "bare"].map(String::from).into(),
+            scalar_columns: vec!["label".into()],
+            dtypes: [("label".to_string(), "int64".to_string())].into(),
+            kinds: [
+                (
+                    "emb",
+                    kind(Codec::Raw, Some("float32"), Some(vec![None, Some(16)])),
+                ),
+                (
+                    "fixed",
+                    kind(Codec::Fbzc, Some("uint8"), Some(vec![Some(4), Some(2)])),
+                ),
+                ("image", kind(Codec::Jpeg, None, None)),
+            ]
+            .map(|(c, k)| (c.to_string(), k))
+            .into(),
+            ..Default::default()
+        };
+        write_meta(dir.path(), &meta).unwrap();
+        let got = read_meta(dir.path()).unwrap();
+        assert_eq!(got.kinds, meta.kinds);
+        assert_eq!(got.dtypes, meta.dtypes);
+        // (a ragged axis past the first is refused, naming the column)
+        meta.kinds.insert(
+            "bare".into(),
+            kind(Codec::Raw, Some("int16"), Some(vec![Some(3), None])),
+        );
+        write_meta(dir.path(), &meta).unwrap();
+        let e = read_meta(dir.path()).err().unwrap().to_string();
+        assert!(
+            e.contains("column \"bare\": shape (3, None): only the first axis may be ragged"),
+            "{e}"
         );
     }
 

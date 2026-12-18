@@ -109,6 +109,15 @@ pub trait Transport: Send + Sync + 'static {
     fn streams(&self) -> bool {
         false
     }
+    /// The default coalescing gap of reads through this transport ([`crate::Config::coalesce_gap`]
+    /// None): two reads of one object merge into one request when at most this many bytes lie
+    /// between them, and the request also fetches those bytes. A remote request costs a round trip,
+    /// worth hundreds of KiB of transfer, so remote stores merge across wide gaps (256 KiB, the
+    /// default). A local file read costs a system call, and every byte of the gap is still copied,
+    /// so local files merge only near neighbours ([`FileTransport`]: 16 KiB).
+    fn coalesce_gap(&self) -> u64 {
+        256 << 10
+    }
     /// Fetch `[sink.offset(), sink.end())` of `object` as one request, writing the body into `sink`
     /// as it arrives ([`ChunkSink::write`], then [`ChunkSink::finish`]). On failure the sink comes
     /// back so the scheduler can resume after the last delivered chunk.
@@ -947,6 +956,9 @@ impl Transport for FileTransport {
     }
     fn latency_signals_congestion(&self) -> bool {
         false
+    }
+    fn coalesce_gap(&self) -> u64 {
+        16 << 10
     }
 }
 

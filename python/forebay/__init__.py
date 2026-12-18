@@ -2621,9 +2621,9 @@ class Pipeline:
         ```
 
         `forebay.Decoder.available()` lists the decoders in this build, and
-        [Writing a lane](../guides/extension-lanes.md) shows how to add one. A sample that fails to decode is
-        replaced by another of its batch. This lane can be combined only with
-        [`fields`][forebay.Pipeline.fields].
+        [Writing a lane](../guides/extension-lanes.md) shows how to add one. The decoder also gets its column's
+        [`Kind`][forebay.kinds.Kind] from the dataset's manifest. A sample that fails to decode is replaced by
+        another of its batch. This lane can be combined only with [`fields`][forebay.Pipeline.fields].
 
         Args:
             decoder: The decoder, with its column and options.
@@ -2633,18 +2633,22 @@ class Pipeline:
 
         Raises:
             ValueError: The build has no such decoder (the message lists those it has), the decoder refuses its
-                options, or the pipeline has a `.python` stage."""
+                options or its column's kind, or the pipeline has a `.python` stage."""
         from forebay._decode import Decoded
+        from forebay.kinds import kinds
         from forebay.python_stage import _Python
 
         if not isinstance(decoder, Decoder):
             raise TypeError(f"Pipeline.lane: a forebay.Decoder, not {type(decoder).__name__}")
-        decoder.outputs()  # (checks the name and the options now, before anything is read)
+        src = self.plan.source
+        kind = (kinds(src).get(decoder.column) if isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST
+                else None)
+        decoder.outputs(kind)  # (checks the name, the options and the column's kind now, before anything is read)
         base = self._without_implicit_lane()
         if base._python is not None and base._decoder() is None:
             raise ValueError("forebay: Pipeline.lane on a pipeline with a .python stage or a window lane: a pipeline "
                              "has one of them")
-        return replace(base, _python=_Python(Decoded(decoder), (decoder.column,), on_error=OnError.REPLACE))
+        return replace(base, _python=_Python(Decoded(decoder, kind), (decoder.column,), on_error=OnError.REPLACE))
 
     def _bytes_sub(self) -> Self:
         """The one-lane pipeline of this pipeline's bytes columns (a lane of several)."""

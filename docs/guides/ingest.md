@@ -396,7 +396,7 @@ shuffle reads.
 
 ```text
 256 images packed
-23 reads, 3.23 MB for 4 steps of 32 images
+80 reads, 1.01 MB for 4 steps of 32 images
 (32, 3, 64, 64) [0 3 3 1 3 2 0 2] [22. 34. 81. 62.]
 ```
 
@@ -435,10 +435,14 @@ A blob column holds bytes that the lanes decode according to its **kind**. A [`f
 has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `TIFF`, `JPEG2000`, `FBZC`, `RAW`, `NPY`, `H264`,
 `HEVC`, `FLAC`, `WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
 transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors also carry a `dtype` and a
-`shape`.
+`shape`, whose first axis is `None` when each value has its own length: `(None, 16)` holds any number of rows
+of 16 values.
 
 The indexers infer the kind from the extension. For example, `.jpg` is a JPEG image, a `.flo` file read at
-offset 12 is a raw `float32` vector field, and `.npy`, `.mp4` and `.flac` are recognised too. Anything
+offset 12 is a raw `float32` vector field, and a `.npy` file is raw rows of its array's dtype: the indexer reads
+each header once and records the range of the array's data, with the kind `(None, *row)`. A `.npy` file of
+another dtype or row shape than the column's first, in Fortran order or big-endian, is refused, and the error names it. `.mp4` and
+`.flac` are recognised too. Anything
 unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds.kinds(ds)`][forebay.kinds.kinds] reads the
 kinds, and [`forebay.kinds.set_kinds(ds, {...})`][forebay.kinds.set_kinds] records corrections as a new manifest version,
 which later versions keep.

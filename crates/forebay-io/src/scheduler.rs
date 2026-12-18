@@ -45,8 +45,9 @@ use std::time::{Duration, Instant};
 pub struct Config {
     /// Reads larger than this are split into parallel parts.
     pub part_size: usize,
-    /// `read_many`: merge ranges of one object whose gap is at most this many bytes...
-    pub coalesce_gap: u64,
+    /// `read_many`: merge ranges of one object whose gap is at most this many bytes (None: the
+    /// transport's, [`Transport::coalesce_gap`])...
+    pub coalesce_gap: Option<u64>,
     /// ...as long as the merged read stays at most this large.
     pub max_coalesced: usize,
     pub initial_limit: usize,
@@ -100,11 +101,20 @@ impl Default for HedgeConfig {
     }
 }
 
+impl Config {
+    /// The coalescing gap of reads through `transport`: [`Config::coalesce_gap`], else the
+    /// transport's ([`Transport::coalesce_gap`]).
+    pub fn gap(&self, transport: &dyn Transport) -> u64 {
+        self.coalesce_gap
+            .unwrap_or_else(|| transport.coalesce_gap())
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             part_size: 8 << 20,
-            coalesce_gap: 256 << 10,
+            coalesce_gap: None,
             max_coalesced: 64 << 20,
             initial_limit: 16,
             min_limit: 2,
@@ -732,6 +742,8 @@ impl Recent {
 
 struct Inner {
     cfg: Config,
+    /// The coalescing gap in effect (`cfg`'s, else the transport's).
+    gap: u64,
     transport: Arc<dyn Transport>,
     arena: Arena,
     cache: std::sync::OnceLock<Arc<dyn Cache>>,
@@ -771,6 +783,7 @@ impl Scheduler {
                 cfg.clone(),
                 transport.latency_signals_congestion(),
             )),
+            gap: cfg.gap(&*transport),
             cfg,
             transport,
             arena,
@@ -806,6 +819,11 @@ impl Scheduler {
 
     pub fn config(&self) -> &Config {
         &self.0.cfg
+    }
+
+    /// The coalescing gap in effect: the config's, else the transport's.
+    pub fn coalesce_gap(&self) -> u64 {
+        self.0.gap
     }
 
     pub fn counters(&self) -> &Counters {
@@ -933,7 +951,7 @@ impl Scheduler {
                 _ => None,
             });
         }
-        let groups = coalesce_disjoint(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
+        let groups = coalesce_disjoint(&reqs, self.0.gap, cfg.max_coalesced);
         let futs = groups.into_iter().map(|(g, members)| {
             let s = self.clone();
             let useful: u64 = members.iter().map(|&i| reqs_len(&reqs[i])).sum();
@@ -985,7 +1003,7 @@ impl Scheduler {
         let cfg = &self.0.cfg;
         let mut out: Vec<Option<Result<Buf, Error>>> = (0..all.len()).map(|_| None).collect();
         let (idx, reqs) = self.split_hits(&all, &mut out, |b| b);
-        let groups = coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
+        let groups = coalesce(&reqs, self.0.gap, cfg.max_coalesced);
         let futs = groups.into_iter().map(|(g, members)| {
             let s = self.clone();
             let useful: u64 = members.iter().map(|&i| reqs_len(&reqs[i])).sum();

@@ -33,6 +33,9 @@ class Rule:
         return (self.allow is not None and dep not in self.allow) or dep in self.deny
 
 
+# The format crates (each an engine or a decoder with its prepared spec). A new format crate joins this list.
+FORMATS = ("forebay-image", "forebay-video", "forebay-tensor", "forebay-tokens", "forebay-audio", "forebay-zarr", "forebay-pointcloud")
+
 RULES = (
     Rule(
         why="the neutral source interface depends on no forebay crate but forebay-core",
@@ -76,9 +79,19 @@ RULES = (
         allow=frozenset({"forebay-source", "forebay-core"}),
     ),
     Rule(
-        why="formats and engines never depend on the pipeline: the Python extension wires them into it",
-        crates=("forebay-engine", "forebay-pointcloud"),
-        deny=frozenset({"forebay-pipeline"}),
+        why="the augment stages and their executors serve every format: forebay-augment depends on no format and"
+        " not on the pipeline",
+        crates=("forebay-augment",),
+        deny=frozenset({"forebay-pipeline", *FORMATS}),
+    ),
+    *(
+        Rule(
+            why="a format never depends on the pipeline, the augment stages or another format: the Python extension"
+            " wires them together",
+            crates=(fmt,),
+            deny=frozenset({"forebay-pipeline", "forebay-augment", *FORMATS}) - {fmt},
+        )
+        for fmt in FORMATS
     ),
 )
 

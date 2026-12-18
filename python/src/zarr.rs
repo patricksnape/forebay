@@ -3,8 +3,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use forebay_engine::zarr::{ArraySpec, Codec, KeyEncoding, WindowSpec, ZarrConfig};
 use forebay_source::decoder::Values;
+use forebay_zarr::zarr::{ArraySpec, Codec, KeyEncoding, WindowSpec, ZarrConfig};
 
 use crate::decode::Column;
 use crate::engine::{err, kwarg, row_config};
@@ -13,7 +13,7 @@ use crate::engine::{err, kwarg, row_config};
 #[pyclass(module = "forebay._forebay")]
 pub struct WindowLane {
     /// None once closed: `close` frees the lane at once, not when the object is collected.
-    lane: crate::engine::Shared<forebay_engine::zarr::ZarrLane>,
+    lane: crate::engine::Shared<forebay_zarr::zarr::ZarrLane>,
 }
 
 #[pymethods]
@@ -95,7 +95,7 @@ impl WindowLane {
             .map_err(err)?,
         };
         let lane = py
-            .detach(|| forebay_engine::zarr::ZarrLane::new(cfg))
+            .detach(|| forebay_zarr::zarr::ZarrLane::new(cfg))
             .map_err(err)?;
         Ok(WindowLane {
             lane: crate::engine::Shared::new(lane, "window"),

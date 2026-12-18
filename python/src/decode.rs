@@ -10,15 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use forebay_runtime::decode::{ItemRunner, Registered, ValuePool};
 use forebay_source::Stop;
-use forebay_source::decoder::{Shape, Spec, Value, Values};
+use forebay_source::decoder::{Codec, Kind, Shape, Spec, Value, Values};
 
 use crate::engine::{Unattached, err, kwarg, open_lane, row_config};
 
 // --8<-- [start:registry]
 /// Every decoder of this build, by name.
 const REGISTRY: &[&dyn Registered] = &[
-    &forebay_engine::decode::NPY,
-    &forebay_engine::decode::IMAGE_TILES,
+    &forebay_tensor::npy::NPY,
+    &forebay_image::decode::IMAGE_TILES,
     &forebay_pointcloud::REGISTRATION,
 ];
 // --8<-- [end:registry]
@@ -65,16 +65,28 @@ fn decoders() -> Vec<(&'static str, &'static str)> {
 /// (name, dtype, ragged, dims (fixed) or row shape (ragged), nullable) of each output.
 type OutputT = (String, &'static str, bool, Vec<usize>, bool);
 
-/// The outputs decoder `name` declares for `column` and `options`.
+/// (codec, dtype, shape) of a column's kind, as `forebay.kinds.Kind` gives it (a ragged axis: None).
+type KindT = (String, Option<String>, Option<Vec<Option<usize>>>);
+
+/// The outputs decoder `name` declares for `column`, `options` and the column's kind (`kind`; the decode lane
+/// takes it from the dataset's manifest).
 #[pyfunction]
-#[pyo3(signature = (name, column, options=None))]
+#[pyo3(signature = (name, column, options=None, kind=None))]
 fn decoder_outputs(
     name: &str,
     column: &str,
     options: Option<&Bound<'_, PyDict>>,
+    kind: Option<KindT>,
 ) -> PyResult<Vec<OutputT>> {
+    let kind = kind
+        .map(|(codec, dtype, shape)| {
+            let codec = Codec::parse(&codec)
+                .ok_or_else(|| PyValueError::new_err(format!("codec {codec:?}: unknown")))?;
+            Kind::new(column, codec, dtype, shape).map_err(PyValueError::new_err)
+        })
+        .transpose()?;
     let outputs = registered(name)?
-        .outputs(&spec(column, options)?)
+        .outputs(&spec(column, options)?.with_kind(kind))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(outputs
         .iter()
@@ -178,9 +190,6 @@ impl DecodeLane {
     ) -> PyResult<Self> {
         let reg = registered(name)?;
         let spec = spec(column, options)?;
-        // (the spec is checked, and the outputs known, before the dataset is opened)
-        reg.outputs(&spec)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let cfg = forebay_runtime::decode::ItemConfig {
             rows: row_config(uri, batch, vec![column.to_string()], kw)?,
             start_step: kwarg(kw, "start_step", 0u64)?,

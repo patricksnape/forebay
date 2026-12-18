@@ -1,0 +1,33 @@
+[package]
+name = "forebay-tensor"
+description = "forebay's tensor formats: the tensor lane (precomputed tensors as device or host batches) and the npy decoder (unstable until 0.1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# tensor_h2d --crt (AWS CRT S3 client; needs a C toolchain, built by mountpoint-s3-crt-sys).
+crt = ["forebay-io/crt"]
+
+[dependencies]
+forebay-core = { workspace = true }
+forebay-io = { workspace = true }
+forebay-plan = { workspace = true }
+forebay-manifest = { workspace = true }
+forebay-codec = { workspace = true }
+forebay-gpu = { workspace = true }
+forebay-source = { workspace = true }
+forebay-runtime = { workspace = true }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+futures = "0.3"
+thiserror = "2"
+
+[dev-dependencies]
+libc = "0.2"
+object_store = { version = "0.14.2", features = ["aws", "http"] }

@@ -1,4 +1,4 @@
-//! DLPack's C types (forebay_engine's DeviceTensor exports and Imported imports through them).
+//! DLPack's C types (forebay_runtime's DeviceTensor exports and Imported imports through them).
 use std::ffi::c_void;
 
 #[repr(C)]

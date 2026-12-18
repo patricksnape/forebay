@@ -58,7 +58,7 @@ def declarations() -> list[Kernel]:
     geo, aug, ra = "forebay.kernels.geometric", "forebay.kernels.augment", "forebay.kernels.randaugment"
     out_variants = tuple({"out_ptr": d} for d in _FLOAT_OUT)
     return [
-        # Geometric targets (forebay_engine::geometric_exec).
+        # Geometric targets (forebay_augment::geometric_exec).
         _k(f"{geo}:geometric_warp",
            {"src": In("src"), "dst": In("dst"), "prm": In("prm", DType.FLOAT64), **_ints("n_c", "H", "W", "ch", "cw"),
             **_i64s("s_b", "s_c", "s_h", "s_w", "d_b", "d_c", "d_h", "d_w"), "FLAGS": 0},
@@ -72,7 +72,7 @@ def declarations() -> list[Kernel]:
         _k(f"{geo}:geometric_intrinsics", {"src": In("src"), "dst": In("dst"), "m": In("m", DType.FLOAT64), "B": 0},
            {"BLOCK": 128}, name=Name("geometric_intrinsics", "src"),
            variants=tuple({"src": d, "dst": d} for d in (DType.FLOAT32, DType.FLOAT64))),
-        # Executor plumbing: strided -> contiguous copies (forebay_engine::exec_buf).
+        # Executor plumbing: strided -> contiguous copies (forebay_augment::exec_buf).
         _k("forebay.kernels.arrays:array_copy",
            {**_ptrs("src", "dst", dtype=DType.UINT8), "n": I64, **_i64s(*(f"d{k}" for k in range(1, 6))),
             **_i64s(*(f"s{k}" for k in range(6))), "ESIZE": 0}, {"BLOCK": 512}, name="array_copy"),
@@ -86,7 +86,7 @@ def declarations() -> list[Kernel]:
             "df": In("df", DType.FLOAT32), "out": In("out"), **_ints("dw", "dh", "MODE", "C")},
            {"BLOCK": 256}, name=Name("image_crop_resize_px", "out"),
            variants=tuple({"staging": d, "out": d} for d in (DType.UINT8, DType.UINT16, DType.FLOAT32))),
-        # Augment (forebay_engine::augment_exec).
+        # Augment (forebay_augment::augment_exec).
         _augment_main(0, "augment_main_part", ({"out_ptr": DType.FLOAT32},)),
         _augment_main(1, Name("augment_main", "out_ptr"), out_variants),
         _k(f"{aug}:augment_blur",

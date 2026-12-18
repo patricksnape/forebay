@@ -1,15 +1,21 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack; host
 //! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
-use forebay_engine::image::PreparedImage;
-use forebay_engine::{
-    Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
-    ImageLane as Lane, PreparedTensor, Resize, Short, Source, SourceKind, Spacing, TensorCodec,
-    TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
+use forebay_image::image::PreparedImage;
+use forebay_image::image::{
+    Extra, ExtraCodec, ImageClips, ImageConfig, ImageLane as Lane, Resize, Source,
 };
+use forebay_plan::Align;
 use forebay_plan::Shuffle;
 use forebay_runtime::Rank;
+use forebay_runtime::device::{DType, DeviceTensor};
 use forebay_source::example::{FailedStep, Policy};
 use forebay_source::{Engine, Start, Stop};
+use forebay_tensor::tensor::{
+    PreparedTensor, TensorCodec, TensorConfig, TensorLane as TLane, TensorSpec,
+};
+use forebay_video::video::{
+    AudioOut, Crops, Short, SourceKind, Spacing, VideoConfig, VideoLane as VLane, VideoUnits,
+};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyCapsule, PyDict};
@@ -190,7 +196,7 @@ impl DeviceView {
 /// The memory goes back to the lane once the tensor and every array viewing it are gone.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct HostTensor {
-    inner: Mutex<Option<forebay_engine::HostTensor>>,
+    inner: Mutex<Option<forebay_runtime::device::HostTensor>>,
     /// Buffer-protocol views alive (the tensor is not handed over while any is).
     views: std::sync::atomic::AtomicUsize,
     #[pyo3(get)]
@@ -210,8 +216,8 @@ pub struct HostTensor {
     buf_strides: Vec<pyo3::ffi::Py_ssize_t>,
 }
 
-impl From<forebay_engine::HostTensor> for HostTensor {
-    fn from(t: forebay_engine::HostTensor) -> Self {
+impl From<forebay_runtime::device::HostTensor> for HostTensor {
+    fn from(t: forebay_runtime::device::HostTensor) -> Self {
         let es = t.dtype.size() as i64;
         HostTensor {
             views: std::sync::atomic::AtomicUsize::new(0),
@@ -254,7 +260,7 @@ fn buffer_format(d: DType) -> Option<&'static std::ffi::CStr> {
 
 impl HostTensor {
     /// The tensor, taken out to hand it over (not while NumPy arrays / memoryviews view it).
-    fn take(&self) -> PyResult<forebay_engine::HostTensor> {
+    fn take(&self) -> PyResult<forebay_runtime::device::HostTensor> {
         let mut g = self.inner.lock().unwrap();
         if self.views.load(std::sync::atomic::Ordering::Acquire) > 0 {
             return Err(PyRuntimeError::new_err(
@@ -493,7 +499,7 @@ impl HostTensor {
 pub(crate) fn import_array(
     obj: &Bound<'_, PyAny>,
     stream: u64,
-) -> PyResult<forebay_engine::Imported> {
+) -> PyResult<forebay_runtime::device::Imported> {
     // forebay's own GPU tensors are read in place, not consumed: a stage reading a batch's labels or fields leaves
     // them in the batch.
     if let Ok(g) = obj.cast::<GpuTensor>() {
@@ -502,7 +508,8 @@ pub(crate) fn import_array(
         let t = inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
-        return forebay_engine::Imported::borrow(t, consumer_stream(stream as isize)?).map_err(err);
+        return forebay_runtime::device::Imported::borrow(t, consumer_stream(stream as isize)?)
+            .map_err(err);
     }
     // forebay's host tensors too: through a NumPy view of their buffer (the view holds the tensor, whose open
     // views keep it from being handed over).
@@ -530,7 +537,7 @@ pub(crate) fn import_array(
         if pyo3::ffi::PyCapsule_SetName(cap.as_ptr(), c"used_dltensor".as_ptr()) != 0 {
             return Err(PyErr::fetch(obj.py()));
         }
-        forebay_engine::Imported::from_raw(p.cast()).map_err(err)
+        forebay_runtime::device::Imported::from_raw(p.cast()).map_err(err)
     }
 }
 
@@ -890,7 +897,7 @@ fn field_buffer(name: &str, values: &Bound<'_, PyAny>) -> PyResult<FieldValues> 
 }
 
 /// `Pipeline.fields` columns of a lane's `fields=` argument ([`FieldArgs`]).
-fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_engine::FieldColumn>> {
+fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_runtime::device::FieldColumn>> {
     fields
         .into_iter()
         .map(|(name, values, dtype, list)| {
@@ -917,14 +924,14 @@ fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_engine::FieldCol
                              values' length"
                         )));
                     }
-                    Some(forebay_engine::FieldList {
+                    Some(forebay_runtime::device::FieldList {
                         offsets: std::sync::Arc::new(offsets),
                         offsets_key,
                         length_key,
                     })
                 }
             };
-            Ok(forebay_engine::FieldColumn {
+            Ok(forebay_runtime::device::FieldColumn {
                 name,
                 values: std::sync::Arc::new(values),
                 dtype,
@@ -941,7 +948,7 @@ type GatheredField<'py> = (String, Bound<'py, PyByteArray>, &'static str, Vec<i6
 /// Python stage, decoders): the engine lanes' gather, run on the caller's thread.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct FieldGather {
-    cols: Vec<forebay_engine::FieldColumn>,
+    cols: Vec<forebay_runtime::device::FieldColumn>,
 }
 
 #[pymethods]
@@ -965,7 +972,7 @@ impl FieldGather {
         let idx: Vec<u64> = rows.slice().iter().map(|&r| r.max(0) as u64).collect();
         // (without the GIL, as NumPy's gathers: the Python stage's reader thread runs meanwhile)
         let got = py
-            .detach(|| forebay_engine::gather_fields(&self.cols, &idx, valid))
+            .detach(|| forebay_runtime::device::gather_fields(&self.cols, &idx, valid))
             .map_err(err)?;
         Ok(got
             .into_iter()
@@ -1099,7 +1106,7 @@ pub(crate) fn drop_lane<L: Send>(py: Python<'_>, lane: &Mutex<Option<L>>) {
 
 /// Take the lane out (later calls raise [`closed`]), finish it and free it, all with the GIL released; a second
 /// call does nothing.
-pub(crate) fn close_lane<L: Engine<Error = forebay_engine::Error> + Send>(
+pub(crate) fn close_lane<L: Engine<Error: std::fmt::Display + Send> + Send>(
     py: Python<'_>,
     lane: &Mutex<Option<L>>,
 ) -> PyResult<()> {
@@ -1151,11 +1158,11 @@ pub enum LaneTensor {
     Host(HostTensor),
 }
 
-impl From<forebay_engine::BatchTensor> for LaneTensor {
-    fn from(t: forebay_engine::BatchTensor) -> Self {
+impl From<forebay_runtime::device::BatchTensor> for LaneTensor {
+    fn from(t: forebay_runtime::device::BatchTensor) -> Self {
         match t {
-            forebay_engine::BatchTensor::Cuda(t) => LaneTensor::Gpu(t.into()),
-            forebay_engine::BatchTensor::Host(t) => LaneTensor::Host(t.into()),
+            forebay_runtime::device::BatchTensor::Cuda(t) => LaneTensor::Gpu(t.into()),
+            forebay_runtime::device::BatchTensor::Host(t) => LaneTensor::Host(t.into()),
         }
     }
 }
@@ -1214,10 +1221,10 @@ fn window_spec(
 }
 
 /// A lane's device from the Python argument: a CUDA ordinal, or None for the CPU.
-fn device_of(device: Option<usize>) -> forebay_engine::Device {
+fn device_of(device: Option<usize>) -> forebay_runtime::device::Device {
     match device {
-        None => forebay_engine::Device::Cpu,
-        Some(d) => forebay_engine::Device::Cuda(d),
+        None => forebay_runtime::device::Device::Cpu,
+        Some(d) => forebay_runtime::device::Device::Cuda(d),
     }
 }
 
@@ -1374,7 +1381,7 @@ fn image_cfg(
 }
 
 fn read_plan_dict(
-    r: &forebay_engine::image::ReadPlan,
+    r: &forebay_image::image::ReadPlan,
 ) -> std::collections::HashMap<&'static str, u64> {
     [
         ("steps", r.steps),
@@ -1540,13 +1547,13 @@ impl ImageLane {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
         cfg.jpeg = match jpeg_decode {
-            "cpu" => forebay_engine::JpegDecode::Cpu,
-            "gpu" => forebay_engine::JpegDecode::Gpu,
+            "cpu" => forebay_image::image::JpegDecode::Cpu,
+            "gpu" => forebay_image::image::JpegDecode::Gpu,
             "hardware" => {
                 if !(0.0..=1.0).contains(&jpeg_share) {
                     return Err(PyValueError::new_err("jpeg_share: a fraction in [0, 1]"));
                 }
-                forebay_engine::JpegDecode::Hardware { share: jpeg_share }
+                forebay_image::image::JpegDecode::Hardware { share: jpeg_share }
             }
             o => {
                 return Err(PyValueError::new_err(format!(
@@ -1556,8 +1563,8 @@ impl ImageLane {
         };
         cfg.nvjpeg_lib = nvjpeg_lib;
         cfg.jpeg2000 = match jpeg2000 {
-            "cpu" => forebay_engine::image::J2kDecode::Cpu,
-            "gpu" => forebay_engine::image::J2kDecode::Gpu,
+            "cpu" => forebay_image::image::J2kDecode::Cpu,
+            "gpu" => forebay_image::image::J2kDecode::Gpu,
             o => {
                 return Err(PyValueError::new_err(format!(
                     "jpeg2000: 'cpu' or 'gpu', not {o:?}"
@@ -1566,8 +1573,8 @@ impl ImageLane {
         };
         cfg.nvjpeg2k_lib = nvjpeg2k_lib;
         cfg.tiff = match tiff {
-            "cpu" => forebay_engine::image::TiffDecode::Cpu,
-            "gpu" => forebay_engine::image::TiffDecode::Gpu,
+            "cpu" => forebay_image::image::TiffDecode::Cpu,
+            "gpu" => forebay_image::image::TiffDecode::Gpu,
             o => {
                 return Err(PyValueError::new_err(format!(
                     "tiff: 'cpu' or 'gpu', not {o:?}"
@@ -1576,10 +1583,10 @@ impl ImageLane {
         };
         cfg.nvtiff_lib = nvtiff_lib;
         cfg.interpolation = match interpolation {
-            "bilinear" => forebay_engine::Interp::Bilinear,
-            "bicubic" => forebay_engine::Interp::Bicubic,
-            "area" => forebay_engine::Interp::Area,
-            "nearest" => forebay_engine::Interp::Nearest,
+            "bilinear" => forebay_image::image::Interp::Bilinear,
+            "bicubic" => forebay_image::image::Interp::Bicubic,
+            "area" => forebay_image::image::Interp::Area,
+            "nearest" => forebay_image::image::Interp::Nearest,
             _ => {
                 return Err(PyValueError::new_err(
                     "interpolation: 'bilinear', 'bicubic', 'area' or 'nearest'",
@@ -1588,20 +1595,20 @@ impl ImageLane {
         };
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
-        use forebay_engine::{CenterResize as CR, CropMode as CM};
+        use forebay_image::image::{CenterResize as CR, CropMode as CM};
         cfg.crop = match (crop_mode, crop_resize.as_deref()) {
             ("random_resized", _) => CM::RandomResized,
             ("none", _) if letterbox => CM::Letterbox,
             ("none", _) => CM::Whole,
             ("center", Some([h, w])) if letterbox => CM::Center(CR::Letterbox(*h, *w)),
-            ("center", Some([n])) => {
-                forebay_engine::CropMode::Center(forebay_engine::CenterResize::Short(*n))
-            }
-            ("center", Some([h, w])) => {
-                forebay_engine::CropMode::Center(forebay_engine::CenterResize::Squash(*h, *w))
-            }
-            ("center", None) => forebay_engine::CropMode::Center(
-                forebay_engine::CenterResize::Short(size.0.max(size.1) * 8 / 7),
+            ("center", Some([n])) => forebay_image::image::CropMode::Center(
+                forebay_image::image::CenterResize::Short(*n),
+            ),
+            ("center", Some([h, w])) => forebay_image::image::CropMode::Center(
+                forebay_image::image::CenterResize::Squash(*h, *w),
+            ),
+            ("center", None) => forebay_image::image::CropMode::Center(
+                forebay_image::image::CenterResize::Short(size.0.max(size.1) * 8 / 7),
             ),
             ("cover", _) => CM::Center(CR::Cover),
             ("short_edge", _) => {
@@ -1615,7 +1622,7 @@ impl ImageLane {
                         "crop='short_edge' needs item_sizes (the rows' width, height)",
                     ));
                 }
-                CM::ShortEdge(forebay_engine::image::ShortEdge::new(
+                CM::ShortEdge(forebay_image::image::ShortEdge::new(
                     choices, *max_size, *div,
                 ))
             }
@@ -1629,7 +1636,7 @@ impl ImageLane {
         cfg.blob = blob.into();
         cfg.buckets = buckets.unwrap_or_default();
         cfg.sample_buckets = sample_buckets.map(std::sync::Arc::new);
-        if cfg.crop != forebay_engine::CropMode::RandomResized && cfg.clips.is_some() {
+        if cfg.crop != forebay_image::image::CropMode::RandomResized && cfg.clips.is_some() {
             return Err(PyValueError::new_err(
                 "crop modes apply to item mode, not clips",
             ));
@@ -1715,7 +1722,7 @@ impl ImageLane {
     }
 
     /// Each item's source rectangle (x, y, w, h) and flip as its decode drew them, for an (oh, ow)
-    /// batch: see forebay_engine::ImageLane::item_crops.
+    /// batch: see forebay_image::image::ImageLane::item_crops.
     /// (float32 [n x 4] bytes, uint8 [n] bytes): flat arguments and results (the hot path).
     fn item_crops<'py>(
         &self,
@@ -1757,7 +1764,7 @@ impl ImageLane {
 }
 
 /// An image batch as Python receives it ([`NextBatch`]).
-pub(crate) fn image_next(py: Python<'_>, b: forebay_engine::ImageBatch) -> NextBatch<'_> {
+pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) -> NextBatch<'_> {
     // (crops and flips as bytes: one buffer each, not a Python object per value)
     let crops: Vec<u8> = b
         .crops
@@ -1831,7 +1838,7 @@ type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
 /// What an image lane will read, without reading or a GPU (same arguments as ImageLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct ImagePlanner {
-    planner: forebay_engine::image::ImagePlanner,
+    planner: forebay_image::image::ImagePlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -1982,7 +1989,7 @@ impl ImagePlanner {
         cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
         cfg.pixels = parse_pixels(pixels)?;
         let planner = py
-            .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
+            .detach(|| forebay_image::image::ImagePlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(ImagePlanner { planner, len })
@@ -2136,7 +2143,7 @@ fn video_cfg(
     whole: bool,
     unit_clamp: Option<Vec<(f64, f64)>>,
     blob: &str,
-) -> PyResult<forebay_engine::video::VideoConfig> {
+) -> PyResult<forebay_video::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
     cfg.unit_clamp = unit_clamp.map(std::sync::Arc::new);
     cfg.blob = blob.into();
@@ -2150,8 +2157,8 @@ fn video_cfg(
     });
     cfg.crop_jitter = crop_jitter;
     cfg.fit = match fit {
-        "squash" => forebay_engine::video::Fit::Squash,
-        "contain" => forebay_engine::video::Fit::Contain,
+        "squash" => forebay_video::video::Fit::Squash,
+        "contain" => forebay_video::video::Fit::Contain,
         f => {
             return Err(PyValueError::new_err(format!(
                 "fit {f:?}: 'squash' or 'contain'"
@@ -2218,7 +2225,7 @@ fn video_cfg(
                     "feats: rate > 0 (or None), rows > 0 and a non-empty row shape",
                 ));
             }
-            Ok(forebay_engine::FeatOut {
+            Ok(forebay_video::video::FeatOut {
                 column,
                 rate,
                 row_bytes: per as usize * dtype.size(),
@@ -2293,7 +2300,7 @@ fn video_cfg(
 /// What a video lane will read and decode, without a GPU (same arguments as VideoLane; resolve reads the media indexes).
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoPlanner {
-    planner: forebay_engine::video::VideoPlanner,
+    planner: forebay_video::video::VideoPlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -2460,7 +2467,7 @@ impl VideoPlanner {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let planner = py
-            .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
+            .detach(|| forebay_video::video::VideoPlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(VideoPlanner { planner, len })
@@ -2851,7 +2858,7 @@ fn tensor_cfg(
     draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
-) -> PyResult<forebay_engine::tensor::TensorConfig> {
+) -> PyResult<forebay_tensor::tensor::TensorConfig> {
     let specs = tensors
         .into_iter()
         .map(|(name, dt, shape, ragged, codec, gpu_decompress)| {
@@ -2915,7 +2922,7 @@ fn tensor_cfg(
 /// What a tensor lane will read, without reading or a GPU (same arguments as TensorLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorPlanner {
-    planner: forebay_engine::tensor::TensorPlanner,
+    planner: forebay_tensor::tensor::TensorPlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -3032,7 +3039,7 @@ impl TensorPlanner {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
         let planner = py
-            .detach(|| forebay_engine::tensor::TensorPlanner::new(cfg))
+            .detach(|| forebay_tensor::tensor::TensorPlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(TensorPlanner { planner, len })
@@ -3136,6 +3143,7 @@ pub(crate) fn tuning_of(
         remote_window: kwarg(d, "remote_window", None)?,
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
+        coalesce_gap: kwarg(d, "coalesce_gap", None)?,
         staging_buffers: kwarg(d, "staging_buffers", None)?,
         decode_chunk: kwarg(d, "decode_chunk", None)?,
         hw_jpeg_batch: kwarg(d, "hw_jpeg_batch", None)?,
@@ -3174,8 +3182,8 @@ fn patch_cfg(
     batch: usize,
     size: (u32, u32, u32),
     kw: Option<&Bound<'_, pyo3::types::PyDict>>,
-) -> PyResult<forebay_engine::patch::PatchConfig> {
-    let mut c = forebay_engine::patch::PatchConfig::new(uri, batch, [size.0, size.1, size.2]);
+) -> PyResult<forebay_image::patch::PatchConfig> {
+    let mut c = forebay_image::patch::PatchConfig::new(uri, batch, [size.0, size.1, size.2]);
     c.tuning = tuning_kw(kw)?;
     c.failed_step =
         FailedStep::parse(&kwarg(kw, "failed_step", "raise".to_string())?).map_err(err)?;
@@ -3195,9 +3203,9 @@ fn patch_cfg(
     c.lookahead = kwarg(kw, "lookahead", 4usize)?;
     // (device=None: the CPU; missing: CUDA device 0.)
     c.device = match kw.map(|d| d.get_item("device")).transpose()?.flatten() {
-        Some(v) if v.is_none() => forebay_engine::Device::Cpu,
-        Some(v) => forebay_engine::Device::Cuda(v.extract()?),
-        None => forebay_engine::Device::Cuda(0),
+        Some(v) if v.is_none() => forebay_runtime::device::Device::Cpu,
+        Some(v) => forebay_runtime::device::Device::Cuda(v.extract()?),
+        None => forebay_runtime::device::Device::Cuda(0),
     };
     c.max_batches_out = kwarg(kw, "max_batches_out", 4usize)?;
     c.io_limit = kwarg(kw, "io_limit", 32usize)?;
@@ -3213,7 +3221,7 @@ fn patch_cfg(
     c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
     c.decoded_pool_bytes = kwarg(kw, "decoded_pool_mb", 0usize)? << 20;
     c.intensity = kwarg(kw, "intensity", None::<(f64, f64, f64, f64, bool)>)?.map(
-        |(a_min, a_max, b_min, b_max, clip)| forebay_engine::patch::Intensity {
+        |(a_min, a_max, b_min, b_max, clip)| forebay_image::patch::Intensity {
             a_min,
             a_max,
             b_min,
@@ -3238,7 +3246,7 @@ type VolumeInfo = (String, u32, (u32, u32, u32), (u32, u32, u32), Vec<u64>);
 /// What a patch lane will read, without reading volumes or a GPU (same arguments as PatchLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct PatchPlanner {
-    planner: forebay_engine::patch::PatchPlanner,
+    planner: forebay_image::patch::PatchPlanner,
     #[pyo3(get)]
     len: u64,
     #[pyo3(get)]
@@ -3286,7 +3294,7 @@ impl PatchPlanner {
     ) -> PyResult<Self> {
         let cfg = patch_cfg(uri, batch, size, kw)?;
         let planner = py
-            .detach(|| forebay_engine::patch::PatchPlanner::new(cfg))
+            .detach(|| forebay_image::patch::PatchPlanner::new(cfg))
             .map_err(err)?;
         Ok(PatchPlanner {
             len: planner.len(),
@@ -3367,7 +3375,7 @@ type NextPatches<'py> = (
 #[pyclass(module = "forebay._forebay")]
 pub struct PatchLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<forebay_engine::patch::PatchLane>>>,
+    lane: Unattached<Mutex<Option<forebay_image::patch::PatchLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -3384,11 +3392,11 @@ impl PatchLane {
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
         let cfg = patch_cfg(uri, batch, size, kw)?;
-        if cfg.device != forebay_engine::Device::Cpu {
+        if cfg.device != forebay_runtime::device::Device::Cpu {
             crate::cuda::require_driver()?;
         }
         let lane = py
-            .detach(|| forebay_engine::patch::PatchLane::new(cfg))
+            .detach(|| forebay_image::patch::PatchLane::new(cfg))
             .map_err(err)?;
         Ok(PatchLane {
             len: lane.len(),
@@ -3464,7 +3472,7 @@ impl PatchLane {
 /// it) is alive: keep bytes(blob), not the Blob, beyond the sample.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct Blob {
-    buf: forebay_engine::Buf,
+    buf: forebay_core::Buf,
 }
 
 #[pymethods]
@@ -3873,7 +3881,10 @@ impl TensorLane {
 }
 
 /// A tensor batch as Python receives it ([`NextTensors`]).
-pub(crate) fn tensor_next(py: Python<'_>, b: forebay_engine::TensorBatch) -> NextTensors<'_> {
+pub(crate) fn tensor_next(
+    py: Python<'_>,
+    b: forebay_tensor::tensor::TensorBatch,
+) -> NextTensors<'_> {
     let ts = b
         .tensors
         .into_iter()
@@ -3950,8 +3961,8 @@ fn audio_cfg(
     draws: &str,
     order: Option<Py<EpochOrders>>,
     groups: Option<Vec<u32>>,
-) -> PyResult<forebay_engine::audio::AudioConfig> {
-    let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
+) -> PyResult<forebay_audio::audio::AudioConfig> {
+    let mut cfg = forebay_audio::audio::AudioConfig::new(uri, batch);
     cfg.rate = rate;
     cfg.channels = channels;
     cfg.max_seconds = max_seconds;
@@ -3993,7 +4004,7 @@ type BudgetArgs = (f64, Vec<f64>, Option<f64>, bool, bool);
 /// What an audio lane will read, without reading or a GPU (same arguments as AudioLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioPlanner {
-    planner: forebay_engine::audio::AudioPlanner,
+    planner: forebay_audio::audio::AudioPlanner,
     #[pyo3(get)]
     len: u64,
 }
@@ -4107,7 +4118,7 @@ impl AudioPlanner {
         )?;
         cfg.budget = budget.map(
             |(seconds, bucket_seconds, quadratic, flush_epochs, padded)| {
-                forebay_engine::audio::AudioBudget {
+                forebay_audio::audio::AudioBudget {
                     seconds,
                     bucket_seconds,
                     quadratic,
@@ -4119,7 +4130,7 @@ impl AudioPlanner {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.decoded_pool_bytes = decoded_pool_mb << 20;
         let planner = py
-            .detach(|| forebay_engine::audio::AudioPlanner::new(cfg))
+            .detach(|| forebay_audio::audio::AudioPlanner::new(cfg))
             .map_err(err)?;
         let len = planner.len();
         Ok(AudioPlanner { planner, len })
@@ -4187,7 +4198,7 @@ impl AudioPlanner {
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<forebay_engine::audio::AudioLane>>>,
+    lane: Unattached<Mutex<Option<forebay_audio::audio::AudioLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -4278,7 +4289,7 @@ impl AudioLane {
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.budget = budget.map(
             |(seconds, bucket_seconds, quadratic, flush_epochs, padded)| {
-                forebay_engine::audio::AudioBudget {
+                forebay_audio::audio::AudioBudget {
                     seconds,
                     bucket_seconds,
                     quadratic,
@@ -4291,7 +4302,7 @@ impl AudioLane {
         cfg.decoded_pool_bytes = decoded_pool_mb << 20;
         cfg.failed_step = FailedStep::parse(failed_step).map_err(err)?;
         let lane = py
-            .detach(|| forebay_engine::audio::AudioLane::new(cfg))
+            .detach(|| forebay_audio::audio::AudioLane::new(cfg))
             .map_err(err)?;
         let len = lane.len();
         Ok(AudioLane {
@@ -4372,6 +4383,26 @@ fn manifest_blob_bytes(py: Python<'_>, dir: &str) -> PyResult<u64> {
             .map(|m| m.blob_bytes())
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     })
+}
+
+/// (codec, dtype, shape) of a column's kind as the manifest reader sees it; a ragged axis is None.
+type KindT = (&'static str, Option<String>, Option<Vec<Option<usize>>>);
+
+/// The blob columns' kinds of the local manifest in `dir` (a `_forebay` directory or a version), as the engine
+/// reads them: columns.arrow's, with kinds.arrow's corrections over them. For tests (lanes read their own).
+#[pyfunction]
+fn manifest_kinds(
+    py: Python<'_>,
+    dir: &str,
+) -> PyResult<std::collections::BTreeMap<String, KindT>> {
+    py.detach(|| forebay_manifest::read_meta(dir.as_ref()))
+        .map(|m| {
+            m.kinds
+                .into_iter()
+                .map(|(c, k)| (c, (k.codec.name(), k.dtype, k.shape)))
+                .collect()
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
@@ -4579,7 +4610,7 @@ fn substitutes(
     let policy = Policy::parse(failed_step, false).map_err(err)?;
     Ok(
         match settle(&failed, valid, policy, "pipeline", step)
-            .map_err(|e| err(forebay_engine::Error::from(e)))?
+            .map_err(|e| err(forebay_image::Error::from(e)))?
         {
             Resolution::Intact | Resolution::Lost => (None, Vec::new()),
             Resolution::Substituted(src) => (Some(src), Vec::new()),
@@ -4606,6 +4637,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_open, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_blob_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(manifest_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(decode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
@@ -4637,13 +4669,13 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The fused augment stage run from Rust (forebay_engine::augment_exec).
+// The fused augment stage run from Rust (forebay_augment::augment_exec).
 
 /// forebay.augment.fused's work in one call per batch: draws, one parameter upload and the Triton
 /// kernels on the caller's stream (the array library's current stream), the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct AugmentExec {
-    inner: Mutex<forebay_engine::augment_exec::AugmentExec>,
+    inner: Mutex<forebay_augment::augment_exec::AugmentExec>,
 }
 
 #[pymethods]
@@ -4659,7 +4691,7 @@ impl AugmentExec {
         ra: Option<forebay_plan::augment::RaSpec>,
     ) -> PyResult<Self> {
         crate::cuda::require_driver()?;
-        let spec = forebay_engine::augment_exec::AugmentSpec {
+        let spec = forebay_augment::augment_exec::AugmentSpec {
             geo,
             aug,
             out: parse_dtype(out_dtype)?,
@@ -4668,8 +4700,8 @@ impl AugmentExec {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::augment_exec::AugmentExec::new(ctx, spec)
+                    .map_err(forebay_augment::Error::from)?;
+                forebay_augment::augment_exec::AugmentExec::new(ctx, spec)
             })
             .map_err(err)?;
         Ok(AugmentExec {
@@ -4707,7 +4739,7 @@ impl AugmentExec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The geometric targets run from Rust (forebay_engine::geometric_exec).
+// The geometric targets run from Rust (forebay_augment::geometric_exec).
 
 /// An array argument read through the buffer protocol: a NumPy array's values with no Python
 /// object per value, as the per-batch executors take draw keys, labels and crops. A list or tuple
@@ -4776,7 +4808,7 @@ pub(crate) fn crop_maps(
 /// Triton kernel per target on the executor's stream, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct GeometricExec {
-    inner: Mutex<forebay_engine::geometric_exec::GeometricExec>,
+    inner: Mutex<forebay_augment::geometric_exec::GeometricExec>,
 }
 
 #[pymethods]
@@ -4792,8 +4824,8 @@ impl GeometricExec {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::geometric_exec::GeometricExec::new(ctx, geo)
+                    .map_err(forebay_augment::Error::from)?;
+                forebay_augment::geometric_exec::GeometricExec::new(ctx, geo)
             })
             .map_err(err)?;
         Ok(GeometricExec {
@@ -4836,12 +4868,12 @@ impl GeometricExec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Declarative Triton launches run from Rust (forebay_engine::kernel_exec; forebay.Kernel).
+// Declarative Triton launches run from Rust (forebay_augment::kernel_exec; forebay.Kernel).
 
 /// A KernelSpec's launches in one call per batch, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct KernelExec {
-    inner: Mutex<forebay_engine::kernel_exec::KernelExec>,
+    inner: Mutex<forebay_augment::kernel_exec::KernelExec>,
     spec: forebay_plan::kernel::KernelSpec,
 }
 
@@ -4859,8 +4891,8 @@ impl KernelExec {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::kernel_exec::KernelExec::new(ctx, seed)
+                    .map_err(forebay_augment::Error::from)?;
+                forebay_augment::kernel_exec::KernelExec::new(ctx, seed)
             })
             .map_err(err)?;
         Ok(KernelExec {
@@ -4895,12 +4927,15 @@ impl KernelExec {
     }
 }
 
-/// Release every import the executors still hold for in-flight work and leak any later ones:
-/// forebay registers it with atexit (a deleter taking the GIL while Python finalises would abort
-/// the process). The GIL is released while it waits.
+/// Release every import the executors still hold for in-flight work and leak any later ones, then stop the image
+/// lanes' GPU library decodes and wait for those in flight: forebay registers it with atexit (a deleter taking the
+/// GIL while Python finalises would abort the process). The GIL is released while it waits.
 #[pyfunction]
 fn quiesce(py: Python<'_>) {
-    py.detach(forebay_engine::quiesce);
+    py.detach(|| {
+        forebay_augment::quiesce();
+        forebay_image::image::quiesce_gpu_decodes();
+    });
 }
 
 /// What an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32").
@@ -4918,10 +4953,10 @@ fn image_info(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32, u32, bool, &'s
     Ok((i.width, i.height, i.channels, i.alpha, depth))
 }
 
-/// The columns among `columns` that hold blob column `column`'s `(width, height)`: `forebay_engine::size_columns`.
+/// The columns among `columns` that hold blob column `column`'s `(width, height)`: `forebay_runtime::size_columns`.
 #[pyfunction]
 fn size_columns(column: &str, columns: Vec<String>) -> Option<(String, String)> {
-    forebay_engine::size_columns(column, |c| columns.iter().any(|x| x == c))
+    forebay_runtime::size_columns(column, |c| columns.iter().any(|x| x == c))
 }
 
 /// (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image, from its header.

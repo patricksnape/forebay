@@ -83,7 +83,8 @@ class Tensor:
     Args:
         dtype: The stored type. Arrays of another type are converted when no kind of number is lost, such as float64
             to float32, and refused otherwise.
-        shape: The shape of each array. Use `None` for a dimension that differs between rows.
+        shape: The shape of each array. Use `None` for a first dimension that differs between rows, such as
+            `(None, 16)` for any number of rows of 16. The column's [`Kind`][forebay.kinds.Kind] records the shape.
         codec: `Codec.RAW` stores the bytes as they are. `Codec.FBZC` compresses them without loss, which helps when
             the data is compressible or the storage is remote.
 
@@ -474,15 +475,15 @@ def _blob_value(name: str, t: Any, v: Any) -> bytes:
     return bytes(v)
 
 
-def _kind_of(t: Any) -> "Kind | None":
+def _kind_of(name: str, t: Any) -> "Kind | None":
     """How a lane decodes a Tensor or Image column."""
     from forebay.kinds import Kind
 
     if isinstance(t, Tensor):
         dt = t.dtype if isinstance(t.dtype, DType) else DType(np.dtype(t.dtype).name)
-        dims = [int(s) for s in t.shape if s is not None]
-        fixed = tuple(dims) if len(dims) == len(t.shape) else None
-        return Kind(t.codec, dtype=dt, shape=fixed)
+        if None in t.shape[1:]:
+            raise ValueError(f"writer: column {name!r}: Tensor shape {t.shape}: only the first axis may vary (None)")
+        return Kind(t.codec, dtype=dt, shape=t.shape)
     if isinstance(t, Image):
         if t.codec is Codec.RAW:
             assert t.geometry is not None  # (checked in Image.__post_init__)
@@ -541,7 +542,7 @@ class Writer:
         self.out = out if "://" in out else os.path.abspath(out)
         self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
         self._schema_blobs = [c for c, t in schema.items() if isinstance(t, _BLOB_TYPES)]
-        derived = {c: k for c, t in schema.items() if (k := _kind_of(t)) is not None}
+        derived = {c: k for c, t in schema.items() if (k := _kind_of(c, t)) is not None}
         self.kinds = {**derived, **dict(kinds or {})}
         self.schema = dict(schema)
         if not overwrite and _exists(self.out, endpoint):
@@ -562,7 +563,7 @@ class Writer:
                         and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)]
         # Each image and video column's sizes (as forebay.index.files records them), so that its lane knows them
         # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
-        # `<column>_height` for each (forebay_engine::size_columns finds either).
+        # `<column>_height` for each (forebay_runtime::size_columns finds either).
         sized = [c for c in self._schema_blobs if c in self._videos or (
             (k := self.kinds.get(c)) is not None and k.role is Role.IMAGE
             and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC))]

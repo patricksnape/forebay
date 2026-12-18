@@ -409,8 +409,9 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
         heat = tuple(heatmaps)
     else:
         least = min(rows[1:], key=lambda r: r["div"]["diversity"])["name"] if len(rows) > 1 else None
-        heat = tuple(dict.fromkeys([rows[0]["name"], least] + [r["name"] for r in rows if r["name"].startswith("window")][:4]))
-        heat = tuple(h for h in heat if h)
+        names = [rows[0]["name"], *([least] if least else [])]
+        names += [r["name"] for r in rows if r["name"].startswith("window")][:4]
+        heat = tuple(h for h in dict.fromkeys(names) if h)
     epoch_steps = [spe] * epochs
     model = rows[0]["model"]
     src = pipe.plan.source.uri

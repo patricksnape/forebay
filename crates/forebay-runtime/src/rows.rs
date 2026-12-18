@@ -107,6 +107,24 @@ pub fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::Manifest
     Ok(m)
 }
 
+/// The objects and each row's locations of the blob columns `names` (the tensor and token lanes).
+pub fn manifest_locs(
+    dir: &std::path::Path,
+    names: &[String],
+    uri: &str,
+) -> Result<(Vec<Arc<str>>, Locs)> {
+    let m = open_manifest(dir)?;
+    let cols: Vec<usize> = names
+        .iter()
+        .map(|n| {
+            m.blob(n)
+                .ok_or_else(|| Error::Other(format!("manifest has no blob column `{n}`")))
+        })
+        .collect::<Result<_>>()?;
+    let objects: Vec<Arc<str>> = m.objects_at(uri);
+    Ok((objects, Locs::of(Arc::new(m), cols)))
+}
+
 /// Each row's locations of a lane's blob columns, `(object index, offset, length)` per column: read from the
 /// manifest when a row is planned or read (its arrays are memory-mapped, shared by every process on the machine), or
 /// held (tests).
@@ -184,6 +202,8 @@ pub struct RowSource {
     disk: Option<crate::plan_cache::LaneCache>,
     /// Each step's uses (the plan, or the window plan's batches).
     groups: crate::group::RowGroups,
+    /// The blob columns' kinds the manifest records.
+    kinds: std::collections::BTreeMap<String, forebay_source::decoder::Kind>,
 }
 
 fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
@@ -266,6 +286,7 @@ impl RowSource {
             })
             .collect::<Result<_>>()?;
         let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
+        let kinds = m.meta.kinds.clone();
         let locs = Locs::of(Arc::new(m), cols);
         let n = locs.len() as u64;
         if n == 0 {
@@ -400,7 +421,13 @@ impl RowSource {
             plan,
             window,
             disk,
+            kinds,
         })
+    }
+
+    /// The kind the manifest records for blob column `column` (with its `set_kinds` corrections), if any.
+    pub fn kind(&self, column: &str) -> Option<&forebay_source::decoder::Kind> {
+        self.kinds.get(column)
     }
 
     /// Rows in the dataset.

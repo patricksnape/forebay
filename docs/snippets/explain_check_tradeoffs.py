@@ -23,8 +23,9 @@ print([i.severity.value for i in report], len(report.errors))
 
 # tradeoffs() plans candidate plans without IO and costs them with the pipelined
 # model. The model here is object storage at 25 ms per GET, over the primed toy
-# set, where reads can be merged. The files in place would cost one GET each,
-# whatever the plan.
+# set, where reads can be merged (across an object store's 256 KiB gap, set by
+# coalesce_kb, as the toy set is local). The files in place would cost one GET
+# each, whatever the plan.
 src = forebay.Dataset("data/ds")
 pipe = (
     forebay.Pipeline(forebay.Plan(src, global_batch_size=32, seed=0))
@@ -47,6 +48,7 @@ primed = (
     )
     .image()
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+    .tuned(forebay.Tuning(io=forebay.tuning.IO(coalesce_kb=256)))
 )
 table = primed.tradeoffs(
     steps=8, print_report=False, latency_ms=25, concurrency=64

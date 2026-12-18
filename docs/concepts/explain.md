@@ -125,7 +125,7 @@ checks also run when iteration starts, as Python warnings, and do not stop it.
     fix: smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute; or Distinct(..., min_share=...) to accept the plan
 ['error'] 1
 plan                                                        samples/s   bound  GET/smp  MB/smp read/use  $/epoch divers. div.min missing rule ok   pool
-  shuffle=forebay.Shuffle.GLOBAL, no window                     56523      io    0.035   0.012     7.47   0.0000    1.00    1.00       0       -      -
+  shuffle=forebay.Shuffle.GLOBAL, no window                     61345      io    0.031   0.012     7.73   0.0000    1.00    1.00       0       -      -
   shuffle=forebay.Runs(32), no window                           78512      io    0.031   0.002     1.00   0.0000    1.00    1.00       0       -      -
 * window(reuse=1, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
 * window(reuse=4, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00    1.00       0       -      -
@@ -175,8 +175,8 @@ The table above is the primed toy set, modelled as object storage at 25 ms per G
 | `*` | on the Pareto set: no other plan is faster, uses fewer GETs and mixes as well at once |
 
 Every number is a pure function of the spec, so the curve can be recomputed at any time. Here a shuffled
-epoch of the primed set costs 0.039 GETs per sample with 7.4x over-read, while any window plan costs 0.004
-with none. The model puts them at 52k and 480k samples per second.
+epoch of the primed set costs 0.031 GETs per sample with 7.7x over-read, while any window plan costs 0.004
+with none. The model puts them at 61k and 486k samples per second.
 
 That is a model of IO over 8 planned steps of a toy set, not a measurement. Measured on ImageNet over a local
 S3 store with 20 ms of added latency, a window plan delivered 8,188/s and a global shuffle 1,970/s; the model

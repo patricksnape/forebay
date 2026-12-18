@@ -220,7 +220,7 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
         return _write_tokens(out, loader, mapped, workers, names, schema)
     # (the samples are encoded here, one by one, so an error names its sample: the writer stores bytes)
     cols: dict[str, Any] = {c: writer.Blob() if isinstance(t, writer._BLOB_TYPES) else t for c, t in schema.items()}
-    kinds = {c: k for c, t in schema.items() if (k := writer._kind_of(t)) is not None}
+    kinds = {c: k for c, t in schema.items() if (k := writer._kind_of(c, t)) is not None}
     if key is None:
         cols["id"] = str
     rows = 0

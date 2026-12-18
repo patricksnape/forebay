@@ -29,7 +29,6 @@ Also a command: `python -m forebay.tools.index_tokens DATASET PATTERN [--dtype u
 from __future__ import annotations
 
 import argparse
-import ast
 import enum
 import os
 import struct
@@ -40,6 +39,7 @@ import numpy as np
 
 from forebay.options import DType
 from forebay.tools import _manifest as M
+from forebay.tools import _npy
 from forebay.tools._indexed import Indexed
 from forebay.tools._template import Template, canonical, common_dir, glob_root
 from forebay._paths import location
@@ -117,22 +117,17 @@ def _datatrove_dtype(uri: str, endpoint: str | None) -> DType | None:
 
 def _npy_header(uri: str, endpoint: str | None) -> tuple[DType, int]:
     """(dtype, header bytes) of a one-dimensional little-endian `.npy`."""
-    with M.open_ranged(uri, endpoint, block=4096) as f:
-        head = f.read(4096)
-    if head[:6] != b"\x93NUMPY":
-        raise ValueError(f"{uri}: no .npy header (a headerless array is format=TokenFormat.RAW with dtype=)")
-    major = head[6]
-    if major == 1:
-        (n,), start = struct.unpack("<H", head[8:10]), 10
-    else:
-        (n,), start = struct.unpack("<I", head[8:12]), 12
-    hdr: dict[str, Any] = ast.literal_eval(head[start: start + n].decode("latin1"))
-    if hdr.get("fortran_order") or len(hdr.get("shape", ())) != 1:
-        raise ValueError(f"{uri}: a one-dimensional array of token ids, not shape {hdr.get('shape')}")
-    dt = np.dtype(hdr["descr"])
-    if dt.byteorder == ">":
+    try:
+        h = _npy.read_header(uri, endpoint)
+    except ValueError as e:
+        raise ValueError(f"{e} (a headerless array is format=TokenFormat.RAW with dtype=)") from None
+    if h.fortran_order or len(h.shape) != 1:
+        raise ValueError(f"{uri}: a one-dimensional array of token ids, not shape {h.shape}")
+    if h.big_endian:
         raise ValueError(f"{uri}: big-endian ids")
-    return DType(dt.name), start + n
+    if h.dtype is None:
+        raise ValueError(f"{uri}: ids of dtype {h.descr}, not a number type")
+    return h.dtype, h.data_offset
 
 
 def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenFormat | None = None,

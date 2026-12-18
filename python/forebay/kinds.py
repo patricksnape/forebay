@@ -11,7 +11,8 @@ New data types compose from the parts instead of being enumerated:
 - layout: dtype and shape for raw tensors (`None`: variable / decoded).
 
 The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` -> jpeg image, `.flo`
--> raw float32 vector_field after its 12-byte header, `.npy` -> npy, ...). `set_kinds(ds, {...})`
+-> raw float32 vector_field after its 12-byte header, a whole `.npy` file -> raw rows of its dtype after its
+header, ...). `set_kinds(ds, {...})`
 records corrections as `kinds.arrow` in a new manifest version; `kinds(ds)` merges
 both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a primed dataset picks
 transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).
@@ -46,20 +47,27 @@ class Kind:
         codec: The format of the bytes.
         role: How the column follows the image's crops, flips and resizes.
         dtype: For raw tensors, the type of the elements. `None` when it varies or the codec defines it.
-        shape: For raw tensors, the shape. `None` when it varies or the codec defines it.
+        shape: For raw tensors, the shape. `None` when it varies or the codec defines it. The first axis may be
+            `None` when each row has its own length: `(None, 16)` is any number of rows of 16.
 
     Raises:
-        TypeError: An argument has the wrong type, such as a string."""
+        TypeError: An argument has the wrong type, such as a string.
+        ValueError: An axis of `shape` past the first is `None`."""
     codec: Codec = Codec.OPAQUE
     role: Role = Role.NONE
     dtype: DType | None = None
-    shape: tuple[int, ...] | None = None
+    shape: tuple[int | None, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "codec", Codec.of(self.codec, "Kind(codec=)"))
         object.__setattr__(self, "role", Role.of(self.role, "Kind(role=)"))
         if self.dtype is not None:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
+        if self.shape is not None:
+            shape = tuple(None if d is None else int(d) for d in self.shape)
+            if None in shape[1:]:
+                raise ValueError(f"Kind(shape={shape}): only the first axis may be ragged (None)")
+            object.__setattr__(self, "shape", shape)
 
     def as_dict(self) -> JSON:
         """The dict form of the kind, with wire names (as columns.arrow / kinds.arrow store it)."""

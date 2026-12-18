@@ -75,6 +75,129 @@ impl DType {
     }
 }
 
+/// How a column's bytes decode: the codec of its [`Kind`] (Python's `forebay.Codec`, by the same wire names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Codec {
+    Opaque,
+    Auto,
+    Jpeg,
+    Png,
+    Webp,
+    Avif,
+    Tiff,
+    Jpeg2000,
+    Fbzc,
+    Raw,
+    Npy,
+    H264,
+    Hevc,
+    Flac,
+    Wav,
+    Aac,
+    Utf8,
+    ShuffleZstd,
+}
+
+impl Codec {
+    /// Every codec.
+    pub const ALL: [Codec; 18] = [
+        Codec::Opaque,
+        Codec::Auto,
+        Codec::Jpeg,
+        Codec::Png,
+        Codec::Webp,
+        Codec::Avif,
+        Codec::Tiff,
+        Codec::Jpeg2000,
+        Codec::Fbzc,
+        Codec::Raw,
+        Codec::Npy,
+        Codec::H264,
+        Codec::Hevc,
+        Codec::Flac,
+        Codec::Wav,
+        Codec::Aac,
+        Codec::Utf8,
+        Codec::ShuffleZstd,
+    ];
+
+    /// The wire name, as a manifest records it (`"raw"`, `"npy"`, ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::Opaque => "opaque",
+            Codec::Auto => "auto",
+            Codec::Jpeg => "jpeg",
+            Codec::Png => "png",
+            Codec::Webp => "webp",
+            Codec::Avif => "avif",
+            Codec::Tiff => "tiff",
+            Codec::Jpeg2000 => "jpeg2000",
+            Codec::Fbzc => "fbzc",
+            Codec::Raw => "raw",
+            Codec::Npy => "npy",
+            Codec::H264 => "h264",
+            Codec::Hevc => "hevc",
+            Codec::Flac => "flac",
+            Codec::Wav => "wav",
+            Codec::Aac => "aac",
+            Codec::Utf8 => "utf8",
+            Codec::ShuffleZstd => "shuffle-zstd",
+        }
+    }
+
+    /// The codec of wire name `name`.
+    pub fn parse(name: &str) -> Option<Codec> {
+        Codec::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// What a blob column holds, as its dataset's manifest records it: Python's `forebay.kinds.Kind` without the role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kind {
+    pub codec: Codec,
+    /// A raw tensor's element type, by NumPy name (`"float32"`); `None`: variable or decoded.
+    pub dtype: Option<String>,
+    /// A raw tensor's shape; its first axis is `None` when each row has its own length (ragged). `None`: variable
+    /// or decoded.
+    pub shape: Option<Vec<Option<usize>>>,
+}
+
+impl Kind {
+    /// The kind of `column`, refused when an axis past the first is ragged.
+    pub fn new(
+        column: &str,
+        codec: Codec,
+        dtype: Option<String>,
+        shape: Option<Vec<Option<usize>>>,
+    ) -> Result<Kind, String> {
+        if let Some(s) = &shape
+            && s.iter().skip(1).any(Option::is_none)
+        {
+            return Err(format!(
+                "column {column:?}: shape {}: only the first axis may be ragged (None)",
+                shape_text(s)
+            ));
+        }
+        Ok(Kind {
+            codec,
+            dtype,
+            shape,
+        })
+    }
+}
+
+/// A kind's shape as Python writes it: `(None, 16)`.
+pub fn shape_text(s: &[Option<usize>]) -> String {
+    let parts: Vec<String> = s
+        .iter()
+        .map(|d| d.map_or_else(|| "None".to_string(), |d| d.to_string()))
+        .collect();
+    match parts.len() {
+        1 => format!("({},)", parts[0]),
+        _ => format!("({})", parts.join(", ")),
+    }
+}
+
 /// The shape of one sample of an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
@@ -146,12 +269,15 @@ pub enum Value {
     Ints(Vec<i64>),
 }
 
-/// What a pipeline asks a decoder for: its blob column and its options. The spec decides the data, so a decoder
-/// keeps every choice that changes its output here; speed knobs belong to the engine's tuning.
+/// What a pipeline asks a decoder for: its blob column, its options and the column's kind. The spec decides the
+/// data, so a decoder keeps every choice that changes its output here; speed knobs belong to the engine's tuning.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spec {
     pub column: String,
     pub options: BTreeMap<String, Value>,
+    /// The column's kind as the dataset's manifest records it (the engine fills it in before it opens the
+    /// decoder); `None` when the manifest records none.
+    pub kind: Option<Kind>,
 }
 
 impl Spec {
@@ -159,7 +285,14 @@ impl Spec {
         Spec {
             column: column.into(),
             options: BTreeMap::new(),
+            kind: None,
         }
+    }
+
+    /// This spec with the column's kind.
+    pub fn with_kind(mut self, kind: Option<Kind>) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// This spec with option `key` set.
@@ -1021,5 +1154,28 @@ mod tests {
         );
         assert_eq!(DType::parse("float32"), Some(DType::F32));
         assert_eq!(DType::parse("f32"), None);
+    }
+
+    #[test]
+    fn a_kind_is_ragged_in_its_first_axis_only() {
+        for c in Codec::ALL {
+            assert_eq!(Codec::parse(c.name()), Some(c));
+        }
+        assert_eq!(Codec::parse("NPY"), None);
+        let k = Kind::new(
+            "emb",
+            Codec::Raw,
+            Some("float32".into()),
+            Some(vec![None, Some(16)]),
+        )
+        .unwrap();
+        assert_eq!(k.shape, Some(vec![None, Some(16)]));
+        assert!(Kind::new("x", Codec::Raw, None, Some(vec![Some(4), Some(2)])).is_ok());
+        let e = Kind::new("emb", Codec::Raw, None, Some(vec![Some(16), None])).unwrap_err();
+        assert!(
+            e.contains("column \"emb\": shape (16, None): only the first axis"),
+            "{e}"
+        );
+        assert_eq!(shape_text(&[None]), "(None,)");
     }
 }

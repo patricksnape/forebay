@@ -1,4 +1,4 @@
-//! The built-in augment stages on the CPU (forebay_cpu), for batches in host memory: the same
+//! The built-in augment stages on the CPU (forebay_augment), for batches in host memory: the same
 //! Python interface as the GPU executors (AugmentExec, GeometricExec in engine.rs) and the
 //! declared GPU stages (Mixup, Mosaic, heatmaps), taking host arrays (NumPy, CPU PyTorch, forebay
 //! HostTensors: DLPack kDLCPU) and returning HostTensors. One call per batch, the GIL released;
@@ -6,14 +6,14 @@
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
+use forebay_augment::half::{bf16, f16};
+use forebay_augment::{Planes, Pool};
 use forebay_core::Region;
-use forebay_cpu::half::{bf16, f16};
-use forebay_cpu::{Planes, Pool};
-use forebay_engine::{DType, Imported, Memory};
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_plan::augment::{
     GeoOp, Role, dense, intrinsics_maps, point_maps, point_perm, warp_flags, warp_params,
 };
+use forebay_runtime::device::{DType, Imported, Memory};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -167,8 +167,14 @@ impl Regions {
         }
         .unwrap_or_else(|| Arc::new(PinnedRegion::host(bytes)));
         let ptr = region.as_ptr();
-        let t = forebay_engine::HostTensor::new(region, 0, Some(self.tx.clone()), shape, dtype)
-            .map_err(err)?;
+        let t = forebay_runtime::device::HostTensor::new(
+            region,
+            0,
+            Some(self.tx.clone()),
+            shape,
+            dtype,
+        )
+        .map_err(err)?;
         Ok((HostTensor::from(t), OutBuf { ptr, len: bytes }))
     }
 }
@@ -263,7 +269,7 @@ impl CpuPool {
 /// forebay.augment.fused's work on the CPU: one call per batch and column, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct CpuAugmentExec {
-    spec: forebay_cpu::augment::AugmentSpec,
+    spec: forebay_augment::augment::AugmentSpec,
     out: DType,
     regions: Regions,
 }
@@ -285,7 +291,7 @@ impl CpuAugmentExec {
             )));
         }
         Ok(CpuAugmentExec {
-            spec: forebay_cpu::augment::AugmentSpec { geo, aug, ra },
+            spec: forebay_augment::augment::AugmentSpec { geo, aug, ra },
             out,
             regions: Regions::new(),
         })
@@ -359,7 +365,7 @@ impl CpuAugmentExec {
 /// GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct CpuGeometricExec {
-    geo: forebay_cpu::geometric::Geometric,
+    geo: forebay_augment::geometric::Geometric,
     regions: Regions,
 }
 
@@ -372,7 +378,7 @@ impl CpuGeometricExec {
         size: Option<(u32, u32)>,
         params: Option<forebay_plan::augment::GeoParams>,
     ) -> Result<Vec<HostTensor>, String> {
-        use forebay_cpu::geometric as cg;
+        use forebay_augment::geometric as cg;
         let n = draws.len() as i64;
         let dense_role = |r: Role| {
             matches!(
@@ -508,7 +514,7 @@ impl CpuGeometricExec {
     #[new]
     fn new(geo: Vec<GeoOp>) -> PyResult<Self> {
         Ok(CpuGeometricExec {
-            geo: forebay_cpu::geometric::Geometric::new(geo),
+            geo: forebay_augment::geometric::Geometric::new(geo),
             regions: Regions::new(),
         })
     }
@@ -628,7 +634,9 @@ impl CpuMixupExec {
                 let xs = row_major::<$t>(&a);
                 py.detach(|| {
                     pool.0.install(|| {
-                        forebay_cpu::mixup::run(&self.spec, &keys, &xs, hw, &labels, out, targets)
+                        forebay_augment::mixup::run(
+                            &self.spec, &keys, &xs, hw, &labels, out, targets,
+                        )
                     })
                 })
                 .map_err(value_err)?;
@@ -799,7 +807,14 @@ impl CpuMosaicExec {
                     forebay_plan::augment::mosaic_tables(&self.spec, &keys, &sizes, &boxes, &cls)?;
                 let fill = self.spec.fill as f32;
                 pool.0.install(|| {
-                    forebay_cpu::mosaic::compose(&img, &tb, s, fill, self.spec.hsv.is_some(), out)
+                    forebay_augment::mosaic::compose(
+                        &img,
+                        &tb,
+                        s,
+                        fill,
+                        self.spec.hsv.is_some(),
+                        out,
+                    )
                 })?;
                 Ok::<_, String>(tb)
             })
@@ -817,7 +832,7 @@ impl CpuMosaicExec {
 /// forebay.heatmap.apply's work on the CPU, one call per batch, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct CpuHeatmapExec {
-    spec: forebay_cpu::heatmap::HeatmapSpec,
+    spec: forebay_augment::heatmap::HeatmapSpec,
     regions: Regions,
 }
 
@@ -839,7 +854,7 @@ impl CpuHeatmapExec {
         shift: f64,
     ) -> PyResult<Self> {
         Ok(CpuHeatmapExec {
-            spec: forebay_cpu::heatmap::HeatmapSpec {
+            spec: forebay_augment::heatmap::HeatmapSpec {
                 nbr: nbr.into_iter().map(|(a, b)| [a, b]).collect(),
                 size,
                 out,
@@ -881,7 +896,7 @@ impl CpuHeatmapExec {
         let pts = row_major::<f32>(&a);
         py.detach(|| {
             pool.0
-                .install(|| forebay_cpu::heatmap::run(&self.spec, &pts, out))
+                .install(|| forebay_augment::heatmap::run(&self.spec, &pts, out))
         })
         .map_err(value_err)?;
         Ok(t)

@@ -15,7 +15,7 @@ Every read planned before training starts.
 
 [![PyPI](https://img.shields.io/pypi/v/forebay?include_prereleases&label=PyPI)](https://pypi.org/project/forebay/)
 [![Docs](https://readthedocs.org/projects/forebay/badge/?version=latest)](https://forebay.readthedocs.io)
-[![crates.io](https://img.shields.io/crates/v/forebay-engine?label=crates.io)](https://crates.io/crates/forebay-engine)
+[![crates.io](https://img.shields.io/crates/v/forebay-core?label=crates.io)](https://crates.io/crates/forebay-core)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://pypi.org/project/forebay/)
 [![CI](https://github.com/patricksnape/forebay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/patricksnape/forebay/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/patricksnape/forebay/blob/main/LICENSE)
@@ -215,10 +215,16 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-plan` | the deterministic planner |
 | `crates/forebay-io` | object-store transports and the read scheduler |
 | `crates/forebay-manifest`, `crates/forebay-index` | the manifest format, and the media index of video and audio packets |
-| `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, the decoded pool, the cache of remote reads, the dataset handle, the debug switches |
-| `crates/forebay-engine` | the lanes: planned reads to decoded GPU batches |
+| `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the debug switches |
+| `crates/forebay-image` | the image formats: the image lane, the patch lane (3D patches of volumes) and the `image_tiles` decoder |
+| `crates/forebay-video` | the video format: the video lane (clips decoded on NVDEC or libavcodec, with their audio) |
+| `crates/forebay-tensor` | the tensor formats: the tensor lane (precomputed tensors) and the `npy` decoder |
+| `crates/forebay-tokens` | the token format: the token lane (windows of token shards, packed documents) |
+| `crates/forebay-audio` | the audio format: the audio lane (audio clips as padded waveform batches) |
+| `crates/forebay-zarr` | the chunked-array format: the window lane over Zarr v3 stores |
 | `crates/forebay-pipeline` | the join of several engines over one plan, settling every step's failures once across them |
-| `crates/forebay-gpu`, `crates/forebay-cpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes; and the CPU counterparts of the transforms |
+| `crates/forebay-gpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes |
+| `crates/forebay-augment` | the built-in augment stages: their GPU executors (augment, geometric, kernels) and their CPU counterparts |
 | `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
 | `crates/forebay-columns`, `crates/forebay-explain` | Arrow columns without pyarrow, and the performance model |
 | `crates/forebay-source`, `crates/forebay-pointcloud` | the neutral source interface (engines, feeds, joins, failed examples) with the extension point for CPU decoders (unstable), and a point-cloud decoder built on it |

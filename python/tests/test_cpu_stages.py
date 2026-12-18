@@ -1,4 +1,4 @@
-"""forebay's built-in stages on the CPU (forebay_cpu, through forebay._forebay.Cpu*Exec): host batches (NumPy, CPU
+"""forebay's built-in stages on the CPU (forebay_augment, through forebay._forebay.Cpu*Exec): host batches (NumPy, CPU
 PyTorch) give what the torch references give, with the same draws. With FOREBAY_GPU_TESTS=1 they are also compared
 with the GPU stages: bit-identical where the GPU path is integer or uint8-rounded (the geometric warp of images and
 masks, points, RandAugment, Mixup, Mosaic), float rounding elsewhere (the GPU's division and transcendentals are

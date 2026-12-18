@@ -1792,11 +1792,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "forebay-audio"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "forebay-augment"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cudarc",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-plan",
+ "forebay-runtime",
+ "half",
+ "rayon",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "forebay-codec"
 version = "0.1.0-rc.3"
 dependencies = [
  "cc",
  "fast_image_resize",
+ "ffmpeg-sys-next",
  "image-webp",
  "jpeg2k",
  "libc",
@@ -1827,48 +1860,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "forebay-cpu"
-version = "0.1.0-rc.3"
-dependencies = [
- "forebay-plan",
- "half",
- "rayon",
-]
-
-[[package]]
 name = "forebay-encode"
 version = "0.1.0-rc.3"
 dependencies = [
  "ffmpeg-sys-next",
-]
-
-[[package]]
-name = "forebay-engine"
-version = "0.1.0-rc.3"
-dependencies = [
- "arrow",
- "cudarc",
- "fast_image_resize",
- "ffmpeg-sys-next",
- "forebay-codec",
- "forebay-core",
- "forebay-cpu",
- "forebay-gpu",
- "forebay-index",
- "forebay-io",
- "forebay-manifest",
- "forebay-plan",
- "forebay-runtime",
- "forebay-source",
- "futures",
- "libc",
- "md-5 0.10.6",
- "object_store 0.14.2",
- "rayon",
- "thiserror 2.0.21",
- "tokio",
- "windows-sys 0.61.2",
- "zstd",
 ]
 
 [[package]]
@@ -1898,6 +1893,29 @@ dependencies = [
  "libloading 0.9.1",
  "md-5 0.10.6",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "forebay-image"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "fast_image_resize",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "libc",
+ "object_store 0.14.2",
+ "thiserror 2.0.21",
+ "tokio",
+ "zstd",
 ]
 
 [[package]]
@@ -1931,6 +1949,7 @@ version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "crc32fast",
+ "forebay-source",
  "memmap2",
  "tempfile",
  "thiserror 2.0.21",
@@ -1967,13 +1986,14 @@ dependencies = [
  "bytes",
  "cudarc",
  "datafusion",
+ "forebay-audio",
+ "forebay-augment",
  "forebay-codec",
  "forebay-columns",
  "forebay-core",
- "forebay-cpu",
  "forebay-encode",
- "forebay-engine",
  "forebay-gpu",
+ "forebay-image",
  "forebay-index",
  "forebay-io",
  "forebay-manifest",
@@ -1982,6 +2002,10 @@ dependencies = [
  "forebay-pointcloud",
  "forebay-runtime",
  "forebay-source",
+ "forebay-tensor",
+ "forebay-tokens",
+ "forebay-video",
+ "forebay-zarr",
  "futures",
  "libc",
  "object_store 0.13.2",
@@ -2017,6 +2041,83 @@ dependencies = [
 [[package]]
 name = "forebay-source"
 version = "0.1.0-rc.3"
+
+[[package]]
+name = "forebay-tensor"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cudarc",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "libc",
+ "object_store 0.14.2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "forebay-tokens"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "forebay-video"
+version = "0.1.0-rc.3"
+dependencies = [
+ "arrow",
+ "cudarc",
+ "ffmpeg-sys-next",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-index",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "libc",
+ "md-5 0.10.6",
+ "object_store 0.14.2",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "forebay-zarr"
+version = "0.1.0-rc.3"
+dependencies = [
+ "forebay-codec",
+ "forebay-core",
+ "forebay-io",
+ "forebay-runtime",
+ "forebay-source",
+ "rayon",
+ "thiserror 2.0.21",
+ "zstd",
+]
 
 [[package]]
 name = "form_urlencoded"

@@ -198,9 +198,10 @@ PCIe 3 link, took 4.5 cores. Filling a PCIe 4 link that way takes about 8 cores.
 
 Here reads reach the drive, and a global shuffle makes them random. Each item is one ranged read. The read
 scheduler merges two reads when their items are close, but the merged read also fetches the bytes between
-them. The plan view shows this cost before any IO, as `over_read` in `plan_view().summary()` and `read/use`
-in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 MB of images
-([Shuffling and IO cost](shuffle.md#measure-it)). On a real dataset the gap grows with the dataset's size.
+them. For local files, close means at most 16 KiB apart; raise `io.coalesce_kb` on a hard disk or a network
+filesystem, where a seek costs more than reading the gap. The plan view shows this cost before any IO, as `over_read` in `plan_view().summary()` and `read/use`
+in `tradeoffs()`. On the 256-image toy pack, a global order read 2.1 MB for 1.5 MB of images
+([Shuffling and IO cost](shuffle.md#measure-it)), and 11.4 MB with a remote store's 256 KiB gap. On a real dataset the gap grows with the dataset's size.
 
 - **Prime in plan order.** `forebay.priming.prime_for` writes the rows in the order epoch 0 reads them, so a shuffled
   epoch becomes long sequential reads. That took the toy set from 256 GETs to 1, and gives 0.02 to 0.04 GETs
@@ -209,7 +210,7 @@ in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 
 - **Runs and blocks for packed data.** `forebay.Runs(k)` and `forebay.Blocks(b, w)` read adjacent items
   together. The price is less independence between the items of a batch. That costs nothing when the storage
   order is random and a lot when it is by class or by video, so check the label mix with `plan_view`.
-- **IO knobs.** `io.io_threads`, `io.part_mb`, `io.io_limit` and `io.max_inflight_mb` are in
+- **IO knobs.** `io.io_threads`, `io.part_mb`, `io.io_limit`, `io.max_inflight_mb` and `io.coalesce_kb` are in
   [`forebay.Tuning`][forebay.Tuning]. `forebay.tune` always sweeps `loader.lookahead`, `io.io_threads` and
   `io.part_mb`. If the real run will read cold data, measure with the data cold.
 - **What was measured.** On the desktop, `asr_lhotse` read 13 GB of LibriSpeech against a smaller page

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -148,12 +149,18 @@ def test_threads_and_steps_in_flight_change_nothing(clouds: str) -> None:
             np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]), err_msg=k)
 
 
-def test_npy_arrays_decode_ragged_and_an_empty_row_is_null(tmp_path: Path) -> None:
+def _npy_file(path: Path, a: np.ndarray, version: tuple[int, int] = (1, 0)) -> str:
+    with open(path, "wb") as f:
+        np.lib.format.write_array(f, a, version=version)
+    return str(path)
+
+
+def test_indexed_npy_files_decode_ragged_and_a_missing_file_is_null(tmp_path: Path) -> None:
     arrays = [np.arange(r * 2, dtype=np.int64).reshape(r, 2) + 2**53 for r in range(5)]
-    data = [b"" if r == 3 else npy(a) for r, a in enumerate(arrays)]
-    writer.write(str(tmp_path / "ds"), {"emb": writer.Blob()}, [{"emb": data}])
-    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
-    dec = forebay.Decoder("npy", column="emb", options={"dtype": "int64", "row": [2]})
+    paths: list[str | None] = [None if r == 3 else _npy_file(tmp_path / f"{r}.npy", a) for r, a in enumerate(arrays)]
+    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, files={"emb": forebay.index.File()})
+    plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
+    dec = forebay.Decoder("npy", column="emb")
     pipe = forebay.Pipeline(plan).lane(dec).to_numpy()
     b = pipe.batch_at(0)
     assert validate(pipe._outputs(), b) == []
@@ -161,9 +168,105 @@ def test_npy_arrays_decode_ragged_and_an_empty_row_is_null(tmp_path: Path) -> No
     for i, r in enumerate(rows):
         want = np.zeros((0, 2), np.int64) if r == 3 else arrays[r]
         np.testing.assert_array_equal(b["emb"][off[i]:off[i + 1]], want)  # (exact past 2**53)
-    np.testing.assert_array_equal(b[is_null_of("emb")], rows == 3)
-    with pytest.raises(ValueError, match="not a NumPy dtype"):
+    np.testing.assert_array_equal(b[is_null_of("emb")], (rows == 3) | (rows == 0))  # (row 0: no rows, no bytes)
+    with pytest.raises(ValueError, match=r'unknown option "dtype"'):
+        forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb", options={"dtype": "int64"}))
+
+
+def test_npy_refuses_opaque_bytes_and_counts_a_part_row_corrupt(tmp_path: Path) -> None:
+    writer.write(str(tmp_path / "opaque"), {"emb": writer.Blob()}, [{"emb": [npy(np.zeros((2, 2), np.float32))]}])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "opaque")), global_batch_size=1, seed=0)
+    with pytest.raises(ValueError, match=r'column "emb" has no kind: index its .npy files with forebay.index.files or '
+                                         r'forebay.index.table'):
         forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
+    rows = [np.full((1 + r % 3, 2), r, np.float32).tobytes() for r in range(8)]
+    rows[5] = rows[5][:-4]  # (not whole rows)
+    kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 2))
+    writer.write(str(tmp_path / "rows"), {"emb": writer.Blob()}, [{"emb": rows}], kinds={"emb": kind})
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "rows")), global_batch_size=8, seed=0,
+                        shuffle=forebay.Shuffle.NONE)
+    with pytest.warns(RuntimeWarning, match="failed to read or decode"):
+        _, b = next(iter(forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb")).to_numpy()))
+    assert b["failures"] == 1
+    off = np.asarray(b[offsets_of("emb")])
+    for i, r in enumerate(np.asarray(b["row"]).tolist()):
+        assert r != 5
+        np.testing.assert_array_equal(b["emb"][off[i]:off[i + 1]], np.full((1 + r % 3, 2), r, np.float32))
+
+
+def test_npy_headers_of_every_version_parse_and_bad_ones_are_refused() -> None:
+    from forebay import _forebay
+
+    a = np.arange(6, dtype="<u2").reshape(3, 2)
+    for v in ((1, 0), (2, 0), (3, 0)):
+        b = io.BytesIO()
+        np.lib.format.write_array(b, a, version=v)
+        raw = b.getvalue()
+        n = _forebay.npy_header_len(raw[:12])
+        assert _forebay.npy_header(raw) == ("<u2", "uint16", False, [3, 2], False, n, 12)
+        assert raw[n:] == a.tobytes()
+    with pytest.raises(ValueError, match="not a .npy array"):
+        _forebay.npy_header(b"\x89PNG\r\n\x1a\n" + bytes(100))
+    with pytest.raises(ValueError, match="truncated: it needs 128 bytes"):
+        _forebay.npy_header(npy(a)[:40])
+
+
+def test_indexed_npy_files_hold_exactly_their_data_as_ragged_rows(tmp_path: Path) -> None:
+    arrays = [np.full((r, 4), r, np.float32) for r in range(1, 6)]
+    paths = [_npy_file(tmp_path / f"{r}.npy", a, (1, 0) if r % 2 else (2, 0)) for r, a in enumerate(arrays)]
+    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, files={"emb": forebay.index.File()})
+    assert forebay.kinds.kinds(ix.dataset)["emb"] == forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32,
+                                                                       shape=(None, 4))
+    plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan).raw_bytes("emb").to_numpy().epoch(0)))
+    assert b["emb"] == [a.tobytes() for a in arrays]
+
+
+@pytest.mark.parametrize("bad, match", [
+    (np.zeros((2, 4), np.float64), r"1\.npy: float64 rows of shape \(4,\), but the column's first file .*0\.npy has "
+                                   r"float32 rows of shape \(4,\)"),
+    (np.zeros((2, 5), np.float32), r"1\.npy: float32 rows of shape \(5,\)"),
+    (np.asfortranarray(np.zeros((2, 4), np.float32)), r"1\.npy: an array in Fortran order"),
+    (np.zeros((2, 4), ">f4"), r"1\.npy: big-endian data \(>f4\)"),
+    (np.zeros((2, 4), "<c8"), r"1\.npy: dtype <c8 is not a number type"),
+    (b"not an array at all", r"1\.npy: not a \.npy array"),
+    (npy(np.zeros((2, 4), np.float32))[:-4], r"1\.npy: truncated: its header needs 160 bytes, the file has 156"),
+])
+def test_an_npy_file_unlike_the_columns_first_is_refused_at_index_time(tmp_path: Path, bad: Any, match: str) -> None:
+    first = _npy_file(tmp_path / "0.npy", np.zeros((3, 4), np.float32))
+    other = tmp_path / "1.npy"
+    if isinstance(bad, bytes):
+        other.write_bytes(bad)
+    else:
+        _npy_file(other, bad)
+    with pytest.raises(ValueError, match=r"forebay.index: column 'emb': .*" + match):
+        forebay.index.files(str(tmp_path / "ds"), [first, str(other)], column="emb")
+
+
+def _io(summary: str) -> tuple[int, float]:
+    """(requests, MB read) of a lane's IO summary."""
+    m = re.match(r"(\d+) reads \(\d+ parts, ([\d.]+) MB\)", summary)
+    assert m, summary
+    return int(m.group(1)), float(m.group(2))
+
+
+def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> None:
+    # 256 rows of 8 KiB in one local file, shuffled: rows of a step lie ~128 KiB apart, beyond a local file's
+    # 16 KiB gap, so an epoch reads about the rows' bytes; a 4 MiB gap merges each step into one read of most of
+    # the file (a few steps past the epoch are read ahead too).
+    data = [np.full((2048,), r, np.float32) for r in range(256)]
+    writer.write(str(tmp_path / "ds"), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None,))}, [{"emb": data}])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=16, seed=0)
+    dec = forebay.Decoder("npy", column="emb")
+    got = {}
+    for kb in (None, 4096):
+        p = forebay.Pipeline(plan).lane(dec).tuned(forebay.Tuning(io=forebay.tuning.IO(coalesce_kb=kb))).to_numpy()
+        rows = [int(r) for _, b in p.epoch(0) for r in np.asarray(b["row"])]
+        assert sorted(rows) == list(range(256))
+        got[kb] = _io(p.stats()["io"][0])
+    (n_local, mb_local), (n_wide, mb_wide) = got[None], got[4096]
+    assert n_local > 150 and mb_local < 4.0, got
+    assert n_wide < n_local / 10 and mb_wide > 5 * mb_local, got
 
 
 def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:

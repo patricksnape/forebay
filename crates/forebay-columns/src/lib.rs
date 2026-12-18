@@ -6,8 +6,9 @@
 //!   booleans with nulls read in their own dtype, 0 at each null, with `valid`; floats with nulls read as
 //!   `float64` with NaN;
 //! - `("str", [str | None], nullable)`: strings (dictionary-encoded and large strings included);
-//! - `("list", dtype, values, offsets, nullable[, valid])`: lists of a primitive (offsets: int64, one more than
-//!   rows; `valid` as for numbers, when written);
+//! - `("list", dtype, values, offsets, nullable[, valid[, item_valid]])`: lists of a primitive (offsets: int64, one
+//!   more than rows; `valid` as for numbers, when written; `item_valid` one byte per value, 0: a null item, 0
+//!   beneath it). A list read with null items has `valid` None and `item_valid`;
 //! - `("strs", [[str | None] | None], nullable)`: lists of strings, such as several captions per row;
 //! - `("blob", data, offsets, nullable)`: binary values (offsets: int64; written only).
 use arrow::array::{
@@ -192,6 +193,19 @@ pub fn to_python<'py>(
         )));
     };
     let ob: Vec<u8> = offsets.iter().flat_map(|x| x.to_le_bytes()).collect();
+    if let Some(n) = values.logical_nulls().filter(|n| n.null_count() > 0) {
+        let items: Vec<u8> = n.iter().map(u8::from).collect();
+        return (
+            "list",
+            dt,
+            PyBytes::new(py, vb),
+            PyBytes::new(py, &ob),
+            nullable,
+            py.None(),
+            PyBytes::new(py, &items),
+        )
+            .into_pyobject(py);
+    }
     (
         "list",
         dt,
@@ -243,7 +257,7 @@ fn prim_from(dt: &str, b: &[u8]) -> PyResult<ArrayRef> {
     })
 }
 
-/// The optional validity mask at `index` of a column tuple (bytes, one per row; absent or None: no nulls).
+/// The optional validity mask at `index` of a column tuple (bytes, one per row or list value; absent or None: no nulls).
 fn validity(c: &Bound<'_, PyTuple>, index: usize) -> PyResult<Option<arrow::buffer::NullBuffer>> {
     if c.len() <= index {
         return Ok(None);
@@ -293,6 +307,19 @@ pub fn from_python(name: &str, c: &Bound<'_, PyTuple>) -> PyResult<(ArrayRef, bo
             let vb: Vec<u8> = c.get_item(2)?.extract()?;
             let ob: Vec<u8> = c.get_item(3)?.extract()?;
             let values = prim_from(&dt, &vb)?;
+            let items = validity(c, 6)?;
+            let held = items.is_some();
+            let values = match items {
+                Some(nb) => arrow::array::make_array(
+                    values
+                        .to_data()
+                        .into_builder()
+                        .nulls(Some(nb))
+                        .build()
+                        .map_err(err)?,
+                ),
+                None => values,
+            };
             let offs: Vec<i32> = offsets_i64(&ob)
                 .into_iter()
                 .map(i32::try_from)
@@ -302,7 +329,7 @@ pub fn from_python(name: &str, c: &Bound<'_, PyTuple>) -> PyResult<(ArrayRef, bo
                         "a list column holds more than 2^31 - 1 values in all; split the dataset",
                     )
                 })?;
-            let field = Arc::new(Field::new("item", values.data_type().clone(), false));
+            let field = Arc::new(Field::new("item", values.data_type().clone(), held));
             let l = ListArray::try_new(
                 field,
                 arrow::buffer::OffsetBuffer::new(offs.into()),

@@ -141,8 +141,8 @@ several directories pool with `report OUT MORE ...`.
 | `patches-cpu` | `patches` on a CPU pipeline |
 | `zarr` | `.windows()` of a Zarr v3 array, decoded pool at 256 MiB, host |
 | `vlm` | `.lane(forebay.Decoder("image_tiles"))` with the chat list fields, GPU |
-| `npy` | `.lane(forebay.Decoder("npy"))`: ragged float32 arrays, with a scalar field, GPU |
-| `npy-replace` | `npy` with every 100th blob unparseable, replaced whole |
+| `npy` | `.lane(forebay.Decoder("npy"))`: ragged float32 arrays stored as raw rows (the kind `(None, 16)`), with a scalar field, GPU |
+| `npy-replace` | `npy` with every 100th blob 4 bytes short of whole rows, replaced whole |
 | `pointcloud` | `.lane(forebay.Decoder("pointcloud", options={"intensity": True}))`: binary PLY, GPU |
 | `video` | `.video(frames=16, decode=forebay.VideoDecode.NVDEC)` of synthetic H.264 clips, GPU |
 | `video-cpu` | `video` decoded by libavcodec on a CPU pipeline |
@@ -154,7 +154,7 @@ The failure workloads fail about 1% of their samples at fixed rows, except `audi
 
 ## Which workloads exercise which code
 
-Derived from the module imports in `crates/forebay-engine/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
+Derived from the module imports in `crates/forebay-augment/src`, `crates/forebay-image/src`, `crates/forebay-video/src`, `crates/forebay-runtime/src` and `crates/forebay-pipeline/src`, the bindings in `python/src`, the lane dispatch
 in `Pipeline._iterate` and `forebay.python_stage.iter_python`, and the stage dispatch in `Pipeline.transform`. A
 change to a row's code needs a check of every workload in that row. `image*` stands for every workload whose name
 starts with `image`, and so on.
@@ -162,45 +162,47 @@ starts with `image`, and so on.
 | Code | Workloads |
 |---|---|
 | `Pipeline._timed`, `_pipelined`, `steps()`, the stats and the outer loop | every workload |
-| `Pipeline._iter_tokens`; `python/src/tokens.rs`; engine `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
+| `Pipeline._iter_tokens`; `python/src/tokens.rs`; `forebay-tokens` `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
 | plan `packing.rs` | `tokens-packed` |
-| `Pipeline._iter_tensors`; `TensorLane`; engine `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric`; `tensor::manifest_locs`: `tokens`, `tokens-packed` too |
-| `Pipeline._iter_image`; `ImageLane`; engine `image.rs` | `image*` |
+| `Pipeline._iter_tensors`; `TensorLane`; `forebay-tensor` `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric` |
+| `forebay-runtime` `rows.rs` `manifest_locs` | `tensor-*`, `image-tensor`, `image-geometric`, `tokens`, `tokens-packed` |
+| `Pipeline._iter_image`; `ImageLane`; `forebay-image` `image.rs` | `image*` |
 | `forebay-gpu` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
-| `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images) | `image*` |
-| engine `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
+| `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images), `forebay_codec::libav` (`decode_avif_rgb`) | `image*` |
+| `forebay-image` `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
 | `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
 | `Pipeline._iter_joined`, `_lane_subs`; `forebay-pipeline` `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |
 | `Pipeline.transform`, `forebay.sizing.fuse` | `image*` |
-| `forebay.augment.Augment`, `fused`; engine `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
-| `forebay.augment` `CpuAugmentExec`; `forebay-cpu` `augment.rs` | `image-cpu` |
-| `forebay.geometric.Geometric`; engine `geometric_exec.rs` | `image-geometric` |
-| `forebay.Kernel`, `Pipeline.kernel`; engine `kernel_exec.rs` | `image-kernel` |
-| engine `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
-| `forebay.offsets`, `Pipeline.offsets`; engine `offsets.rs` | `tensor-offsets` |
-| `Pipeline._iter_audio`; `AudioLane`; engine `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
-| `Pipeline._iter_patches`; `PatchLane`; engine `patch.rs` | `patches*` |
-| `Pipeline._iter_video`; `VideoLane`; engine `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
+| `forebay.augment.Augment`, `fused`; `forebay-augment` `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
+| `forebay.augment` `CpuAugmentExec`; `forebay-augment` `augment.rs` | `image-cpu` |
+| `forebay.geometric.Geometric`; `forebay-augment` `geometric_exec.rs` | `image-geometric` |
+| `forebay.Kernel`, `Pipeline.kernel`; `forebay-augment` `kernel_exec.rs` | `image-kernel` |
+| `forebay-augment` `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
+| `forebay.offsets`, `Pipeline.offsets`; `forebay-augment` `offsets.rs` | `tensor-offsets` |
+| `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
+| `Pipeline._iter_patches`; `PatchLane`; `forebay-image` `patch.rs` | `patches*` |
+| `Pipeline._iter_video`; `VideoLane`; `forebay-video` `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
-| engine `video_cpu.rs` (libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
+| `forebay-video` `video_cpu.rs` and `forebay_codec::libav` (`CpuDecoder`: libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
+| `forebay-core` `simd.rs` (`multiversion!`: the instruction set of the CPU stages and the video colour conversion) | `image-cpu`, `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
-| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers), `tuning.rs`, `trace.rs` (spans) | every workload |
+| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`, `size_columns`), `tuning.rs`, `trace.rs` (spans) | every workload |
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
-| engine `decode/npy.rs` / `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
-| `forebay.windows`; `WindowLane`; engine `zarr.rs` | `zarr` |
+| `forebay-tensor` `npy.rs` / `forebay-image` `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
+| `forebay.windows`; `WindowLane`; `forebay-zarr` `zarr.rs` | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
 | `forebay-runtime` `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
 | `forebay-source` `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
 | replacement of failed examples (`forebay-source` `example.rs` policy applied) | `*-replace` |
 | `forebay._forebay.inject_failures` (`forebay-runtime` `debug.rs`) | `patches-replace`, `video-replace` |
-| engine `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
-| engine `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
-| engine `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
+| `forebay-runtime` `device.rs`: pooled device buffers, DLPack export | every GPU workload but `npy*`, `pointcloud`, `vlm` (their lane hands host arrays to the output library) |
+| `forebay-runtime` `device.rs`: `field_batch`, `field_tensors` (fields gathered by a lane) | `image-fields`, `tensor-lists` |
+| `forebay-runtime` `device.rs`: `gather_fields` (`FieldGather`, list fields gathered by delivered rows) | `fields-lists`, `vlm` |
 | `forebay-runtime` `footprint.rs` | `tensor-*`, `image*`, `audio-*`, `patches*`, `video*` |
 | `forebay-codec` root (FBZC) and `blosc` | `tensor-fbzc`, `tensor-cpu`, `patches*`, `zarr` |
 | `forebay-io` scheduler and transport | every workload but `fields` and `fields-lists`, which read no blobs |

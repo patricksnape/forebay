@@ -1,13 +1,15 @@
 //! forebay's services for engines: the building blocks an engine reuses rather than writes again. Row planning and
-//! reads ([`rows`], [`group`]), window reads ([`window_io`]), the decoded pool ([`decoded_pool`]), the cache of a
-//! remote dataset's reads ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]),
-//! what a source holds while it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`]),
-//! the debug switches and test fault injection ([`debug`]) and the engine of a CPU decoder ([`decode`]: `ItemEngine<D>`).
+//! reads ([`rows`], [`group`]), window reads ([`window_io`]), batch delivery on the device or host with the batch's
+//! dataset fields ([`device`]), the decoded pool ([`decoded_pool`]), the cache of a remote dataset's reads
+//! ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]), what a source holds while
+//! it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`]), the debug switches and test
+//! fault injection ([`debug`]) and the engine of a CPU decoder ([`decode`]: `ItemEngine<D>`).
 pub mod dataset;
 pub mod debug;
 #[doc(hidden)]
 pub mod decode;
 pub mod decoded_pool;
+pub mod device;
 pub mod footprint;
 #[doc(hidden)]
 pub mod group;
@@ -18,6 +20,17 @@ pub mod tuning;
 pub mod window_io;
 
 pub use tuning::{CacheStore, Tuning};
+
+/// The two columns that hold blob column `column`'s per-row `(width, height)`: `<column>_width` and
+/// `<column>_height` when the dataset has both, else `width` and `height` when it has both (the names a dataset
+/// with one sized column uses), else `None`. `has` says whether the dataset has a column.
+pub fn size_columns(column: &str, has: impl Fn(&str) -> bool) -> Option<(String, String)> {
+    let own = (format!("{column}_width"), format!("{column}_height"));
+    if has(&own.0) && has(&own.1) {
+        return Some(own);
+    }
+    (has("width") && has("height")).then(|| ("width".to_string(), "height".to_string()))
+}
 
 /// This lane's data-parallel slice: rank `rank` of `size` reads `local` consecutive items of every
 /// global step (the planner's global batch is `local * size`; world-size invariant sharding).
@@ -86,6 +99,43 @@ pub fn epochs_of(
     }
 }
 
+/// A lane's plan and window plan, kept to report each batch's epochs and real items (the batch carries them, so
+/// the consumer asks no planner of its own).
+pub struct BatchEpochs<U: forebay_plan::Units> {
+    pub plan: std::sync::Arc<forebay_plan::Plan<U>>,
+    pub window: Option<std::sync::Arc<forebay_plan::WindowPlan>>,
+    /// Items per step over every rank.
+    pub global_batch: u64,
+    pub rank: Rank,
+}
+
+impl<U: forebay_plan::Units> BatchEpochs<U> {
+    /// The epoch of each stream position.
+    pub fn epochs(&self, positions: &[u64]) -> Vec<u32> {
+        epochs_of(
+            self.window.as_deref(),
+            |p| self.plan.epoch_of(p),
+            self.global_batch,
+            positions,
+        )
+    }
+
+    /// Step `s` was delivered (see [`release_delivered`]).
+    pub fn delivered(&self, s: u64) {
+        release_delivered(self.window.as_deref(), s);
+    }
+
+    /// This rank's real items in step `s`.
+    pub fn valid(&self, s: u64) -> u64 {
+        valid_items(
+            self.window.as_deref(),
+            |s, d, r| self.plan.valid(s, d, r),
+            self.rank,
+            s,
+        )
+    }
+}
+
 /// The plan positions of dataset row `row` in each of `epochs`: the uses of every unit of the row
 /// (the units whose sample it is), in order, as (epoch, position). The inverse of the plan's
 /// position -> item, O(1) per use. None: the plan is not a function of the position (an explicit
@@ -120,6 +170,8 @@ impl Rank {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("cuda: {0}")]
+    Cuda(#[from] cudarc::driver::DriverError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("read: {0}")]

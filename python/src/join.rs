@@ -4,10 +4,13 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use forebay_engine::{Error, ImageBatch, ImageLane as Lane, TensorBatch, TensorLane as TLane};
+use forebay_image::image::{ImageBatch, ImageLane as Lane};
 use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
-use forebay_source::{Branch, BranchOf, Export, Feed, Group, Recovery, Tap, fanout};
+use forebay_source::{
+    Branch, BranchOf, Decision, Export, Feed, Group, Recovery, Staged, Stop, Tap, fanout,
+};
+use forebay_tensor::tensor::{TensorBatch, TensorLane as TLane};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -54,7 +57,7 @@ impl JoinFeed {
         &self,
         mut check: RowFeed,
         feed: RowFeed,
-    ) -> forebay_engine::Result<Tap<RowFeed>> {
+    ) -> forebay_runtime::Result<Tap<RowFeed>> {
         let g = check.take_group()?;
         let mut st = self.state.lock().unwrap();
         match &st.first {
@@ -69,7 +72,7 @@ impl JoinFeed {
                     && f.selection.rows() == g.selection.rows()
                     && f.selection.positions() == g.selection.positions();
                 if !same {
-                    return Err(Error::Other(format!(
+                    return Err(forebay_runtime::Error::Other(format!(
                         "join: a lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",
                         g.step,
                         g.selection.rows(),
@@ -80,7 +83,10 @@ impl JoinFeed {
             }
         }
         st.taps.pop_front().ok_or_else(|| {
-            Error::Other(format!("join: more lanes than the feed's {}", st.branches))
+            forebay_runtime::Error::Other(format!(
+                "join: more lanes than the feed's {}",
+                st.branches
+            ))
         })
     }
 }
@@ -110,20 +116,90 @@ enum Part {
 }
 
 impl Export<Parts> for ImageBatch {
-    type Error = Error;
+    type Error = forebay_image::Error;
 
-    fn export(self, out: &mut Parts) -> forebay_engine::Result<()> {
+    fn export(self, out: &mut Parts) -> forebay_image::Result<()> {
         out.0.push(Part::Image(self));
         Ok(())
     }
 }
 
 impl Export<Parts> for TensorBatch {
-    type Error = Error;
+    type Error = forebay_tensor::Error;
 
-    fn export(self, out: &mut Parts) -> forebay_engine::Result<()> {
+    fn export(self, out: &mut Parts) -> forebay_tensor::Result<()> {
         out.0.push(Part::Tensor(self));
         Ok(())
+    }
+}
+
+/// A joined lane's error: an image lane's or a tensor lane's, displayed as the lane's own.
+#[derive(Debug)]
+enum LaneError {
+    Image(forebay_image::Error),
+    Tensor(forebay_tensor::Error),
+}
+
+impl std::fmt::Display for LaneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LaneError::Image(e) => e.fmt(f),
+            LaneError::Tensor(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<forebay_image::Error> for LaneError {
+    fn from(e: forebay_image::Error) -> Self {
+        LaneError::Image(e)
+    }
+}
+
+impl From<forebay_tensor::Error> for LaneError {
+    fn from(e: forebay_tensor::Error) -> Self {
+        LaneError::Tensor(e)
+    }
+}
+
+/// A step every example of which failed (`forebay_source::Error::Lost`), as an image lane reports it.
+impl From<forebay_source::Error> for LaneError {
+    fn from(e: forebay_source::Error) -> Self {
+        LaneError::Image(e.into())
+    }
+}
+
+/// A lane's branch with its errors as [`LaneError`]s, so lanes of different error types share one join.
+struct Lift<B>(B);
+
+impl<B: Branch<Parts>> Branch<Parts> for Lift<B>
+where
+    LaneError: From<B::Error>,
+{
+    type Error = LaneError;
+
+    fn stage(&mut self) -> Result<Staged<'_>, LaneError> {
+        Ok(self.0.stage()?)
+    }
+
+    fn resolve_into(
+        &mut self,
+        d: Decision<'_>,
+        cx: &mut Recovery,
+        out: &mut Parts,
+    ) -> Result<(), LaneError> {
+        Ok(self.0.resolve_into(d, cx, out)?)
+    }
+
+    fn retire(&mut self) {
+        self.0.retire();
+    }
+
+    fn stop_handle(&self) -> Stop {
+        self.0.stop_handle()
+    }
+
+    fn finish(&mut self) -> Result<(), LaneError> {
+        Ok(self.0.finish()?)
     }
 }
 
@@ -144,8 +220,8 @@ enum Guard<'a> {
 
 #[allow(clippy::large_enum_variant)]
 enum Adapter<'a> {
-    Image(BranchOf<'a, Lane>),
-    Tensor(BranchOf<'a, TLane>),
+    Image(Lift<BranchOf<'a, Lane>>),
+    Tensor(Lift<BranchOf<'a, TLane>>),
 }
 
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
@@ -232,31 +308,33 @@ impl Join {
                         LaneLock::Tensor(m) => Guard::Tensor(m.lock().unwrap()),
                     })
                     .collect();
-                let closed =
-                    |kind: &str| Error::Other(format!("forebay: the {kind} lane is closed"));
+                let closed = |kind: &str| format!("forebay: the {kind} lane is closed");
                 let mut adapters: Vec<Adapter<'_>> = guards
                     .iter_mut()
                     .map(|g| {
                         Ok(match g {
-                            Guard::Image(l) => Adapter::Image(BranchOf::new(
-                                l.as_mut().ok_or_else(|| closed("image"))?,
-                            )),
-                            Guard::Tensor(l) => Adapter::Tensor(BranchOf::new(
-                                l.as_mut().ok_or_else(|| closed("tensor"))?,
-                            )),
+                            Guard::Image(l) => Adapter::Image(Lift(BranchOf::new(
+                                l.as_mut()
+                                    .ok_or_else(|| forebay_image::Error::Other(closed("image")))?,
+                            ))),
+                            Guard::Tensor(l) => {
+                                Adapter::Tensor(Lift(BranchOf::new(l.as_mut().ok_or_else(
+                                    || forebay_tensor::Error::Other(closed("tensor")),
+                                )?)))
+                            }
                         })
                     })
-                    .collect::<Result<_, Error>>()?;
-                let mut list: Vec<&mut dyn Branch<Parts, Error = Error>> = adapters
+                    .collect::<Result<_, LaneError>>()?;
+                let mut list: Vec<&mut dyn Branch<Parts, Error = LaneError>> = adapters
                     .iter_mut()
                     .map(|a| match a {
-                        Adapter::Image(b) => b as &mut dyn Branch<Parts, Error = Error>,
-                        Adapter::Tensor(b) => b as &mut dyn Branch<Parts, Error = Error>,
+                        Adapter::Image(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
+                        Adapter::Tensor(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                     })
                     .collect();
                 let mut out = Parts(Vec::with_capacity(list.len()));
                 let joined = join.step(list.as_mut_slice(), &mut out)?;
-                Ok::<_, forebay_pipeline::join::Error<Error>>((joined, out))
+                Ok::<_, forebay_pipeline::join::Error<LaneError>>((joined, out))
             })
             .map_err(err)?;
         let parts = parts

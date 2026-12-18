@@ -776,7 +776,8 @@ class Codec(Option):
     RAW = "raw"
     """Raw tensor bytes; the `Kind`'s `dtype` and `shape` give the layout."""
     NPY = "npy"
-    """NumPy `.npy` file."""
+    """A NumPy `.npy` file, header included. `forebay.index.files` and `forebay.index.table` index whole `.npy`
+    files as `RAW` rows instead, reading each header once."""
     H264 = "h264"
     """H.264 video."""
     HEVC = "hevc"

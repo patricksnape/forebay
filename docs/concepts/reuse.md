@@ -44,13 +44,13 @@ plan alone, with no IO and no GPU:
 
 ```text
 plan              uses  rows  reads  MB read
-global shuffle    1000   690    610    19.11
+global shuffle    1000   690    866     9.25
 window, reuse=1   1000   686     14    17.17
 window, reuse=3   1000   655      5     6.07
 ```
 
 The global shuffle reads each use separately. The scheduler merges a few neighbouring reads, which leaves
-610 requests for 1,000 uses. A window with `reuse=1` reads in blocks, so it needs only 14 requests, but it
+866 requests for 1,000 uses. A window with `reuse=1` reads in blocks, so it needs only 14 requests, but it
 reads a row again for each repeated use. With `reuse=3`, the repeated owl uses come from the pool: 5
 requests, and a third of the bytes.
 

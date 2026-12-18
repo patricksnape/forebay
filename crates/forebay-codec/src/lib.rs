@@ -1,5 +1,6 @@
 //! forebay's codecs: the crate root is FBZC (below), [`blosc`] the Blosc frames, `image` (feature `image`) crop-aware
-//! JPEG and lossless image decoding, [`audio`] audio decode and resampling, [`pack`] JPEG packs.
+//! JPEG and lossless image decoding, [`audio`] audio decode and resampling, [`pack`] JPEG packs, [`npy`] NumPy `.npy`
+//! headers, `libav` (feature `libav`) in-process libavcodec decoding (video access units, AVIF still images).
 //!
 //! FBZC: forebay's blob codec. A reversible filter, then the filtered bytes as independent zstd
 //! frames of `chunk` bytes, so a GPU (nvCOMP) or several CPU threads decompress chunks in parallel.
@@ -35,6 +36,9 @@ pub mod audio;
 pub mod blosc;
 #[cfg(feature = "image")]
 pub mod image;
+#[cfg(feature = "libav")]
+pub mod libav;
+pub mod npy;
 pub mod pack;
 
 use std::ops::Range;

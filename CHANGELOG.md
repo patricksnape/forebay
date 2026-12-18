@@ -20,7 +20,9 @@ All notable changes to forebay are recorded here. The format follows
   `item_at` and `batch_at`. A decoder declares fixed, ragged and nullable outputs; a ragged output arrives as its rows
   end to end beside `forebay.keys.offsets_of(name)` (`B + 1` offsets) and `forebay.keys.length_of(name)`.
   `forebay.Decoder.available()` lists the build's decoders: `pointcloud` (binary little-endian PLY, ragged float32
-  points) and `npy` (NumPy arrays, the first axis ragged). Unstable until 0.1.
+  points) and `npy` (raw rows, the first axis ragged, as the column's kind gives them: `.npy` files indexed by
+  `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column; no
+  options). A decoder gets its column's kind from the dataset's manifest. Unstable until 0.1.
 - The guide "Writing a lane for a new data type" shows how to add a decoder: the `CpuDecoder` trait of the
   `forebay-source` crate (forebay's neutral source interface), with the `forebay-pointcloud` crate as the worked
   example. Unstable until 0.1.
@@ -243,6 +245,24 @@ All notable changes to forebay are recorded here. The format follows
 - The API reference is grouped by task, its signatures wrap to one parameter per line, and the main classes and
   methods each open with a short example. The docstrings, and so `help()`, read the same way. Code samples in the
   documentation fit the page at 80 columns.
+- Performance: the `npy` decoder reads a column's rows as its kind gives them, with no header to parse per item,
+  and copies each item's bytes whole: 297k -> 311k samples/s and 16.1 -> 13.4 us of CPU per sample, and 289k ->
+  304k/s for its replacement workload, warm (Ryzen 5 3600, RTX 2060 SUPER, 32 GB). `forebay.Decoder("npy",
+  column=)` takes no options: a column of `.npy` files is indexed with `forebay.index.files` or `forebay.index.table`,
+  or written as `forebay.writer.Tensor(dtype, (None, ...))`.
+- `forebay.index.files` and `forebay.index.table` index a column of whole `.npy` files as their arrays' data: each
+  header is read once, at index time, the manifest records the range of the data, and the column's kind is
+  `Kind(forebay.Codec.RAW, dtype, (None, *row))`. A file of another dtype or row shape than the column's first, in
+  Fortran order, big-endian, truncated or not a `.npy` array is refused at index time, and the error names it.
+- A `forebay.kinds.Kind`'s shape may be ragged in its first axis, `(None, 16)`: any number of rows of 16. The
+  manifest stores the ragged axis as a null item of the shape, and `writer.Tensor(dtype, (None, 16))` records that
+  shape in its column's kind (it recorded none). A `None` past the first axis, in a `Kind` or a `writer.Tensor`, is
+  refused.
+- Performance: the gap across which reads of one file or object merge comes from where the data is: 16 KiB for local
+  files and 256 KiB for remote stores (it was 256 KiB everywhere, 64 KiB in the image lane), for every lane;
+  `forebay.tuning.IO(coalesce_kb=)` overrides it. Shuffled small rows of a local file no longer read the bytes between
+  them: npy decode 142k -> 297k samples/s and its replacement workload 92k -> 290k/s warm, reading 2.6 KB per sample
+  instead of 44 KB, and the CPU patches lane 2.8k -> 3.0k/s (Ryzen 5 3600, RTX 2060 SUPER, 32 GB).
 - Images beside tensors are joined natively: both lanes take one plan's steps, and every step's failures are
   settled once across them, so an unreadable image is replaced, whole, in both lanes (counted once) instead of
   raising, and later samples keep their positions. An image beside other lanes (tensors, other image columns) keeps
@@ -524,6 +544,55 @@ All notable changes to forebay are recorded here. The format follows
   `decode_items_in` decodes into buffers a `Buffers` hands out (the engine's reuse the output buffers of steps the
   consumer has dropped), and leaves a failed item's rows in place for a replacement, which then copies each output
   once (`Decoded::clear_failed` clears them otherwise; `decode_batch` does both).
+- Batch delivery moves from `forebay-engine` to `forebay-runtime`: `forebay_engine::device::X` (`Device`, `DType`,
+  `BufferPool`, `DeviceTensor`, `HostTensor`, `BatchTensor`, `Imported`, `View`, `Memory`, `FieldColumn`,
+  `FieldList`, `gather_fields` and the rest of the module) is `forebay_runtime::device::X`, and `forebay_engine` no
+  longer re-exports these names at its root. Their errors are `forebay_runtime::Error`, which has a `Cuda` variant.
+- The tensor lane and the `npy` decoder move from `forebay-engine` to the new `forebay-tensor` crate:
+  `forebay_engine::tensor::X` (and the root's `TensorLane`, `TensorBatch`, `TensorConfig`, `TensorSpec`,
+  `TensorCodec`, `PreparedTensor`) is `forebay_tensor::tensor::X`, and `forebay_engine::decode::NPY` is
+  `forebay_tensor::npy::NPY`. The tensor lane's errors are `forebay_tensor::Error`. `forebay_engine::decode::BUILT_IN`
+  is gone: a build lists its decoders itself. The blob locations of a lane's columns are
+  `forebay_runtime::rows::manifest_locs`. `forebay-tensor` builds without the CUDA toolkit or FFmpeg and is in the
+  workspace's default members.
+- The token lane moves from `forebay-engine` to the new `forebay-tokens` crate: `forebay_engine::tokens::X` is
+  `forebay_tokens::tokens::X`, and its errors are `forebay_tokens::Error`. `forebay-tokens` builds without the CUDA
+  toolkit or FFmpeg and is in the workspace's default members.
+- The audio lane moves from `forebay-engine` to the new `forebay-audio` crate: `forebay_engine::audio::X` is
+  `forebay_audio::audio::X`, and its errors are `forebay_audio::Error`. `forebay-audio` builds without the CUDA toolkit
+  or FFmpeg and is in the workspace's default members. The plan helper that reports a batch's epochs and real items
+  is `forebay_runtime::BatchEpochs`.
+- The Zarr window lane moves from `forebay-engine` to the new `forebay-zarr` crate: `forebay_engine::zarr::X` is
+  `forebay_zarr::zarr::X`, and its errors are `forebay_zarr::Error`. `forebay-zarr` builds without the CUDA toolkit
+  or FFmpeg and is in the workspace's default members.
+- The libavcodec decoder of the video lane's CPU workers and the AVIF still-image decode move from `forebay-engine` to
+  `forebay-codec`, behind its new `libav` feature (FFmpeg's libavcodec): `forebay_engine::decode_avif_rgb` and
+  `decode_avif_planes_only` are `forebay_codec::libav::decode_avif_rgb` and `decode_avif_planes_only` (with the
+  `image` feature too), and the decoder is `forebay_codec::libav::CpuDecoder`. `forebay_engine::size_columns` is
+  `forebay_runtime::size_columns`.
+- The image lane, the patch lane and the `image_tiles` decoder move from `forebay-engine` to the new `forebay-image`
+  crate: `forebay_engine::image::X` (and the root's `ImageLane`, `ImageBatch`, `ImageConfig`, `ImageClips`,
+  `CenterResize`, `CropMode`, `Extra`, `ExtraCodec`, `Interp`, `JpegDecode`, `Resize`, `Source`) is
+  `forebay_image::image::X`, `forebay_engine::patch::X` is `forebay_image::patch::X`, and
+  `forebay_engine::decode::IMAGE_TILES` is `forebay_image::decode::IMAGE_TILES`. Their errors are
+  `forebay_image::Error`. `forebay_engine::quiesce` no longer stops the image lanes' GPU library decodes: call
+  `forebay_image::image::quiesce_gpu_decodes` after it. Like `forebay-engine`, `forebay-image` needs libjpeg-turbo
+  and FFmpeg and is not in the workspace's default members.
+- The video lane moves from `forebay-engine` to the new `forebay-video` crate: `forebay_engine::video::X` (and the
+  root's `VideoLane`, `VideoBatch`, `VideoConfig`, `VideoUnits`, `AudioOut`, `FeatOut`, `Crops`, `Facts`, `Short`,
+  `SourceKind`, `Spacing`) is `forebay_video::video::X`, and `forebay_engine::video_clip` and `video_color` are
+  `forebay_video::video_clip` and `video_color`. Its errors are `forebay_video::Error`. `forebay-video` needs FFmpeg
+  and is not in the workspace's default members. The run-time selection of CPU code's instruction set moves from
+  `forebay-cpu` to `forebay-core`: `forebay_cpu::simd::X` and `forebay_cpu::multiversion!` are `forebay_core::simd::X`
+  and `forebay_core::multiversion!`.
+- `forebay-cpu` is renamed `forebay-augment`, and the stage executors move into it from `forebay-engine`:
+  `forebay_cpu::X` is `forebay_augment::X`, and `forebay_engine::augment_exec`, `geometric_exec`, `kernel_exec`,
+  `offsets` and `quiesce` are `forebay_augment::augment_exec`, `geometric_exec`, `kernel_exec`, `offsets` and
+  `quiesce`. The executors' errors are `forebay_augment::Error`. `forebay-augment` builds without the CUDA toolkit
+  and is in the workspace's default members.
+- `forebay-engine` is removed: its lanes and executors are in the format crates and `forebay-augment`. Its root's
+  `Buf` and `Align` are `forebay_core::Buf` and `forebay_plan::Align`, and the `tensor_h2d` example (with the `crt`
+  feature) is `forebay-tensor`'s.
 - `to_torch` stages each host array it copies to the GPU (a decode lane's outputs, `.fields`, metadata it uploads, the
   geometric stage's parameters, a `.python` stage's arrays and tensors) in torch's pinned memory with a NumPy copy on
   the calling thread instead of `Tensor.pin_memory()`, whose OpenMP team spun on the CPUs the engine's threads need.

@@ -6,6 +6,7 @@ the single-process form."""
 import importlib.util
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -40,8 +41,9 @@ TORCHRUN = [sys.executable, "-m", "torch.distributed.run", "--nproc_per_node", "
 
 
 def _resumed_same(out: str, ranks: int) -> bool:
-    lines = [ln for ln in out.splitlines() if "same rows" in ln]
-    return len(lines) == ranks and all(ln.endswith("True") for ln in lines)
+    # (by match, not by line: torchrun can write two ranks' lines with no newline between them)
+    verdicts = re.findall(r"same rows[^:\n]*: (True|False)", out)
+    return len(verdicts) == ranks and all(v == "True" for v in verdicts)
 
 
 def _disjoint(out: str, ranks: int) -> bool:

@@ -77,6 +77,10 @@ class IO:
         part_mb: Split reads larger than this many MiB into parts fetched at the same time (default 8).
         max_inflight_mb: The most data requested but not yet received, in MiB (default 512). Set it to about the
             bandwidth multiplied by the round-trip time.
+        coalesce_kb: Merge reads of one file that are at most this many KiB apart into one request, which also reads
+            the bytes between them. The default is 16 for local files and 256 for remote stores, where each request
+            costs a round trip. Raise it for hard disks and network filesystems, where a seek costs more than
+            reading the gap.
         read_arena_mb: The host memory that each lane reads into, in MiB, allocated when the lane starts. By default
             it is sized from the batches in flight for local images and audio (32 to 256), and is 256 otherwise, or
             512 for `.python`. Window plans need at least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller
@@ -95,6 +99,7 @@ class IO:
     io_threads: int | None = None
     part_mb: float | None = None
     max_inflight_mb: float | None = None
+    coalesce_kb: float | None = None
     read_arena_mb: float | None = None
     inline_first: bool | None = None
     cache_mb: float | None = None
@@ -359,7 +364,9 @@ class Tuning:
         kw = dict(io_threads=io.io_threads, part_size=b(io.part_mb), chunk=b(te.chunk_mb),
                   local_staged=b(te.local_staged_mb), remote_staged=b(te.remote_staged_mb),
                   local_window=te.local_window, remote_window=te.remote_window, inline_first=io.inline_first,
-                  max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
+                  max_inflight_bytes=b(io.max_inflight_mb),
+                  coalesce_gap=None if io.coalesce_kb is None else int(io.coalesce_kb * 1024),
+                  staging_buffers=im.staging_buffers,
                   decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
                   gpu_huffman_px=im.gpu_huffman_px,
                   read_arena=b(io.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,

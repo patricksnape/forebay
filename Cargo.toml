@@ -13,15 +13,20 @@ members = [
     "crates/forebay-encode",
     "crates/forebay-codec",
     "crates/forebay-runtime",
-    "crates/forebay-engine",
-    "crates/forebay-cpu",
+    "crates/forebay-image",
+    "crates/forebay-video",
+    "crates/forebay-augment",
     "crates/forebay-source",
     "crates/forebay-pointcloud",
+    "crates/forebay-tensor",
+    "crates/forebay-tokens",
+    "crates/forebay-audio",
+    "crates/forebay-zarr",
     "crates/forebay-pipeline",
     "python",
 ]
 # The default build/test set needs no native libraries and no CUDA toolkit (forebay-gpu loads CUDA at run time).
-# Left out: the engine (FFmpeg, libjpeg-turbo), encode, columns and the Python extension.
+# Left out: forebay-video (FFmpeg), forebay-image (libjpeg-turbo, FFmpeg), encode, columns and the Python extension.
 default-members = [
     "crates/forebay-core",
     "crates/forebay-io",
@@ -31,10 +36,14 @@ default-members = [
     "crates/forebay-explain",
     "crates/forebay-gpu",
     "crates/forebay-codec",
-    "crates/forebay-cpu",
+    "crates/forebay-augment",
     "crates/forebay-source",
     "crates/forebay-runtime",
     "crates/forebay-pointcloud",
+    "crates/forebay-tensor",
+    "crates/forebay-tokens",
+    "crates/forebay-audio",
+    "crates/forebay-zarr",
     "crates/forebay-pipeline",
 ]
 
@@ -48,14 +57,14 @@ rust-version = "1.90"
 # Internal crates: one path + version each (crates.io needs a version on every dependency; all follow the
 # workspace version). Crates use `forebay-x = { workspace = true }`.
 [workspace.dependencies]
+forebay-augment = { path = "crates/forebay-augment", version = "=0.1.0-rc.3" }
 forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.3" }
 forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.3" }
 forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.3" }
 forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.3" }
-forebay-cpu = { path = "crates/forebay-cpu", version = "=0.1.0-rc.3" }
-forebay-engine = { path = "crates/forebay-engine", version = "=0.1.0-rc.3" }
 forebay-explain = { path = "crates/forebay-explain", version = "=0.1.0-rc.3" }
 forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.3" }
+forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.3" }
 forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.3" }
 forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.3" }
 forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.3" }
@@ -64,6 +73,11 @@ forebay-plan = { path = "crates/forebay-plan", version = "=0.1.0-rc.3" }
 forebay-runtime = { path = "crates/forebay-runtime", version = "=0.1.0-rc.3" }
 forebay-pointcloud = { path = "crates/forebay-pointcloud", version = "=0.1.0-rc.3" }
 forebay-source = { path = "crates/forebay-source", version = "=0.1.0-rc.3" }
+forebay-tensor = { path = "crates/forebay-tensor", version = "=0.1.0-rc.3" }
+forebay-tokens = { path = "crates/forebay-tokens", version = "=0.1.0-rc.3" }
+forebay-video = { path = "crates/forebay-video", version = "=0.1.0-rc.3" }
+forebay-audio = { path = "crates/forebay-audio", version = "=0.1.0-rc.3" }
+forebay-zarr = { path = "crates/forebay-zarr", version = "=0.1.0-rc.3" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
