@@ -57,7 +57,8 @@ if __name__ == "__main__":  # (the official module sets multiprocessing to spawn
     # (each sample is ~30 MB of float32 arrays: 16 x prefetch 2 x workers in shared memory; 12 workers
     # needed > 11 GB, and 6 plus forebay pushed the session into systemd-oomd: the sweep stops at 4)
     w, _ = _bench.best_workers(canonical, options=(2, 4), batches=20, warm=4)
-    primed = _bench.primed(asis, bake_dir)
+    # (the map stage takes torch tensors: prime the pipeline as it trains, on the GPU)
+    primed = _bench.primed(asis.to_torch("cuda:0"), bake_dir)
     _bench.warm(cap, bake_dir)
     _bench.compare("ava256", {f"official loader (workers {w})": lambda: canonical(w),
                               "forebay as-is (AVIF in zips)": forebay_run(asis),

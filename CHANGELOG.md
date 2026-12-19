@@ -611,6 +611,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.prime` transcodes AVIF images (they failed as "not a png"), with the decoder the image lanes use.
+- A JPEG primed as `forebay.Codec.JPEG` keeps its source's chroma subsampling. A 4:4:4 source was encoded 4:2:0,
+  which lost colour detail and could fail the prime's 30 dB verify.
 - Two pipelines over one remote dataset opened at different manifest versions at once (one built while a new
   version is published, or two built at the same time) each keep their own cache of remote reads
   (`forebay.tuning.IO(cache_mb=)`). The cache was chosen by the newest version any pipeline had opened, so the older

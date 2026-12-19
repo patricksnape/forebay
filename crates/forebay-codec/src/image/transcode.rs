@@ -1,5 +1,6 @@
-//! Image transcodes for priming: decode (JPEG, PNG, FBZC), resize, encode (JPEG, PNG, FBZC, or the raw planar
-//! output a deterministic lane would produce), all in Rust: libjpeg-turbo, zune-png and fast_image_resize.
+//! Image transcodes for priming: decode (JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000, FBZC), resize, encode (JPEG,
+//! PNG, FBZC, or the raw planar output a deterministic lane would produce), all in Rust: libjpeg-turbo, zune-png,
+//! libdav1d and fast_image_resize.
 //!
 //! Images become 8-bit RGB and resize by area averaging when shrinking (OpenCV's INTER_AREA; bilinear when growing). Masks keep
 //! what they store (gray, gray + alpha, RGB or RGBA; 8 or 16 bits per sample) and resize by nearest
@@ -41,7 +42,7 @@ fn is_fbzc(b: &[u8]) -> bool {
     crate::parse(b).is_ok()
 }
 
-/// (width, height) of a JPEG, PNG or FBZC image, from its header.
+/// (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image, from its header.
 pub fn size(data: &[u8]) -> Result<(u32, u32)> {
     if is_jpeg(data) {
         crate::image::jpeg_size(data)
@@ -53,12 +54,13 @@ pub fn size(data: &[u8]) -> Result<(u32, u32)> {
         crate::image::lossless_size(data, crate::image::Format::Auto)
     } else {
         Err(Error::Png(
-            "not a JPEG, PNG, WebP, TIFF, JPEG 2000 or FBZC image".into(),
+            "not a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image".into(),
         ))
     }
 }
 
-/// Decode a JPEG, PNG, WebP, TIFF, JPEG 2000 or FBZC image to packed 8-bit RGB: (pixels, width, height).
+/// Decode a JPEG, PNG, AVIF (with the `libav` feature), WebP, TIFF, JPEG 2000 or FBZC image to packed 8-bit RGB:
+/// (pixels, width, height).
 pub fn decode_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     if is_jpeg(data) {
         let mut out = Vec::new();
@@ -68,6 +70,18 @@ pub fn decode_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     }
     let (w, h) = size(data)?;
     let mut out = vec![0u8; (w * h * 3) as usize];
+    if crate::image::avif::is_avif(data) {
+        // (the decoder the image lanes use: libdav1d, then the AVIF's own colour conversion)
+        #[cfg(feature = "libav")]
+        {
+            crate::libav::decode_avif_rgb(data, &mut out).map_err(Error::Avif)?;
+            return Ok((out, w, h));
+        }
+        #[cfg(not(feature = "libav"))]
+        return Err(Error::Avif(
+            "decoding needs forebay-codec's libav feature (libdav1d)".into(),
+        ));
+    }
     let mut scratch = Vec::new();
     if is_fbzc(data) {
         fbzc_decode_rgb(data, &mut out, &mut scratch)?;
@@ -218,6 +232,29 @@ fn resize_rgb(rgb: Vec<u8>, (w, h): (u32, u32), (ow, oh): (u32, u32)) -> Result<
 
 /// Encode packed 8-bit RGB as a baseline 4:2:0 JPEG at `quality`.
 pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<Vec<u8>> {
+    encode_jpeg_as(rgb, width, height, quality, tj::TJSAMP_TJSAMP_420)
+}
+
+/// The chroma subsampling to encode a transcode of `data` with: a JPEG source's own (a 4:4:4 source keeps its
+/// colour detail), else 4:2:0.
+fn subsampling_of(data: &[u8]) -> i32 {
+    if is_jpeg(data)
+        && let Ok(h) = Decoder::new().and_then(|mut d| d.header(data))
+        && h.subsamp >= 0
+    {
+        return h.subsamp;
+    }
+    tj::TJSAMP_TJSAMP_420
+}
+
+/// Encode packed 8-bit RGB as a JPEG with libjpeg-turbo's chroma subsampling `subsamp` (`TJSAMP_*`).
+fn encode_jpeg_as(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: i32,
+    subsamp: i32,
+) -> Result<Vec<u8>> {
     // SAFETY: the handle is created, used and destroyed here; `rgb` holds width * height * 3 bytes (checked);
     // libjpeg-turbo allocates the output, which is copied out and freed with tjFree.
     unsafe {
@@ -242,7 +279,7 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<
             tj::TJPF_TJPF_RGB,
             &mut buf,
             &mut len,
-            tj::TJSAMP_TJSAMP_420,
+            subsamp,
             quality.clamp(1, 100),
             0,
         );
@@ -385,7 +422,7 @@ pub fn transcode(
     let (w, h) = size.unwrap_or((w0, h0));
     let rgb = resize_rgb(rgb, (w0, h0), (w, h))?;
     let data = match codec {
-        Codec::Jpeg { quality } => encode_jpeg(&rgb, w, h, quality)?,
+        Codec::Jpeg { quality } => encode_jpeg_as(&rgb, w, h, quality, subsampling_of(data))?,
         Codec::Png => encode_png(&rgb, w, h, ColorSpace::RGB, BitDepth::Eight)?,
         Codec::Fbzc { chunk, level } => crate::encode(
             &rgb,

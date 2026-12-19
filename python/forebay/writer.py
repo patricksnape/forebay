@@ -122,7 +122,8 @@ class Image:
         codec: `forebay.Codec.PNG` is lossless (a `Writer` takes 1 to 4 channels, 8 or 16 bits). `JPEG` is lossy
             (8-bit RGB). `FBZC` is lossless, decodable on the GPU, and takes 8-bit RGB. Masks support only `PNG`.
             `RAW` stores a deterministic lane's output tensor and needs `geometry`, which `prime_for` sets.
-        quality: The JPEG quality.
+        quality: The JPEG quality. A transcoded JPEG keeps its source's chroma subsampling (other sources get
+            4:2:0).
         chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
             decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
         short_side: The largest short side, in pixels. `None` sets no limit.
