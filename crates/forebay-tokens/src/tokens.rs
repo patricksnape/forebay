@@ -113,6 +113,14 @@ impl Steps {
         }
     }
 
+    /// The samples a training epoch delivers over every rank: one pass's (`Last::Drop`: its whole steps').
+    pub fn epoch_samples(&self) -> u64 {
+        match self.last {
+            Last::Drop => self.owned() * self.global,
+            _ => self.per_epoch,
+        }
+    }
+
     /// The global epoch of stream position `p`.
     pub fn epoch_of(&self, p: u64) -> u64 {
         match self.last {
@@ -1338,6 +1346,12 @@ impl TokenPlanner {
     /// The first step of epoch `e` ([`Steps::epoch_first_step`]).
     pub fn epoch_first_step(&self, e: u64) -> u64 {
         self.opened.steps.epoch_first_step(e)
+    }
+
+    /// The samples a training epoch delivers over every rank ([`Steps::epoch_samples`]): the same in every epoch,
+    /// fixed by the first pass (a packing plan's first packing).
+    pub fn epoch_samples(&self) -> u64 {
+        self.opened.steps.epoch_samples()
     }
 
     /// Real samples of this rank in step `t` ([`Steps::valid`]).

@@ -242,6 +242,16 @@ impl<U: Units> Plan<U> {
         (s.units[q as usize], s.copies[q as usize])
     }
 
+    /// The samples epoch `e` delivers over every rank: its items, less those `Last::Drop` leaves out of a whole
+    /// last batch.
+    pub fn epoch_samples(&self, e: u32) -> u64 {
+        let n = self.epoch_len(e);
+        match self.last {
+            Last::Drop => n / self.cfg.global_batch.max(1) * self.cfg.global_batch,
+            _ => n,
+        }
+    }
+
     /// First global position of epoch `e`.
     pub fn epoch_start(&self, e: u32) -> u64 {
         let mut s = self.starts.lock().unwrap();

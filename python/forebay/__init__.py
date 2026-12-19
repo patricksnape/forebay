@@ -5930,6 +5930,21 @@ class Pipeline:
         except Exception:  # noqa: BLE001 (planners without epoch steps)
             return int(planner.len)
 
+    def _steps(self, epoch: int = 0) -> int:
+        """The steps of training epoch `epoch`, exact (private until the Plan owns its units).
+
+        Budgets, window plans and packing vary them from epoch to epoch."""
+        return self.steps_per_epoch(epoch)
+
+    def _samples(self, epoch: int = 0) -> int:
+        """The samples of training epoch `epoch` over every rank, exact (private until the Plan owns its units).
+
+        Its real samples: a `Last.PARTIAL` end's padding, a `Last.DROP` end's dropped samples and a budget plan's
+        filler batches left out. Read from the plan alone."""
+        if "_planner" not in self._state:
+            self._state["_planner"] = self._planner()
+        return int(self._state["_planner"].epoch_samples(epoch))
+
     def steps_per_epoch(self, epoch: int = 0) -> int:
         """Return the number of steps in an epoch.
 

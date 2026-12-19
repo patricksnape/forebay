@@ -3922,6 +3922,15 @@ impl ImagePlanner {
         )
     }
 
+    /// The samples epoch `e` delivers over every rank (see forebay_runtime::epoch_samples).
+    pub fn epoch_samples(&self, e: u32) -> u64 {
+        forebay_runtime::epoch_samples(
+            self.model.window.as_deref(),
+            |e| self.plan().epoch_samples(e),
+            e,
+        )
+    }
+
     /// Step `s` was delivered (see forebay_runtime::release_delivered).
     pub fn delivered(&self, s: u64) {
         forebay_runtime::release_delivered(self.model.window.as_deref(), s);

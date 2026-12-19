@@ -74,6 +74,7 @@ def test_training_epochs_and_source_epochs(corpus: str, seed: int, source_epochs
     assert view["epoch"].tolist() == [e for e in range(3) for _ in range(n)]
     assert view["source_epoch"].reshape(3, n).tolist() == source_epochs
     assert view["real"].all() and view["source"].tolist() == [0] * 3 * n
+    assert [(pipe._steps(e), pipe._samples(e)) for e in range(3)] == [(n, n)] * 3  # (training epochs)
     spans = _bounds()
     seen: dict[int, list[int]] = {}
     for i in range(3 * n):

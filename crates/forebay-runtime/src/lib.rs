@@ -60,6 +60,19 @@ pub fn epoch_first_step(
     }
 }
 
+/// The samples epoch `e` delivers over every rank: a window plan's real uses, else the classic plan's
+/// ([`forebay_plan::Plan::epoch_samples`]).
+pub fn epoch_samples(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_samples: impl FnOnce(u32) -> u64,
+    e: u32,
+) -> u64 {
+    match window {
+        Some(wp) => wp.epoch_samples(e),
+        None => classic_samples(e),
+    }
+}
+
 /// Step `s` was delivered: a window plan frees the batches before it ([`forebay_plan::WindowPlan::
 /// release_before`]), so a long epoch keeps only the steps between delivery and read-ahead.
 pub fn release_delivered(window: Option<&forebay_plan::WindowPlan>, s: u64) {

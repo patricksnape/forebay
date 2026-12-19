@@ -452,6 +452,15 @@ impl RowSource {
         )
     }
 
+    /// The samples epoch `e` delivers over every rank (see [`crate::epoch_samples`]).
+    pub fn epoch_samples(&self, e: u32) -> u64 {
+        crate::epoch_samples(
+            self.window.as_ref().map(|(w, _)| &**w),
+            |e| self.plan.epoch_samples(e),
+            e,
+        )
+    }
+
     /// This rank's real items in step `s` (see crate::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
         crate::valid_items(

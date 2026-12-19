@@ -513,6 +513,13 @@ impl WindowPlan {
     }
 
     /// Epoch `e`'s statistics: composes the whole epoch (iteration composes only what it reads).
+    /// The real uses epoch `e` delivers over every rank (a `Last::Partial` end's padding left out).
+    pub fn epoch_samples(&self, e: u32) -> u64 {
+        (self.epoch_start(e)..self.epoch_start(e + 1))
+            .map(|s| self.valid(s, 1, 0))
+            .sum()
+    }
+
     pub fn epoch_stats(&self, e: u32) -> EpochStats {
         let ep = self.epoch(e);
         let mut p = ep.progress.lock().unwrap();

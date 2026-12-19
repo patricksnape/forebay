@@ -531,6 +531,12 @@ impl TokenPlanner {
         self.planner.epoch_first_step(e)
     }
 
+    /// The samples a training epoch delivers over every rank (every epoch's: fixed by the first pass).
+    #[allow(unused_variables)]
+    fn epoch_samples(&self, e: u64) -> u64 {
+        self.planner.epoch_samples()
+    }
+
     /// Real samples of step `step` on this rank: the local batch but in a `Last.PARTIAL` epoch's last step.
     fn valid(&self, step: u64) -> u64 {
         self.planner.valid(step)

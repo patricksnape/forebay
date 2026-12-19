@@ -1968,6 +1968,12 @@ impl ImagePlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// The samples epoch `e` delivers over every rank (its real items: a partial end's padding and a budget plan's
+    /// filler batches left out).
+    fn epoch_samples(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_samples(e))
+    }
+
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
     /// padded last step).
     fn valid(&self, py: Python<'_>, step: u64) -> u64 {
@@ -2427,6 +2433,12 @@ impl VideoPlanner {
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
+    }
+
+    /// The samples epoch `e` delivers over every rank (its real items: a partial end's padding and a budget plan's
+    /// filler batches left out).
+    fn epoch_samples(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_samples(e))
     }
 
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
@@ -3057,6 +3069,12 @@ impl TensorPlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// The samples epoch `e` delivers over every rank (its real items: a partial end's padding and a budget plan's
+    /// filler batches left out).
+    fn epoch_samples(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_samples(e))
+    }
+
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
     /// padded last step).
     fn valid(&self, py: Python<'_>, step: u64) -> u64 {
@@ -3395,6 +3413,12 @@ impl PatchPlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// The samples epoch `e` delivers over every rank (its real items: a partial end's padding and a budget plan's
+    /// filler batches left out).
+    fn epoch_samples(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_samples(e))
+    }
+
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
     /// padded last step).
     fn valid(&self, py: Python<'_>, step: u64) -> u64 {
@@ -3727,6 +3751,12 @@ impl RowSource {
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> PyResult<u64> {
         let src = self.src.get()?;
         Ok(py.detach(|| src.epoch_first_step(e)))
+    }
+
+    /// The samples epoch `e` delivers over every rank (its real items).
+    fn epoch_samples(&self, py: Python<'_>, e: u32) -> PyResult<u64> {
+        let src = self.src.get()?;
+        Ok(py.detach(|| src.epoch_samples(e)))
     }
 
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
@@ -4166,6 +4196,12 @@ impl AudioPlanner {
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
+    }
+
+    /// The samples epoch `e` delivers over every rank (its real items: a partial end's padding and a budget plan's
+    /// filler batches left out).
+    fn epoch_samples(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_samples(e))
     }
 
     /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's

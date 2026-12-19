@@ -922,6 +922,32 @@ impl AudioPlanner {
     }
 
     /// This rank's real items in step `s` (see forebay_runtime::valid_items).
+    /// The samples epoch `e` delivers over every rank: a budget plan's real items in the epoch's steps (filler
+    /// batches left out), else the plan's (see forebay_runtime::epoch_samples).
+    pub fn epoch_samples(&self, e: u32) -> u64 {
+        let m = &self.model;
+        if m.window.is_some() || m.budget.is_none() {
+            return forebay_runtime::epoch_samples(
+                m.window.as_deref(),
+                |e| m.plan.epoch_samples(e),
+                e,
+            );
+        }
+        let (a, b) = (self.epoch_first_step(e), self.epoch_first_step(e + 1));
+        (0..self.cfg.rank.size)
+            .map(|rank| {
+                let r = forebay_runtime::Rank {
+                    size: self.cfg.rank.size,
+                    rank,
+                };
+                step_items(m.plan.clone(), m.bucketed, m.budget.clone(), r, a)
+                    .take((b - a) as usize)
+                    .map(|(_, _, real)| real)
+                    .sum::<u64>()
+            })
+            .sum()
+    }
+
     pub fn valid(&self, s: u64) -> u64 {
         forebay_runtime::valid_items(
             self.model.window.as_deref(),

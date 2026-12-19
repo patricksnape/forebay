@@ -2373,6 +2373,15 @@ impl VideoPlanner {
         )
     }
 
+    /// The samples epoch `e` delivers over every rank (see forebay_runtime::epoch_samples).
+    pub fn epoch_samples(&self, e: u32) -> u64 {
+        forebay_runtime::epoch_samples(
+            self.model.window.as_ref().map(|(w, _)| &**w),
+            |e| self.model.plan.epoch_samples(e),
+            e,
+        )
+    }
+
     /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     pub fn valid(&self, s: u64) -> u64 {
         forebay_runtime::valid_items(
