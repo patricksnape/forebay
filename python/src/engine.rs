@@ -1221,6 +1221,100 @@ fn window_spec(
     }))
 }
 
+/// A window plan built once for a pipeline: the planners that preview it and the lanes that read it all take this
+/// one plan (`window_plan=`), so a preview, the delivered steps and every lane of a join compose the same batches.
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct WindowPlan(pub(crate) std::sync::Arc<forebay_plan::WindowPlan>);
+
+#[pymethods]
+impl WindowPlan {
+    /// The units (rows) the plan covers.
+    #[getter]
+    fn units(&self) -> u64 {
+        self.0.layout().units()
+    }
+
+    /// The stored bytes of each of the plan's blocks.
+    #[getter]
+    fn block_bytes(&self) -> Vec<u64> {
+        let l = self.0.layout();
+        (0..l.blocks()).map(|b| l.block_bytes(b)).collect()
+    }
+
+    /// Whether `other` is this very plan (not an equal one).
+    fn same(&self, other: PyRef<'_, WindowPlan>) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The local manifest directory of the dataset at `uri` (a remote dataset's is fetched).
+fn manifest_dir(
+    uri: &str,
+    endpoint: Option<&str>,
+    region: &str,
+    manifest: Option<&std::path::PathBuf>,
+) -> forebay_runtime::Result<std::path::PathBuf> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(forebay_runtime::dataset::Dataset::open(uri, endpoint, region, manifest, &rt)?.manifest)
+}
+
+/// Set a lane's window spec from the plan: the columns whose stored bytes size its windows (read from the manifest
+/// in `dir`), and the window plan the pipeline shares. Either without a window spec is an error.
+fn sized_window(
+    py: Python<'_>,
+    window: Option<&mut forebay_runtime::window_io::WindowSpec>,
+    columns: Option<Vec<String>>,
+    plan: Option<PyRef<'_, WindowPlan>>,
+    dir: impl FnOnce() -> forebay_runtime::Result<std::path::PathBuf> + Send,
+) -> PyResult<()> {
+    let Some(w) = window else {
+        if columns.is_some() || plan.is_some() {
+            return Err(PyValueError::new_err(
+                "window_columns and window_plan need a window plan (a StorageWindow or a rule)",
+            ));
+        }
+        return Ok(());
+    };
+    if let Some(c) = columns {
+        let bytes = py
+            .detach(|| forebay_runtime::window_io::column_bytes(&dir()?, &c))
+            .map_err(err)?;
+        w.unit_bytes = Some(std::sync::Arc::new(bytes));
+    }
+    if let Some(p) = plan {
+        w.plan = Some(p.0.clone());
+    }
+    Ok(())
+}
+
+/// [`sized_window`] for an image lane or planner: columns need a dataset's manifest (not a pack).
+fn image_window(
+    py: Python<'_>,
+    cfg: &mut forebay_image::image::ImageConfig,
+    columns: Option<Vec<String>>,
+    plan: Option<PyRef<'_, WindowPlan>>,
+) -> PyResult<()> {
+    let at = match &cfg.source {
+        forebay_image::image::Source::Manifest {
+            uri,
+            endpoint,
+            region,
+        } => Some((uri.clone(), endpoint.clone(), region.clone())),
+        _ => None,
+    };
+    if at.is_none() && columns.is_some() {
+        return Err(PyValueError::new_err(
+            "window columns: windows sized by named columns need a dataset's manifest",
+        ));
+    }
+    sized_window(py, cfg.window.as_mut(), columns, plan, move || {
+        let (uri, endpoint, region) = at.expect("checked above");
+        manifest_dir(&uri, endpoint.as_deref(), &region, None)
+    })
+}
+
 /// A lane's device from the Python argument: a CUDA ordinal, or None for the CPU.
 fn device_of(device: Option<usize>) -> forebay_runtime::device::Device {
     match device {
@@ -1419,7 +1513,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false, feed=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1473,7 +1567,8 @@ impl ImageLane {
         sample_buckets: Option<Vec<u32>>,
         blob: &str,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
-        window_lens: Option<Vec<u64>>,
+        window_columns: Option<Vec<String>>,
+        window_plan: Option<PyRef<'_, WindowPlan>>,
         jpeg_decode: &str,
         jpeg_share: f32,
         nvjpeg_lib: Option<std::path::PathBuf>,
@@ -1544,9 +1639,7 @@ impl ImageLane {
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
-        if let (Some(w), Some(l)) = (cfg.window.as_mut(), window_lens) {
-            w.unit_bytes = Some(std::sync::Arc::new(l));
-        }
+        image_window(py, &mut cfg, window_columns, window_plan)?;
         cfg.jpeg = match jpeg_decode {
             "cpu" => forebay_image::image::JpegDecode::Cpu,
             "gpu" => forebay_image::image::JpegDecode::Gpu,
@@ -1644,8 +1737,10 @@ impl ImageLane {
         }
         let shared = crate::join::shared(feed.as_ref(), report_failures)?;
         // (a later lane of a join reads the window plan its first lane built)
-        if let (Some(j), Some(w)) = (shared, cfg.window.as_mut()) {
-            w.plan = j.window();
+        if let (Some(j), Some(w)) = (shared, cfg.window.as_mut())
+            && let Some(p) = j.window()
+        {
+            w.plan = Some(p);
         }
         let lane = py
             .detach(|| {
@@ -1850,6 +1945,12 @@ pub struct ImagePlanner {
 
 #[pymethods]
 impl ImagePlanner {
+    /// The window plan the planner composes batches from: the one every planner and lane of the pipeline reads.
+    #[getter]
+    fn window_plan(&self) -> Option<WindowPlan> {
+        self.planner.window_plan().cloned().map(WindowPlan)
+    }
+
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
     /// makes its batches its own way (the caller walks the plan instead).
     fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
@@ -1885,7 +1986,7 @@ impl ImagePlanner {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None, pixels=None))]
+        groups=None, blob="image", tuning=None, window_columns=None, window_plan=None, gpu_pool_mb=0, pool_sizes=None, pixels=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1934,7 +2035,8 @@ impl ImagePlanner {
         groups: Option<Values<u32>>,
         blob: &str,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
-        window_lens: Option<Vec<u64>>,
+        window_columns: Option<Vec<String>>,
+        window_plan: Option<PyRef<'_, WindowPlan>>,
         gpu_pool_mb: usize,
         pool_sizes: Option<Vec<(u32, u32)>>,
         pixels: Option<(u32, String)>,
@@ -1986,9 +2088,7 @@ impl ImagePlanner {
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
-        if let (Some(w), Some(l)) = (cfg.window.as_mut(), window_lens) {
-            w.unit_bytes = Some(std::sync::Arc::new(l));
-        }
+        image_window(py, &mut cfg, window_columns, window_plan)?;
         cfg.blob = blob.into();
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
@@ -2934,6 +3034,12 @@ pub struct TensorPlanner {
 
 #[pymethods]
 impl TensorPlanner {
+    /// The window plan the planner composes batches from: the one every planner and lane of the pipeline reads.
+    #[getter]
+    fn window_plan(&self) -> Option<WindowPlan> {
+        self.planner.window_plan().cloned().map(WindowPlan)
+    }
+
     /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
     /// makes its batches its own way (the caller walks the plan instead).
     fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
@@ -2966,7 +3072,7 @@ impl TensorPlanner {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None,
+        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None,
         threads=0, nvcomp_lib=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -3001,7 +3107,8 @@ impl TensorPlanner {
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
-        window_lens: Option<Vec<u64>>,
+        window_columns: Option<Vec<String>>,
+        window_plan: Option<PyRef<'_, WindowPlan>>,
         threads: usize,
         nvcomp_lib: Option<String>,
     ) -> PyResult<Self> {
@@ -3040,9 +3147,19 @@ impl TensorPlanner {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.threads = threads;
         cfg.nvcomp_lib = nvcomp_lib.map(Into::into);
-        if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
-            w.unit_bytes = Some(std::sync::Arc::new(l));
-        }
+        let dir = (
+            cfg.uri.clone(),
+            cfg.endpoint.clone(),
+            cfg.region.clone(),
+            cfg.manifest.clone(),
+        );
+        sized_window(
+            py,
+            cfg.plan_window.as_mut(),
+            window_columns,
+            window_plan,
+            move || manifest_dir(&dir.0, dir.1.as_deref(), &dir.2, dir.3.as_ref()),
+        )?;
         let planner = py
             .detach(|| forebay_tensor::tensor::TensorPlanner::new(cfg))
             .map_err(err)?;
@@ -3748,7 +3865,7 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_lens=None, fields=None,
+        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None, fields=None,
         threads=0, nvcomp_lib=None, failed_step="raise", report_failures=false, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -3782,7 +3899,8 @@ impl TensorLane {
         order: Option<Py<EpochOrders>>,
         groups: Option<Values<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
-        window_lens: Option<Vec<u64>>,
+        window_columns: Option<Vec<String>>,
+        window_plan: Option<PyRef<'_, WindowPlan>>,
         fields: Option<FieldArgs<'_>>,
         threads: usize,
         nvcomp_lib: Option<String>,
@@ -3830,13 +3948,25 @@ impl TensorLane {
         cfg.threads = threads;
         cfg.nvcomp_lib = nvcomp_lib.map(Into::into);
         cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
-        if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
-            w.unit_bytes = Some(std::sync::Arc::new(l));
-        }
+        let dir = (
+            cfg.uri.clone(),
+            cfg.endpoint.clone(),
+            cfg.region.clone(),
+            cfg.manifest.clone(),
+        );
+        sized_window(
+            py,
+            cfg.plan_window.as_mut(),
+            window_columns,
+            window_plan,
+            move || manifest_dir(&dir.0, dir.1.as_deref(), &dir.2, dir.3.as_ref()),
+        )?;
         let shared = crate::join::shared(feed.as_ref(), report_failures)?;
         // (a later lane of a join reads the window plan its first lane built)
-        if let (Some(j), Some(w)) = (shared, cfg.plan_window.as_mut()) {
-            w.plan = j.window();
+        if let (Some(j), Some(w)) = (shared, cfg.plan_window.as_mut())
+            && let Some(p) = j.window()
+        {
+            w.plan = Some(p);
         }
         let lane = py
             .detach(|| {
@@ -4657,6 +4787,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DeviceView>()?;
     m.add_class::<ImageLane>()?;
     m.add_class::<ImagePlanner>()?;
+    m.add_class::<WindowPlan>()?;
     m.add_class::<AudioPlanner>()?;
     m.add_class::<VideoPlanner>()?;
     m.add_class::<TensorPlanner>()?;

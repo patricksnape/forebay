@@ -3770,6 +3770,11 @@ impl ImagePlanner {
         self.model.n_items
     }
 
+    /// The window plan the planner composes batches from (none: a classic plan).
+    pub fn window_plan(&self) -> Option<&Arc<forebay_plan::WindowPlan>> {
+        self.model.window.as_ref()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.model.n_items == 0
     }

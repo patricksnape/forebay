@@ -1367,6 +1367,40 @@ class StorageWindow:
     reuse: int = 4
     pool_mb: int = 256
     block_mb: int = 16
+    #: The columns whose stored bytes size the windows, set by `_sized_by` (private until the API switch). `None`
+    #: sizes them by the columns the pipeline reads; `()` infers them from the dataset (its only blob column).
+    _columns: tuple[str, ...] | None = field(default=None, repr=False)
+
+    def _sized_by(self, *columns: str) -> StorageWindow:
+        """This window plan, its windows sized by the stored bytes of `columns` whatever the pipeline reads.
+
+        With no column, the dataset's only blob column sizes them, and a dataset of several raises: the plan's
+        grouping then never depends on which sources a pipeline binds."""
+        return replace(self, _columns=tuple(columns))
+
+    def _columns_of(self, dataset: Dataset | Pack) -> tuple[str, ...] | None:
+        """The columns that size the windows over `dataset`, or `None`: the columns the pipeline reads.
+
+        Raises:
+            ValueError: The plan names no column and the dataset has several, or names a column the dataset does
+                not store."""
+        if self._columns is None:
+            return None
+        if not isinstance(dataset, Dataset):
+            raise ValueError("StorageWindow: windows sized by columns need a forebay.Dataset (a manifest)")
+        from forebay.tools.union import _read_manifest
+
+        _, _, meta = _read_manifest(dataset.uri, getattr(dataset, "endpoint", None))
+        blobs = [c for c in meta["blob_columns"] if not c.endswith("_index")]
+        if not self._columns:
+            if len(blobs) != 1:
+                raise ValueError(f"StorageWindow: the dataset stores the columns {blobs}, so the plan must name the "
+                                 "ones that size its windows")
+            return tuple(blobs)
+        missing = [c for c in self._columns if c not in meta["blob_columns"]]
+        if missing:
+            raise ValueError(f"StorageWindow: no stored column {missing} to size windows by (stored: {blobs})")
+        return self._columns
 
     @property
     def memory_mb(self) -> int:
@@ -1657,9 +1691,12 @@ class Pipeline:
     _max_batches_out: int = 4
     _io_limit: int = 16
     _tuning: Tuning | None = None
-    #: Multi-lane pipelines on window plans: every lane cuts window blocks by these per-row bytes
-    #: (the rows' total over all the lanes' columns), so all plan the same windows.
-    _window_lens: tuple[int, ...] | None = None
+    #: Multi-lane pipelines on window plans: every lane cuts window blocks by the rows' total stored bytes over
+    #: these columns (all the lanes' columns, unless the plan names its own), so all plan the same windows.
+    _window_columns: tuple[str, ...] | None = None
+    #: The window plan the lanes and planners of a pipeline share (`_shared_window_plan`): set on the one-lane
+    #: pipelines of a pipeline of several, and on the copies that iterate from a step.
+    _window_plan: _forebay.WindowPlan | None = None
     #: prime.block_plan's choice for a primed pipeline: (Window, its tradeoffs row), or None.
     _prime_plan: tuple[StorageWindow | None, TradeoffRow, dict[str, float]] | None = None
     #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
@@ -4138,7 +4175,7 @@ class Pipeline:
         The pipeline's own resume point is unchanged. With `progress`, the copy reports its progress to this
         pipeline (`state_dict`, `stats`): the step stream; without, it is an inspection that leaves it as it was."""
         sub = replace(self, _start_step=step, _start_position=None if start_position is None else int(start_position),
-                      _resume_step=None)
+                      _resume_step=None, _window_plan=self._shared_window_plan())
         if progress:
             object.__setattr__(sub, "_state", self._state)
         return sub.__iter__()
@@ -4368,7 +4405,7 @@ class Pipeline:
         from forebay.schema import BatchSchema, describe
 
         sub = replace(self)
-        for k in ("_planner", "_order", "_order_errors"):
+        for k in ("_planner", "_window_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
         it = sub.steps()
@@ -4716,6 +4753,8 @@ class Pipeline:
             from forebay.arrays import BFLOAT16_NUMPY
 
             raise TypeError(BFLOAT16_NUMPY)
+        if len(self._devices) <= 1:
+            self._shared_window_plan()  # (built before the lanes open, so every lane reads it)
         if self._device is None and not self._devices:
             self._check_cpu()
         elif getattr(_forebay, "HAS_CUDA", False):
@@ -4783,35 +4822,67 @@ class Pipeline:
             return
         yield from self._timed(self._pipelined(lambda p: p._iter_image(lanes)), lanes, n_of)
 
-    def _multi_window_lens(self, specs: Sequence[_Image]) -> tuple[int, ...]:
-        """Each row's bytes over every lane's columns (image columns + tensors), from the manifest."""
-        import numpy as np
+    def _several_lanes(self) -> bool:
+        """Whether the pipeline runs several lanes over one plan (image columns beside each other or tensors)."""
+        return bool(self._more_images) or (bool(self._tensors) and self._image is not None)
 
-        from forebay.tools.union import _read_manifest
+    def _image_or_tensor_lanes(self) -> bool:
+        """Whether every lane is an image or a tensor lane (the lanes that read a shared window plan)."""
+        return ((self._image is not None or bool(self._tensors)) and self._video is None and self._audio is None
+                and self._patches is None and self._python is None and self._tokens is None)
 
-        rows, _, _ = _read_manifest(self.plan.source.uri, getattr(self.plan.source, "endpoint", None))
-        cols = [m.column for m in specs] + [t[0] for t in self._tensors]
-        total = np.zeros(rows.num_rows, np.int64)
-        for c in cols:
-            total += np.asarray(rows[f"{c}.len"], np.int64)
-        return tuple(int(x) for x in total)
+    def _sized_columns(self) -> tuple[str, ...] | None:
+        """The columns whose stored bytes size the window plan's blocks.
+
+        The plan's own, else (several lanes) every lane's; `None` leaves each lane its own column's bytes."""
+        named = self.plan.window._columns_of(self.plan.source) if self.plan.window is not None else None
+        if named is None:
+            return self._window_columns
+        if not self._image_or_tensor_lanes():
+            raise ValueError("StorageWindow: windows sized by named columns plan image and tensor lanes only")
+        return named
+
+    def _shared_window_plan(self) -> _forebay.WindowPlan | None:
+        """The window plan every planner and lane of this pipeline reads, built once.
+
+        `None`: no window plan, or lanes that build their own. The pipeline's planner builds it (`_planner`);
+        previews, epoch bounds, every lane of a join and the copies that iterate from a step then all compose the
+        same batches from this one plan."""
+        if self._window_plan is not None:
+            return self._window_plan
+        if (self.plan.window is None and self.plan.rule is None) or not self._image_or_tensor_lanes():
+            return None
+        if "_window_plan" not in self._state:
+            if "_planner" not in self._state:
+                self._state["_planner"] = self._planner()
+            self._state.setdefault("_window_plan", None)
+        shared: _forebay.WindowPlan | None = self._state["_window_plan"]
+        return shared
+
+    def _known_window_plan(self) -> _forebay.WindowPlan | None:
+        """The shared window plan once built (`_shared_window_plan`), without building it."""
+        known: _forebay.WindowPlan | None = self._window_plan or self._state.get("_window_plan")
+        return known
 
     def _lane_subs(self) -> list[tuple[str, Self]]:
         """The one-lane pipelines a pipeline of several lanes runs, as `(name, pipeline)`.
 
         Each image column, then the tensors (`"tensors"`). Execution and `plan_view` both use them, so a preview reads what the lanes read. Every lane plans the same
-        rows, by the bytes of all their columns when a window or rule groups the reads; the first delivers the
-        fields, except list fields, which the join gathers by its delivered rows."""
+        rows, by the bytes of all their columns when a window or rule groups the reads (or the columns the plan
+        names), and reads the one window plan the pipeline shares; the first delivers the fields, except list
+        fields, which the join gathers by its delivered rows."""
         p = self.plan
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
-        wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
+        wc = (tuple([m.column for m in specs] + [t[0] for t in self._tensors])
+              if (p.window is not None or p.rule is not None) else None)
+        shared = self._known_window_plan()
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
         subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _bytes=(), _fields=own if i == 0 else (),
-                                   _maps=(), _window_lens=wl)) for i, m in enumerate(specs)]
+                                   _maps=(), _window_columns=wc, _window_plan=shared)) for i, m in enumerate(specs)]
         if self._tensors:
             subs.append(("tensors", replace(self, _image=None, _more_images=(), _fields=(), _maps=(),
-                                            _window_lens=wl, _bytes=())))
+                                            _window_columns=wc, _window_plan=shared, _bytes=())))
         if self._bytes:
             subs.append(("bytes", self._bytes_sub()))
         return subs
@@ -5633,8 +5704,6 @@ class Pipeline:
         kw: _LaneKw = {}
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
-        if self._window_lens is not None and (p.window is not None or rule is not None):
-            kw["window_lens"] = list(self._window_lens)
         if weights is not None:
             kw["weights"] = weights
         if p.last is not Last.WRAP:
@@ -5655,6 +5724,12 @@ class Pipeline:
             pool_mb = w.pool_mb if total is None else max(1, min(w.pool_mb, -(-total // (1 << 20)) + w.block_mb))
             kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule or "none",
                       rule_policy=policy, groups=groups)
+            sized = self._sized_columns()
+            if sized is not None:
+                kw["window_columns"] = list(sized)
+            shared = self._known_window_plan() if self._image_or_tensor_lanes() else None
+            if shared is not None:
+                kw["window_plan"] = shared
         return kw
 
     def _order_units(self) -> tuple[int, Attributes | UnitAttributes]:
@@ -5770,7 +5845,17 @@ class Pipeline:
         return _DATA_BYTES[k]
 
     def _planner(self) -> _Planner:
-        """The lane planner of this pipeline (no IO beyond the manifest / indexes)."""
+        """The lane planner of this pipeline (no IO beyond the manifest / indexes).
+
+        A pipeline of several lanes plans with its first lane's planner, as every lane plans the same rows. A
+        window plan the planner builds becomes the one the pipeline shares (`_shared_window_plan`)."""
+        planner = self._lane_subs()[0][1]._planner() if self._several_lanes() else self._one_planner()
+        if (self.plan.window is not None or self.plan.rule is not None) and "_window_plan" not in self._state:
+            self._state["_window_plan"] = getattr(planner, "window_plan", None)
+        return planner
+
+    def _one_planner(self) -> _Planner:
+        """The planner of this pipeline's one lane."""
         if self._python is not None:
             from forebay.python_stage import row_source
 
@@ -5856,7 +5941,7 @@ class Pipeline:
             A `(step, batch)` pair for each step."""
         a, b = self.epoch_bounds(epoch)
         sub = replace(self)
-        for k in ("_planner", "_order", "_order_errors"):
+        for k in ("_planner", "_window_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
         resume = self._resume_step  # (load_state_dict's step: the epoch that holds it continues from it)
@@ -6031,6 +6116,7 @@ class Pipeline:
           pictures it does not show, which only the bytes tell) and scaled from them for the rest."""
         from forebay.plan_view import PlanView
 
+        self._shared_window_plan()  # (the preview composes the batches the lanes will: one window plan)
         wire = None if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)").value
         shuf = self.plan.shuffle if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)")
         common = _ViewCommon(source=self.plan.source.uri, batch=self.plan.local_batch_size,

@@ -67,7 +67,7 @@ __all__ = [
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
-    "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "JoinFeed", "Join", "build_pack", "decoders", "decoder_outputs", "Column",
+    "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "JoinFeed", "Join", "WindowPlan", "build_pack", "decoders", "decoder_outputs", "Column",
     "DecodeLane",
     "WindowLane",
 ]
@@ -1167,7 +1167,8 @@ class ImageLane:
         sample_buckets: Sequence[int] | None = ...,
         blob: str = ...,
         tuning: _TuningKw | None = ...,
-        window_lens: Sequence[int] | None = ...,
+        window_columns: Sequence[str] | None = ...,
+        window_plan: WindowPlan | None = ...,
         jpeg_decode: str = ...,
         jpeg_share: float = ...,
         nvjpeg_lib: _Path | None = ...,
@@ -1200,8 +1201,21 @@ class ImageLane:
     def close(self) -> None: ...
 
 @final
+class WindowPlan:
+    """A window plan built once for a pipeline, read by every planner and lane of it (`window_plan=`)."""
+
+    @property
+    def units(self) -> int: ...
+    @property
+    def block_bytes(self) -> list[int]: ...
+    def same(self, other: WindowPlan) -> bool: ...
+
+@final
 class ImagePlanner:
     """What an image lane will read, without reading or a GPU (same arguments as `ImageLane`)."""
+
+    @property
+    def window_plan(self) -> WindowPlan | None: ...
 
     def __new__(
         cls,
@@ -1246,7 +1260,8 @@ class ImagePlanner:
         groups: Sequence[int] | None = ...,
         blob: str = ...,
         tuning: _TuningKw | None = ...,
-        window_lens: Sequence[int] | None = ...,
+        window_columns: Sequence[str] | None = ...,
+        window_plan: WindowPlan | None = ...,
         gpu_pool_mb: int = ...,
         pool_sizes: Sequence[tuple[int, int]] | None = ...,
         pixels: tuple[int, str] | None = ...,
@@ -1427,6 +1442,9 @@ class VideoLane:
 class TensorPlanner:
     """What a tensor lane will read, without reading or a GPU (same arguments as `TensorLane`)."""
 
+    @property
+    def window_plan(self) -> WindowPlan | None: ...
+
     def __new__(
         cls,
         uri: str,
@@ -1455,7 +1473,8 @@ class TensorPlanner:
         weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
-        window_lens: Sequence[int] | None = ...,
+        window_columns: Sequence[str] | None = ...,
+        window_plan: WindowPlan | None = ...,
         threads: int = ...,
         nvcomp_lib: str | None = ...,
     ) -> Self: ...
@@ -1642,7 +1661,8 @@ class TensorLane:
         weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
-        window_lens: Sequence[int] | None = ...,
+        window_columns: Sequence[str] | None = ...,
+        window_plan: WindowPlan | None = ...,
         fields: Sequence[_FieldArg] | None = ...,
         threads: int = ...,
         nvcomp_lib: str | None = ...,

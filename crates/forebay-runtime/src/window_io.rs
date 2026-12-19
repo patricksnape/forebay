@@ -26,8 +26,9 @@ pub struct WindowSpec {
     pub rule: RuleSpec,
     /// Group of each unit for the rule (an attribute's codes); None: the lane's default.
     pub groups: Option<Arc<Vec<u32>>>,
-    /// Bytes of each unit to cut blocks by, instead of the lane's own: lanes of one multi-lane
-    /// pipeline pass the rows' total over every lane's columns, so they all plan the same windows.
+    /// Bytes of each unit to cut blocks by, instead of the lane's own: the rows' total over the columns that size
+    /// the plan's windows ([`column_bytes`]), so every lane over the plan cuts the same windows whichever columns it
+    /// reads.
     pub unit_bytes: Option<Arc<Vec<u64>>>,
     /// A plan another lane of the join built from this spec: the lane reads it instead of building its own, so
     /// every lane of the join takes one plan's groups.
@@ -73,6 +74,30 @@ pub fn check_arena(spec: &WindowSpec, tuned: Option<usize>) -> Result<()> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// Each row's stored bytes over the blob columns `columns` of the manifest in `dir`: the sizes that cut a window
+/// plan's blocks when the plan names the columns that size its windows.
+pub fn column_bytes(dir: &std::path::Path, columns: &[String]) -> Result<Vec<u64>> {
+    if columns.is_empty() {
+        return Err(Error::Other(
+            "a window plan sized by no column: name at least one".into(),
+        ));
+    }
+    let m = crate::rows::open_manifest(dir)?;
+    let cols: Vec<usize> = columns
+        .iter()
+        .map(|c| {
+            m.blob(c).ok_or_else(|| {
+                Error::Other(format!(
+                    "window columns: the manifest has no blob column `{c}`"
+                ))
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((0..m.len())
+        .map(|r| cols.iter().map(|&c| m.location_index(r, c).2 as u64).sum())
+        .collect())
 }
 
 /// The plan `spec` shares (another lane of the join built it), when it has one: it must cover the lane's `units`.

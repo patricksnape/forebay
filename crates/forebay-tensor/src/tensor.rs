@@ -446,6 +446,11 @@ impl TensorPlanner {
         footprint(&self.cfg)
     }
 
+    /// The window plan the planner composes batches from (none: a classic plan).
+    pub fn window_plan(&self) -> Option<&Arc<forebay_plan::WindowPlan>> {
+        self.window.as_ref()
+    }
+
     /// First global step of epoch `e` (see forebay_runtime::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         forebay_runtime::epoch_first_step(

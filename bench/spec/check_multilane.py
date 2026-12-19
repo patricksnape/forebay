@@ -50,16 +50,16 @@ for m, a, b in zip(multi, one1, one2):
 print(f"multi-lane: keys {sorted(k for k in multi[0] if torch.is_tensor(multi[0][k]))}; img1 / img2 == alone, "
       f"vec exact, labels; shared frames: img2 of row r is img1 of row r + 1")
 # Window plans (reuse + a rule): every lane cuts window blocks by the rows' total bytes over all
-# lanes, so they plan identical windows; each lane == that lane alone under the same block sizes.
+# lanes' columns, so they plan identical windows; each lane == that lane alone sized by the same columns.
 from dataclasses import replace  # noqa: E402
 
 wplan = dict(global_batch_size=16, seed=3, window=fb.StorageWindow(reuse=2, pool_mb=2, block_mb=1), rule=fb.PerBatch("label", k=4))
 mp = (fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1").transform(*SZ, columns=["img1"]).image(column="img2").transform(*SZ, columns=["img2"])
       .tensor("vec", fb.DType.FLOAT32, (16,)).fields("label").to_torch("cuda:0"))
-wl = mp._multi_window_lens([mp._image, *mp._more_images])
+wc = ("img1", "img2", "vec")
 wm = take(mp, 12)
 w1 = take(replace(fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1").transform(*SZ, columns=["img1"]).to_torch("cuda:0"),
-                  _window_lens=wl), 12)
+                  _window_columns=wc), 12)
 uses = {}
 for m, a in zip(wm, w1):
     r = [int(x) for x in m["row"]]
