@@ -532,14 +532,52 @@ def _is_tolerant(key: str, a: Any) -> bool:
     return bool(a.dtype.kind in "fc" or key.split(".")[-1] in TOLERANT)
 
 
+#: Elements per chunk when `_stats` walks a large array (no float64 copy of the whole array).
+_STATS_CHUNK = 1 << 22
+
+
 def _stats(a: Any) -> dict[str, float]:
-    x = np.asarray(a, np.float64).ravel()
-    finite = np.isfinite(x)
-    y = x[finite]
-    if not len(y):
-        return {"nonfinite": int((~finite).sum())}
-    return {"mean": float(y.mean()), "std": float(y.std()), "min": float(y.min()), "max": float(y.max()),
-            "absmean": float(np.abs(y).mean()), "nonfinite": int((~finite).sum())}
+    """The finite values' mean, std, min, max and mean absolute value, and the count of non-finite values.
+
+    Small integer arrays are counted by value (exact, one pass); others are read in chunks whose moments are merged,
+    so a video clip's statistics need no float64 copy of the clip."""
+    x = np.ascontiguousarray(a).reshape(-1)
+    if x.dtype.kind in "biu" and x.dtype.itemsize <= 2:
+        lo = int(x.min()) if x.size else 0
+        counts = np.bincount((x.astype(np.int64) - lo) if lo or x.dtype.kind == "b" else x, minlength=1)
+        vals = np.arange(len(counts), dtype=np.float64) + lo
+        n = int(counts.sum())
+        if not n:
+            return {"nonfinite": 0}
+        w = counts.astype(np.float64)
+        mean = float((w * vals).sum() / n)
+        present = vals[counts > 0]
+        return {"mean": mean, "std": float(np.sqrt((w * (vals - mean) ** 2).sum() / n)), "min": float(present[0]),
+                "max": float(present[-1]), "absmean": float((w * np.abs(vals)).sum() / n), "nonfinite": 0}
+    n, mean, m2, absum, nonfinite = 0, 0.0, 0.0, 0.0, 0
+    lo_v, hi_v = math.inf, -math.inf
+    for i in range(0, x.size, _STATS_CHUNK):
+        c = x[i:i + _STATS_CHUNK].astype(np.float64)
+        finite = np.isfinite(c)
+        if not finite.all():
+            nonfinite += int((~finite).sum())
+            c = c[finite]
+        if not c.size:
+            continue
+        cm = float(c.mean())
+        cm2 = float(((c - cm) ** 2).sum())
+        k = c.size
+        d = cm - mean
+        tot = n + k
+        mean += d * k / tot
+        m2 += cm2 + d * d * n * k / tot
+        n = tot
+        absum += float(np.abs(c).sum())
+        lo_v, hi_v = min(lo_v, float(c.min())), max(hi_v, float(c.max()))
+    if not n:
+        return {"nonfinite": nonfinite}
+    return {"mean": mean, "std": math.sqrt(m2 / n), "min": lo_v, "max": hi_v, "absmean": absum / n,
+            "nonfinite": nonfinite}
 
 
 def _digest(a: Any) -> str:
