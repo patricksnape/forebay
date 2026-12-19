@@ -994,33 +994,12 @@ class UnitTable:
 
         Raises:
             ValueError: `crops` is not 1 or 3."""
+        from forebay import _units
+
         if crops not in (1, 3):
             raise ValueError("multiview: crops 1 (centre) or 3 (ThreeCrop)")
-        a = Pipeline(Plan(ds, global_batch_size=1)).video(column=column).attributes().values
-        wh = _forebay.size_columns(column, list(a))
-        if wh is None:
-            raise ValueError(f"UnitTable.multiview: the dataset records no frame sizes of video column {column!r}")
-        vid: list[int] = []
-        st: list[float] = []
-        en: list[float] = []
-        box: list[tuple[float, float, float, float]] = []
-        ori = frames * stride
-        for v, (n, fps, w, h) in enumerate(zip(a["frames"], a["fps"], a[wh[0]], a[wh[1]])):
-            n, w, h = int(n), int(w), int(h)
-            avg = (n - ori + 1) / clips
-            offs = [int(i * avg + avg / 2) if n > ori - 1 else 0 for i in range(clips)]
-            sc = short / min(w, h)
-            rw, rh = int(w * sc + 0.5), int(h * sc + 0.5)
-            step = ((rw if rh == short else rh) - short) // 2
-            along = [0, 2 * step, step] if crops == 3 else [step]
-            for o in offs:
-                for d in along:
-                    x, y = (d, 0) if rh == short else (0, d)
-                    vid.append(v)
-                    st.append(o / fps)
-                    en.append((o + (frames - 1) * stride + 1) / fps)  # exactly the clip: no slack to draw a start in
-                    box.append((x / sc, y / sc, (x + short) / sc, (y + short) / sc))
-        return cls(tuple(vid), tuple(st), tuple(en), tuple(box))
+        views = _units.ThreeCrop(short) if crops == 3 else _units.CentreCrop(short)
+        return _units.even_views(ds, clips, views, frames, stride, column)
 
 
 @dataclass(frozen=True)
