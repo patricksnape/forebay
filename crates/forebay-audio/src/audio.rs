@@ -86,9 +86,9 @@ pub struct AudioConfig {
     pub budget: Option<AudioBudget>,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
     pub fields: Vec<forebay_runtime::device::FieldColumn>,
-    /// What a step whose every real clip failed does. A failed clip is replaced, whole, by another clip of its
-    /// batch ([`forebay_source::example`]).
-    pub failed_step: forebay_source::example::FailedStep,
+    /// What a failed clip becomes (see [`forebay_source::example`]): replaced, whole, by another clip of its batch,
+    /// or reported to a join (`Policy::Report`).
+    pub failures: forebay_source::example::Policy,
 }
 
 /// Lhotse DynamicBucketingSampler-style batch budget, in seconds.
@@ -170,7 +170,7 @@ impl AudioConfig {
         AudioConfig {
             draws: Default::default(),
             fields: Vec::new(),
-            failed_step: Default::default(),
+            failures: Default::default(),
             uri: uri.into(),
             endpoint: None,
             region: "us-east-1".into(),
@@ -221,6 +221,8 @@ pub struct AudioBatch {
     pub valid: u64,
     /// The batch's dataset fields (`Pipeline.fields`): one tensor of its items' values per column.
     pub fields: Vec<(String, BatchTensor)>,
+    /// Failed clips delivered zeroed, with their planned identity (slots; see [`forebay_source::example`]).
+    pub zeroed: Vec<usize>,
 }
 
 /// Audio lane counters (monotonic).
@@ -435,6 +437,9 @@ fn decode_worker(
 }
 
 pub struct AudioLane {
+    /// The run of the join's shared groups ([`forebay_source::Feed::generation`]; 0 outside a join): its joined
+    /// parts' keys.
+    generation: u64,
     cfg: AudioConfig,
     stats: Arc<AudioStats>,
     rt: tokio::runtime::Runtime,
@@ -652,6 +657,55 @@ fn audio_plan(
             .with_last(cfg.last)
             .with_order(cfg.order.clone()),
     ))
+}
+
+/// The steps the lane reads: (step, (row, stream position, bucket) per item, real items).
+type Steps = Box<dyn Iterator<Item = (u64, Vec<(u64, u64, u32)>, u64)> + Send>;
+
+/// The plan of a joined lane's rows: the rows plan every rows engine of a join builds from the same options.
+fn row_plan(cfg: &AudioConfig, n: u64) -> Result<Plan<PerSample>> {
+    Ok(Plan::new(
+        PerSample(n),
+        repeats_of(cfg, n)?,
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle: cfg.shuffle,
+            sampler: Sampler::Whole,
+            aug_epoch_offset: 0,
+            draws: cfg.draws,
+        },
+    )
+    .with_last(cfg.last)
+    .with_order(cfg.order.clone()))
+}
+
+/// The steps of a join's shared row groups (a feed error is recorded in `failed` and ends the steps).
+fn joined_steps(
+    mut tap: forebay_source::Tap<
+        forebay_runtime::group::PlanFeed<forebay_runtime::group::RowGroups>,
+    >,
+    failed: Arc<Mutex<Option<String>>>,
+) -> Steps {
+    use forebay_source::Feed as _;
+    Box::new(std::iter::from_fn(move || match tap.take_group() {
+        Ok(g) => Some((
+            g.step,
+            g.selection
+                .uses
+                .iter()
+                .map(|u| (u.row, u.position, 0))
+                .collect(),
+            g.valid_prefix as u64,
+        )),
+        Err(e) => {
+            failed
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| format!("audio join: {e}"));
+            None
+        }
+    }))
 }
 
 /// The rank's steps from `start`: each step's (row, stream position, bucket) per item. Bucketed:
@@ -1204,6 +1258,30 @@ fn check_pool(need: usize, have: usize) -> Result<()> {
 
 impl AudioLane {
     pub fn new(cfg: AudioConfig) -> Result<Self> {
+        Self::new_in(cfg, None)
+    }
+
+    /// A lane opened in a join (`join`): it takes its rows from the join's shared row groups and reports its failed
+    /// clips ([`forebay_source::Reports`]; `cfg.failures` must be `Policy::Report`). A joined lane batches a fixed
+    /// number of clips per step: no duration buckets, budgets or window plans.
+    pub fn new_in(
+        cfg: AudioConfig,
+        join: Option<&dyn forebay_runtime::decode::Joining>,
+    ) -> Result<Self> {
+        if join.is_some() {
+            if cfg.failures != forebay_source::example::Policy::Report {
+                return Err(Error::Other(
+                    "audio lane: a lane in a join reports its failures".into(),
+                ));
+            }
+            if !cfg.bucket_edges.is_empty() || cfg.budget.is_some() || cfg.plan_window.is_some() {
+                return Err(Error::Other(
+                    "audio: beside other sources, audio batches a fixed number of clips per step (no duration \
+                     buckets, budget or storage window)"
+                        .into(),
+                ));
+            }
+        }
         if let Some(w) = &cfg.plan_window {
             forebay_runtime::window_io::check_arena(w, cfg.tuning.read_arena)?;
         }
@@ -1348,6 +1426,35 @@ impl AudioLane {
         let (fatal_io, sched2, rank) = (fatal.clone(), sched.clone(), cfg.rank);
         let caps2 = caps.clone();
         let (start, lookahead) = (cfg.start_step, cfg.lookahead.max(1));
+        // The steps' rows: the plan's, or in a join the groups every engine of the join shares.
+        let (steps, generation): (Steps, u64) = match join {
+            Some(j) => {
+                let groups = || {
+                    let rows = forebay_runtime::group::RowGroups::new(
+                        Arc::new(row_plan(&cfg, n)?),
+                        None,
+                        cfg.batch as u64,
+                        rank,
+                        cfg.seed,
+                        cfg.draws,
+                    );
+                    Ok::<_, Error>(forebay_runtime::group::PlanFeed::new(rows, start))
+                };
+                let tap = j.tap(groups()?, groups()?)?;
+                let generation = forebay_source::Feed::generation(&tap);
+                (joined_steps(tap, fatal.clone()), generation)
+            }
+            None => (
+                Box::new(step_items(
+                    plan.clone(),
+                    bucketed,
+                    batch_budget.clone(),
+                    rank,
+                    start,
+                )),
+                0,
+            ),
+        };
         let cfg_batch = cfg.batch;
         // A remote dataset's disk cache, evicted by this plan's next uses (steps; window plans:
         // the window reader's).
@@ -1440,7 +1547,7 @@ impl AudioLane {
                 let sched3 = sched2.clone();
                 let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
                 let planned =
-                    futures::stream::iter(step_items(plan, bucketed, batch_budget, rank, start))
+                    futures::stream::iter(steps)
                         .then(move |(s, items, real)| {
                             let (locs, objects, budget) =
                                 (locs.clone(), objects.clone(), budget.clone());
@@ -1542,6 +1649,7 @@ impl AudioLane {
         });
         let len = n / cfg.batch.max(1) as u64;
         Ok(AudioLane {
+            generation,
             epochs,
             next: cfg.start_step,
             cfg,
@@ -1642,13 +1750,30 @@ impl AudioLane {
         };
         // A failed clip is replaced, whole, by another clip of the batch (forebay_source::example): its samples are
         // copied from the substitute's staging, and its length, row, position, epoch and fields are the substitute's.
+        let mut zeroed = Vec::new();
         let (failures, src) = {
-            use forebay_source::example::{Policy, Resolution, failed_examples, settle};
+            use forebay_source::example::{Resolution, failed_examples, settle};
             let failed = b.failed.lock().unwrap().clone();
-            let policy = Policy::Replace(self.cfg.failed_step);
-            match settle(&failed, valid as usize, policy, "audio lane", b.step) {
+            match settle(
+                &failed,
+                valid as usize,
+                self.cfg.failures,
+                "audio lane",
+                b.step,
+            ) {
                 Ok(Resolution::Substituted(src)) => {
                     (failed_examples(&failed, valid as usize), Some(src))
+                }
+                Ok(Resolution::Zeroed) => {
+                    // (a failed clip delivered zeroed: no samples, length 0)
+                    let mut lengths = b.lengths.lock().unwrap();
+                    for (i, &f) in failed.iter().enumerate() {
+                        if f {
+                            lengths[i] = 0;
+                            zeroed.push(i);
+                        }
+                    }
+                    (failed_examples(&failed, valid as usize), None)
                 }
                 Ok(_) => (failed_examples(&failed, valid as usize), None),
                 Err(e) => {
@@ -1795,6 +1920,140 @@ impl AudioLane {
             bucket: b.bucket,
             failures,
             replaced,
+            zeroed,
+        })
+    }
+}
+
+impl forebay_source::Batch for AudioBatch {
+    fn step(&self) -> u64 {
+        self.step
+    }
+
+    fn valid(&self) -> usize {
+        self.valid as usize
+    }
+}
+
+impl forebay_source::Engine for AudioLane {
+    type Batch = AudioBatch;
+    type Error = Error;
+
+    fn next_batch(&mut self) -> Result<AudioBatch> {
+        AudioLane::next_batch(self)
+    }
+
+    /// The lane's threads and buffers go when it drops.
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// The audio lane has nothing to signal: a pending `next_batch` returns once its batch is complete.
+    fn stop_handle(&self) -> forebay_source::Stop {
+        forebay_source::Stop::new()
+    }
+}
+
+/// A batch of an audio lane opened in a join ([`AudioLane::new_in`]): each failed clip keeps its slot, zeroed with
+/// length 0, and is reported to the join, which resolves it in every source at once.
+pub struct ReportedAudio {
+    key: forebay_source::GroupKey,
+    batch: AudioBatch,
+}
+
+impl forebay_source::Batch for ReportedAudio {
+    fn step(&self) -> u64 {
+        self.batch.step
+    }
+
+    fn valid(&self) -> usize {
+        self.batch.valid as usize
+    }
+}
+
+impl forebay_source::JoinPart for ReportedAudio {
+    type Delivered = AudioBatch;
+    type Error = Error;
+
+    fn key(&self) -> forebay_source::GroupKey {
+        self.key
+    }
+
+    fn slots(&self) -> usize {
+        self.batch.positions.len()
+    }
+
+    fn positions(&self) -> &[u64] {
+        &self.batch.positions
+    }
+
+    fn failed_slots(&self) -> &[usize] {
+        &self.batch.zeroed
+    }
+
+    /// `Gather` copies each failed slot's samples and fields from its donor (on the lane's stream; host: in place)
+    /// with its length and identity (a donor's samples fit: the batch is as long as its longest clip); `ZeroAll`
+    /// zeroes every real clip.
+    fn resolve(
+        self,
+        d: forebay_source::Decision<'_>,
+        _cx: &mut forebay_source::Recovery,
+    ) -> Result<AudioBatch> {
+        use forebay_source::Decision;
+        use forebay_source::example::gather;
+        let mut b = self.batch;
+        let valid = b.valid as usize;
+        b.failures = 0;
+        b.zeroed.clear();
+        b.replaced.clear();
+        match d {
+            Decision::Keep => {}
+            Decision::Gather(src) => {
+                let moves: Vec<(usize, usize)> = (0..src.len())
+                    .filter(|&i| src[i] != i)
+                    .map(|i| (i, src[i]))
+                    .collect();
+                for t in std::iter::once(&mut b.audio).chain(b.fields.iter_mut().map(|(_, t)| t)) {
+                    t.copy_slots(&moves)?;
+                }
+                b.lengths = gather(&b.lengths, Some(src));
+                b.rows = gather(&b.rows, Some(src));
+                b.positions = gather(&b.positions, Some(src));
+                b.epochs = gather(&b.epochs, Some(src));
+                b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
+            }
+            Decision::ZeroAll => {
+                let real: Vec<usize> = (0..valid).collect();
+                b.audio.zero_slots(&real)?;
+                for &s in &real {
+                    b.lengths[s] = 0;
+                }
+                b.zeroed = real;
+            }
+        }
+        Ok(b)
+    }
+}
+
+impl forebay_source::Reports for AudioLane {
+    type Part = ReportedAudio;
+
+    /// The next batch as a join's part: only for a lane opened in a join ([`AudioLane::new_in`]).
+    fn next_part(&mut self) -> Result<ReportedAudio> {
+        if self.cfg.failures != forebay_source::example::Policy::Report {
+            return Err(Error::Other(
+                "audio lane: a join takes a lane that reports its failures".into(),
+            ));
+        }
+        let batch = self.next_batch()?;
+        Ok(ReportedAudio {
+            key: forebay_source::GroupKey {
+                generation: self.generation,
+                rank: self.cfg.rank.rank,
+                step: batch.step,
+                attempt: 0,
+            },
+            batch,
         })
     }
 }

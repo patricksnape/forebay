@@ -1668,7 +1668,8 @@ class JoinFeed:
 
 @final
 class Join:
-    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane], names: Sequence[str],
+    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane | AudioLane],
+                names: Sequence[str],
                 failed_step: str = ...) -> Self: ...
     def next(self) -> tuple[int, list[Any], int, int]: ...
 
@@ -1813,6 +1814,8 @@ class AudioLane:
         budget: _BudgetArgs | None = ...,
         fields: Sequence[_FieldArg] | None = ...,
         failed_step: str = ...,
+        report_failures: bool = ...,
+        feed: JoinFeed | None = ...
     ) -> Self: ...
     @property
     def len(self) -> int: ...

@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use forebay_audio::audio::{AudioBatch, AudioLane as ALane};
 use forebay_boxes::engine::{BoxBatch, BoxLane as BLane};
 use forebay_image::image::{ImageBatch, ImageLane as Lane};
 use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
@@ -23,7 +24,10 @@ use forebay_runtime::decode::{DecodedStep, ItemRunner};
 
 use crate::boxes::{BoxLane, box_next};
 use crate::decode::{DecodeLane, Lane as DLane};
-use crate::engine::{ImageLane, TensorLane, VideoLane, err, image_next, tensor_next, video_next};
+use crate::engine::{
+    AudioLane, ImageLane, TensorLane, VideoLane, audio_next, err, image_next, tensor_next,
+    video_next,
+};
 
 type RowFeed = PlanFeed<RowGroups>;
 
@@ -203,6 +207,16 @@ enum Part {
     Decode(DecodedStep),
     Boxes(BoxBatch),
     Video(VideoBatch),
+    Audio(AudioBatch),
+}
+
+impl Export<Parts> for AudioBatch {
+    type Error = forebay_audio::Error;
+
+    fn export(self, out: &mut Parts) -> forebay_audio::Result<()> {
+        out.0.push(Part::Audio(self));
+        Ok(())
+    }
 }
 
 impl Export<Parts> for VideoBatch {
@@ -258,6 +272,13 @@ enum LaneError {
     Decode(forebay_runtime::Error),
     Boxes(forebay_boxes::Error),
     Video(forebay_video::Error),
+    Audio(forebay_audio::Error),
+}
+
+impl From<forebay_audio::Error> for LaneError {
+    fn from(e: forebay_audio::Error) -> Self {
+        LaneError::Audio(e)
+    }
 }
 
 impl From<forebay_video::Error> for LaneError {
@@ -280,6 +301,7 @@ impl std::fmt::Display for LaneError {
             LaneError::Decode(e) => e.fmt(f),
             LaneError::Boxes(e) => e.fmt(f),
             LaneError::Video(e) => e.fmt(f),
+            LaneError::Audio(e) => e.fmt(f),
         }
     }
 }
@@ -350,6 +372,7 @@ enum Member {
     Decode(Py<DecodeLane>),
     Boxes(Py<BoxLane>),
     Video(Py<VideoLane>),
+    Audio(Py<AudioLane>),
 }
 
 enum LaneLock<'a> {
@@ -358,6 +381,7 @@ enum LaneLock<'a> {
     Decode(&'a Mutex<Option<DLane>>),
     Boxes(&'a Mutex<Option<BLane>>),
     Video(&'a Mutex<Option<VLane>>),
+    Audio(&'a Mutex<Option<ALane>>),
 }
 
 enum Guard<'a> {
@@ -366,6 +390,7 @@ enum Guard<'a> {
     Decode(std::sync::MutexGuard<'a, Option<DLane>>),
     Boxes(std::sync::MutexGuard<'a, Option<BLane>>),
     Video(std::sync::MutexGuard<'a, Option<VLane>>),
+    Audio(std::sync::MutexGuard<'a, Option<ALane>>),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -375,6 +400,7 @@ enum Adapter<'a> {
     Decode(Lift<BranchOf<'a, Box<dyn ItemRunner>>>),
     Boxes(Lift<BranchOf<'a, BLane>>),
     Video(Lift<BranchOf<'a, VLane>>),
+    Audio(Lift<BranchOf<'a, ALane>>),
 }
 
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
@@ -410,9 +436,11 @@ impl Join {
                     Ok(Member::Boxes(b.clone().unbind()))
                 } else if let Ok(v) = l.cast::<VideoLane>() {
                     Ok(Member::Video(v.clone().unbind()))
+                } else if let Ok(a) = l.cast::<AudioLane>() {
+                    Ok(Member::Audio(a.clone().unbind()))
                 } else {
                     Err(PyValueError::new_err(
-                        "Join: an image, tensor, decode, box or video lane opened with feed=",
+                        "Join: an image, tensor, decode, box, video or audio lane opened with feed=",
                     ))
                 }
             })
@@ -432,6 +460,7 @@ impl Join {
             Decode(PyRef<'py, DecodeLane>),
             Boxes(PyRef<'py, BoxLane>),
             Video(PyRef<'py, VideoLane>),
+            Audio(PyRef<'py, AudioLane>),
         }
         let refs: Vec<Ref<'_>> = self
             .members
@@ -442,6 +471,7 @@ impl Join {
                 Member::Decode(p) => Ref::Decode(p.bind(py).borrow()),
                 Member::Boxes(p) => Ref::Boxes(p.bind(py).borrow()),
                 Member::Video(p) => Ref::Video(p.bind(py).borrow()),
+                Member::Audio(p) => Ref::Audio(p.bind(py).borrow()),
             })
             .collect();
         // (each member's lane, in member order)
@@ -453,6 +483,7 @@ impl Join {
                 Ref::Decode(l) => LaneLock::Decode(&l.lane),
                 Ref::Boxes(l) => LaneLock::Boxes(&l.lane),
                 Ref::Video(l) => LaneLock::Video(&l.lane),
+                Ref::Audio(l) => LaneLock::Audio(&l.lane),
             })
             .collect();
         let join = &self.join;
@@ -467,6 +498,7 @@ impl Join {
                         LaneLock::Decode(m) => Guard::Decode(m.lock().unwrap()),
                         LaneLock::Boxes(m) => Guard::Boxes(m.lock().unwrap()),
                         LaneLock::Video(m) => Guard::Video(m.lock().unwrap()),
+                        LaneLock::Audio(m) => Guard::Audio(m.lock().unwrap()),
                     })
                     .collect();
                 let closed = |kind: &str| format!("forebay: the {kind} lane is closed");
@@ -505,6 +537,10 @@ impl Join {
                                 l.as_mut()
                                     .ok_or_else(|| forebay_video::Error::Other(closed("video")))?,
                             ))),
+                            Guard::Audio(l) => Adapter::Audio(Lift(BranchOf::new(
+                                l.as_mut()
+                                    .ok_or_else(|| forebay_audio::Error::Other(closed("audio")))?,
+                            ))),
                         })
                     })
                     .collect::<Result<_, LaneError>>()?;
@@ -516,6 +552,7 @@ impl Join {
                         Adapter::Decode(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                         Adapter::Boxes(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                         Adapter::Video(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
+                        Adapter::Audio(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                     })
                     .collect();
                 let mut out = Parts(Vec::with_capacity(list.len()));
@@ -538,6 +575,7 @@ impl Join {
                     Part::Tensor(b) => tensor_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Boxes(b) => box_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Video(b) => video_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                    Part::Audio(b) => audio_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Decode(s) => {
                         let lane = decoders.next().expect("one decode lane per decode part");
                         let pool = pools.next().expect("one value pool per decode lane");

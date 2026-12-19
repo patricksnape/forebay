@@ -2203,6 +2203,13 @@ class Pipeline:
         if not _routing.sources(self):
             return  # (a pipeline that reads nothing yet: iterating it raises)
         route = self._route()
+        if route.joined and self._audio is not None:
+            au, p = self._audio, self.plan
+            given = [n for n, v in (("Pipeline.audio(buckets=)", au.buckets), ("Pipeline.audio(budget=)", au.budget),
+                                    ("Plan(window=)", p.window), ("Plan(rule=)", p.rule)) if v is not None]
+            if given:
+                raise ValueError(f"forebay: beside other sources, audio batches a fixed number of clips per step: "
+                                 f"{', '.join(given)} cannot be used with them")
         if self._tokens is not None:
             self._check_token_plan()
         if self._fields and route.unit is _routing.Unit.TOKEN_WINDOWS:
@@ -4840,10 +4847,10 @@ class Pipeline:
         return self._route().joined
 
     def _joinable_rows(self) -> bool:
-        """Whether every engine reads rows and has a join adapter (the engines that read a shared window plan)."""
+        """Whether every engine has a join adapter and reads a window plan a join shares."""
         route = self._route()
         joins = _routing.JOINS.get(route.unit, frozenset())
-        return all(b.engine in joins for b in route.branches)
+        return all(b.engine in joins and b.engine not in _routing.OWN_WINDOWS for b in route.branches)
 
     def _sized_columns(self) -> tuple[str, ...] | None:
         """The columns whose stored bytes size the window plan's blocks.
@@ -4908,7 +4915,7 @@ class Pipeline:
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
         bare = replace(self, _image=None, _more_images=(), _tensors=(), _bytes=(), _python=None, _fields=(), _maps=(),
-                       _patches=None, _window_columns=wc, _window_plan=shared,
+                       _patches=None, _audio=None, _video=None, _more_videos=(), _window_columns=wc, _window_plan=shared,
                        _box_uses=self._patches.samples if self._patches is not None else 1)
         images = {m.column: m for m in ([self._image] if self._image is not None else []) + list(self._more_images)}
         videos = {m.column: m for m in ([self._video] if self._video is not None else []) + list(self._more_videos)}
@@ -4921,6 +4928,8 @@ class Pipeline:
                 sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
             elif b.engine is E.VIDEO:  # (a camera: the first reads the clip's audio and tensors too)
                 sub = replace(bare, _video=videos[src.columns[0]], _more_videos=(), _fields=fields)
+            elif b.engine is E.AUDIO:
+                sub = replace(bare, _audio=self._audio, _fields=fields)
             elif b.engine is E.TENSOR:
                 sub = replace(bare, _tensors=self._tensors, _fields=fields)
             elif b.engine is E.BOXES and src.content is C.VOLUME:
@@ -4986,6 +4995,8 @@ class Pipeline:
                 lane, of = _checked(replace(sub, _threads=th))._image_lane(lanes, feed=feed)
             elif b.engine is E.VIDEO:
                 lane, of = _checked(sub)._video_lane(lanes, feed=feed)
+            elif b.engine is E.AUDIO:
+                lane, of = _checked(sub)._audio_lane(lanes, feed=feed)
             elif b.engine is E.TENSOR:
                 lane, of = _checked(sub)._tensor_lane(lanes, feed=feed)
             elif b.engine is E.BOXES and sub._patches is not None:
@@ -5026,15 +5037,29 @@ class Pipeline:
             yield step, merged
 
     def _iter_audio(self, lanes: list[_Lane]) -> _Gen:
+        """The audio lane's batches."""
+        lane, batch_of = self._audio_lane(lanes)
+        while True:
+            step, batch = batch_of(lane.next())
+            self._propose(step + 1)
+            yield step, batch
+
+    def _audio_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
+                    ) -> tuple[Any, Callable[[Any], tuple[int, Batch]]]:
+        """The audio lane and its batches: `of(lane.next())` is `(step, batch)`.
+
+        `feed`: the lane is one source of a join, which takes its rows from the shared feed and reports its failed
+        clips to the join."""
         lib = self._lib
         au = self._audio
         assert au is not None
         args, kw = self._audio_args()
-        lane_fields = _lane_fields(self)
-        lane = _forebay.AudioLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value)
+        lane = _forebay.AudioLane(*args, **kw, fields=_lane_fields(self), failed_step=self._failed_step.value,
+                                  report_failures=feed is not None, feed=feed)
         lanes.append(lane)
-        while True:
-            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts, replaced = lane.next()
+
+        def of(got: Any) -> tuple[int, Batch]:
+            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts, replaced = got
             a = lib.wrap(audio)
             if au.channels == 1:
                 # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
@@ -5045,8 +5070,9 @@ class Pipeline:
                      Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), AudioKey.BUCKET.value: bucket, Meta.FAILURES.value: failures,
                      AudioKey.REPLACED.value: replaced, "_valid": valid,
                      **{n: lib.wrap(t) for n, t in field_ts}}
-            self._propose(step + 1)
-            yield step, batch
+            return step, batch
+
+        return lane, of
 
     def _iter_tensors(self, lanes: list[_Lane]) -> _Gen:
         """The tensor lane's batches."""

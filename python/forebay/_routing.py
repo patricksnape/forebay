@@ -67,6 +67,9 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.TENSOR, Unit.GRID): Engine.TENSOR,  # (each window's row's tensors)
     (Content.DECODED, Unit.ROWS): Engine.DECODE,
     (Content.DECODED, Unit.BOXES): Engine.DECODE,
+    (Content.TENSOR, Unit.SPANS): Engine.TENSOR,  # (each span's row's tensors)
+    (Content.DECODED, Unit.SPANS): Engine.DECODE,
+    (Content.BYTES, Unit.SPANS): Engine.DECODE,
     (Content.BYTES, Unit.ROWS): Engine.DECODE,
     (Content.BYTES, Unit.BOXES): Engine.DECODE,
     (Content.BYTES, Unit.GRID): Engine.DECODE,
@@ -93,11 +96,15 @@ COMPANIONS: dict[Engine, Content] = {Engine.VIDEO: Content.VIDEO}
 
 #: Engines with a join adapter, by the unit they join on: their branches join natively over one plan's groups.
 JOINS: dict[Unit, frozenset[Engine]] = {
-    Unit.ROWS: frozenset({Engine.IMAGE, Engine.TENSOR, Engine.DECODE}),
+    Unit.ROWS: frozenset({Engine.IMAGE, Engine.TENSOR, Engine.DECODE, Engine.AUDIO}),
+    Unit.SPANS: frozenset({Engine.AUDIO, Engine.TENSOR, Engine.DECODE}),
     Unit.CLIPS: frozenset({Engine.VIDEO}),
     Unit.BOXES: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
     Unit.GRID: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
 }
+
+#: Joined engines that plan their own storage-window reads: they take no window plan shared by a join.
+OWN_WINDOWS: frozenset[Engine] = frozenset({Engine.AUDIO, Engine.VIDEO})
 
 
 @dataclass(frozen=True)
@@ -150,7 +157,7 @@ def sources(pipe: Pipeline) -> list[Source]:
     """The sources a pipeline reads, each with the unit it reads, in the order its branches run.
 
     The plan's unit is the pipeline's clip (a video, or image clips), box, grid window or token window when it has
-    one, and otherwise a row, or an audio span (`seconds=`). A box or window source runs first: the other sources of
+    one, an audio span (`seconds=`), and otherwise a row. A box or window source runs first: the other sources of
     its unit read each box's row. Tensor, decoded and raw byte columns read the plan's unit, and the table says
     whether they can."""
     from forebay._decode import Decoded
@@ -167,7 +174,7 @@ def sources(pipe: Pipeline) -> list[Source]:
         unit = Unit.GRID
     elif pipe._tokens is not None:
         unit = Unit.TOKEN_WINDOWS
-    elif pipe._audio is not None and pipe._audio.window is not None and not images and not pipe._tensors:
+    elif pipe._audio is not None and pipe._audio.window is not None:
         unit = Unit.SPANS
     else:
         unit = Unit.ROWS
@@ -242,8 +249,9 @@ def route(pipe: Pipeline) -> Route:
                 hint = ("; after .video(), .tensor() and .audio() join each clip, so call them after .video() "
                         "rather than before it")
             raise ValueError(f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
-                             f"join adapter on {unit.value}: rows of images, tensors, decoded and raw byte columns "
-                             "join, as do the clips of several cameras with their audio and tensor columns, and boxes or windows "
+                             f"join adapter on {unit.value}: rows of images, audio, tensors, decoded and raw byte "
+                             "columns join, as do audio spans with their rows' tensors, decoded and raw byte columns, "
+                             "the clips of several cameras with their audio and tensor columns, and boxes or windows "
                              "with their rows' tensors, decoded and raw byte columns" + hint)
     return Route(unit, tuple(branches))
 

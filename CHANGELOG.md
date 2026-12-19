@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.audio` combines with the image, tensor, decoded and raw byte columns of its rows (`.image`,
+  `.tensor`, `.lane`, `.raw_bytes`), and audio windows (`.audio(seconds=)`) with their rows' tensor, decoded and
+  raw byte columns: a clip that fails is replaced, whole, in every source at once, on the CPU or the GPU. Beside
+  other sources, audio batches a fixed number of clips per step (no `buckets=`, `budget=` or storage window).
+  Unstable until 0.1.
 - `Pipeline.patches` and `Pipeline.windows` combine with the tensor and raw byte columns of their rows (`.tensor`,
   `.raw_bytes`, and `.lane` beside patches): each source reads every box's row, a failed box is replaced in every
   source at once, and the fields come with every batch, on the CPU or the GPU. Unstable until 0.1.

@@ -8,7 +8,7 @@ use forebay_plan::Align;
 use forebay_plan::Shuffle;
 use forebay_runtime::Rank;
 use forebay_runtime::device::{DType, DeviceTensor};
-use forebay_source::example::{FailedStep, Policy};
+use forebay_source::example::Policy;
 use forebay_source::{Engine, Start, Stop};
 use forebay_tensor::tensor::{
     PreparedTensor, TensorCodec, TensorConfig, TensorLane as TLane, TensorSpec,
@@ -3808,7 +3808,7 @@ pub(crate) fn tensor_next(
 /// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)],
 /// replaced (slot, source slot) pairs):
 /// lengths, rows, positions and epochs as int64 buffers.
-type NextAudio<'py> = (
+pub(crate) type NextAudio<'py> = (
     u64,
     LaneTensor,
     Bound<'py, PyByteArray>,
@@ -4099,7 +4099,7 @@ impl AudioPlanner {
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<forebay_audio::audio::AudioLane>>>,
+    pub(crate) lane: Unattached<Mutex<Option<forebay_audio::audio::AudioLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -4110,7 +4110,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None, failed_step="raise"))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None, failed_step="raise", report_failures=false, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -4149,6 +4149,8 @@ impl AudioLane {
         budget: Option<BudgetArgs>,
         fields: Option<FieldArgs<'_>>,
         failed_step: &str,
+        report_failures: bool,
+        feed: Option<Bound<'_, crate::join::JoinFeed>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -4201,9 +4203,15 @@ impl AudioLane {
         );
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.decoded_pool_bytes = decoded_pool_mb << 20;
-        cfg.failed_step = FailedStep::parse(failed_step).map_err(err)?;
+        cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
+        let shared = crate::join::shared(feed.as_ref(), report_failures)?;
         let lane = py
-            .detach(|| forebay_audio::audio::AudioLane::new(cfg))
+            .detach(|| {
+                forebay_audio::audio::AudioLane::new_in(
+                    cfg,
+                    shared.map(|j| j as &dyn forebay_runtime::decode::Joining),
+                )
+            })
             .map_err(err)?;
         let len = lane.len();
         Ok(AudioLane {
@@ -4241,23 +4249,28 @@ impl AudioLane {
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextAudio<'py>> {
         let b = open_lane(py, &self.lane, "audio", |l| l.next_batch())?.map_err(err)?;
-        Ok((
-            b.step,
-            LaneTensor::from(b.audio),
-            i64_buffer(py, b.lengths.iter().map(|&l| l as i64)),
-            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
-            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
-            b.bucket,
-            b.failures,
-            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
-            b.valid,
-            b.fields
-                .into_iter()
-                .map(|(n, t)| (n, LaneTensor::from(t)))
-                .collect::<Vec<_>>(),
-            b.replaced,
-        ))
+        Ok(audio_next(py, b))
     }
+}
+
+/// An audio lane's batch as `AudioLane.next` returns it.
+pub(crate) fn audio_next(py: Python<'_>, b: forebay_audio::audio::AudioBatch) -> NextAudio<'_> {
+    (
+        b.step,
+        LaneTensor::from(b.audio),
+        i64_buffer(py, b.lengths.iter().map(|&l| l as i64)),
+        i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+        i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+        b.bucket,
+        b.failures,
+        i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+        b.valid,
+        b.fields
+            .into_iter()
+            .map(|(n, t)| (n, LaneTensor::from(t)))
+            .collect::<Vec<_>>(),
+        b.replaced,
+    )
 }
 
 /// Open the forebay manifest in `dir` (decompressing into `cache_dir`, default the node cache);

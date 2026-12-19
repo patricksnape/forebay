@@ -57,8 +57,8 @@ def test_decoder_sizing_moves_targets_with_the_images(ds):
 
 
 def test_sources_whose_engines_do_not_join_are_refused(ds):
-    p = fb.Pipeline(_plan(ds)).audio().tensor("mask", fb.DType.UINT8, (16, 16))
-    with pytest.raises(ValueError, match="tensor 'mask' \\+ audio 'audio'.* the audio engine has no join adapter"):
+    p = fb.Pipeline(_plan(ds)).image().python(lambda row: row)
+    with pytest.raises(ValueError, match="image 'image' \\+ python.* the rows engine has no join adapter"):
         p.to_numpy()
     with pytest.raises(ValueError, match="no join adapter"):
         next(iter(p))
