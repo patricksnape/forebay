@@ -38,6 +38,8 @@ datasets are indexed again.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import fnmatch
 import hashlib
 import inspect
@@ -50,6 +52,7 @@ import sys
 import time
 import wave
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -160,19 +163,34 @@ def _conformance_module() -> Any:
     return test_conformance
 
 
+@contextlib.contextmanager
+def _exclusive(path: Path) -> Iterator[None]:
+    """Hold an exclusive lock on `path`'s sibling lock file: one process (or thread) at a time makes `path`.
+
+    Cases run in parallel (`capture --jobs`), and several may need one dataset or manifest copy."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / f".{path.name}.lock").open("w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def conformance_dataset(root: Path, name: str) -> str:
     """The conformance suite's dataset `name` under `root`, made once (a marker file names its location)."""
-    marker = root / name / ".made"
-    if marker.exists():
-        return marker.read_text()
-    tc = _conformance_module()
     d = root / name
-    if d.exists():
-        shutil.rmtree(d)  # (a build that stopped half way)
-    d.mkdir(parents=True)
-    uri = getattr(tc.Data, f"_{name}")(d)
-    marker.write_text(uri)
-    return str(uri)
+    marker = d / ".made"
+    with _exclusive(d):
+        if marker.exists():
+            return marker.read_text()
+        tc = _conformance_module()
+        if d.exists():
+            shutil.rmtree(d)  # (a build that stopped half way)
+        d.mkdir(parents=True)
+        uri = getattr(tc.Data, f"_{name}")(d)
+        marker.write_text(uri)
+        return str(uri)
 
 
 def _conformance(name: str, device: str) -> Build:
@@ -215,12 +233,13 @@ _conformance_cases()
 
 def _made(d: Path, make: Callable[[Path], None]) -> Path:
     """`d`, made by `make` once (a marker file says it is complete)."""
-    if not (d / ".made").exists():
-        if d.exists():
-            shutil.rmtree(d)
-        d.mkdir(parents=True)
-        make(d)
-        (d / ".made").write_text("")
+    with _exclusive(d):
+        if not (d / ".made").exists():
+            if d.exists():
+                shutil.rmtree(d)
+            d.mkdir(parents=True)
+            make(d)
+            (d / ".made").write_text("")
     return d
 
 
@@ -784,9 +803,9 @@ def keep_manifest(source: str, into: Path) -> Path | None:
     if not src.is_dir():
         return None
     dst = into / Path(os.path.abspath(source)).relative_to("/") / "_forebay"
-    if not dst.exists():
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst, symlinks=True)
+    with _exclusive(dst):
+        if not dst.exists():
+            shutil.copytree(src, dst, symlinks=True)
     return dst
 
 
@@ -889,46 +908,68 @@ def _missing(name: str, paths: Paths) -> list[str]:
     return [str(p) for p in case.needs if not p.exists()]
 
 
+def _capture_one(name: str, a: argparse.Namespace, paths: Paths) -> tuple[str, dict[str, Any], bool]:
+    """Capture case `name` in its own process: (the line to print, the log entry, whether it failed)."""
+    missing = _missing(name, paths)
+    if missing:
+        return f"{name:40} skipped: no {', '.join(missing)}", {"case": name, "skipped": missing}, False
+    cmd = [sys.executable, str(HERE), "one", name, "--out", str(a.out / f"{name}.jsonl"), *_path_args(a)]
+    if a.steps is not None:
+        cmd += ["--steps", str(a.steps)]
+    t0 = time.time()
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.home()), timeout=a.timeout, check=False)
+    dt = time.time() - t0
+    if r.returncode != 0 and "no forebay manifest" in r.stderr:
+        # (data present, its index in a format this build does not read: index it again)
+        why = r.stderr.strip().splitlines()[-1]
+        return f"{name:40} skipped: {why}", {"case": name, "skipped": why}, False
+    if r.returncode != 0:
+        return (f"{name:40} FAILED ({dt:.0f} s): {r.stderr.strip().splitlines()[-1:] or ''}",
+                {"case": name, "failed": r.stderr[-4000:]}, True)
+    lines = read_case(a.out / f"{name}.jsonl")
+    foot = lines[-1]["footer"]
+    if a.manifests is not None:
+        src = lines[0]["header"]["data"]["source"]
+        if src and not str(src).startswith(("s3:", "gs:", "az:", "http")):
+            keep_manifest(src, a.manifests)
+    line = (f"{name:40} {sum('phase' in ln for ln in lines):3d} steps ({dt:.0f} s)  resume "
+            f"{foot.get('resume', {}).get('agrees')}  preview {foot.get('preview_agrees')}")
+    return line, {"case": name, "s": round(dt, 1), "footer": foot}, False
+
+
 def capture(a: argparse.Namespace) -> int:
+    """Capture the selected cases, `--jobs` at a time (longest first by an earlier capture's times, `--durations`).
+
+    Each case runs in a process of its own, so cases are independent and their order does not matter. With several
+    jobs a case that fails is run again alone, as it may have failed only for want of GPU memory beside the others."""
     a.out.mkdir(parents=True, exist_ok=True)
     paths = _paths(a)
     names = selected(a.cases)
-    log = (a.out / "capture.log").open("a")
-    failed = []
-    for name in names:
-        missing = _missing(name, paths)
-        if missing:
-            print(f"{name:40} skipped: no {', '.join(missing)}", flush=True)
-            log.write(json.dumps({"case": name, "skipped": missing}) + "\n")
-            continue
-        cmd = [sys.executable, str(HERE), "one", name, "--out", str(a.out / f"{name}.jsonl"), *_path_args(a)]
-        if a.steps is not None:
-            cmd += ["--steps", str(a.steps)]
-        t0 = time.time()
-        r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.home()), timeout=a.timeout,
-                           check=False)
-        dt = time.time() - t0
-        if r.returncode != 0 and "no forebay manifest" in r.stderr:
-            # (data present, its index in a format this build does not read: index it again)
-            why = r.stderr.strip().splitlines()[-1]
-            print(f"{name:40} skipped: {why}", flush=True)
-            log.write(json.dumps({"case": name, "skipped": why}) + "\n")
-            continue
-        if r.returncode != 0:
-            failed.append(name)
-            print(f"{name:40} FAILED ({dt:.0f} s): {r.stderr.strip().splitlines()[-1:] or ''}", flush=True)
-            log.write(json.dumps({"case": name, "failed": r.stderr[-4000:]}) + "\n")
-            continue
-        lines = read_case(a.out / f"{name}.jsonl")
-        foot = lines[-1]["footer"]
-        if a.manifests is not None:
-            src = lines[0]["header"]["data"]["source"]
-            if src and not str(src).startswith(("s3:", "gs:", "az:", "http")):
-                keep_manifest(src, a.manifests)
-        print(f"{name:40} {sum('phase' in ln for ln in lines):3d} steps ({dt:.0f} s)  resume "
-              f"{foot.get('resume', {}).get('agrees')}  preview {foot.get('preview_agrees')}", flush=True)
-        log.write(json.dumps({"case": name, "s": round(dt, 1), "footer": foot}) + "\n")
-    log.close()
+    if a.durations is not None:
+        # (longest first, so the slowest case does not start last and run alone)
+        took = {e["case"]: e["s"] for e in map(json.loads, (a.durations / "capture.log").open()) if "s" in e}
+        names = sorted(names, key=lambda n: -took.get(n, 0.0))
+    failed: list[str] = []
+    with (a.out / "capture.log").open("a") as log:
+        def record(result: tuple[str, dict[str, Any], bool], retry: bool) -> None:
+            line, entry, bad = result
+            if bad and retry:
+                failed.append(entry["case"])
+                return
+            print(line, flush=True)
+            log.write(json.dumps(entry) + "\n")
+            if bad:
+                failed.append(entry["case"])
+
+        with ThreadPoolExecutor(max_workers=a.jobs) as pool:
+            futures = [pool.submit(_capture_one, n, a, paths) for n in names]
+            for fut in as_completed(futures):
+                record(fut.result(), retry=a.jobs > 1)
+        if a.jobs > 1:
+            again, failed[:] = list(failed), []
+            for n in again:
+                print(f"{n:40} running again alone", flush=True)
+                record(_capture_one(n, a, paths), retry=False)
     d = digest_dir(a.out)
     print(f"{len(d['cases'])} cases; schedule digest {d['schedule']}, fixture digest {d['fixture']}")
     return 1 if failed else 0
@@ -974,6 +1015,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     c.add_argument("--cases", nargs="+", help="case names or shell patterns (default: every case)")
     c.add_argument("--manifests", type=Path, help="keep a copy of each local dataset's manifest directory here")
     c.add_argument("--timeout", type=int, default=1800, help="seconds per case")
+    c.add_argument("--jobs", type=int, default=1, help="cases captured at once (each in its own process)")
+    c.add_argument("--durations", type=Path,
+                   help="an earlier capture whose case times order this one (longest first; for --jobs)")
     o = sub.add_parser("one")
     paths(o)
     o.add_argument("case", choices=list(CASES))

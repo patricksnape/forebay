@@ -120,8 +120,10 @@ $CANDIDATE bench/gate/schedules.py capture --out SCHED/new
 python bench/gate/schedules.py compare SCHED/old SCHED/new
 ```
 
-`capture` runs each *case* in a fresh process of the interpreter that runs it. `schedules.py list` names the
-cases, in four groups:
+`capture` runs each *case* in a fresh process of the interpreter that runs it. `--jobs N` runs N cases at a time; a
+case that fails beside others is run again alone (it may only have run out of GPU memory), and the datasets cases
+share are made once under a lock; `--durations EARLIER` starts the cases that took longest there first. `schedules.py
+list` names the cases, in four groups:
 
 - `gate-*`: every workload above, on its gate data;
 - `conformance-*-cpu`, `conformance-*-cuda`: each executor of `python/tests/test_conformance.py`, on its small
