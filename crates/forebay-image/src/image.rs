@@ -6703,9 +6703,9 @@ impl JoinPart for ReportedImage {
         &self.batch.zeroed
     }
 
-    /// `Gather` copies each failed slot's image, label and fields from its donor on the lane's stream (in place:
-    /// a donor never failed) and gathers the slots' identity, crops and flips; `ZeroAll` zeroes every real
-    /// slot's image.
+    /// `Gather` copies each failed slot's image, extra bytes, label and fields from its donor on the lane's stream
+    /// (in place: a donor never failed) and gathers the slots' identity, crops and flips; `ZeroAll` zeroes every
+    /// real slot's image and extra bytes (its label and fields stay the planned example's: [`Decision::ZeroAll`]).
     fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<ImageBatch> {
         let mut b = self.batch;
         let valid = b.valid as usize;

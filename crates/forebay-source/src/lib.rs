@@ -153,7 +153,8 @@ pub enum Decision<'a> {
     /// that keeps its own): payloads, identity (row, position, epoch, draw), labels and fields alike.
     Gather(&'a [usize]),
     /// Every real example failed in some branch and the step is delivered: every slot keeps its planned identity,
-    /// and every real slot's payload is cleared (zeros; ragged outputs empty), in every branch.
+    /// labels and fields (the columns read from the table), and every real slot's payload is cleared (zeros; ragged
+    /// outputs empty, lengths 0), in every branch.
     ZeroAll,
 }
 

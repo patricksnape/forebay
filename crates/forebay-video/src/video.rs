@@ -4597,7 +4597,10 @@ impl forebay_source::JoinPart for ReportedVideo {
     }
 
     /// `Gather` copies each failed slot's frames, audio, tensor windows, label and fields from its donor (on the
-    /// lane's stream; host: in place) with its identity, frame numbers and crop; `ZeroAll` zeroes every real clip.
+    /// lane's stream; host: in place) with its identity, frame numbers and crop; `ZeroAll` zeroes every real clip's
+    /// frames, audio and tensor windows (its label and fields stay the planned clip's: [`Decision::ZeroAll`]).
+    ///
+    /// [`Decision::ZeroAll`]: forebay_source::Decision::ZeroAll
     fn resolve(
         self,
         d: forebay_source::Decision<'_>,

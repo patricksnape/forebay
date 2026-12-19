@@ -251,10 +251,14 @@ CASES: dict[str, Case] = {
                            [_zero("video", "feat", "feat_len")], [], [_label], inject=BAD),
     "cameras": Case("videos", lambda p: _video(p).video(frames=2, column="side").fields("uid"),
                     [_zero("media", "side")], [], [_label, _uid], inject=BAD),
+    "cameras+companions": Case("videos", lambda p: _video(p).audio(rate=8000, seconds=0.25)
+                               .tensor("feat", DType.FLOAT32, (2,), rate=8, seconds=0.25)
+                               .video(frames=2, column="side").fields("uid"),
+                               [_zero("media", "side", "media.audio", "feat", "feat_len")], [], [_label, _uid], inject=BAD),
     "patches": Case("volumes", lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=1),
                     [_zero("image", "label")], [], [], inject=BAD),
 }
-MEDIA = {"audio", "video", "video+features", "cameras"}
+MEDIA = {"audio", "video", "video+features", "cameras", "cameras+companions"}
 PARAMS = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
                        id=f"{name}-{dev}") for name in CASES for dev in ("cpu", "cuda")]
 

@@ -4,8 +4,9 @@ A source is what a pipeline reads (an image column, the tensor columns, a decode
 plan's unit (a row, a clip, a box, a grid window, a token window), and the table maps `(content, unit)` to the engine
 that decodes it there. Sources that map to one engine share it when that engine reads several columns at once (the
 tensor engine), or when they are read with another source's medium (a clip's audio and tensors, with the first
-camera's video), and otherwise each has an engine of its own (each camera). Several engines over one plan run as one native join, which needs every engine to have a join adapter and to read
-the same unit. Nothing here reads data: a route is a function of the pipeline's sources and the plan.
+camera's video), and otherwise each has an engine of its own (each camera). Several engines over one plan run as one
+native join, which needs every engine to have a join adapter and to read the same unit. Nothing here reads data: a
+route is a function of the pipeline's sources and the plan.
 """
 from __future__ import annotations
 
