@@ -101,9 +101,9 @@ mode, so the batches are byte-identical whichever decoder made a clip.
 | [`forebay.VideoDecode`][forebay.options.VideoDecode] | decodes on | use it when |
 |---|---|---|
 | `AUTO` (default) | `HYBRID` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
-| `NVDEC` | the GPU's NVDEC engine, with one decoder session per engine and at least 3 (`forebay.tuning.Video(sessions=)`) | the CPU cores are needed elsewhere (CPU-heavy `.map` or `.python` stages) and NVDEC is not the limit |
-| `CPU` | libavcodec on CPU threads (`forebay.tuning.Video(cpu_decoders=)`): by default half the cores on a CUDA device, and the loader's threads on a CPU pipeline | codecs NVDEC lacks on your GPU (AV1 before Ampere, through libdav1d), no NVDEC, or a busy GPU |
-| `HYBRID` | both, taking clips from one queue (`cpu_decoders` defaults to half the cores) | the default on a GPU: NVDEC and the idle cores both decode |
+| `NVDEC` | the GPU's NVDEC engine, with one decoder session per engine and at least 3 (`forebay.tuning.Video(sessions=)`) | the CPU cores are needed elsewhere (CPU-heavy `.map` or `.python` stages), NVDEC is not the limit, and NVDEC decodes every video's codec |
+| `CPU` | libavcodec on CPU threads (`forebay.tuning.Video(cpu_decoders=)`): by default half the cores on a CUDA device, and the loader's threads on a CPU pipeline | no NVDEC, a busy GPU, or only codecs NVDEC lacks on your GPU |
+| `HYBRID` | both, taking clips from one queue (`cpu_decoders` defaults to half the cores); clips of a codec NVDEC lacks go to the CPU threads | the default on a GPU: NVDEC and the idle cores both decode |
 
 NVDEC is a fixed-function engine with its own throughput. A GPU has one or a few of them, and their
 throughput does not scale with the number of SMs, so by default CPU threads decode alongside it. When a
@@ -499,8 +499,11 @@ and a variable-length caption embedding in a training batch.
 
 - NVDEC decodes whole frames, whatever the crop. Region-of-interest decode needs the
   [clips path](clips.md) (JPEG rows) or a re-encoded cropped video.
-- The only GPU codecs are those NVDEC supports on your GPU: H.264 and HEVC, and AV1 from Ampere on, per
-  the zoo notes. Other codecs fall back to `decode=forebay.VideoDecode.CPU`.
+- NVDEC decodes H.264 and HEVC, and AV1 from Ampere on. The CPU threads decode those and VP9, VP8 and
+  MPEG-4 Part 2 too: `AUTO` and `HYBRID` send the clips of a codec your GPU's NVDEC lacks to them, and
+  `decode=forebay.VideoDecode.NVDEC` raises at the first such clip: decode on the CPU, or transcode the
+  column to H.264 when priming with [`forebay.writer.Video`][forebay.writer.Video]. A video in any other
+  codec raises in every mode: re-encode it to H.264 before indexing it.
 - A folder source has no manifest, so `forebay.attributes` and `UnitTable.multiview` are unavailable.
   Index the folder to use them.
 - Keyframe-aligned clip starts (`align=KEYFRAME`) are as coarse as the GOP. Check `starts_per_s`.

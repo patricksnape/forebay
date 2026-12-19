@@ -59,8 +59,7 @@ What `explain` looks at depends on the lane. Some findings it can give:
 - **Audio:** bucket clips by duration, with the padding share before and after; issue fewer, larger reads;
   decode is CPU-bound.
 - **Video:** use more NVDEC sessions; re-encode with short GOPs; store a downscaled copy or pre-crop the
-  videos when the sources are much larger than the output; turn on the decoded pool; clips were skipped
-  for a codec the NVDEC path cannot decode.
+  videos when the sources are much larger than the output; turn on the decoded pool.
 - **Tensors and object storage:** the PCIe link binds; latency or store throughput binds; tensors are too
   small per GET; read more items at once.
 - **Every lane:** map stages take a share of the wait; measure the IO knobs with `forebay.tune`.

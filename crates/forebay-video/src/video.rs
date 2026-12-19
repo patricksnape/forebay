@@ -194,8 +194,8 @@ pub struct VideoConfig {
     /// edge pixel.
     pub pad: Option<[u8; 3]>,
     /// CPU (libavcodec) decode workers next to the NVDEC sessions; with `sessions = 0`, CPU only.
-    /// Both pull from one queue (hybrid: whichever is free takes the next clip; outputs are
-    /// byte-identical either way).
+    /// Both pull from one queue (hybrid: whichever is free takes the next clip, but a clip of a codec the GPU's
+    /// NVDEC lacks waits for a CPU worker; outputs are byte-identical either way).
     pub cpu_decoders: usize,
     /// Folder source: keep built indexes in ~/.cache/forebay/index.
     pub index_cache: bool,
@@ -401,8 +401,6 @@ pub struct LaneStats {
     pub skipped: AtomicU64,
     pub decode_failed: AtomicU64,
     pub short: AtomicU64,
-    /// Items whose video codec the NVDEC path does not decode (skipped).
-    pub unsupported: AtomicU64,
     pub media_reads: AtomicU64,
     pub media_bytes: AtomicU64,
     /// Packets fed to NVDEC, output frames, distinct frames, and fed frames before a run's first
@@ -838,12 +836,17 @@ impl JobQueue {
         self.cv.notify_all();
     }
 
-    /// The oldest item; None once closed and drained.
-    fn pop_oldest(&self) -> Option<Fetched> {
+    /// The oldest item an NVDEC session (`nvdec`) or a CPU worker decodes (NVDEC leaves the items only the CPU
+    /// decodes); None once closed with none left.
+    fn pop_oldest(&self, nvdec: bool) -> Option<Fetched> {
         let mut g = self.q.lock().unwrap();
         loop {
             let depth = g.0.len() as u64;
-            if let Some(f) = g.0.pop_front() {
+            if let Some(f) =
+                g.0.iter()
+                    .position(|f| !(nvdec && f.cpu_only))
+                    .and_then(|i| g.0.remove(i))
+            {
                 self.depth_sum.fetch_add(depth, Relaxed);
                 self.pops.fetch_add(1, Relaxed);
                 self.cv.notify_all();
@@ -893,7 +896,7 @@ impl JobQueue {
     /// For a CPU worker next to NVDEC sessions.
     fn pop_for_cpu(&self) -> Option<Fetched> {
         if self.cpu_faster() {
-            return self.pop_oldest();
+            return self.pop_oldest(false);
         }
         let r = self.pop_slack(false);
         if r.is_some() {
@@ -905,7 +908,7 @@ impl JobQueue {
     /// For an NVDEC session next to CPU workers.
     fn pop_for_nvdec(&self) -> Option<Fetched> {
         if !self.cpu_faster() {
-            return self.pop_oldest();
+            return self.pop_oldest(true);
         }
         let r = self.pop_slack(true);
         if r.is_some() {
@@ -914,7 +917,8 @@ impl JobQueue {
         r
     }
 
-    /// The oldest item whose batch has enough slack for a decode by this kind (its fresh estimate).
+    /// The oldest item whose batch has enough slack for a decode by this kind (its fresh estimate). NVDEC leaves
+    /// the items only the CPU decodes, and a CPU worker takes those whatever their slack (no one else will).
     fn pop_slack(&self, nvdec: bool) -> Option<Fetched> {
         let (own, seen) = if nvdec {
             (&self.nvdec_ns, &self.nvdec_seen)
@@ -927,12 +931,17 @@ impl JobQueue {
             let mut i = 0;
             let mut last = None;
             while i < g.0.len() {
-                let step = g.0[i].batch.step;
-                if last != Some(step) {
-                    if self.may_take(step, self.fresh(own, seen)) {
+                let f = &g.0[i];
+                if f.cpu_only {
+                    if !nvdec {
                         break;
                     }
-                    last = Some(step);
+                } else if last == Some(f.batch.step) {
+                    // (this step was found infeasible)
+                } else if self.may_take(f.batch.step, self.fresh(own, seen)) {
+                    break;
+                } else {
+                    last = Some(f.batch.step);
                 }
                 i += 1;
             }
@@ -945,7 +954,10 @@ impl JobQueue {
                 // Closed (the lane is going away, or IO ended): no deadlines left to protect; drain
                 // oldest-first. Waiting for a feasible item here never returned once the consumer
                 // stopped, keeping the lane's decoder threads (decoders, rings, VRAM) alive.
-                let f = g.0.pop_front();
+                let f =
+                    g.0.iter()
+                        .position(|f| !(nvdec && f.cpu_only))
+                        .and_then(|i| g.0.remove(i));
                 self.cv.notify_all();
                 return f;
             }
@@ -981,6 +993,8 @@ impl Drop for CloseOnDrop {
 
 struct Fetched {
     slot: usize,
+    /// Only the CPU workers decode this item's codec (NVDEC sessions leave it).
+    cpu_only: bool,
     batch: Arc<Batch>,
     /// The item's share of the media byte budget, returned when the item is dropped (decoded).
     _permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -1463,7 +1477,7 @@ fn session_thread(
         let job = if hybrid {
             jobs.pop_for_nvdec()
         } else {
-            jobs.pop_oldest()
+            jobs.pop_oldest(true)
         };
         jobs.nvdec_wait_ns
             .fetch_add(tw.elapsed().as_nanos() as u64, Relaxed);
@@ -1558,7 +1572,7 @@ fn cpu_thread(
         let job = if hybrid {
             jobs.pop_for_cpu()
         } else {
-            jobs.pop_oldest()
+            jobs.pop_oldest(false)
         };
         let Some(mut f) = job else {
             return Ok(());
@@ -1872,10 +1886,72 @@ async fn read_chunked(
     out
 }
 
+/// The codecs a lane's decoders take: its CPU workers every codec libavcodec decodes here, its NVDEC sessions
+/// the codecs the lane feeds NVDEC (H.264, HEVC, AV1) that this GPU's NVDEC decodes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Decoders {
+    cpu: bool,
+    nvdec: Vec<VideoCodec>,
+}
+
+impl Decoders {
+    /// A lane's decoders: CPU workers (`cpu`), and NVDEC sessions on `ctx`'s GPU.
+    fn new(cpu: bool, nvdec: Option<&Arc<CudaContext>>) -> Result<Self> {
+        let mut out = Decoders {
+            cpu,
+            nvdec: Vec::new(),
+        };
+        if let Some(ctx) = nvdec {
+            for (v, c) in [
+                (VideoCodec::H264, Codec::H264),
+                (VideoCodec::Hevc, Codec::Hevc),
+                (VideoCodec::Av1, Codec::Av1),
+            ] {
+                if c.supported(ctx)
+                    .map_err(|e| Error::Other(format!("NVDEC's {} support: {e}", v.name())))?
+                {
+                    out.nvdec.push(v);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn takes(&self, c: VideoCodec) -> bool {
+        self.nvdec.contains(&c) || (self.cpu && crate::video_cpu::cpu_codec(c).is_some())
+    }
+
+    /// Whether only the CPU workers decode `c`.
+    fn cpu_only(&self, c: VideoCodec) -> bool {
+        !self.nvdec.contains(&c)
+    }
+
+    /// Why no decoder of the lane takes the video of `row`, of codec `c`.
+    fn refusal(&self, row: u64, c: VideoCodec) -> String {
+        if crate::video_cpu::cpu_codec(c).is_some() {
+            format!(
+                "video lane: row {row} is {} video, which this GPU's NVDEC does not decode; decode it on the CPU \
+                 (decode=forebay.VideoDecode.CPU or AUTO), or transcode it to H.264 when priming \
+                 (forebay.prime(..., transcode={{column: forebay.writer.Video()}}))",
+                c.name()
+            )
+        } else {
+            format!(
+                "video lane: row {row} is in a video codec forebay does not decode (it decodes H.264, HEVC, AV1, \
+                 VP9, VP8 and MPEG-4 Part 2); re-encode the video to H.264 before indexing it (ffmpeg -i in \
+                 -c:v libx264 out.mp4)"
+            )
+        }
+    }
+}
+
 /// Plan one item's clip from its media index: the frames to show, the packet groups to read and
-/// decode, the crop and the audio cut (None: unplannable or skipped). Counts into `stats`.
+/// decode, the crop and the audio cut (None: unplannable or skipped). Counts into `stats`; a video no decoder of
+/// the lane takes is reported into `refused` (the lane's error).
 #[allow(clippy::too_many_arguments)]
 fn plan_clip(
+    decoders: &Decoders,
+    refused: &Mutex<Option<String>>,
     ix: Option<Arc<MediaIndex>>,
     tl: Option<Arc<forebay_index::Timeline>>,
     it: &PlanItem,
@@ -1897,16 +1973,11 @@ fn plan_clip(
         return None;
     }
     let tl = tl?;
-    // AV1: NVDEC on Ampere and newer; libdav1d on the CPU path (decode="cpu" elsewhere).
-    if !matches!(
-        v.codec,
-        VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::Av1
-    ) {
-        stats.unsupported.fetch_add(1, Relaxed);
-        debug(format_args!(
-            "row {row}: {:?} video is not decodable",
-            v.codec
-        ));
+    if !decoders.takes(v.codec) {
+        refused
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| decoders.refusal(row, v.codec));
         return None;
     }
     let clamp = unit_clamp.and_then(|c| c.get(it.unit as usize).copied());
@@ -2582,6 +2653,12 @@ impl VideoPlanner {
                     .buffered(64)
                     .collect(),
             );
+            // (the planner plans every clip a CPU decoder takes; a lane refuses the rest when it reaches them)
+            let decoders = Decoders {
+                cpu: true,
+                ..Decoders::default()
+            };
+            let refused = Mutex::new(None);
             items
                 .iter()
                 .zip(ixs)
@@ -2591,6 +2668,8 @@ impl VideoPlanner {
                         .as_ref()
                         .and_then(|x| m.indexes.timeline(it.span.sample, x));
                     plan_clip(
+                        &decoders,
+                        &refused,
                         ix,
                         tl,
                         it,
@@ -3383,6 +3462,10 @@ impl VideoLane {
                 "no decoders: sessions and cpu_decoders are both 0".into(),
             ));
         }
+        let decoders = Arc::new(Decoders::new(
+            cfg.cpu_decoders > 0,
+            ctx.as_ref().filter(|_| cfg.sessions > 0),
+        )?);
         let pool_kernels = match &ctx {
             Some(c) if cfg.gpu_pool_bytes > 0 => {
                 Some(crate::video_pool::Kernels::new(c).map_err(Error::Other)?)
@@ -3557,16 +3640,19 @@ impl VideoLane {
         let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
         let jobs_io = CloseOnDrop(jobs.clone());
         let chunked = disk.is_some();
+        let (decoders_io, refused_io) = (decoders.clone(), panicked.clone());
         let io = rt.spawn(async move {
             let mut current: Option<Arc<Batch>> = None;
             // Stage 1 (concurrent, in order): index (cached / built) + frame plan. Small memory.
             let planned = futures::stream::iter(feed)
                 .map(|(q, it, bucket)| {
-                    let (indexes, shapes, stats, crops) = (
+                    let (indexes, shapes, stats, crops, decoders, refused) = (
                         indexes.clone(),
                         shapes2.clone(),
                         stats2.clone(),
                         crops.clone(),
+                        decoders_io.clone(),
+                        refused_io.clone(),
                     );
                     let spacing = spacing.clone();
                     let unit_clamp = unit_clamp_io.clone();
@@ -3578,6 +3664,8 @@ impl VideoLane {
                         let ix = ix.filter(|_| !injected(forebay_runtime::debug::Fault::Io, row));
                         let tl = ix.as_ref().and_then(|x| indexes.timeline(row, x));
                         let planned = plan_clip(
+                            &decoders,
+                            &refused,
                             ix,
                             tl,
                             &it,
@@ -3940,9 +4028,14 @@ impl VideoLane {
                         batch.crops.lock().unwrap()[slot] = c;
                     }
                 }
+                let cpu_only = item
+                    .as_ref()
+                    .and_then(|i| i.0.video.as_ref())
+                    .is_some_and(|v| decoders_io.cpu_only(v.codec));
                 let f = Fetched {
                     crop,
                     slot,
+                    cpu_only,
                     batch,
                     item,
                     audio,
@@ -4497,7 +4590,6 @@ impl VideoLane {
             ("skipped", s.skipped.load(Relaxed)),
             ("decode_failed", s.decode_failed.load(Relaxed)),
             ("short", s.short.load(Relaxed)),
-            ("unsupported", s.unsupported.load(Relaxed)),
             ("media_reads", s.media_reads.load(Relaxed)),
             ("media_bytes", s.media_bytes.load(Relaxed)),
             ("packets_fed", s.packets_fed.load(Relaxed)),

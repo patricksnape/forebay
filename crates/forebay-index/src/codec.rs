@@ -168,6 +168,31 @@ fn get_packets(r: &mut R) -> Result<Packets, CodecError> {
     })
 }
 
+/// A video codec's code in the index (fixed: an index keeps its meaning whatever the enum's order).
+fn codec_code(c: VideoCodec) -> u64 {
+    match c {
+        VideoCodec::H264 => 0,
+        VideoCodec::Hevc => 1,
+        VideoCodec::Vp9 => 2,
+        VideoCodec::Av1 => 3,
+        VideoCodec::Other => 4,
+        VideoCodec::Mpeg4 => 5,
+        VideoCodec::Vp8 => 6,
+    }
+}
+
+fn codec_of(code: u64) -> VideoCodec {
+    match code {
+        0 => VideoCodec::H264,
+        1 => VideoCodec::Hevc,
+        2 => VideoCodec::Vp9,
+        3 => VideoCodec::Av1,
+        5 => VideoCodec::Mpeg4,
+        6 => VideoCodec::Vp8,
+        _ => VideoCodec::Other,
+    }
+}
+
 fn put_tb(w: &mut W, tb: TimeBase) {
     w.i(tb.num);
     w.i(tb.den);
@@ -192,7 +217,7 @@ impl MediaIndex {
             Some(v) => {
                 w.u(1);
                 w.u(v.stream_index as u64);
-                w.u(v.codec as u64);
+                w.u(codec_code(v.codec));
                 w.u(v.width as u64);
                 w.u(v.height as u64);
                 put_tb(&mut w, v.time_base);
@@ -233,13 +258,7 @@ impl MediaIndex {
             0 => None,
             1 => Some(VideoTrack {
                 stream_index: r.u()? as u32,
-                codec: match r.u()? {
-                    0 => VideoCodec::H264,
-                    1 => VideoCodec::Hevc,
-                    2 => VideoCodec::Vp9,
-                    3 => VideoCodec::Av1,
-                    _ => VideoCodec::Other,
-                },
+                codec: codec_of(r.u()?),
                 width: r.u()? as u32,
                 height: r.u()? as u32,
                 time_base: get_tb(&mut r)?,
@@ -275,5 +294,20 @@ impl MediaIndex {
             video,
             audio,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_codec_codes_are_fixed() {
+        use VideoCodec::*;
+        let all = [H264, Hevc, Vp9, Av1, Other, Mpeg4, Vp8];
+        let codes: Vec<u64> = all.iter().map(|&c| codec_code(c)).collect();
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6]);
+        assert!(all.iter().all(|&c| codec_of(codec_code(c)) == c));
+        assert_eq!(codec_of(99), Other);
     }
 }

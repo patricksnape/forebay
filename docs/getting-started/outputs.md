@@ -61,7 +61,7 @@ letterboxing and aspect buckets.
 <div class="fb-card" markdown>
 **[`.video`][forebay.Pipeline.video]** <span class="fb-badge">vs GPU: ≤ 1 level</span>
 
-Decodes H.264, HEVC and AV1 clips, converts them to RGB and resizes them with the GPU kernel's maths
+Decodes H.264, HEVC, AV1, VP9, VP8 and MPEG-4 Part 2 clips, converts them to RGB and resizes them with the GPU kernel's maths
 ([Video](../guides/video.md#decode-paths)).
 </div>
 

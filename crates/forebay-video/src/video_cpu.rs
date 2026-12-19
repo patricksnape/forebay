@@ -28,12 +28,15 @@ pub(crate) type Runs<'a> = Vec<(Vec<u8>, Vec<(std::borrow::Cow<'a, [u8]>, i64)>)
 const RING: usize = 4;
 
 /// The libavcodec decoder of `codec`, if there is one on the CPU.
-fn cpu_codec(codec: VideoCodec) -> Result<Codec, String> {
+pub(crate) fn cpu_codec(codec: VideoCodec) -> Option<Codec> {
     match codec {
-        VideoCodec::H264 => Ok(Codec::H264),
-        VideoCodec::Hevc => Ok(Codec::Hevc),
-        VideoCodec::Av1 => Ok(Codec::Av1),
-        c => Err(format!("no CPU decoder for {c:?}")),
+        VideoCodec::H264 => Some(Codec::H264),
+        VideoCodec::Hevc => Some(Codec::Hevc),
+        VideoCodec::Av1 => Some(Codec::Av1),
+        VideoCodec::Vp9 => Some(Codec::Vp9),
+        VideoCodec::Vp8 => Some(Codec::Vp8),
+        VideoCodec::Mpeg4 => Some(Codec::Mpeg4),
+        VideoCodec::Other => None,
     }
 }
 
@@ -161,7 +164,10 @@ impl CpuWorker {
         self.keep = keep.then(HashMap::new);
         let mut dec = match self.decoders.remove(&codec) {
             Some(d) => d,
-            None => CpuDecoder::new(cpu_codec(codec)?, extradata)?,
+            None => CpuDecoder::new(
+                cpu_codec(codec).ok_or_else(|| format!("no CPU decoder for {}", codec.name()))?,
+                extradata,
+            )?,
         };
         let mut done = Done::default();
         let mut res = Ok(());

@@ -30,6 +30,23 @@ impl Codec {
             Codec::Av1 => sys::cudaVideoCodec::cudaVideoCodec_AV1,
         }
     }
+
+    /// Whether the NVDEC of `ctx`'s GPU decodes 8-bit 4:2:0 video of this codec (`cuvidGetDecoderCaps`; binds
+    /// `ctx` to the calling thread).
+    pub fn supported(self, ctx: &Arc<CudaContext>) -> Result<bool, DecodeError> {
+        let api = nvcuvid::api().map_err(DecodeError::Load)?;
+        ctx.bind_to_thread()?;
+        // SAFETY: zero is a valid bit pattern for this plain C struct.
+        let mut caps: sys::CUVIDDECODECAPS = unsafe { std::mem::zeroed() };
+        caps.eCodecType = self.raw();
+        caps.eChromaFormat = sys::cudaVideoChromaFormat::cudaVideoChromaFormat_420;
+        caps.nBitDepthMinus8 = 0;
+        // SAFETY: `caps` is initialised and outlives the synchronous call; a context is current on this thread.
+        check("cuvidGetDecoderCaps", unsafe {
+            (api.get_decoder_caps)(&mut caps)
+        })?;
+        Ok(caps.bIsSupported != 0)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

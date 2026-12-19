@@ -53,7 +53,7 @@ stage needs to put landmarks or boxes in output pixels, with `forebay.geometric.
 
 | | video (`.video`) | clips (`.image(clips=)`) |
 |---|---|---|
-| storage | one H.264, HEVC or AV1 file per video, small | one image per frame, several times larger (intra-only) |
+| storage | one compressed file per video (H.264, HEVC, AV1, ...), small | one image per frame, several times larger (intra-only) |
 | random access | decodes from the keyframe before the start, so the lead-in depends on the GOP | any row, with no lead-in and one ranged read per frame |
 | crop | whole frames decoded, cropped at colour conversion | only the box decoded (libjpeg-turbo region decode, DCT scaling) |
 | decode engine | NVDEC, CPU or hybrid | JPEG on CPU threads, or the image lane's GPU JPEG paths |

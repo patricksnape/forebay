@@ -128,7 +128,7 @@ cibuildwheel release. Each Linux wheel goes through five steps.
 
 1. `ci/release/before-all-linux.sh` runs once per container. It builds the native dependencies from source
    with `ci/release/build-deps.sh`: dav1d, libjpeg-turbo, and an LGPL FFmpeg with only libavcodec,
-   libavutil and the H.264, HEVC and dav1d decoders. It copies their licence texts into the package. It
+   libavutil and the H.264, HEVC, dav1d (AV1), VP9, VP8 and MPEG-4 Part 2 decoders. It copies their licence texts into the package. It
    installs Rust and the build-time parts of the CUDA toolkit, which are `nvcc` for version detection and
    the NVTX and NVRTC headers. The `triton-baseline` job runs the same script in the same image, where it
    also builds and installs an unoptimised forebay, which compiles the built-in Triton kernels to compute 7.5

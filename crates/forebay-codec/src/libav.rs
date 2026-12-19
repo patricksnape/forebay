@@ -1,5 +1,6 @@
-//! In-process libavcodec decoding (feature `libav`): [`CpuDecoder`], one software decoder (H.264, HEVC, or AV1
-//! through libdav1d) fed Annex-B access units; with the `image` feature also AVIF still images
+//! In-process libavcodec decoding (feature `libav`): [`CpuDecoder`], one software decoder (H.264, HEVC, AV1
+//! through libdav1d, VP9, VP8 or MPEG-4 Part 2) fed whole access units (H.264 / HEVC as Annex-B); with the `image`
+//! feature also AVIF still images
 //! (`decode_avif_rgb`: the AV1 item decoded here, then `crate::image::avif::yuv_to_rgb`).
 use std::ptr;
 
@@ -11,6 +12,10 @@ pub enum Codec {
     H264,
     Hevc,
     Av1,
+    Vp9,
+    Vp8,
+    /// MPEG-4 Part 2.
+    Mpeg4,
 }
 
 /// One libavcodec software decoder (one thread), reused across runs.
@@ -27,7 +32,8 @@ unsafe impl Send for CpuDecoder {}
 
 impl CpuDecoder {
     /// A decoder for `codec`; `extradata`: the stream's codec configuration (AV1: the av1C box
-    /// with its sequence header; H.264 / HEVC parameter sets ride in the packets instead).
+    /// with its sequence header; H.264 / HEVC parameter sets and MPEG-4 Part 2's VOL headers ride in the packets
+    /// instead, and VP8 / VP9 need none).
     pub fn new(codec: Codec, extradata: &[u8]) -> Result<Self, String> {
         // SAFETY: plain libavcodec allocation calls; results are checked.
         unsafe {
@@ -36,6 +42,9 @@ impl CpuDecoder {
                 Codec::Hevc => ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_HEVC),
                 // libdav1d (software): libavcodec's native AV1 decoder needs a hardware accelerator.
                 Codec::Av1 => ff::avcodec_find_decoder_by_name(c"libdav1d".as_ptr()),
+                Codec::Vp9 => ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_VP9),
+                Codec::Vp8 => ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_VP8),
+                Codec::Mpeg4 => ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_MPEG4),
             };
             if dec.is_null() {
                 return Err(format!(

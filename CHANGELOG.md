@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.video` decodes MPEG-4 Part 2, VP8 and VP9 videos on the CPU threads, as FFmpeg decodes them: index them
+  again (`forebay.index.*`) to record their codec. With `decode=forebay.VideoDecode.AUTO` or `HYBRID` on a GPU, the
+  clips of a codec the GPU's NVDEC lacks (these three, and AV1 before Ampere) go to the CPU threads, and the rest
+  to NVDEC and the CPU threads as before. `decode=NVDEC` raises at the first clip NVDEC does not decode, and a
+  video in a codec forebay does not decode raises in every mode (it was skipped), naming the row and what to do.
 - `Pipeline.video(buckets=)` works with several video columns (cameras): every camera of a clip is batched at the
   first camera's bucket of it (the one nearest the first camera's aspect ratio, or `bucket_of=`), so each step holds
   one bucket in every camera. Give `buckets=` and `bucket_of=` on the first `.video()` only.

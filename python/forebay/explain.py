@@ -575,12 +575,6 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 "distinct clips at source resolution",
                 gain=total / distinct if loader_bound else 1.0))
     # --- Data issues.
-    if c["unsupported"]:
-        f.append(Finding(
-            f"{c['unsupported']} clips skipped: video codec not decodable on the NVDEC path",
-            "only H.264 and HEVC are decoded today (MPEG-4 Part 2, VP9 and AV1 files are skipped and the "
-            "batch is filled from the next items)",
-            "transcode them: ffmpeg -i in -c:v libx264 out.mp4", kind=FindingKind.QUALITY))
     if c["short"]:
         f.append(Finding(
             f"{c['short']} clips were shorter than requested (last frame repeated)",

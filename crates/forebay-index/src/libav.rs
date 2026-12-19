@@ -206,12 +206,20 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
                         ff::AVCodecID::AV_CODEC_ID_HEVC => VideoCodec::Hevc,
                         ff::AVCodecID::AV_CODEC_ID_VP9 => VideoCodec::Vp9,
                         ff::AVCodecID::AV_CODEC_ID_AV1 => VideoCodec::Av1,
+                        ff::AVCodecID::AV_CODEC_ID_MPEG4 => VideoCodec::Mpeg4,
+                        ff::AVCodecID::AV_CODEC_ID_VP8 => VideoCodec::Vp8,
                         _ => VideoCodec::Other,
                     };
                     let ex = bytes(par.extradata, par.extradata_size);
                     let cfg = match codec {
                         VideoCodec::H264 => annexb::parse_avcc(&ex)?,
                         VideoCodec::Hevc => annexb::parse_hvcc(&ex)?,
+                        // (the decoder configuration: VOS / VOL headers with their start codes, sent in-band
+                        // before a run's first frame so one decoder serves every video)
+                        VideoCodec::Mpeg4 => annexb::CodecConfig {
+                            nal_length_size: 0,
+                            param_sets: ex.clone(),
+                        },
                         _ => annexb::CodecConfig {
                             nal_length_size: 0,
                             param_sets: Vec::new(),

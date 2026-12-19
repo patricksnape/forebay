@@ -93,13 +93,33 @@ impl Packets {
     }
 }
 
+/// A video track's codec, as the index records it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VideoCodec {
     H264,
     Hevc,
     Vp9,
     Av1,
+    /// MPEG-4 Part 2 (Simple and Advanced Simple Profile: Xvid, DivX, FFmpeg's `mpeg4`).
+    Mpeg4,
+    Vp8,
+    /// A codec forebay does not decode.
     Other,
+}
+
+impl VideoCodec {
+    /// The codec's common name, for messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "H.264",
+            VideoCodec::Hevc => "HEVC",
+            VideoCodec::Vp9 => "VP9",
+            VideoCodec::Av1 => "AV1",
+            VideoCodec::Mpeg4 => "MPEG-4 Part 2",
+            VideoCodec::Vp8 => "VP8",
+            VideoCodec::Other => "another codec",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,7 +133,8 @@ pub struct VideoTrack {
     pub extradata: Vec<u8>,
     /// NAL length prefix size for length-prefixed H.264/HEVC packets; 0 if packets are Annex-B.
     pub nal_length_size: u8,
-    /// Parameter sets (SPS/PPS/VPS) as Annex-B, to prepend before the first packet of a clip.
+    /// Configuration to prepend before the first packet of a clip: H.264 / HEVC parameter sets (SPS/PPS/VPS) as
+    /// Annex-B, MPEG-4 Part 2's VOS / VOL headers.
     pub param_sets: Vec<u8>,
     /// Packets in decode order.
     pub packets: Packets,
