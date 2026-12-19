@@ -815,7 +815,7 @@ pub(crate) fn parse_last(s: &str) -> PyResult<forebay_plan::Last> {
     })
 }
 
-fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
+pub(crate) fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
     match s.split_once(':') {
         None if s == "global" => Ok(Shuffle::GLOBAL),
         None if s == "none" => Ok(Shuffle::NONE),

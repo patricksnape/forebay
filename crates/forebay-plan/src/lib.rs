@@ -10,6 +10,7 @@ pub mod feistel;
 pub mod items;
 pub mod kernel;
 pub mod keys;
+pub mod media;
 pub mod mesh;
 pub mod order;
 pub mod packing;
