@@ -56,11 +56,11 @@ def test_decoder_sizing_moves_targets_with_the_images(ds):
     assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))  # (labels intact)
 
 
-def test_inputs_no_lane_set_delivers_together_are_refused(ds):
+def test_sources_whose_engines_do_not_join_are_refused(ds):
     p = fb.Pipeline(_plan(ds)).audio().tensor("mask", fb.DType.UINT8, (16, 16))
-    with pytest.raises(ValueError, match="audio \\+ tensor|tensor \\+ audio"):
+    with pytest.raises(ValueError, match="tensor 'mask' \\+ audio 'audio'.* the audio engine has no join adapter"):
         p.to_numpy()
-    with pytest.raises(ValueError, match="no lane set delivers"):
+    with pytest.raises(ValueError, match="no join adapter"):
         next(iter(p))
 
 

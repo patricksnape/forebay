@@ -76,7 +76,7 @@ inside `forebay.random.Random(sample["draw"]).seeded()`, which seeds them per sa
 
 [`.raw_bytes(column)`][forebay.Pipeline.raw_bytes] delivers a blob column as `batch[column]`, a list of `bytes`
 per batch, for a `.map` that works on the whole batch: a decoder of your own, or one that hands the payloads to a
-GPU kernel. It runs alone or beside an image or tensor lane, whose batch holds the same samples:
+GPU kernel. It runs alone or beside image, tensor and decode lanes, whose batch holds the same samples:
 
 ```python
 --8<-- "snippets/custom_raw_bytes.py"

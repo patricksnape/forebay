@@ -32,7 +32,7 @@ use forebay_source::decoder::{
 use forebay_source::example::Policy;
 use forebay_source::{
     Batch, Decision, Engine, Feed, FeedError, Group, GroupKey, JoinPart, ReadyFeed, Recovery,
-    Reports, Start, Stop,
+    Reports, Start, Stop, Tap,
 };
 
 use crate::device::{DType as DeviceDType, DeviceTensor, LaneGpu, Staging, Uploads, region_bytes};
@@ -53,8 +53,25 @@ pub trait Registered: Sync {
     fn about(&self) -> &'static str;
     /// The outputs the decoder declares for `spec`.
     fn outputs(&self, spec: &Spec) -> Result<Vec<Output>>;
-    /// An engine of the decoder opened for `spec`, started on its own plan's groups from `cfg.start_step`.
-    fn start(&self, spec: &Spec, cfg: ItemConfig) -> Result<Box<dyn ItemRunner>>;
+    /// An engine of the decoder opened for `spec`, started on its own plan's groups from `cfg.start_step`, or, in
+    /// a join, on the join's shared groups (`join`).
+    fn start(
+        &self,
+        spec: &Spec,
+        cfg: ItemConfig,
+        join: Option<&dyn Joining>,
+    ) -> Result<Box<dyn ItemRunner>>;
+}
+
+/// A join's shared groups, as an engine of rows that takes part in it opens on them: the join's tap, given the
+/// engine's own feed (`check`: its first group must be the join's) and the feed the join shares when this is its
+/// first engine (`feed`).
+pub trait Joining: Sync {
+    fn tap(
+        &self,
+        check: PlanFeed<RowGroups>,
+        feed: PlanFeed<RowGroups>,
+    ) -> Result<Tap<PlanFeed<RowGroups>>>;
 }
 
 impl<D: CpuDecoder + 'static> Registered for Registration<D> {
@@ -70,7 +87,12 @@ impl<D: CpuDecoder + 'static> Registered for Registration<D> {
         Ok(open(self, spec)?.outputs().to_vec())
     }
 
-    fn start(&self, spec: &Spec, cfg: ItemConfig) -> Result<Box<dyn ItemRunner>> {
+    fn start(
+        &self,
+        spec: &Spec,
+        cfg: ItemConfig,
+        join: Option<&dyn Joining>,
+    ) -> Result<Box<dyn ItemRunner>> {
         // (the decoder opens once the dataset is: the spec takes the column's kind from its manifest)
         let prepared = PreparedItems::open(
             |src| {
@@ -81,8 +103,16 @@ impl<D: CpuDecoder + 'static> Registered for Registration<D> {
             },
             cfg,
         )?;
-        let feed = prepared.feed();
-        Ok(Box::new(prepared.start(feed)?))
+        Ok(match join {
+            Some(j) => {
+                let tap = j.tap(prepared.feed(), prepared.feed())?;
+                Box::new(prepared.start(tap)?)
+            }
+            None => {
+                let feed = prepared.feed();
+                Box::new(prepared.start(feed)?)
+            }
+        })
     }
 }
 
@@ -140,6 +170,9 @@ pub struct ItemConfig {
 /// One delivered step: the slots' examples (after any replacement) and the decoded outputs.
 pub struct DecodedStep {
     pub step: u64,
+    /// The slots that hold real examples: a prefix of the slots (a step reported to a join keeps a `Last::Partial`
+    /// epoch end's padding slots, zeroed, after them; otherwise every slot is real).
+    pub valid: usize,
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub epochs: Vec<u32>,
@@ -160,7 +193,7 @@ impl Batch for DecodedStep {
     }
 
     fn valid(&self) -> usize {
-        self.rows.len()
+        self.valid
     }
 }
 
@@ -168,7 +201,9 @@ impl Batch for DecodedStep {
 /// output's null mask.
 pub struct DeviceOutput {
     pub values: DeviceTensor,
+    /// A ragged output's offsets (B + 1) and lengths (B), and its lengths on the host.
     pub ragged: Option<(DeviceTensor, DeviceTensor)>,
+    pub rows: Vec<usize>,
     pub nulls: Option<DeviceTensor>,
 }
 
@@ -230,7 +265,7 @@ pub fn upload_outputs(
         } else {
             None
         };
-        parts.push((values, ragged, nulls));
+        parts.push((values, ragged, c.rows, nulls));
     }
     let ready = Arc::new(ctx.new_event(None)?);
     ready.record(stream)?;
@@ -247,9 +282,10 @@ pub fn upload_outputs(
     };
     Ok(parts
         .into_iter()
-        .map(|(v, r, m)| DeviceOutput {
+        .map(|(v, r, rows, m)| DeviceOutput {
             values: tensor(v),
             ragged: r.map(|(a, b)| (tensor(a), tensor(b))),
+            rows,
             nulls: m.map(tensor),
         })
         .collect())
@@ -292,6 +328,8 @@ fn upload_step<D: CpuDecoder + ?Sized>(
 /// A step's real uses and their bytes (None: unreadable).
 struct ReadStep {
     step: u64,
+    /// The real examples: a prefix of `uses` (the rest: padding slots kept for a join).
+    valid: usize,
     uses: Vec<RowUse>,
     bufs: Vec<Option<forebay_core::Buf>>,
 }
@@ -358,6 +396,7 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
     }
     Ok(DecodedStep {
         step,
+        valid: n,
         rows: uses.iter().map(|u| u.row).collect(),
         positions: uses.iter().map(|u| u.position).collect(),
         epochs: uses.iter().map(|u| u.epoch).collect(),
@@ -384,7 +423,7 @@ impl forebay_source::Batch for ReportedStep {
     }
 
     fn valid(&self) -> usize {
-        self.step.rows.len()
+        self.step.valid
     }
 }
 
@@ -414,6 +453,21 @@ impl JoinPart for ReportedStep {
             mut step, outputs, ..
         } = self;
         step.failures = 0;
+        if !step.device.is_empty() {
+            // (uploaded by the decode thread: resolved on the device, on the outputs' stream)
+            resolve_on_device(&mut step.device, &outputs, d, step.rows.len(), cx)?;
+            if let Decision::Gather(src) = d {
+                step.rows = gather(&step.rows, Some(src));
+                step.positions = gather(&step.positions, Some(src));
+                step.epochs = gather(&step.epochs, Some(src));
+                step.draws = gather(&step.draws, Some(src));
+            }
+            step.zeroed = match d {
+                Decision::ZeroAll => (0..step.rows.len()).collect(),
+                _ => Vec::new(),
+            };
+            return Ok(step);
+        }
         match d {
             Decision::Keep => step.zeroed.clear(),
             Decision::ZeroAll => {
@@ -459,6 +513,99 @@ impl JoinPart for ReportedStep {
         }
         Ok(step)
     }
+}
+
+/// Resolve a reported step's outputs uploaded to the device with `d`, as [`ReportedStep::resolve`] resolves host
+/// outputs: a gather copies each failed slot's fixed values and null flag from its donor in place, and rebuilds a
+/// ragged output from the donors' rows (its new values charged to `cx` before they are allocated); `ZeroAll` zeroes
+/// every fixed value and empties every ragged output.
+fn resolve_on_device(
+    device: &mut [DeviceOutput],
+    outputs: &[forebay_source::decoder::Output],
+    d: Decision<'_>,
+    n: usize,
+    cx: &mut Recovery,
+) -> Result<()> {
+    match d {
+        Decision::Keep => {}
+        Decision::ZeroAll => {
+            for (out, o) in device.iter_mut().zip(outputs) {
+                if o.is_ragged() {
+                    let mut shape = out.values.shape.clone();
+                    shape[0] = 0;
+                    out.values = out.values.gathered(&[], shape)?;
+                    out.ragged = Some((
+                        out.values.sibling_i64(&vec![0; n + 1])?,
+                        out.values.sibling_i64(&vec![0; n])?,
+                    ));
+                    out.rows = vec![0; n];
+                } else {
+                    let slot = o.elements() * o.dtype.size();
+                    out.values.zero_slots(&(0..n).collect::<Vec<_>>(), slot)?;
+                }
+            }
+        }
+        Decision::Gather(src) => {
+            let moves: Vec<(usize, usize)> = (0..src.len())
+                .filter(|&i| src[i] != i)
+                .map(|i| (i, src[i]))
+                .collect();
+            let mut need = 0usize;
+            for (out, o) in device.iter().zip(outputs) {
+                if o.is_ragged() {
+                    let unit = o.elements() * o.dtype.size();
+                    need = src
+                        .iter()
+                        .try_fold(0usize, |a, &j| a.checked_add(out.rows[j]))
+                        .and_then(|u| u.checked_mul(unit))
+                        .and_then(|b| b.checked_add(need))
+                        .ok_or_else(|| {
+                            Error::Other("decoder: replacement size overflows".into())
+                        })?;
+                }
+            }
+            cx.charge(need)
+                .map_err(|e| Error::Other(format!("decoder: {e}")))?;
+            for (out, o) in device.iter_mut().zip(outputs) {
+                let unit = o.elements() * o.dtype.size();
+                if o.is_ragged() {
+                    let mut at = Vec::with_capacity(out.rows.len());
+                    let mut off = 0usize;
+                    for &r in &out.rows {
+                        at.push(off);
+                        off += r;
+                    }
+                    let rows: Vec<usize> = src.iter().map(|&j| out.rows[j]).collect();
+                    let ranges: Vec<(usize, usize)> = src
+                        .iter()
+                        .map(|&j| (at[j] * unit, out.rows[j] * unit))
+                        .collect();
+                    let mut shape = out.values.shape.clone();
+                    shape[0] = rows.iter().sum::<usize>() as i64;
+                    out.values = out.values.gathered(&ranges, shape)?;
+                    let mut offsets = Vec::with_capacity(rows.len() + 1);
+                    let mut a = 0i64;
+                    offsets.push(0);
+                    for &r in &rows {
+                        a += r as i64;
+                        offsets.push(a);
+                    }
+                    let lens: Vec<i64> = rows.iter().map(|&r| r as i64).collect();
+                    out.ragged = Some((
+                        out.values.sibling_i64(&offsets)?,
+                        out.values.sibling_i64(&lens)?,
+                    ));
+                    out.rows = rows;
+                } else {
+                    out.values.copy_slots(&moves, unit)?;
+                }
+                if let Some(m) = &mut out.nulls {
+                    m.copy_slots(&moves, 1)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Where a step's output values go: on a lane that uploads to a GPU, into its pinned [`Staging`] (decoded in place
@@ -615,12 +762,6 @@ where
             rank,
             ..
         } = self;
-        if gpu.is_some() && failures == Policy::Report {
-            return Err(Error::Other(
-                "decode: a lane that reports its failures to a join keeps its outputs on the host"
-                    .into(),
-            ));
-        }
         let generation = feed.generation();
         let stop = Stop::new();
         let pool = Pool(
@@ -636,6 +777,7 @@ where
         // has reached takes the ones before it and holds them for their readers ([`Deal`]): no reader waits for
         // another to plan.
         let n = steps_in_flight.max(1);
+        let padded = failures == Policy::Report;
         let deal = Arc::new(Mutex::new(Deal::new(feed)));
         let mut reads = Vec::with_capacity(n);
         for k in 0..n {
@@ -652,7 +794,7 @@ where
                             let Some(g) = deal.lock().unwrap().take(i) else {
                                 return;
                             };
-                            let got = g.and_then(|g| read_group(&src, g.borrow()));
+                            let got = g.and_then(|g| read_group(&src, g.borrow(), padded));
                             let end = got.is_err();
                             if rtx.send(got).is_err() || end {
                                 return;
@@ -688,9 +830,10 @@ where
                             .and_then(|r| r);
                         let out = got.and_then(|r| {
                             let _span = crate::trace::span(c"decode.step");
-                            let s = decode_step(
+                            let mut s = decode_step(
                                 &*dec2, &pool, &*values2, failures, r.step, &r.uses, &r.bufs,
                             )?;
+                            s.valid = r.valid;
                             match &gpu {
                                 Some(g) => upload_step(s, &*dec2, g, held, &mut uploads, &values2),
                                 None => Ok(s),
@@ -758,21 +901,30 @@ where
     }
 }
 
-/// Read a group's real examples.
-fn read_group(src: &RowSource, g: &Group<RowSelection>) -> Result<ReadStep> {
+/// Read a group's real examples. `padded`: the step keeps its padding slots after them (a part of a join, whose
+/// branches agree on every slot), unread: they decode as failed items, zeroed, and the join ignores them.
+fn read_group(src: &RowSource, g: &Group<RowSelection>, padded: bool) -> Result<ReadStep> {
     src.reading(g.step);
-    // (a Last::Partial epoch's last step: only its real examples; the rest is padding, never read)
+    // (a Last::Partial epoch's last step: only its real examples are read; the rest is padding)
     let sel = &g.selection;
-    let uses = sel.uses[..g.valid_prefix.min(sel.uses.len())].to_vec();
-    let rows: Vec<u64> = uses.iter().map(|u| u.row).collect();
+    let valid = g.valid_prefix.min(sel.uses.len());
+    let slots = if padded {
+        g.slots.min(sel.uses.len())
+    } else {
+        valid
+    };
+    let uses = sel.uses[..slots.max(valid)].to_vec();
+    let rows: Vec<u64> = uses[..valid].iter().map(|u| u.row).collect();
     let window = sel.window.as_ref().map(|b| (b.epoch, b.window));
-    let bufs = src
+    let mut bufs: Vec<Option<forebay_core::Buf>> = src
         .read(&rows, None, window)?
         .into_iter()
         .map(|mut r| r.pop().flatten())
         .collect();
+    bufs.resize_with(uses.len(), || None);
     Ok(ReadStep {
         step: g.step,
+        valid,
         uses,
         bufs,
     })
@@ -906,6 +1058,8 @@ impl<D> Drop for ItemEngine<D> {
 pub trait ItemRunner: Send {
     /// [`Engine::next_batch`].
     fn next_step(&mut self) -> Result<DecodedStep>;
+    /// [`Reports::next_part`] (an engine started to report its failures to a join).
+    fn next_part(&mut self) -> Result<ReportedStep>;
     /// [`Engine::finish`].
     fn finish(&mut self) -> Result<()>;
     /// [`Engine::stop_handle`].
@@ -921,6 +1075,10 @@ pub trait ItemRunner: Send {
 impl<D: CpuDecoder + 'static> ItemRunner for ItemEngine<D> {
     fn next_step(&mut self) -> Result<DecodedStep> {
         self.next_batch()
+    }
+
+    fn next_part(&mut self) -> Result<ReportedStep> {
+        Reports::next_part(self)
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -943,6 +1101,63 @@ impl<D: CpuDecoder + 'static> ItemRunner for ItemEngine<D> {
         self.values.clone()
     }
 }
+
+/// A started engine of any decoder joins as its runner: one dynamic call per step.
+impl Engine for Box<dyn ItemRunner> {
+    type Batch = DecodedStep;
+    type Error = Error;
+
+    fn next_batch(&mut self) -> Result<DecodedStep> {
+        self.next_step()
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        ItemRunner::finish(&mut **self)
+    }
+
+    fn stop_handle(&self) -> Stop {
+        ItemRunner::stop_handle(&**self)
+    }
+}
+
+impl Reports for Box<dyn ItemRunner> {
+    type Part = ReportedStep;
+
+    fn next_part(&mut self) -> Result<ReportedStep> {
+        ItemRunner::next_part(&mut **self)
+    }
+}
+
+/// The decoder of a column's stored bytes, as they are: one ragged `uint8` output named after the column, a sample's
+/// bytes per row of it. forebay's own (not a build's listed decoder): the engine of `raw_bytes`.
+pub struct RawBytes(Vec<Output>);
+
+impl CpuDecoder for RawBytes {
+    fn outputs(&self) -> &[Output] {
+        &self.0
+    }
+
+    fn measure(&self, item: &Item<'_>, rows: &mut [usize]) -> forebay_source::decoder::Outcome {
+        rows[0] = item.bytes.len();
+        Ok(())
+    }
+
+    fn decode(
+        &self,
+        item: &Item<'_>,
+        out: &mut forebay_source::decoder::Slots<'_>,
+    ) -> forebay_source::decoder::Outcome {
+        out.get::<u8>(0)?.copy_from_slice(item.bytes);
+        Ok(())
+    }
+}
+
+/// [`RawBytes`] as a registration: any column, any kind.
+pub static RAW_BYTES: Registration<RawBytes> = Registration {
+    name: "raw_bytes",
+    about: "a column's stored bytes, as they are",
+    open: |spec| Ok(RawBytes(vec![Output::ragged(&spec.column, DType::U8, &[])])),
+};
 
 #[cfg(test)]
 mod tests {

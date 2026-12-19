@@ -1178,6 +1178,8 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
     if pipe._python is not None and pipe._python.columns is not None:
         for c in pipe._python.columns:
             add(c)
+    for c in pipe._bytes:
+        add(c)
     return cols or None
 
 

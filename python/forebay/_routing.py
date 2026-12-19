@@ -1,0 +1,232 @@
+"""The routing table: which engine decodes each source of a pipeline, and how the engines of one unit combine.
+
+A source is what a pipeline reads (an image column, the tensor columns, a decoder's column, ...). Each one reads the
+plan's unit (a row, a clip, a box, a grid window, a token window), and the table maps `(content, unit)` to the engine
+that decodes it there. Sources that map to one engine share it when that engine reads several columns at once (the
+tensor engine; the video engine's cameras and its clip's audio and tensors), and otherwise each has an engine of its
+own. Several engines over one plan run as one native join, which needs every engine to have a join adapter and to read
+the same unit. Nothing here reads data: a route is a function of the pipeline's sources and the plan.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from forebay import Pipeline
+
+
+class Content(Enum):
+    """What a source is."""
+
+    IMAGE = "image"
+    TENSOR = "tensor"
+    DECODED = "decoded"
+    BYTES = "bytes"
+    AUDIO = "audio"
+    VIDEO = "video"
+    TOKENS = "tokens"
+    VOLUME = "volume"
+    ARRAY = "array"
+    PYTHON = "python"
+    FIELDS = "fields"
+
+
+class Unit(Enum):
+    """What one sample of the plan is."""
+
+    ROWS = "Rows"
+    CLIPS = "Clips"
+    SPANS = "Spans"
+    BOXES = "Boxes"
+    GRID = "Grid"
+    TOKEN_WINDOWS = "TokenWindows"
+
+
+class Engine(Enum):
+    """What decodes a source."""
+
+    IMAGE = "image"
+    TENSOR = "tensor"
+    DECODE = "decode"
+    AUDIO = "audio"
+    VIDEO = "video"
+    TOKENS = "tokens"
+    PATCHES = "patches"
+    WINDOWS = "windows"
+    ROWS = "rows"
+
+
+#: The engine that decodes each content on each unit. A pair missing here cannot be read.
+ROUTES: dict[tuple[Content, Unit], Engine] = {
+    (Content.IMAGE, Unit.ROWS): Engine.IMAGE,
+    (Content.IMAGE, Unit.CLIPS): Engine.IMAGE,
+    (Content.TENSOR, Unit.ROWS): Engine.TENSOR,
+    (Content.TENSOR, Unit.CLIPS): Engine.VIDEO,  # (a clip's tensors: the video engine cuts them to the clip)
+    (Content.DECODED, Unit.ROWS): Engine.DECODE,
+    (Content.BYTES, Unit.ROWS): Engine.DECODE,
+    (Content.AUDIO, Unit.ROWS): Engine.AUDIO,
+    (Content.AUDIO, Unit.SPANS): Engine.AUDIO,
+    (Content.AUDIO, Unit.CLIPS): Engine.VIDEO,  # (a clip's sound: the video engine reads it with the clip)
+    (Content.VIDEO, Unit.CLIPS): Engine.VIDEO,
+    (Content.TOKENS, Unit.TOKEN_WINDOWS): Engine.TOKENS,
+    (Content.VOLUME, Unit.BOXES): Engine.PATCHES,
+    (Content.ARRAY, Unit.GRID): Engine.WINDOWS,
+    (Content.PYTHON, Unit.ROWS): Engine.ROWS,
+    (Content.FIELDS, Unit.ROWS): Engine.ROWS,
+}
+
+#: Engines that read several of a pipeline's sources in one engine (their sources share a branch).
+SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.VIDEO, Engine.ROWS})
+
+#: Engines with a join adapter, by the unit they join on: their branches join natively over one plan's groups.
+JOINS: dict[Unit, frozenset[Engine]] = {
+    Unit.ROWS: frozenset({Engine.IMAGE, Engine.TENSOR, Engine.DECODE}),
+}
+
+
+@dataclass(frozen=True)
+class Source:
+    """One source of a pipeline: what it is, the columns it reads, and the unit it reads."""
+
+    content: Content
+    columns: tuple[str, ...]
+    unit: Unit
+
+
+@dataclass(frozen=True)
+class Branch:
+    """One engine of a route, with the sources it decodes."""
+
+    engine: Engine
+    sources: tuple[Source, ...]
+
+    @property
+    def name(self) -> str:
+        """The branch's name in a join: its one column, or its engine's name for an engine of several columns."""
+        if self.engine is Engine.TENSOR:
+            return "tensors"
+        cols = [c for s in self.sources for c in s.columns]
+        return cols[0] if len(cols) == 1 and self.engine not in SHARED else self.engine.value
+
+
+@dataclass(frozen=True)
+class Route:
+    """A pipeline's engines over the plan's unit: one branch, or several joined natively."""
+
+    unit: Unit
+    branches: tuple[Branch, ...]
+
+    @property
+    def engine(self) -> Engine:
+        """The engine of a route of one branch."""
+        assert len(self.branches) == 1, "a route of several branches is a join"
+        return self.branches[0].engine
+
+    @property
+    def joined(self) -> bool:
+        """Whether the route runs several engines as one native join."""
+        return len(self.branches) > 1
+
+
+def sources(pipe: Pipeline) -> list[Source]:
+    """The sources a pipeline reads, each with the unit it reads, in the order its branches run.
+
+    The plan's unit is the pipeline's clip (a video, or image clips), box, grid window or token window when it has
+    one, and otherwise a row, or an audio span (`seconds=`)."""
+    from forebay._decode import Decoded
+    from forebay.python_stage import FieldsOf
+    from forebay.windows import Windowed
+
+    images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
+    fn = pipe._python.fn if pipe._python is not None else None
+    if pipe._video is not None or any(im.clips is not None for im in images):
+        unit = Unit.CLIPS
+    elif pipe._patches is not None:
+        unit = Unit.BOXES
+    elif isinstance(fn, Windowed):
+        unit = Unit.GRID
+    elif pipe._tokens is not None:
+        unit = Unit.TOKEN_WINDOWS
+    elif pipe._audio is not None and pipe._audio.window is not None and not images and not pipe._tensors:
+        unit = Unit.SPANS
+    else:
+        unit = Unit.ROWS
+    out: list[Source] = []
+    for vd in ([pipe._video] if pipe._video is not None else []) + list(pipe._more_videos):
+        out.append(Source(Content.VIDEO, (vd.column,), Unit.CLIPS))
+    out.extend(Source(Content.IMAGE, (im.column,), Unit.CLIPS if im.clips is not None else Unit.ROWS)
+               for im in images)
+    if pipe._tensors:
+        out.append(Source(Content.TENSOR, tuple(t[0] for t in pipe._tensors), unit))
+    if pipe._audio is not None:
+        au = pipe._audio
+        out.append(Source(Content.AUDIO, (au.blob,), unit if unit is Unit.CLIPS else
+                          Unit.SPANS if au.window is not None else Unit.ROWS))
+    if pipe._patches is not None:
+        out.append(Source(Content.VOLUME, (), Unit.BOXES))
+    if pipe._tokens is not None:
+        out.append(Source(Content.TOKENS, (pipe._tokens.column,), Unit.TOKEN_WINDOWS))
+    if isinstance(fn, Decoded):
+        out.append(Source(Content.DECODED, (fn.decoder.column,), Unit.ROWS))
+    elif isinstance(fn, Windowed):
+        out.append(Source(Content.ARRAY, (fn.name,), Unit.GRID))
+    elif isinstance(fn, FieldsOf):
+        out.append(Source(Content.FIELDS, (), Unit.ROWS))
+    elif fn is not None:
+        assert pipe._python is not None
+        out.append(Source(Content.PYTHON, pipe._python.columns or (), Unit.ROWS))
+    out.extend(Source(Content.BYTES, (c,), Unit.ROWS) for c in pipe._bytes)
+    return out
+
+
+def route(pipe: Pipeline) -> Route:
+    """The pipeline's route: its sources' engines from the table, grouped into branches.
+
+    Raises:
+        ValueError: The pipeline reads nothing, a source cannot be read on the plan's unit, or its engines cannot be
+            combined (another unit, or an engine without a join adapter)."""
+    srcs = sources(pipe)
+    if not srcs:
+        raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...), .tokens(...) or .patches(...)")
+    units = {s.unit for s in srcs}
+    if len(units) > 1:
+        by = "; ".join(f"{_what(s)} reads {s.unit.value}" for s in srcs)
+        raise ValueError(f"forebay: this pipeline's sources read different units ({by}): sources combine when they "
+                         "read the same unit (a video's clips with their audio and tensor columns, or rows of "
+                         "images, tensors, decoded and raw byte columns)")
+    unit = units.pop()
+    branches: list[Branch] = []
+    for s in srcs:
+        engine = ROUTES.get((s.content, s.unit))
+        if engine is None:
+            raise ValueError(f"forebay: {_what(s)} cannot be read on {s.unit.value}")
+        shared = next((i for i, b in enumerate(branches) if b.engine is engine), None) \
+            if engine in SHARED else None
+        if shared is None:
+            branches.append(Branch(engine, (s,)))
+        else:
+            branches[shared] = Branch(engine, branches[shared].sources + (s,))
+    if Engine.VIDEO in {b.engine for b in branches} and not any(s.content is Content.VIDEO for s in srcs):
+        raise ValueError("forebay: a clip's audio and tensor columns are read with its video: add .video(...) "
+                         "first, or read the image clips alone")
+    if len(branches) > 1:
+        joinable = JOINS.get(unit, frozenset())
+        missing = [b for b in branches if b.engine not in joinable]
+        if missing:
+            names = " + ".join(_what(s) for b in branches for s in b.sources)
+            hint = ""
+            if any(b.engine is Engine.VIDEO for b in branches):
+                hint = ("; after .video(), .tensor() and .audio() join each clip, so call them after .video() "
+                        "rather than before it")
+            raise ValueError(f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
+                             f"join adapter on {unit.value}: rows of images, tensors, decoded and raw byte columns "
+                             "join, as do a video's clips with their audio and tensor columns" + hint)
+    return Route(unit, tuple(branches))
+
+
+def _what(s: Source) -> str:
+    """A source as error messages name it."""
+    cols = ", ".join(repr(c) for c in s.columns)
+    return f"{s.content.value} {cols}" if cols else s.content.value

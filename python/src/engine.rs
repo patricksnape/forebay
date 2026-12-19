@@ -3378,6 +3378,33 @@ fn patch_cfg(
         &kwarg(kw, "rule_policy", "carry".to_string())?,
         kwarg(kw, "groups", None::<Vec<u32>>)?,
     )?;
+    // (a window plan sized by named columns, or the one a pipeline's lanes share)
+    let columns = kwarg(kw, "window_columns", None::<Vec<String>>)?;
+    let plan = kwarg(kw, "window_plan", None::<Py<WindowPlan>>)?;
+    match c.plan_window.as_mut() {
+        Some(w) => {
+            if let Some(cols) = columns {
+                let dir = manifest_dir(
+                    &c.uri,
+                    c.endpoint.as_deref(),
+                    &c.region,
+                    c.manifest.as_ref(),
+                )
+                .map_err(err)?;
+                let bytes = forebay_runtime::window_io::column_bytes(&dir, &cols).map_err(err)?;
+                w.unit_bytes = Some(std::sync::Arc::new(bytes));
+            }
+            if let Some(p) = plan {
+                w.plan = Some(p.get().0.clone());
+            }
+        }
+        None if columns.is_some() || plan.is_some() => {
+            return Err(PyValueError::new_err(
+                "window_columns and window_plan need a window plan (a StorageWindow or a rule)",
+            ));
+        }
+        None => {}
+    }
     Ok(c)
 }
 

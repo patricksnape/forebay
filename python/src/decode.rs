@@ -24,9 +24,20 @@ const REGISTRY: &[&dyn Registered] = &[
 ];
 // --8<-- [end:registry]
 
+/// forebay's own decoders: engines of sources that are not a build's listed decoders (`raw_bytes`).
+const BUILTIN: &[&dyn Registered] = &[&forebay_runtime::decode::RAW_BYTES];
+
 /// The registration named `name`, or a ValueError that lists the names there are.
 fn registered(name: &str) -> PyResult<&'static dyn Registered> {
     forebay_runtime::decode::find(REGISTRY, name).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// The registration a decode lane runs: a build's decoder, or one of forebay's own.
+fn lane_registration(name: &str) -> PyResult<&'static dyn Registered> {
+    match BUILTIN.iter().find(|r| r.name() == name) {
+        Some(r) => Ok(*r),
+        None => registered(name),
+    }
 }
 
 /// A decoder spec from its column and Python options (bool, int, float, str, or a list of ints).
@@ -175,8 +186,8 @@ pub(crate) fn lane_gpu(kw: Option<&Bound<'_, PyDict>>) -> PyResult<Option<LaneGp
 }
 
 /// A decode lane's engine.
-struct Lane {
-    run: Box<dyn ItemRunner>,
+pub(crate) struct Lane {
+    pub(crate) run: Box<dyn ItemRunner>,
 }
 
 /// A step's outputs: host values (a CPU lane) or device tensors.
@@ -191,78 +202,26 @@ enum Outputs {
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<Lane>>>,
+    pub(crate) lane: Unattached<Mutex<Option<Lane>>>,
     /// The engine's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     /// Each output: (name, ragged, dims or row shape, nullable).
     outputs: Vec<(String, bool, Vec<usize>, bool)>,
 }
 
-#[pymethods]
 impl DecodeLane {
-    /// `device` (kw): the CUDA ordinal the outputs are uploaded to (None: host outputs); `pinned_bytes` (kw): the
-    /// pinned staging the outputs are decoded into on a GPU (None: sized from the steps the lane holds).
-    #[new]
-    #[pyo3(signature = (name, column, uri, batch, options=None, **kw))]
-    fn new(
-        py: Python<'_>,
-        name: &str,
-        column: &str,
-        uri: &str,
-        batch: usize,
-        options: Option<&Bound<'_, PyDict>>,
-        kw: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let reg = registered(name)?;
-        let spec = spec(column, options)?;
-        let gpu = lane_gpu(kw)?;
-        let cfg = forebay_runtime::decode::ItemConfig {
-            rows: row_config(uri, batch, vec![column.to_string()], kw)?,
-            start_step: kwarg(kw, "start_step", 0u64)?,
-            threads: kwarg(kw, "threads", 8usize)?,
-            lookahead: kwarg(kw, "lookahead", 4usize)?,
-            steps_in_flight: kwarg(kw, "steps_in_flight", 2usize)?,
-            failures: forebay_source::example::Policy::parse(
-                &kwarg(kw, "failed_step", "raise".to_string())?,
-                false,
-            )
-            .map_err(err)?,
-            gpu,
+    /// A decoded step as `next` returns it: (step, rows, positions, epochs, draws, failures, outputs, valid).
+    pub(crate) fn step_tuple<'py>(
+        &self,
+        py: Python<'py>,
+        mut s: forebay_runtime::decode::DecodedStep,
+        pool: Arc<ValuePool>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let outs = if s.device.is_empty() {
+            Outputs::Host(std::mem::take(&mut s.decoded.columns), pool)
+        } else {
+            Outputs::Device(std::mem::take(&mut s.device))
         };
-        let run = py.detach(|| reg.start(&spec, cfg)).map_err(err)?;
-        let outputs = run
-            .outputs()
-            .iter()
-            .map(|o| {
-                let (ragged, d) = match &o.shape {
-                    Shape::Fixed(d) => (false, d.clone()),
-                    Shape::Ragged(r) => (true, r.clone()),
-                };
-                (o.name.clone(), ragged, d, o.nullable)
-            })
-            .collect();
-        Ok(DecodeLane {
-            stop: run.stop_handle(),
-            lane: Unattached::new(Mutex::new(Some(Lane { run }))),
-            outputs,
-        })
-    }
-
-    /// The next step: (step, rows, positions, epochs, draws, failures, outputs). Each output is (key, values, shape);
-    /// a ragged output adds its offsets (B + 1) and lengths (B) as int64, and a nullable one its null mask (bool),
-    /// under the keys the caller gives them. Values are Columns on the CPU and device tensors on a GPU.
-    fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        // (a GPU lane's decode thread uploaded the step ahead: it arrives as device tensors with their ready event)
-        let (s, outs) = open_lane(py, &self.lane, "decode", |l| {
-            let mut s = l.run.next_step()?;
-            let outs = if s.device.is_empty() {
-                Outputs::Host(std::mem::take(&mut s.decoded.columns), l.run.buffers())
-            } else {
-                Outputs::Device(std::mem::take(&mut s.device))
-            };
-            Ok::<_, forebay_runtime::Error>((s, outs))
-        })?
-        .map_err(err)?;
         let n = s.rows.len();
         let list = PyList::empty(py);
         let gpu = |t| LaneTensor::from(BatchTensor::Cuda(t));
@@ -325,8 +284,86 @@ impl DecodeLane {
             s.draws.into_iter().map(|d| d as i64).collect::<Vec<i64>>(),
             s.failures,
             list,
+            s.valid,
         )
             .into_pyobject(py)
+    }
+}
+
+#[pymethods]
+impl DecodeLane {
+    /// `device` (kw): the CUDA ordinal the outputs are uploaded to (None: host outputs); `pinned_bytes` (kw): the
+    /// pinned staging the outputs are decoded into on a GPU (None: sized from the steps the lane holds);
+    /// `report_failures` (kw): keep each failed example's slot, zeroed, and report it to a join; `feed` (kw): the
+    /// join's `JoinFeed` the lane takes its groups from (a lane that reports its failures).
+    #[new]
+    #[pyo3(signature = (name, column, uri, batch, options=None, **kw))]
+    fn new(
+        py: Python<'_>,
+        name: &str,
+        column: &str,
+        uri: &str,
+        batch: usize,
+        options: Option<&Bound<'_, PyDict>>,
+        kw: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let reg = lane_registration(name)?;
+        let spec = spec(column, options)?;
+        let gpu = lane_gpu(kw)?;
+        let report = kwarg(kw, "report_failures", false)?;
+        let feed = kwarg(kw, "feed", None::<Py<crate::join::JoinFeed>>)?;
+        let shared = crate::join::shared(feed.as_ref().map(|f| f.bind(py)), report)?;
+        let mut rows = row_config(uri, batch, vec![column.to_string()], kw)?;
+        // (a later lane of a join reads the window plan its first lane built)
+        if let (Some(j), Some(w)) = (shared, rows.plan_window.as_mut())
+            && let Some(p) = j.window()
+        {
+            w.plan = Some(p);
+        }
+        let cfg = forebay_runtime::decode::ItemConfig {
+            rows,
+            start_step: kwarg(kw, "start_step", 0u64)?,
+            threads: kwarg(kw, "threads", 8usize)?,
+            lookahead: kwarg(kw, "lookahead", 4usize)?,
+            steps_in_flight: kwarg(kw, "steps_in_flight", 2usize)?,
+            failures: forebay_source::example::Policy::parse(
+                &kwarg(kw, "failed_step", "raise".to_string())?,
+                report,
+            )
+            .map_err(err)?,
+            gpu,
+        };
+        let join = shared.map(|j| j as &dyn forebay_runtime::decode::Joining);
+        let run = py.detach(|| reg.start(&spec, cfg, join)).map_err(err)?;
+        let outputs = run
+            .outputs()
+            .iter()
+            .map(|o| {
+                let (ragged, d) = match &o.shape {
+                    Shape::Fixed(d) => (false, d.clone()),
+                    Shape::Ragged(r) => (true, r.clone()),
+                };
+                (o.name.clone(), ragged, d, o.nullable)
+            })
+            .collect();
+        Ok(DecodeLane {
+            stop: run.stop_handle(),
+            lane: Unattached::new(Mutex::new(Some(Lane { run }))),
+            outputs,
+        })
+    }
+
+    /// The next step: (step, rows, positions, epochs, draws, failures, outputs, valid: the real examples, a prefix of
+    /// the slots; a lane in a join keeps a partial epoch's padding slots after them). Each output is (key, values, shape);
+    /// a ragged output adds its offsets (B + 1) and lengths (B) as int64, and a nullable one its null mask (bool),
+    /// under the keys the caller gives them. Values are Columns on the CPU and device tensors on a GPU.
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        // (a GPU lane's decode thread uploaded the step ahead: it arrives as device tensors with their ready event)
+        let (s, pool) = open_lane(py, &self.lane, "decode", |l| {
+            Ok::<_, forebay_runtime::Error>((l.run.next_step()?, l.run.buffers()))
+        })?
+        .map_err(err)?;
+        self.step_tuple(py, s, pool)
     }
 
     fn io_stats(&self, py: Python<'_>) -> PyResult<String> {

@@ -7,7 +7,7 @@ interface is unstable until forebay 0.1.
 """
 from __future__ import annotations
 
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
 
@@ -160,45 +160,63 @@ def declarations(outputs: Sequence[DecoderOutput]) -> dict[str, Output]:
     return out
 
 
-def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
-    """Run a pipeline whose lane is a decoder: the engine plans, reads and decodes each step.
+#: The engine of `Pipeline.raw_bytes`: a decode lane of a column's stored bytes, one ragged uint8 output.
+RAW_BYTES = "raw_bytes"
+
+
+def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
+    """Open a pipeline's decode lane, and the function that turns its `next()` into a step's batch.
+
+    The lane decodes the pipeline's decoder's column (`Pipeline.lane`), or its one raw byte column, whose batch holds
+    the samples' bytes as a list.
 
     Args:
-        pipe: A pipeline with a decode lane.
-        lanes: Receives the decode lane, so the caller can close it.
+        pipe: A pipeline with a decode lane, or with one raw byte column and no other lane.
+        lanes: Receives the lane, so the caller can close it.
+        feed: A native join's `JoinFeed`: the lane takes its groups from it and reports its failures to the join.
 
-    Yields:
-        `(step, batch)` in plan order.
+    Returns:
+        The lane, and the function of its `next()` that returns `(step, batch)`.
     """
     from forebay import _forebay, _resolve_fields
     from forebay.python_stage import knobs, pinned_bytes
 
     spec = pipe._python
-    assert spec is not None and isinstance(spec.fn, Decoded)
-    dec = spec.fn.decoder
+    if spec is not None:
+        assert isinstance(spec.fn, Decoded)
+        name, column, options, raw = spec.fn.decoder.name, spec.fn.decoder.column, dict(spec.fn.decoder.options), False
+    else:
+        assert len(pipe._bytes) == 1, "a decode lane per raw byte column"
+        name, column, options, raw = RAW_BYTES, pipe._bytes[0], {}, True
     p = pipe.plan
     threads, lookahead, steps_in_flight = knobs(pipe)
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
                               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
                               steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
-                              device=pipe._device, pinned_bytes=pinned_bytes(pipe))
+                              # (raw bytes stay on the host: a batch holds them as Python bytes)
+                              device=None if raw else pipe._device, pinned_bytes=pinned_bytes(pipe),
+                              report_failures=feed is not None, feed=feed)
     kw.update(pipe._spec_kw())
-    lane = _forebay.DecodeLane(dec.name, dec.column, p.source.uri, p.local_batch_size, dict(dec.options), **kw)
+    lane = _forebay.DecodeLane(name, column, p.source.uri, p.local_batch_size, options, **kw)
     lanes.append(lane)
     fields = _resolve_fields(pipe) if pipe._fields else None
     lib = pipe._lib
-    fails_out = pipe._state.get("_fails")
 
     def array(col: _forebay.Column | _forebay.GpuTensor, shape: Sequence[int]) -> Any:
         if isinstance(col, _forebay.Column):
             return lib.device(np.frombuffer(col, np.dtype(col.dtype)).reshape(shape))
         return lib.wrap(col)  # (a GPU lane's output, uploaded on its stream)
 
-    while True:
-        step, rows, positions, epochs, draws, failures, outs = lane.next()
+    def batch_of(got: Any) -> tuple[int, Any]:
+        step, rows, positions, epochs, draws, failures, outs, valid = got
         b: dict[str, Any] = {}
         for key, col, shape, offsets, nulls in outs:
+            if raw:  # (each sample's bytes, from the values and their offsets)
+                values = memoryview(col).cast("B")
+                ends = np.frombuffer(offsets[0], np.int64).tolist()
+                b[key] = [values[ends[i]:ends[i + 1]].tobytes() for i in range(len(rows))]
+                continue
             b[key] = array(col, shape)
             if offsets is not None:
                 b[offsets_of(key)] = array(offsets[0], [len(rows) + 1])
@@ -210,8 +228,24 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
             b.update({k: lib.device(v[r]) for k, v in fields.items()})
         b.update({Meta.ROW.value: r, Meta.POSITION.value: np.asarray(positions, np.int64),
                   Meta.EPOCH.value: np.asarray(epochs, np.int64), Meta.DRAW.value: np.asarray(draws, np.int64),
-                  Meta.FAILURES.value: int(failures), "_valid": len(rows)})
-        if fails_out is not None:
-            fails_out.append(int(failures))
+                  Meta.FAILURES.value: int(failures), "_valid": int(valid)})
+        return step, b
+
+    return lane, batch_of
+
+
+def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
+    """Run a pipeline whose lane is a decoder, or one raw byte column: the engine plans, reads and decodes each step.
+
+    Args:
+        pipe: A pipeline with a decode lane, or one raw byte column.
+        lanes: Receives the decode lane, so the caller can close it.
+
+    Yields:
+        `(step, batch)` in plan order.
+    """
+    lane, batch_of = decode_lane(pipe, lanes)
+    while True:
+        step, b = batch_of(lane.next())
         pipe._propose(step + 1)
         yield step, b

@@ -72,20 +72,6 @@ def pinned_bytes(pipe: Pipeline) -> int | None:
 
 
 @dataclass(frozen=True)
-class BytesOf:
-    """The function of `Pipeline.raw_bytes`: a sample's columns, as `bytes`, collated into one list per column."""
-
-    columns: tuple[str, ...]
-
-    def __call__(self, sample: Sample) -> dict[str, bytes]:
-        """Return the sample's columns.
-
-        Args:
-            sample: The sample (read with `Blobs.BYTES`)."""
-        return {c: sample[c] for c in self.columns}
-
-
-@dataclass(frozen=True)
 class FieldsOf:
     """The function of a pipeline of `Pipeline.fields` alone.
 
@@ -213,18 +199,19 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
 
 
 def row_source(pipe: Pipeline) -> _forebay.RowSource:
-    """Return the `RowSource` of a python-stage pipeline.
+    """Return the `RowSource` of a pipeline of rows: a python stage, a decode or window lane, or raw byte columns.
 
     Args:
-        pipe: A pipeline with a `.python(...)` stage.
+        pipe: A pipeline with a `.python(...)` stage, a decode or window lane, or raw byte columns.
     """
     from forebay import _forebay
 
     p, spec = pipe.plan, pipe._python
-    assert spec is not None
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
     kw.update(pipe._spec_kw())
+    if spec is None:  # (raw byte columns: their decode lanes' rows)
+        return _forebay.RowSource(p.source.uri, p.local_batch_size, list(pipe._bytes), **kw)
     # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
     return _forebay.RowSource(p.source.uri, p.local_batch_size,
                               None if spec.columns is None else list(spec.columns),
@@ -242,11 +229,10 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         `(step, batch)` in plan order.
     """
     spec = pipe._python
-    assert spec is not None
     from forebay._decode import Decoded, iter_decoded
     from forebay.windows import Windowed, iter_windows
 
-    if isinstance(spec.fn, Decoded):  # (a decode lane: the engine reads and decodes)
+    if spec is None or isinstance(spec.fn, Decoded):  # (a decode lane, or raw bytes: the engine reads and decodes)
         yield from iter_decoded(pipe, lanes)
         return
     if isinstance(spec.fn, Windowed):  # (a window lane: the engine reads and cuts)
@@ -255,7 +241,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     src = row_source(pipe)
     lanes.append(src)
     table = isinstance(spec.fn, FieldsOf)
-    builtin = table or isinstance(spec.fn, BytesOf)
+    builtin = table
     fields = None
     if pipe._fields:
         from forebay import _resolve_fields
@@ -467,7 +453,6 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     from forebay.plan_view import PlanView
 
     spec = pipe._python
-    assert spec is not None
     src = row_source(pipe)
     s0 = pipe._start_step if start is None else start
     per = src.preview_steps(s0, steps)
@@ -475,7 +460,7 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
     for i, uses in enumerate(per):
         rows = [u[0] for u in uses]
-        by = [0] * len(rows) if isinstance(spec.fn, FieldsOf) else src.row_bytes(rows)  # (fields alone read no blob)
+        by = [0] * len(rows) if spec is not None and isinstance(spec.fn, FieldsOf) else src.row_bytes(rows)  # (fields alone read no blob)
         for j, (u, b) in enumerate(zip(uses, by)):
             for k, v in zip(("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes"),
                             (s0 + i, j, u[1], u[2], u[0], u[3], u[4], b)):

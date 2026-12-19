@@ -38,6 +38,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay import options as _options
+from forebay import _routing
 from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of, offsets_of
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, FailedStep, Reads,
@@ -1675,7 +1676,7 @@ class Pipeline:
     _patches: _Patches | None = None
     _python: _Python | None = None
     _tokens: _Tokens | None = None
-    #: .raw_bytes() columns: their own lane (as .python with BytesOf when alone; in lockstep with image / tensor lanes).
+    #: .raw_bytes() columns: each one a decode lane of its stored bytes (`forebay._decode.RAW_BYTES`).
     _bytes: tuple[str, ...] = ()
     #: Further image lanes (.image(column=...) on other blob columns), combined per step.
     _more_images: tuple[_Image, ...] = ()
@@ -1739,6 +1740,7 @@ class Pipeline:
                                                     ("video", [self._video, *self._more_videos]))
                  for m in ms if m is not None]
         lanes += ["audio()"] * (self._audio is not None) + [f"tensor({t[0]!r})" for t in self._tensors]
+        lanes += [f"raw_bytes({c!r})" for c in self._bytes]
         alone = not self._has_lane()  # (fields alone: the rows lane)
         eng = self._engine()
         lanes += ["patches()"] * (self._patches is not None)
@@ -2181,43 +2183,34 @@ class Pipeline:
                                  f"({owned[key]}): give it another name (an index's or .fields' column, a stage's "
                                  "out=)")
 
-    def _check_lanes(self) -> None:
-        """Raise unless one iterator delivers every requested input.
-
-        A combination no iterator covers would leave some inputs out of the batch.
+    def _route(self) -> _routing.Route:
+        """The engines of this pipeline's sources, from the routing table (`forebay._routing`).
 
         Raises:
-            ValueError: The pipeline reads a combination of inputs that no lane set delivers together."""
-        kinds = [k for k, on in (("image", self._image is not None or bool(self._more_images)),
-                                 ("tensor", bool(self._tensors)), ("video", self._video is not None),
-                                 ("audio", self._audio is not None), ("patches", self._patches is not None),
-                                 (self._engine_kind(), self._python is not None),
-                                 ("tokens", self._tokens is not None),
-                                 ("bytes", bool(self._bytes) and self._python is None)) if on]
+            ValueError: A source cannot be read on the plan's unit, or the sources' engines cannot be combined."""
+        return _routing.route(self)
+
+    def _check_lanes(self) -> None:
+        """Raise unless the routing table gives every source an engine, and those engines combine.
+
+        Raises:
+            ValueError: The pipeline reads a source no engine reads on the plan's unit, or engines that do not join
+                (another unit, or an engine without a join adapter)."""
         self._check_names()
-        if self._engine() is not None and self._bytes:
-            raise ValueError("forebay: Pipeline.raw_bytes beside a decode or window lane (Pipeline.lane, "
-                             "Pipeline.windows): read the column with a decoder, or the bytes alone")
+        if not _routing.sources(self):
+            return  # (a pipeline that reads nothing yet: iterating it raises)
+        route = self._route()
         if self._tokens is not None:
             self._check_token_plan()
-        if self._fields and kinds in (["patches"], ["tokens"]):
-            raise ValueError(f"forebay: Pipeline.fields: the {kinds[0]} lane does not deliver dataset fields; read "
-                             "them from forebay.attributes by batch['row'] in a .map")
-        if len(kinds) <= 1 or set(kinds) <= {"image", "tensor", "bytes"}:
-            return
-        hint = ""
-        if "video" in kinds and ("tensor" in kinds or "audio" in kinds):
-            hint = ("; after .video(), .tensor() and .audio() join each clip, so call them after .video() rather "
-                    "than before it")
-        raise ValueError(f"forebay: this pipeline reads {' + '.join(kinds)}, and no lane set delivers those together "
-                         f"(images with tensor and bytes columns, or a video's clips with their audio and tensor columns, do)"
-                         + hint)
+        if self._fields and route.unit is _routing.Unit.TOKEN_WINDOWS:
+            raise ValueError("forebay: Pipeline.fields: the tokens lane does not deliver dataset fields; read them "
+                             "from forebay.attributes by batch['row'] in a .map")
 
     def _finalized(self) -> Pipeline:
         """Return this pipeline with every image column's stored size resolved.
 
         An image column that is not sized and not all one size fails here, when the pipeline is built, before
-        anything is read, as does a combination of inputs no lane set delivers."""
+        anything is read, as does a combination of sources whose engines do not combine."""
         self._check_lanes()
         self._check_built_targets()
         p = self
@@ -2517,6 +2510,7 @@ class Pipeline:
         args, kw = self._patch_args()
         lane = _forebay.PatchLane(*args, **kw, failed_step=self._failed_step.value)
         lanes.append(lane)
+        fields = _resolve_fields(self) if self._fields else None  # (each box's row's fields, gathered by its row)
         while True:
             (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
              valid, replaced) = lane.next()
@@ -2527,6 +2521,9 @@ class Pipeline:
                      PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
                      PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
                      Meta.FAILURES.value: failures, PatchKey.REPLACED.value: replaced, "_valid": valid}
+            if fields:
+                rows = batch[Meta.ROW.value]
+                batch.update({k: lib.device(v[rows]) for k, v in fields.items()})
             self._propose(step + 1)
             yield step, batch
 
@@ -2553,22 +2550,18 @@ class Pipeline:
 
         Raises:
             ValueError: No column is given."""
-        from forebay.python_stage import BytesOf, _Python
-
         if not columns:
             raise ValueError("Pipeline.raw_bytes: name at least one blob column")
         cols = tuple(dict.fromkeys((*self._bytes, *columns)))
-        alone = not self._without_implicit_lane()._has_lane()
-        python = _Python(BytesOf(cols), cols, None, None, OnError.RAISE, Blobs.BYTES) if alone else self._python
-        return replace(self, _bytes=cols, _python=python)
+        return replace(self._without_implicit_lane(), _bytes=cols)
 
     def _without_implicit_lane(self) -> Self:
-        """This pipeline without the rows lane that `raw_bytes` or `fields` alone run on, for another lane to take.
+        """This pipeline without the rows lane that `fields` alone runs on, for another lane to take.
 
-        The bytes columns become a lane beside the others; the fields come with the other lane's batches."""
-        from forebay.python_stage import BytesOf, FieldsOf
+        The fields come with the other lane's batches."""
+        from forebay.python_stage import FieldsOf
 
-        if self._python is not None and isinstance(self._python.fn, (BytesOf, FieldsOf)):
+        if self._python is not None and isinstance(self._python.fn, FieldsOf):
             return replace(self, _python=None)
         return self
 
@@ -2578,7 +2571,15 @@ class Pipeline:
 
         return (self._image is not None or bool(self._more_images) or bool(self._tensors) or self._video is not None
                 or self._audio is not None or self._patches is not None or self._tokens is not None
-                or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
+                or bool(self._bytes) or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
+
+    def _ragged_decoded(self) -> list[str]:
+        """The ragged outputs of this pipeline's decode lanes: its decoder's, and its raw byte columns."""
+        from forebay._decode import Decoded
+
+        fn = self._python.fn if self._python is not None else None
+        out = [o.name for o in fn.decoder.outputs(fn.kind) if o.ragged] if isinstance(fn, Decoded) else []
+        return out
 
     def _decoder(self) -> Decoder | None:
         """The decoder of this pipeline's decode lane (`lane`), if it has one."""
@@ -2663,7 +2664,9 @@ class Pipeline:
         `forebay.Decoder.available()` lists the decoders in this build, and
         [Writing a lane](../guides/extension-lanes.md) shows how to add one. The decoder also gets its column's
         [`Kind`][forebay.kinds.Kind] from the dataset's manifest. A sample that fails to decode is replaced by
-        another of its batch. This lane can be combined only with [`fields`][forebay.Pipeline.fields].
+        another of its batch, in every source of the pipeline. A decode lane can be combined with
+        [`image`][forebay.Pipeline.image], [`tensor`][forebay.Pipeline.tensor],
+        [`raw_bytes`][forebay.Pipeline.raw_bytes] and [`fields`][forebay.Pipeline.fields] on the same rows.
 
         Args:
             decoder: The decoder, with its column and options.
@@ -2689,13 +2692,6 @@ class Pipeline:
             raise ValueError("forebay: Pipeline.lane on a pipeline with a .python stage or a window lane: a pipeline "
                              "has one of them")
         return replace(base, _python=_Python(Decoded(decoder, kind), (decoder.column,), on_error=OnError.REPLACE))
-
-    def _bytes_sub(self) -> Self:
-        """The one-lane pipeline of this pipeline's bytes columns (a lane of several)."""
-        from forebay.python_stage import BytesOf, _Python
-
-        return replace(self, _image=None, _more_images=(), _tensors=(), _fields=(), _maps=(),
-                       _python=_Python(BytesOf(self._bytes), self._bytes, None, None, OnError.RAISE, Blobs.BYTES))
 
     def tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
                fim: FIM | None = None, loss_mask: bool = False,
@@ -3788,7 +3784,9 @@ class Pipeline:
         into `_state["_fails"]`, so a map or a custom collate that returns another structure can neither see the
         padding nor hide a failure."""
         fails: collections.deque[int] = self._state["_fails"]
-        own = self._python is not None  # (the python stage counts its own: its output may not be a dict)
+        # (the python stage and the window lane count their own: a python stage's output may not be a dict)
+        route = self._route()
+        own = not route.joined and route.engine in (_routing.Engine.ROWS, _routing.Engine.WINDOWS)
         # (list fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders): gathered natively by
         # its delivered rows here, on the consumer's side, overlapping the next batch's assembly; the native lanes
         # and the joins deliver them already)
@@ -4565,7 +4563,8 @@ class Pipeline:
         # .python function's batches hold what it and its collate return.)
         declared: set[str] | None = None if self._python is not None else (
             set(self._reserved()) | {k for k, _ in self._named()})
-        ragged = {offsets_of(n): n for n in _list_fields(self)}  # (list fields: padding items hold empty lists)
+        # (list fields and decoders' ragged outputs: padding items hold empty lists)
+        ragged = {offsets_of(n): n for n in [*_list_fields(self), *self._ragged_decoded()]}
 
         def post(item: _Step) -> _Step:
             if errors:
@@ -4796,44 +4795,37 @@ class Pipeline:
             if isinstance(b, dict):
                 return len(b["row"] if "row" in b else b.get("position", []))
             return self.plan.local_batch_size  # a custom collate's non-dict batch
-        if self._more_images or (self._tensors and self._image is not None) or (self._bytes and self._python is None):
-            yield from self._timed(self._pipelined(lambda p: p._iter_multi(lanes)), lanes, n_of)
+        route = self._route()
+        if route.joined:
+            yield from self._timed(self._pipelined(lambda p: p._iter_joined(lanes)), lanes, n_of)
             return
-        if self._tensors:
-            yield from self._timed(self._pipelined(lambda p: p._iter_tensors(lanes)), lanes, n_of)
-            return
-        if self._tokens is not None:
+        E = _routing.Engine
+        engine = route.engine
+        if engine is E.TOKENS:
+            assert self._tokens is not None
             if self._tokens.loss_mask:  # (each batch's supervised targets per source, which _timed_loop adds up)
                 self._state["_supervised"] = collections.deque()
-            yield from self._timed(self._pipelined(lambda p: p._iter_tokens(lanes)), lanes, n_of)
-            return
-        if self._patches is not None:
-            yield from self._timed(self._pipelined(lambda p: p._iter_patches(lanes)), lanes, n_of)
-            return
-        if self._python is not None:
+        if engine in (E.ROWS, E.WINDOWS, E.DECODE):
             from forebay.python_stage import iter_python
 
-            yield from self._timed(self._pipelined(lambda p: iter_python(p, lanes)), lanes, n_of)
-            return
-        if self._video is not None and self._more_videos:
-            yield from self._timed(self._pipelined(lambda p: p._iter_multi_video(lanes)), lanes, n_of)
-            return
-        if self._video is not None:
-            yield from self._timed(self._pipelined(lambda p: p._iter_video(lanes)), lanes, n_of)
-            return
-        if self._audio is not None:
-            yield from self._timed(self._pipelined(lambda p: p._iter_audio(lanes)), lanes, n_of)
-            return
-        yield from self._timed(self._pipelined(lambda p: p._iter_image(lanes)), lanes, n_of)
+            run: Callable[[Pipeline], _Gen] = lambda p: iter_python(p, lanes)
+        else:
+            run = {E.IMAGE: lambda p: p._iter_image(lanes), E.TENSOR: lambda p: p._iter_tensors(lanes),
+                   E.TOKENS: lambda p: p._iter_tokens(lanes), E.PATCHES: lambda p: p._iter_patches(lanes),
+                   E.AUDIO: lambda p: p._iter_audio(lanes),
+                   E.VIDEO: lambda p: p._iter_multi_video(lanes) if p._more_videos else p._iter_video(lanes),
+                   }[engine]
+        yield from self._timed(self._pipelined(run), lanes, n_of)
 
     def _several_lanes(self) -> bool:
-        """Whether the pipeline runs several lanes over one plan (image columns beside each other or tensors)."""
-        return bool(self._more_images) or (bool(self._tensors) and self._image is not None)
+        """Whether the pipeline runs several engines over one plan, joined natively."""
+        return self._route().joined
 
-    def _image_or_tensor_lanes(self) -> bool:
-        """Whether every lane is an image or a tensor lane (the lanes that read a shared window plan)."""
-        return ((self._image is not None or bool(self._tensors)) and self._video is None and self._audio is None
-                and self._patches is None and self._python is None and self._tokens is None)
+    def _joinable_rows(self) -> bool:
+        """Whether every engine reads rows and has a join adapter (the engines that read a shared window plan)."""
+        route = self._route()
+        joins = _routing.JOINS.get(route.unit, frozenset())
+        return all(b.engine in joins for b in route.branches)
 
     def _sized_columns(self) -> tuple[str, ...] | None:
         """The columns whose stored bytes size the window plan's blocks.
@@ -4842,8 +4834,9 @@ class Pipeline:
         named = self.plan.window._columns_of(self.plan.source) if self.plan.window is not None else None
         if named is None:
             return self._window_columns
-        if not self._image_or_tensor_lanes():
-            raise ValueError("StorageWindow: windows sized by named columns plan image and tensor lanes only")
+        if not self._joinable_rows():
+            raise ValueError("StorageWindow: windows sized by named columns plan rows of images, tensors, decoded "
+                             "and raw byte columns only")
         return named
 
     def _shared_window_plan(self) -> _forebay.WindowPlan | None:
@@ -4854,7 +4847,7 @@ class Pipeline:
         same batches from this one plan."""
         if self._window_plan is not None:
             return self._window_plan
-        if (self.plan.window is None and self.plan.rule is None) or not self._image_or_tensor_lanes():
+        if (self.plan.window is None and self.plan.rule is None) or not self._joinable_rows():
             return None
         if "_window_plan" not in self._state:
             if "_planner" not in self._state:
@@ -4883,26 +4876,38 @@ class Pipeline:
         return known
 
     def _lane_subs(self) -> list[tuple[str, Self]]:
-        """The one-lane pipelines a pipeline of several lanes runs, as `(name, pipeline)`.
+        """The one-engine pipelines a joined pipeline runs, one per branch of its route, as `(name, pipeline)`.
 
-        Each image column, then the tensors (`"tensors"`). Execution and `plan_view` both use them, so a preview reads what the lanes read. Every lane plans the same
-        rows, by the bytes of all their columns when a window or rule groups the reads (or the columns the plan
+        Execution and `plan_view` both use them, so a preview reads what the engines read. Every engine plans the
+        same rows, by the bytes of all their columns when a window or rule groups the reads (or the columns the plan
         names), and reads the one window plan the pipeline shares; the first delivers the fields, except list
         fields, which the join gathers by its delivered rows."""
         p = self.plan
-        specs = ([self._image] if self._image is not None else []) + list(self._more_images)
-        wc = (tuple([m.column for m in specs] + [t[0] for t in self._tensors])
-              if (p.window is not None or p.rule is not None) else None)
+        route = self._route()
+        cols = tuple(c for b in route.branches for src in b.sources for c in src.columns)
+        wc = cols if (p.window is not None or p.rule is not None) else None
         shared = self._known_window_plan()
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
-        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _bytes=(), _fields=own if i == 0 else (),
-                                   _maps=(), _window_columns=wc, _window_plan=shared)) for i, m in enumerate(specs)]
-        if self._tensors:
-            subs.append(("tensors", replace(self, _image=None, _more_images=(), _fields=(), _maps=(),
-                                            _window_columns=wc, _window_plan=shared, _bytes=())))
-        if self._bytes:
-            subs.append(("bytes", self._bytes_sub()))
+        bare = replace(self, _image=None, _more_images=(), _tensors=(), _bytes=(), _python=None, _fields=(), _maps=(),
+                       _window_columns=wc, _window_plan=shared)
+        images = {m.column: m for m in ([self._image] if self._image is not None else []) + list(self._more_images)}
+        E, C = _routing.Engine, _routing.Content
+        subs: list[tuple[str, Self]] = []
+        for i, b in enumerate(route.branches):
+            fields = own if i == 0 else ()
+            src = b.sources[0]
+            if b.engine is E.IMAGE:
+                sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
+            elif b.engine is E.TENSOR:
+                sub = replace(bare, _tensors=self._tensors, _fields=fields)
+            elif b.engine is E.DECODE and src.content is C.DECODED:
+                sub = replace(bare, _python=self._python, _fields=fields)
+            elif b.engine is E.DECODE:
+                sub = replace(bare, _bytes=src.columns, _fields=fields)
+            else:
+                raise AssertionError(f"no join adapter for the {b.engine.value} engine")
+            subs.append((b.name, sub))
         return subs
 
     def _plan_view_lanes(self, steps: int, start: int | None, shuffle: ShuffleSpec | None) -> PlanView:
@@ -4929,83 +4934,51 @@ class Pipeline:
         return PlanView(samples, steps_t, kind=first.kind, shuffle=first.shuffle, epoch_samples=first.epoch_samples,
                         source=first.source, batch=first.batch, ceiling=first.ceiling)
 
-    def _iter_multi(self, lanes: list[_Lane]) -> _Gen:
-        """Several lanes over one plan (image columns + tensors), advanced in lockstep.
+    def _iter_joined(self, lanes: list[_Lane]) -> _Gen:
+        """The engines of a joined route over one plan, as one native join.
 
-        Every lane
-        plans the same rows per step (checked), their batches merge (shared keys once; failures
-        summed; colliding keys prefixed with the lane's column), then .fields()."""
+        Every engine takes the plan's groups from one shared feed and reports its failed examples; the native join
+        checks each step's examples agree, settles the failures of every engine once and resolves them all with the
+        same decision (`_forebay.Join`), so slot i of every output is one example and each failed example counts once.
+        A batch holds the first engine's keys, then each other engine's (a key it shares with an earlier one, other
+        than the example's identity, prefixed with the engine's name)."""
+        from forebay._decode import decode_lane
+
         if any(m.buckets for m in ([self._image] if self._image is not None else []) + list(self._more_images)):
             raise ValueError("several lanes in one pipeline cannot use image buckets (each lane would batch "
                              "its own shapes)")
+        E = _routing.Engine
+        route = self._route()
         th = self._lane_threads(len(self._more_images) + (self._image is not None))
-        subs = [(name, _checked(sub if name == "tensors" else replace(sub, _threads=th)))
-                for name, sub in self._lane_subs()]
-        if self._native_join():
-            yield from self._iter_joined(lanes, subs)
-            return
-        from forebay.python_stage import iter_python
-
-        if self._bytes and (self.plan.window is not None or self.plan.rule is not None):
-            raise ValueError("Pipeline.raw_bytes beside other lanes takes no window plan or rule (the lanes would group "
-                             "their reads apart)")
-        gens = [sub._iter_tensors(lanes, joined=True) if name == "tensors" else iter_python(sub, lanes)
-                if name == "bytes" else sub._iter_image(lanes, joined=True) for name, sub in subs]
-        # (every lane plans the same samples: one copy of their keys; the draw keys are equal by construction)
-        shared = {"row", "position", "epoch", "draw", "label", "_valid"}
-        lists = _list_gather(self)  # (by the joined rows: after every lane's replacements)
-        lib = self._lib
-        names = [name for name, _ in subs]
-        while True:
-            reports = [next(g) for g in gens]
-            _check_join(names, reports, _JOIN_IDENTITY, "lanes")  # (before any replacement can hide a shift)
-            outs, _ = _whole_examples(reports, self._failed_step, lib)
-            step = outs[0][0]
-            rows0 = outs[0][1]["row"]
-            merged: Batch = {}
-            for (name, _), (_, b) in zip(subs, outs):
-                for k, v in b.items():
-                    if k in ("failures", "skipped"):
-                        merged[k] = merged.get(k, 0) + (v or 0)
-                    elif k not in merged:
-                        merged[k] = v
-                    elif k not in shared:
-                        merged[camera_key(name, k)] = v
-            if lists is not None:
-                got = _gathered(lists, np.asarray(rows0, np.int64), merged.get("_valid"))
-                merged.update({k: lib.device(v) for k, v in got.items()})
-            self._propose(step + 1)
-            yield step, merged
-
-    def _native_join(self) -> bool:
-        """Whether the join runs natively: one image column of items beside tensors (`_iter_joined`)."""
-        return (self._image is not None and self._image.clips is None and not self._more_images
-                and bool(self._tensors) and not self._bytes)
-
-    def _iter_joined(self, lanes: list[_Lane], subs: list[tuple[str, Self]]) -> _Gen:
-        """An image lane and a tensor lane over one plan, joined natively.
-
-        Both lanes take the plan's groups from one shared feed and report their failed examples; the native join
-        checks each step's examples agree, settles the failures of both lanes once and resolves both with the same
-        decision (`_forebay.Join`), so slot i of every output is one example and each failed example counts once."""
-        (iname, isub), (tname, tsub) = subs
-        feed = _forebay.JoinFeed(2)
-        ilane, image_of = isub._image_lane(lanes, feed=feed)
-        tlane, tensor_of = tsub._tensor_lane(lanes, feed=feed)
-        join = _forebay.Join([ilane, tlane], [iname, tname], failed_step=self._failed_step.value)
+        feed = _forebay.JoinFeed(len(route.branches))
+        members: list[Any] = []
+        batch_ofs: list[Callable[[Any], Batch]] = []
+        names: list[str] = []
+        for (name, sub), b in zip(self._lane_subs(), route.branches):
+            of: Callable[[Any], tuple[Any, ...]]
+            if b.engine is E.IMAGE:
+                lane, of = _checked(replace(sub, _threads=th))._image_lane(lanes, feed=feed)
+            elif b.engine is E.TENSOR:
+                lane, of = _checked(sub)._tensor_lane(lanes, feed=feed)
+            else:
+                lane, of = decode_lane(_checked(sub), lanes, feed=feed)
+            batch_ofs.append(functools.partial(_batch_part, of))
+            members.append(lane)
+            names.append(name)
+        join = _forebay.Join(members, names, failed_step=self._failed_step.value)
         shared = {Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value, ImageKey.LABEL.value,
                   "_valid"}
         lists = _list_gather(self)
         lib = self._lib
         while True:
-            step, (ib, tb), failures, _ = join.next()
-            _, merged, _ = image_of(ib)  # (step only: nothing shifts, so a step names its position)
-            _, tensors = tensor_of(tb)
-            for k, v in tensors.items():
-                if k not in merged:
-                    merged[k] = v
-                elif k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
-                    merged[camera_key(tname, k)] = v
+            step, parts, failures, _ = join.next()
+            merged: Batch = {}
+            for name, part, batch_of in zip(names, parts, batch_ofs):
+                for k, v in batch_of(part).items():
+                    if k not in merged:
+                        merged[k] = v
+                    elif k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
+                        merged[camera_key(name, k)] = v
             merged[Meta.FAILURES.value] = failures
             if lists is not None:
                 got = _gathered(lists, np.asarray(merged[Meta.ROW.value], np.int64), merged.get("_valid"))
@@ -5036,34 +5009,30 @@ class Pipeline:
             self._propose(step + 1)
             yield step, batch
 
-    def _iter_tensors(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
-        """The tensor lane's batches.
-
-        `joined`: beside other lanes resolved here, each failed example is zeroed and reported (`_zeroed`, with the
-        `_payload` keys) for `_whole_examples`."""
-        lane, batch_of = self._tensor_lane(lanes, joined)
+    def _iter_tensors(self, lanes: list[_Lane]) -> _Gen:
+        """The tensor lane's batches."""
+        lane, batch_of = self._tensor_lane(lanes)
         while True:
             step, batch = batch_of(lane.next())
             self._propose(step + 1)
             yield step, batch
 
-    def _tensor_lane(self, lanes: list[_Lane], joined: bool = False,
+    def _tensor_lane(self, lanes: list[_Lane],
                      feed: _forebay.JoinFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
         """The tensor lane (appended to `lanes`) and the function that turns its `next()` into a step's batch.
 
-        `joined`: the batches carry `_zeroed` and `_payload` for `_whole_examples`. `feed`: the lane takes its groups
-        from a native join's shared feed and reports its failures to that join."""
+        `feed`: the lane takes its groups from a native join's shared feed and reports its failures to that join."""
         import numpy as np
 
         lib = self._lib
         args, kw = self._tensor_args()
         lane_fields = _lane_fields(self)
         lane = _forebay.TensorLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                   report_failures=joined or feed is not None, feed=feed)
+                                   report_failures=feed is not None, feed=feed)
         lanes.append(lane)
 
         def batch_of(got: Any) -> _Step:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = got
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, _ = got
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update({Meta.ROW.value: rows, Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
@@ -5074,9 +5043,6 @@ class Pipeline:
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
                 if ragged:
                     batch[length_of(name)] = lib.host(np.frombuffer(len_b, np.int64))
-            if joined:  # (for the join of several lanes: this lane's failed examples, zeroed)
-                batch["_zeroed"] = zeroed
-                batch["_payload"] = tuple(k for t in self._tensors for k in (t[0], length_of(t[0])) if k in batch)
             return step, batch
 
         return lane, batch_of
@@ -5745,7 +5711,7 @@ class Pipeline:
             sized = self._sized_columns()
             if sized is not None:
                 kw["window_columns"] = list(sized)
-            shared = self._known_window_plan() if self._image_or_tensor_lanes() else None
+            shared = self._known_window_plan() if self._joinable_rows() else None
             if shared is not None:
                 kw["window_plan"] = shared
         return kw
@@ -5873,30 +5839,30 @@ class Pipeline:
         return planner
 
     def _one_planner(self) -> _Planner:
-        """The planner of this pipeline's one lane."""
-        if self._python is not None:
+        """The planner of this pipeline's one engine (its route's)."""
+        E = _routing.Engine
+        engine = self._route().engine
+        if engine in (E.ROWS, E.WINDOWS, E.DECODE):
             from forebay.python_stage import row_source
 
             return row_source(self)
-        if self._patches is not None:
+        if engine is E.PATCHES:
             patch_args, patch_kw = self._patch_args()
             return _forebay.PatchPlanner(*patch_args, **patch_kw)
-        if self._tensors:
+        if engine is E.TENSOR:
             tensor_args, tensor_kw = self._tensor_args()
             return _forebay.TensorPlanner(*tensor_args, **tensor_kw)
-        if self._tokens is not None:
+        if engine is E.TOKENS:
             token_args, token_kw = self._token_args()
             token_kw.pop("device", None)
             known = self._token_plan or self._state.get("_token_plan")
             return _forebay.TokenPlanner(*token_args, **token_kw, plan=known)
-        if self._video is not None:
+        if engine is E.VIDEO:
             video_args, video_kw = self._video_args()
             return _forebay.VideoPlanner(*video_args, **video_kw)
-        if self._audio is not None:
+        if engine is E.AUDIO:
             audio_args, audio_kw = self._audio_args()
             return _forebay.AudioPlanner(*audio_args, **audio_kw)
-        if self._image is None:
-            raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...), .tokens(...) or .patches(...)")
         image_args, image_kw = self._image_args(gpu=False)
         image_kw.update(self._image_pool_kw())
         return _forebay.ImagePlanner(*image_args, **image_kw)
@@ -6176,11 +6142,16 @@ class Pipeline:
         shuf = self.plan.shuffle if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)")
         common = _ViewCommon(source=self.plan.source.uri, batch=self.plan.local_batch_size,
                              ceiling=self._state.get("ceiling"))
-        if self._python is not None:
+        E = _routing.Engine
+        route = self._route()
+        if route.joined:
+            return self._plan_view_lanes(steps, start, shuffle)
+        engine = route.engine
+        if engine in (E.ROWS, E.WINDOWS, E.DECODE):
             from forebay.python_stage import plan_view_python
 
             return plan_view_python(self, steps, start)
-        if self._patches is not None:
+        if engine is E.PATCHES:
             patch_args, patch_kw = self._patch_args()
             patch_planner = _forebay.PatchPlanner(*patch_args, **patch_kw)
             patch_samples, steps_t = patch_planner.tables(steps, start=start or 0)
@@ -6191,15 +6162,13 @@ class Pipeline:
                     columns[f"{k}_{ax}"] = a[:, i]
             return PlanView(columns, steps_t, kind=_options.Lane.PATCHES, shuffle=shuf,
                             epoch_samples=patch_planner.epoch_patches, **common)
-        if self._more_images or (self._tensors and self._image is not None):  # (as _iterate: several lanes)
-            return self._plan_view_lanes(steps, start, shuffle)
-        if self._tensors:
+        if engine is E.TENSOR:
             tensor_args, tensor_kw = self._tensor_args()
             tensor_planner = _forebay.TensorPlanner(*tensor_args, **tensor_kw)
             samples, steps_t = tensor_planner.tables(steps, start=start, shuffle=wire)
             return PlanView(samples, steps_t, kind=_options.Lane.TENSOR, shuffle=shuf,
                             epoch_samples=self._epoch_uses(tensor_planner), **common)
-        if self._tokens is not None:
+        if engine is E.TOKENS:
             if shuffle is not None:
                 raise ValueError("plan_view(shuffle=) on a token pipeline: set the plan's shuffle instead")
             token_args, token_kw = self._token_args()
@@ -6208,14 +6177,14 @@ class Pipeline:
             samples, steps_t = token_planner.tables(steps, start=start)
             return PlanView(samples, steps_t, kind=_options.Lane.TOKENS, shuffle=shuf,
                             epoch_samples=int(token_planner.len), **common)
-        if self._video is not None:
+        if engine is E.VIDEO:
             video_args, video_kw = self._video_args()
             video_planner = _forebay.VideoPlanner(*video_args, **video_kw)
             samples, steps_t = video_planner.tables(steps, start=start, resolve=resolve, shuffle=wire,
                                                     media_sample=media_sample)
             return PlanView(samples, steps_t, kind=_options.Lane.VIDEO, shuffle=shuf,
                             epoch_samples=self._epoch_uses(video_planner), resolved=resolve, **common)
-        if self._audio is not None:
+        if engine is E.AUDIO:
             audio_args, audio_kw = self._audio_args()
             audio_planner = _forebay.AudioPlanner(*audio_args, **audio_kw)
             samples, steps_t = audio_planner.tables(steps, start=start, shuffle=wire)
@@ -6303,24 +6272,21 @@ class Pipeline:
         self._state["ceiling"] = res
         return res
 
-    def _iter_image(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
-        """The image lane's batches.
-
-        `joined`: beside other lanes resolved here, each failed example is zeroed and reported (`_zeroed`, with the
-        `_payload` keys) for `_whole_examples`."""
-        lane, batch_of = self._image_lane(lanes, joined)
+    def _iter_image(self, lanes: list[_Lane]) -> _Gen:
+        """The image lane's batches."""
+        lane, batch_of = self._image_lane(lanes)
         while True:
             step, batch, end_position = batch_of(lane.next())
             self._propose(step + 1, end_position)
             yield step, batch
 
-    def _image_lane(self, lanes: list[_Lane], joined: bool = False, feed: _forebay.JoinFeed | None = None
+    def _image_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
                     ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
         """The image lane (appended to `lanes`) and the function that turns its `next()` into a step's batch.
 
-        The function returns the step, its batch and the stream position after it. `joined`: the batches carry
-        `_zeroed` and `_payload` for `_whole_examples`. `feed`: the lane takes its groups from a native join's shared
-        feed and reports its failures to that join (an unreadable item keeps its slot)."""
+        The function returns the step, its batch and the stream position after it. `feed`: the lane takes its groups
+        from a native join's shared feed and reports its failures to that join (an unreadable item keeps its
+        slot)."""
         lib = self._lib
         if self._image is None:
             raise ValueError("call .image(...) first")
@@ -6348,13 +6314,13 @@ class Pipeline:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane_fields = _lane_fields(self)
         lane = _forebay.ImageLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                  report_failures=joined or feed is not None, feed=feed)
+                                  report_failures=feed is not None, feed=feed)
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
 
         def batch_of(got: Any) -> tuple[int, Batch, int]:
             step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
-                                           epoch_b, valid, label_t), field_ts, size_b, (_, zeroed) = got
+                                           epoch_b, valid, label_t), field_ts, size_b, _ = got
             img = lib.wrap(images)
             labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -6394,9 +6360,6 @@ class Pipeline:
                 Meta.EPOCH.value: epochs,  # (one per position, as `position`)
                 Meta.DRAW.value: draws,
                 "_valid": valid,
-                # (for the join of several lanes: this lane's failed examples, zeroed)
-                **({"_zeroed": zeroed, "_payload": (im.column, *((x.blob,) if x is not None and extra is not None
-                                                                   else ()))} if joined else {}),
             }
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
@@ -6414,6 +6377,12 @@ class Pipeline:
 _JOIN_IDENTITY = (Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value)
 #: The same for cameras, whose example is a clip: its unit as well.
 _CAMERA_IDENTITY = ("unit", *_JOIN_IDENTITY)
+
+
+def _batch_part(of: Callable[[Any], tuple[Any, ...]], got: Any) -> Batch:
+    """The batch of a joined engine's part: `of(got)` is `(step, batch, ...)`."""
+    batch: Batch = of(got)[1]
+    return batch
 
 
 def _check_join(names: Sequence[str], outs: list[_Step], identity: tuple[str, ...], what: str) -> None:

@@ -278,8 +278,11 @@ def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
         forebay.Pipeline(plan).lane(dec).python(lambda s: s)
     with pytest.raises(ValueError, match="a pipeline has one of them"):
         forebay.Pipeline(plan).python(lambda s: s).lane(dec)
-    with pytest.raises(ValueError, match="raw_bytes beside a decode or window lane"):
-        forebay.Pipeline(plan).lane(dec).raw_bytes("cloud")._finalized()
+    # (the decoded column's stored bytes beside it: two decode lanes on the same rows, one join)
+    both = forebay.Pipeline(plan).lane(dec).raw_bytes("cloud").to_numpy().batch_at(0)
+    alone = forebay.Pipeline(plan).raw_bytes("cloud").to_numpy().batch_at(0)
+    np.testing.assert_array_equal(both["row"], alone["row"])
+    assert both["cloud"] == alone["cloud"] and all(len(x) > 0 for x in both["cloud"])
     with pytest.raises(TypeError, match="a forebay.Decoder"):
         forebay.Pipeline(plan).lane("pointcloud")  # type: ignore[arg-type]
     # (fields first: the decode lane takes over the rows lane that fields alone run on)

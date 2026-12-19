@@ -36,8 +36,9 @@ offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows
 | `npy` | raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` gives them: `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column | the column's name: the rows, ragged; null where a row has no bytes | none: the kind gives the dtype and row shape |
 | `image_tiles` | the images `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | the column's name: uint8 `(frames, 3, tile, tile)` per sample, ragged | `tile=` (default 512) |
 
-A decode lane runs alone or with `.fields(...)`. An unknown name or option fails when the pipeline is built, and the
-error lists the names or options there are.
+A decode lane runs alone, with `.fields(...)`, or beside image, tensor and raw byte columns of the same rows: a sample
+that fails in any of them is replaced, whole, in all of them. An unknown name or option fails when the pipeline is
+built, and the error lists the names or options there are.
 
 ## What a decoder provides
 
@@ -122,6 +123,5 @@ After a rebuild (`pip install -e ./python`), `forebay.Decoder.available()` lists
 ## What the extension point does not cover
 
 - One blob column per decoder, decoded on the CPU. GPU decoders wait for the [GPU contract](../development/gpu-contract.md).
-- Planning by a decoder's costs (budgets over points or rows) and joins with other lanes: a decode lane runs alone or
-  with `.fields(...)`.
+- Planning by a decoder's costs (budgets over points or rows).
 - Augmentation: decoders deliver data, and `.map` stages transform it.

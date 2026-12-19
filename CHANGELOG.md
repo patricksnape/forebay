@@ -22,7 +22,8 @@ All notable changes to forebay are recorded here. The format follows
   `forebay.Decoder.available()` lists the build's decoders: `pointcloud` (binary little-endian PLY, ragged float32
   points) and `npy` (raw rows, the first axis ragged, as the column's kind gives them: `.npy` files indexed by
   `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column; no
-  options). A decoder gets its column's kind from the dataset's manifest. Unstable until 0.1.
+  options). A decoder gets its column's kind from the dataset's manifest. A decode lane joins image, tensor and
+  raw byte columns of the same rows, on the CPU or the GPU. Unstable until 0.1.
 - The guide "Writing a lane for a new data type" shows how to add a decoder: the `CpuDecoder` trait of the
   `forebay-source` crate (forebay's neutral source interface), with the `forebay-pointcloud` crate as the worked
   example. Unstable until 0.1.
@@ -118,7 +119,8 @@ All notable changes to forebay are recorded here. The format follows
   as `Pipeline.image` and `Pipeline.patches`). The CPU decoders run on `Loader(threads=)` threads, and a window plan's
   items decode concurrently. Tensors attached to video must stay raw.
 - `Pipeline.raw_bytes(*columns)` delivers blob columns as `batch[column]`, a list of `bytes` per batch, for a
-  `.map` that decodes data no lane reads. Alone, or beside image and tensor lanes, which deliver the same samples.
+  `.map` that decodes data no lane reads. Alone, or beside image, tensor and decode lanes, which deliver the same
+  samples; an unreadable item is replaced, whole, by another sample of its batch.
 - `forebay.index.from_loader(dataset, loader, schema)` writes an existing loader's samples (a map-style dataset or
   an iterable, dicts or named tuples) to a forebay dataset under a schema, after checking the first samples for
   randomness: a sample read twice (an iterable read from the start twice) must give the same values, and the

@@ -223,22 +223,16 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
         raise RuntimeError("iterate the pipeline (a few hundred batches of training) before explain()")
     st = _steady(st)
     verdict = _Verdict.of(st)
-    if pipe._video is not None:
-        r = _explain_video(pipe, st, verdict)
-    elif pipe._image is not None:
-        r = _explain_image(pipe, st, verdict)
-    elif pipe._audio is not None:
-        r = _explain_audio(pipe, st, verdict)
-    elif getattr(pipe, "_patches", None) is not None:
-        r = _explain_patches(pipe, st, verdict)
-    elif pipe._tensors:
-        r = _explain_tensor(pipe, st, verdict)
-    elif pipe._tokens is not None:
-        r = _explain_tokens(pipe, st, verdict)
-    elif getattr(pipe, "_python", None) is not None:
-        r = _explain_python(pipe, st, verdict)
-    else:
-        raise NotImplementedError("explain() covers video, image, audio, patch, tensor and token pipelines")
+    from forebay._routing import Engine
+
+    # (a join is explained by its first engine's report)
+    engine = pipe._route().branches[0].engine
+    explainers = {Engine.VIDEO: _explain_video, Engine.IMAGE: _explain_image, Engine.AUDIO: _explain_audio,
+                  Engine.PATCHES: _explain_patches, Engine.TENSOR: _explain_tensor, Engine.TOKENS: _explain_tokens,
+                  Engine.ROWS: _explain_python, Engine.WINDOWS: _explain_python, Engine.DECODE: _explain_python}
+    if engine is Engine.DECODE and pipe._python is None:
+        raise NotImplementedError("explain() does not cover raw_bytes alone")
+    r = explainers[engine](pipe, st, verdict)
     r.loader_bound = verdict.loader_bound
     _map_note(st, verdict, r)
     _cpu_note(pipe, r)

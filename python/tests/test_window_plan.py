@@ -165,5 +165,5 @@ def test_the_sizing_columns_are_inferred_only_when_one_choice_is_reasonable(ds: 
     assert one.plan.window is not None and one.plan.window._columns_of(one.plan.source) == ("image",)
     assert sorted(r for _, b in one.epoch(0) for r in _host(b["row"]).tolist()) == list(range(8))
     audio = forebay.Pipeline(_plan(ds, _window()._sized_by("image"))).audio(column="image")
-    with pytest.raises(ValueError, match="image and tensor lanes only"):
+    with pytest.raises(ValueError, match="rows of images, tensors, decoded and raw byte columns only"):
         audio._spec_kw()

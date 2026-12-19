@@ -163,6 +163,10 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         from forebay.python_stage import row_source
 
         out.append(("python", row_source(pipe)))
+    if pipe._bytes:
+        from forebay.python_stage import row_source
+
+        out.append(("raw_bytes", row_source(replace(pipe, _python=None))))
     if pipe._patches is not None:
         pa, pkw = pipe._patch_args()
         out.append(("patches", _forebay.PatchPlanner(*pa, **pkw)))
