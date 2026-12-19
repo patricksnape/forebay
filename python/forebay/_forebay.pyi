@@ -65,11 +65,10 @@ __all__ = [
     "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "manifest_kinds", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner", "TokenShardWriter",
     "VideoLane",
-    "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
+    "TensorLane", "AudioLane", "BoxLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
     "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "JoinFeed", "Join", "WindowPlan", "TokenPlan", "MediaPlanner", "build_pack", "decoders", "decoder_outputs", "Column",
     "DecodeLane",
-    "WindowLane",
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -1109,10 +1108,12 @@ _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], b
 #: [(field, tensor)], replaced (slot, source slot) pairs); lengths, rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
                               list[tuple[str, GpuTensor | HostTensor]], list[tuple[int, int]]]
-#: PatchLane.next: (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real
-#: items, replaced (slot, source slot) pairs); the per-item values as int64 buffers.
-_NextPatches: TypeAlias = tuple[int, GpuTensor | HostTensor, GpuTensor | HostTensor, bytearray, bytearray, bytearray,
-                                bytearray, bytearray, int, bytearray, int, list[tuple[int, int]]]
+#: BoxLane.next: (step, [each array's tensor], (rows, positions, epochs, draws), (origins (B x axes), classes,
+#: centres (B x 3)), failures, real items, (replaced (slot, source slot) pairs, slots delivered padded),
+#: [(field, tensor)]); the per-item values as int64 buffers.
+_NextBoxes: TypeAlias = tuple[int, list[GpuTensor | HostTensor], tuple[bytearray, bytearray, bytearray, bytearray],
+                              tuple[bytearray, bytearray, bytearray], int, int, tuple[list[tuple[int, int]], list[int]],
+                              list[tuple[str, GpuTensor | HostTensor]]]
 #: PatchPlanner.volume: (dtype, channels, (D, H, W), chunk, voxels per label value 1..K).
 _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, int], list[int]]
 
@@ -1666,7 +1667,7 @@ class JoinFeed:
 
 @final
 class Join:
-    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane], names: Sequence[str],
+    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane], names: Sequence[str],
                 failed_step: str = ...) -> Self: ...
     def next(self) -> tuple[int, list[Any], int, int]: ...
 
@@ -1821,12 +1822,12 @@ class AudioLane:
     def counters(self) -> dict[str, int]: ...
     def next(self) -> _NextAudio: ...
 
-# PatchLane / PatchPlanner / RowSource take their options as **kw at runtime (read by name in Rust, unknown
+# BoxLane / PatchPlanner / RowSource take their options as **kw at runtime (read by name in Rust, unknown
 # names ignored, None: the default); the stub names the keys Rust reads.
 
 @final
 class PatchPlanner:
-    """What a patch lane will read, without reading volumes or a GPU (same arguments as `PatchLane`)."""
+    """What a box engine of volumes will read, without reading a chunk or a GPU (the arguments of `BoxLane.boxes`)."""
 
     def __new__(
         cls,
@@ -1869,6 +1870,9 @@ class PatchPlanner:
     def len(self) -> int: ...
     @property
     def epoch_patches(self) -> int: ...
+    @property
+    def window_plan(self) -> WindowPlan | None:
+        """The window plan the engine reads (None: a plan over the rows)."""
     def epoch_first_step(self, e: int) -> int: ...
     def epoch_samples(self, e: int) -> int: ...
     def valid(self, step: int) -> int: ...
@@ -1886,14 +1890,17 @@ class PatchPlanner:
 
 
 @final
-class PatchLane:
-    """Patch lane: 3D patches (image + label) from chunked volumes -> device batches."""
+class BoxLane:
+    """The box engine: boxes drawn in a dataset's volumes (`boxes`) or the windows of a Zarr array's grid (`grid`)."""
 
-    def __new__(
-        cls,
+    @staticmethod
+    def boxes(
         uri: str,
         batch: int,
         size: tuple[int, int, int],
+        fields: Sequence[_FieldArg] | None = ...,
+        report_failures: bool = ...,
+        feed: JoinFeed | None = ...,
         *,
         tuning: _TuningKw | None = ...,
         samples: int | None = ...,
@@ -1901,6 +1908,7 @@ class PatchLane:
         neg: float | None = ...,
         ratios: Sequence[float] | None = ...,
         pad_value: float | None = ...,
+        intensity: tuple[float, float, float, float, bool] | None = ...,
         seed: int | None = ...,
         start_step: int | None = ...,
         dp_size: int | None = ...,
@@ -1925,8 +1933,21 @@ class PatchLane:
         rule: str | None = ...,
         rule_policy: str | None = ...,
         groups: Sequence[int] | None = ...,
+        window_columns: Sequence[str] | None = ...,
+        window_plan: WindowPlan | None = ...,
         failed_step: str | None = ...,
-    ) -> Self: ...
+    ) -> BoxLane: ...
+    @staticmethod
+    def grid(
+        uri: str,
+        batch: int,
+        array: tuple[list[int], list[int], int, bool, list[str], bytes, str, str, str, list[int]],
+        window: tuple[list[int], list[int], list[int], list[int]],
+        fields: Sequence[_FieldArg] | None = ...,
+        report_failures: bool = ...,
+        feed: JoinFeed | None = ...,
+        **kw: Any,
+    ) -> BoxLane: ...
     @property
     def len(self) -> int: ...
     def io_stats(self) -> str: ...
@@ -1934,7 +1955,7 @@ class PatchLane:
     def close(self) -> None: ...
     def step(self) -> int: ...
     def counters(self) -> dict[str, int]: ...
-    def next(self) -> _NextPatches: ...
+    def next(self) -> _NextBoxes: ...
 
 @final
 class Blob:
@@ -2270,27 +2291,6 @@ class DecodeLane:
                             list[tuple[str, Column, list[int], tuple[Column, Column] | None, Column | None]]
                             | list[tuple[str, GpuTensor, list[int], tuple[GpuTensor, GpuTensor] | None,
                                          GpuTensor | None]], int]: ...
-    def io_stats(self) -> str: ...
-    def stop(self) -> None: ...
-    def close(self) -> None: ...
-
-
-@final
-class WindowLane:
-    """Windows of a chunked array on forebay's plan, reads and threads (`Pipeline.windows`)."""
-
-    def __new__(
-        cls,
-        uri: str,
-        batch: int,
-        array: tuple[list[int], list[int], int, bool, list[str], bytes, str, str, str, list[int]],
-        window: tuple[list[int], list[int], list[int], list[int]],
-        **kw: Any,
-    ) -> Self: ...
-    #: (step, rows, positions, epochs, draws, failures, windows): the windows as one buffer of bytes, C order (a
-    #: Column on the CPU, a uint8 device tensor on a GPU).
-    def next(self) -> tuple[int, list[int], list[int], list[int], list[int], int, Column | GpuTensor]: ...
-    def counters(self) -> dict[str, int]: ...
     def io_stats(self) -> str: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...

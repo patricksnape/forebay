@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use forebay_boxes::engine::{BoxBatch, BoxLane as BLane};
 use forebay_image::image::{ImageBatch, ImageLane as Lane};
 use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
 use forebay_plan::WindowPlan;
@@ -17,6 +18,7 @@ use pyo3::prelude::*;
 
 use forebay_runtime::decode::{DecodedStep, ItemRunner};
 
+use crate::boxes::{BoxLane, box_next};
 use crate::decode::{DecodeLane, Lane as DLane};
 use crate::engine::{ImageLane, TensorLane, err, image_next, tensor_next};
 
@@ -136,6 +138,16 @@ enum Part {
     Image(ImageBatch),
     Tensor(TensorBatch),
     Decode(DecodedStep),
+    Boxes(BoxBatch),
+}
+
+impl Export<Parts> for BoxBatch {
+    type Error = forebay_boxes::Error;
+
+    fn export(self, out: &mut Parts) -> forebay_boxes::Result<()> {
+        out.0.push(Part::Boxes(self));
+        Ok(())
+    }
 }
 
 impl Export<Parts> for ImageBatch {
@@ -165,12 +177,19 @@ impl Export<Parts> for TensorBatch {
     }
 }
 
-/// A joined lane's error: an image, tensor or decode lane's, displayed as the lane's own.
+/// A joined lane's error: an image, tensor, decode or box lane's, displayed as the lane's own.
 #[derive(Debug)]
 enum LaneError {
     Image(forebay_image::Error),
     Tensor(forebay_tensor::Error),
     Decode(forebay_runtime::Error),
+    Boxes(forebay_boxes::Error),
+}
+
+impl From<forebay_boxes::Error> for LaneError {
+    fn from(e: forebay_boxes::Error) -> Self {
+        LaneError::Boxes(e)
+    }
 }
 
 impl std::fmt::Display for LaneError {
@@ -179,6 +198,7 @@ impl std::fmt::Display for LaneError {
             LaneError::Image(e) => e.fmt(f),
             LaneError::Tensor(e) => e.fmt(f),
             LaneError::Decode(e) => e.fmt(f),
+            LaneError::Boxes(e) => e.fmt(f),
         }
     }
 }
@@ -247,18 +267,21 @@ enum Member {
     Image(Py<ImageLane>),
     Tensor(Py<TensorLane>),
     Decode(Py<DecodeLane>),
+    Boxes(Py<BoxLane>),
 }
 
 enum LaneLock<'a> {
     Image(&'a Mutex<Option<Lane>>),
     Tensor(&'a Mutex<Option<TLane>>),
     Decode(&'a Mutex<Option<DLane>>),
+    Boxes(&'a Mutex<Option<BLane>>),
 }
 
 enum Guard<'a> {
     Image(std::sync::MutexGuard<'a, Option<Lane>>),
     Tensor(std::sync::MutexGuard<'a, Option<TLane>>),
     Decode(std::sync::MutexGuard<'a, Option<DLane>>),
+    Boxes(std::sync::MutexGuard<'a, Option<BLane>>),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -266,6 +289,7 @@ enum Adapter<'a> {
     Image(Lift<BranchOf<'a, Lane>>),
     Tensor(Lift<BranchOf<'a, TLane>>),
     Decode(Lift<BranchOf<'a, Box<dyn ItemRunner>>>),
+    Boxes(Lift<BranchOf<'a, BLane>>),
 }
 
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
@@ -297,9 +321,11 @@ impl Join {
                     Ok(Member::Tensor(t.clone().unbind()))
                 } else if let Ok(d) = l.cast::<DecodeLane>() {
                     Ok(Member::Decode(d.clone().unbind()))
+                } else if let Ok(b) = l.cast::<BoxLane>() {
+                    Ok(Member::Boxes(b.clone().unbind()))
                 } else {
                     Err(PyValueError::new_err(
-                        "Join: an image, tensor or decode lane opened with feed=",
+                        "Join: an image, tensor, decode or box lane opened with feed=",
                     ))
                 }
             })
@@ -317,6 +343,7 @@ impl Join {
             Image(PyRef<'py, ImageLane>),
             Tensor(PyRef<'py, TensorLane>),
             Decode(PyRef<'py, DecodeLane>),
+            Boxes(PyRef<'py, BoxLane>),
         }
         let refs: Vec<Ref<'_>> = self
             .members
@@ -325,6 +352,7 @@ impl Join {
                 Member::Image(p) => Ref::Image(p.bind(py).borrow()),
                 Member::Tensor(p) => Ref::Tensor(p.bind(py).borrow()),
                 Member::Decode(p) => Ref::Decode(p.bind(py).borrow()),
+                Member::Boxes(p) => Ref::Boxes(p.bind(py).borrow()),
             })
             .collect();
         // (each member's lane, in member order)
@@ -334,6 +362,7 @@ impl Join {
                 Ref::Image(l) => LaneLock::Image(&l.lane),
                 Ref::Tensor(l) => LaneLock::Tensor(&l.lane),
                 Ref::Decode(l) => LaneLock::Decode(&l.lane),
+                Ref::Boxes(l) => LaneLock::Boxes(&l.lane),
             })
             .collect();
         let join = &self.join;
@@ -346,6 +375,7 @@ impl Join {
                         LaneLock::Image(m) => Guard::Image(m.lock().unwrap()),
                         LaneLock::Tensor(m) => Guard::Tensor(m.lock().unwrap()),
                         LaneLock::Decode(m) => Guard::Decode(m.lock().unwrap()),
+                        LaneLock::Boxes(m) => Guard::Boxes(m.lock().unwrap()),
                     })
                     .collect();
                 let closed = |kind: &str| format!("forebay: the {kind} lane is closed");
@@ -376,6 +406,10 @@ impl Join {
                                     .ok_or_else(|| forebay_runtime::Error::Other(closed("decode")))?
                                     .run,
                             ))),
+                            Guard::Boxes(l) => Adapter::Boxes(Lift(BranchOf::new(
+                                l.as_mut()
+                                    .ok_or_else(|| forebay_boxes::Error::Other(closed("box")))?,
+                            ))),
                         })
                     })
                     .collect::<Result<_, LaneError>>()?;
@@ -385,6 +419,7 @@ impl Join {
                         Adapter::Image(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                         Adapter::Tensor(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                         Adapter::Decode(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
+                        Adapter::Boxes(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                     })
                     .collect();
                 let mut out = Parts(Vec::with_capacity(list.len()));
@@ -405,6 +440,7 @@ impl Join {
                 Ok(match p {
                     Part::Image(b) => image_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Tensor(b) => tensor_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                    Part::Boxes(b) => box_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Decode(s) => {
                         let lane = decoders.next().expect("one decode lane per decode part");
                         let pool = pools.next().expect("one value pool per decode lane");

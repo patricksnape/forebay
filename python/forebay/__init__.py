@@ -1698,6 +1698,9 @@ class Pipeline:
     #: The window plan the lanes and planners of a pipeline share (`_shared_window_plan`): set on the one-lane
     #: pipelines of a pipeline of several, and on the copies that iterate from a step.
     _window_plan: _forebay.WindowPlan | None = None
+    #: The uses of each row per epoch that the plan's boxes make (`.patches(samples=)`): set on the other one-lane
+    #: pipelines of a joined box pipeline, so every lane plans the box engine's repeats.
+    _box_uses: int = 1
     #: The token plan the planners and lane of a token pipeline share (`_shared_token_plan`): set on the copies that
     #: iterate from a step.
     _token_plan: _forebay.TokenPlan | None = None
@@ -2477,7 +2480,7 @@ class Pipeline:
                                              device, on_error, blobs, worker_init))
 
     def _patch_args(self) -> tuple[tuple[str, int, tuple[int, int, int]], _LaneKw]:
-        """PatchLane / PatchPlanner arguments of this pipeline."""
+        """The box engine's (`BoxLane.boxes`) and its planner's (`PatchPlanner`) arguments of this pipeline."""
         pa, p = self._patches, self.plan
         assert pa is not None
         kw: _LaneKw = dict(samples=pa.samples, pos=pa.pos, neg=pa.neg, ratios=None if pa.ratios is None else list(pa.ratios),
@@ -2504,28 +2507,38 @@ class Pipeline:
         return (p.source.uri, p.local_batch_size, pa.size), kw
 
     def _iter_patches(self, lanes: list[_Lane]) -> _Gen:
-        lib = self._lib
-        pa = self._patches
-        assert pa is not None
-        args, kw = self._patch_args()
-        lane = _forebay.PatchLane(*args, **kw, failed_step=self._failed_step.value)
-        lanes.append(lane)
-        fields = _resolve_fields(self) if self._fields else None  # (each box's row's fields, gathered by its row)
+        lane, batch_of = self._patch_lane(lanes)
         while True:
-            (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
-             valid, replaced) = lane.next()
-            img = lib.wrap(image)  # (float32 with intensity: mapped by the lane)
-            batch = {PatchKey.IMAGE.value: img, PatchKey.LABEL.value: lib.wrap(label), Meta.ROW.value: np.frombuffer(row_b, np.int64),
-                     Meta.POSITION.value: np.frombuffer(pos_b, np.int64), Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+            step, batch = batch_of(lane.next())
+            self._propose(step + 1)
+            yield step, batch
+
+    def _patch_lane(self, lanes: list[_Lane],
+                    feed: _forebay.JoinFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
+        """The box engine of this pipeline's patches (appended to `lanes`) and the function that makes its batches.
+
+        The function turns the engine's `next()` into a step's batch. `feed`: the engine takes its groups from a native join's shared feed and reports its failures to that join."""
+        lib = self._lib
+        args, kw = self._patch_args()
+        lane = _forebay.BoxLane.boxes(*args, **kw, fields=_lane_fields(self), failed_step=self._failed_step.value,
+                                      report_failures=feed is not None, feed=feed)
+        lanes.append(lane)
+
+        def batch_of(got: Any) -> _Step:
+            step, (image, label), (row_b, pos_b, epoch_b, _), (start_b, class_b, centre_b), failures, valid, \
+                (replaced, _), field_ts = got
+            batch = {PatchKey.IMAGE.value: lib.wrap(image),  # (float32 with intensity: mapped by the engine)
+                     PatchKey.LABEL.value: lib.wrap(label), Meta.ROW.value: np.frombuffer(row_b, np.int64),
+                     Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                     Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
                      PatchKey.CLASS.value: lib.host(np.frombuffer(class_b, np.int64)),
                      PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
                      PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
                      Meta.FAILURES.value: failures, PatchKey.REPLACED.value: replaced, "_valid": valid}
-            if fields:
-                rows = batch[Meta.ROW.value]
-                batch.update({k: lib.device(v[rows]) for k, v in fields.items()})
-            self._propose(step + 1)
-            yield step, batch
+            batch.update({n: lib.wrap(t) for n, t in field_ts})
+            return step, batch
+
+        return lane, batch_of
 
     def raw_bytes(self, *columns: str) -> Pipeline:
         """Deliver columns as undecoded bytes.
@@ -2625,8 +2638,9 @@ class Pipeline:
         later steps, set `forebay.tuning.Pools(decoded_pool_mb=)`. Chunks missing from the store hold the array's
         fill value. If a chunk cannot be read, the windows that need it are replaced by others of the batch.
 
-        This lane can be combined only with [`fields`][forebay.Pipeline.fields], which also gives each window's
-        origin under its dimensions' names. See [Chunked arrays](../guides/arrays.md).
+        This lane combines with [`fields`][forebay.Pipeline.fields], which also gives each window's origin under its
+        dimensions' names, and with the tensor and raw byte columns of its rows. See
+        [Chunked arrays](../guides/arrays.md).
 
         Returns:
             A pipeline that delivers the windows.
@@ -3786,7 +3800,7 @@ class Pipeline:
         fails: collections.deque[int] = self._state["_fails"]
         # (the python stage and the window lane count their own: a python stage's output may not be a dict)
         route = self._route()
-        own = not route.joined and route.engine in (_routing.Engine.ROWS, _routing.Engine.WINDOWS)
+        own = not route.joined and route.engine is _routing.Engine.ROWS
         # (list fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders): gathered natively by
         # its delivered rows here, on the consumer's side, overlapping the next batch's assembly; the native lanes
         # and the joins deliver them already)
@@ -4805,13 +4819,17 @@ class Pipeline:
             assert self._tokens is not None
             if self._tokens.loss_mask:  # (each batch's supervised targets per source, which _timed_loop adds up)
                 self._state["_supervised"] = collections.deque()
-        if engine in (E.ROWS, E.WINDOWS, E.DECODE):
+        if engine in (E.ROWS, E.DECODE):
             from forebay.python_stage import iter_python
 
             run: Callable[[Pipeline], _Gen] = lambda p: iter_python(p, lanes)
+        elif engine is E.BOXES and self._patches is None:
+            from forebay.windows import iter_windows
+
+            run = lambda p: iter_windows(p, lanes)
         else:
             run = {E.IMAGE: lambda p: p._iter_image(lanes), E.TENSOR: lambda p: p._iter_tensors(lanes),
-                   E.TOKENS: lambda p: p._iter_tokens(lanes), E.PATCHES: lambda p: p._iter_patches(lanes),
+                   E.TOKENS: lambda p: p._iter_tokens(lanes), E.BOXES: lambda p: p._iter_patches(lanes),
                    E.AUDIO: lambda p: p._iter_audio(lanes),
                    E.VIDEO: lambda p: p._iter_multi_video(lanes) if p._more_videos else p._iter_video(lanes),
                    }[engine]
@@ -4890,7 +4908,8 @@ class Pipeline:
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
         bare = replace(self, _image=None, _more_images=(), _tensors=(), _bytes=(), _python=None, _fields=(), _maps=(),
-                       _window_columns=wc, _window_plan=shared)
+                       _patches=None, _window_columns=wc, _window_plan=shared,
+                       _box_uses=self._patches.samples if self._patches is not None else 1)
         images = {m.column: m for m in ([self._image] if self._image is not None else []) + list(self._more_images)}
         E, C = _routing.Engine, _routing.Content
         subs: list[tuple[str, Self]] = []
@@ -4901,6 +4920,10 @@ class Pipeline:
                 sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
             elif b.engine is E.TENSOR:
                 sub = replace(bare, _tensors=self._tensors, _fields=fields)
+            elif b.engine is E.BOXES and src.content is C.VOLUME:
+                sub = replace(bare, _patches=self._patches, _fields=fields, _box_uses=1)
+            elif b.engine is E.BOXES:
+                sub = replace(bare, _python=self._python, _fields=fields)
             elif b.engine is E.DECODE and src.content is C.DECODED:
                 sub = replace(bare, _python=self._python, _fields=fields)
             elif b.engine is E.DECODE:
@@ -4960,6 +4983,12 @@ class Pipeline:
                 lane, of = _checked(replace(sub, _threads=th))._image_lane(lanes, feed=feed)
             elif b.engine is E.TENSOR:
                 lane, of = _checked(sub)._tensor_lane(lanes, feed=feed)
+            elif b.engine is E.BOXES and sub._patches is not None:
+                lane, of = _checked(sub)._patch_lane(lanes, feed=feed)
+            elif b.engine is E.BOXES:
+                from forebay.windows import window_lane
+
+                lane, of = window_lane(_checked(sub), lanes, feed=feed)
             else:
                 lane, of = decode_lane(_checked(sub), lanes, feed=feed)
             batch_ofs.append(functools.partial(_batch_part, of))
@@ -5685,6 +5714,12 @@ class Pipeline:
         """Lane arguments for the plan's sampling spec (weights, window plan, rule)."""
         p = self.plan
         weights, rule, policy, groups = self._spec()
+        uses = self._box_uses
+        if uses > 1:  # (the other lanes of a box pipeline: its rows are used `samples` times per epoch, as the box
+            # engine's own plan uses them (`samples=`))
+            if not isinstance(p.source, Dataset):
+                raise ValueError("forebay: Pipeline.patches reads a forebay.Dataset of volumes")
+            weights = (np.ones(len(p.source)) if weights is None else np.asarray(weights, np.float64)) * float(uses)
         kw: _LaneKw = {}
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
@@ -5842,11 +5877,11 @@ class Pipeline:
         """The planner of this pipeline's one engine (its route's)."""
         E = _routing.Engine
         engine = self._route().engine
-        if engine in (E.ROWS, E.WINDOWS, E.DECODE):
+        if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import row_source
 
-            return row_source(self)
-        if engine is E.PATCHES:
+            return row_source(self)  # (a grid's windows are the rows: the row source plans them as the engine does)
+        if engine is E.BOXES:
             patch_args, patch_kw = self._patch_args()
             return _forebay.PatchPlanner(*patch_args, **patch_kw)
         if engine is E.TENSOR:
@@ -6147,11 +6182,11 @@ class Pipeline:
         if route.joined:
             return self._plan_view_lanes(steps, start, shuffle)
         engine = route.engine
-        if engine in (E.ROWS, E.WINDOWS, E.DECODE):
+        if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import plan_view_python
 
             return plan_view_python(self, steps, start)
-        if engine is E.PATCHES:
+        if engine is E.BOXES:
             patch_args, patch_kw = self._patch_args()
             patch_planner = _forebay.PatchPlanner(*patch_args, **patch_kw)
             patch_samples, steps_t = patch_planner.tables(steps, start=start or 0)

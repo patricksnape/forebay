@@ -766,7 +766,7 @@ pub struct EpochOrders {
 }
 
 impl EpochOrders {
-    fn order(&self) -> forebay_plan::Order {
+    pub(crate) fn order(&self) -> forebay_plan::Order {
         let inner = self.inner.clone();
         forebay_plan::Order::new(move |e| inner.epoch(e))
     }
@@ -791,7 +791,7 @@ impl EpochOrders {
 }
 
 /// The plan's epoch end: 'wrap', 'drop' or 'partial' (forebay.Last's values).
-fn parse_draws(s: &str) -> PyResult<forebay_plan::Draws> {
+pub(crate) fn parse_draws(s: &str) -> PyResult<forebay_plan::Draws> {
     match s {
         "per-use" => Ok(forebay_plan::Draws::PerUse),
         "per-epoch" => Ok(forebay_plan::Draws::PerEpoch),
@@ -897,7 +897,9 @@ fn field_buffer(name: &str, values: &Bound<'_, PyAny>) -> PyResult<FieldValues> 
 }
 
 /// `Pipeline.fields` columns of a lane's `fields=` argument ([`FieldArgs`]).
-fn field_columns(fields: FieldArgs<'_>) -> PyResult<Vec<forebay_runtime::device::FieldColumn>> {
+pub(crate) fn field_columns(
+    fields: FieldArgs<'_>,
+) -> PyResult<Vec<forebay_runtime::device::FieldColumn>> {
     fields
         .into_iter()
         .map(|(name, values, dtype, list)| {
@@ -1172,7 +1174,7 @@ type ClipUnits = Vec<(u64, u32, [f32; 4])>;
 
 /// Image training lane (RandomResizedCrop + flip -> uint8 [B, 3, H, W] on the GPU).
 /// A window-plan spec from the Python arguments (None: classic plan).
-fn window_spec(
+pub(crate) fn window_spec(
     window_reuse: u32,
     window_pool_mb: u64,
     window_block_mb: u64,
@@ -1248,7 +1250,7 @@ impl WindowPlan {
 }
 
 /// The local manifest directory of the dataset at `uri` (a remote dataset's is fetched).
-fn manifest_dir(
+pub(crate) fn manifest_dir(
     uri: &str,
     endpoint: Option<&str>,
     region: &str,
@@ -3237,9 +3239,8 @@ impl TensorPlanner {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Patch lane (3D volumes).
+// Lane arguments.
 
-/// `kw[name]` or `default`.
 /// A lane's footprint (forebay_runtime::footprint) as Python dicts.
 pub(crate) fn footprint_dicts<'py>(
     py: Python<'py>,
@@ -3258,6 +3259,7 @@ pub(crate) fn footprint_dicts<'py>(
         .collect()
 }
 
+/// `kw[name]` or `default`.
 pub(crate) fn kwarg<'py, T: FromPyObjectOwned<'py>>(
     kw: Option<&Bound<'py, pyo3::types::PyDict>>,
     name: &str,
@@ -3305,7 +3307,9 @@ pub(crate) fn tuning_of(
 }
 
 /// The `tuning` dict of a **kw lane's arguments.
-fn tuning_kw(kw: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_runtime::Tuning> {
+pub(crate) fn tuning_kw(
+    kw: Option<&Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<forebay_runtime::Tuning> {
     let d: Option<Bound<'_, pyo3::types::PyDict>> =
         match kw.map(|k| k.get_item("tuning")).transpose()?.flatten() {
             Some(v) if !v.is_none() => Some(
@@ -3315,326 +3319,6 @@ fn tuning_kw(kw: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_ru
             _ => None,
         };
     tuning_of(d.as_ref())
-}
-
-/// PatchLane / PatchPlanner configuration from (uri, batch, size, **kw).
-fn patch_cfg(
-    uri: &str,
-    batch: usize,
-    size: (u32, u32, u32),
-    kw: Option<&Bound<'_, pyo3::types::PyDict>>,
-) -> PyResult<forebay_image::patch::PatchConfig> {
-    let mut c = forebay_image::patch::PatchConfig::new(uri, batch, [size.0, size.1, size.2]);
-    c.tuning = tuning_kw(kw)?;
-    c.failed_step =
-        FailedStep::parse(&kwarg(kw, "failed_step", "raise".to_string())?).map_err(err)?;
-    c.samples = kwarg(kw, "samples", 1u32)?;
-    c.pos = kwarg(kw, "pos", 1.0)?;
-    c.neg = kwarg(kw, "neg", 1.0)?;
-    c.ratios = kwarg(kw, "ratios", None::<Vec<f64>>)?;
-    c.pad_value = kwarg(kw, "pad_value", 0.0)?;
-    c.seed = kwarg(kw, "seed", 0u64)?;
-    c.start_step = kwarg(kw, "start_step", 0u64)?;
-    c.rank = Rank {
-        size: kwarg(kw, "dp_size", 1u64)?.max(1),
-        rank: kwarg(kw, "dp_rank", 0u64)?,
-    };
-    c.shuffle = parse_shuffle(&kwarg(kw, "shuffle", "global".to_string())?, batch)?;
-    c.threads = kwarg(kw, "threads", 6usize)?;
-    c.lookahead = kwarg(kw, "lookahead", 4usize)?;
-    // (device=None: the CPU; missing: CUDA device 0.)
-    c.device = match kw.map(|d| d.get_item("device")).transpose()?.flatten() {
-        Some(v) if v.is_none() => forebay_runtime::device::Device::Cpu,
-        Some(v) => forebay_runtime::device::Device::Cuda(v.extract()?),
-        None => forebay_runtime::device::Device::Cuda(0),
-    };
-    c.max_batches_out = kwarg(kw, "max_batches_out", 4usize)?;
-    c.io_limit = kwarg(kw, "io_limit", 32usize)?;
-    c.arena_bytes = kwarg(kw, "arena_mb", 512usize)? << 20;
-    c.endpoint = kwarg(kw, "endpoint", None::<String>)?;
-    c.region = kwarg(kw, "region", "us-east-1".to_string())?;
-    c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
-    c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
-    c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
-    c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
-    c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
-    c.gpu_decompress = kwarg(kw, "gpu_decompress", false)?;
-    c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
-    c.decoded_pool_bytes = kwarg(kw, "decoded_pool_mb", 0usize)? << 20;
-    c.intensity = kwarg(kw, "intensity", None::<(f64, f64, f64, f64, bool)>)?.map(
-        |(a_min, a_max, b_min, b_max, clip)| forebay_image::patch::Intensity {
-            a_min,
-            a_max,
-            b_min,
-            b_max,
-            clip,
-        },
-    );
-    c.plan_window = window_spec(
-        kwarg(kw, "window_reuse", 0u32)?,
-        kwarg(kw, "window_pool_mb", 256u64)?,
-        kwarg(kw, "window_block_mb", 16u64)?,
-        &kwarg(kw, "rule", "none".to_string())?,
-        &kwarg(kw, "rule_policy", "carry".to_string())?,
-        kwarg(kw, "groups", None::<Vec<u32>>)?,
-    )?;
-    // (a window plan sized by named columns, or the one a pipeline's lanes share)
-    let columns = kwarg(kw, "window_columns", None::<Vec<String>>)?;
-    let plan = kwarg(kw, "window_plan", None::<Py<WindowPlan>>)?;
-    match c.plan_window.as_mut() {
-        Some(w) => {
-            if let Some(cols) = columns {
-                let dir = manifest_dir(
-                    &c.uri,
-                    c.endpoint.as_deref(),
-                    &c.region,
-                    c.manifest.as_ref(),
-                )
-                .map_err(err)?;
-                let bytes = forebay_runtime::window_io::column_bytes(&dir, &cols).map_err(err)?;
-                w.unit_bytes = Some(std::sync::Arc::new(bytes));
-            }
-            if let Some(p) = plan {
-                w.plan = Some(p.get().0.clone());
-            }
-        }
-        None if columns.is_some() || plan.is_some() => {
-            return Err(PyValueError::new_err(
-                "window_columns and window_plan need a window plan (a StorageWindow or a rule)",
-            ));
-        }
-        None => {}
-    }
-    Ok(c)
-}
-
-/// (dtype, channels, (D, H, W), chunk, voxels per label value 1..K) of one volume.
-type VolumeInfo = (String, u32, (u32, u32, u32), (u32, u32, u32), Vec<u64>);
-
-/// What a patch lane will read, without reading volumes or a GPU (same arguments as PatchLane).
-#[pyclass(module = "forebay._forebay")]
-pub struct PatchPlanner {
-    planner: forebay_image::patch::PatchPlanner,
-    #[pyo3(get)]
-    len: u64,
-    #[pyo3(get)]
-    epoch_patches: u64,
-}
-
-#[pymethods]
-impl PatchPlanner {
-    /// The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when this lane
-    /// makes its batches its own way (the caller walks the plan instead).
-    fn row_positions(&self, row: u64, epochs: Vec<u32>) -> Option<Vec<(u32, u64)>> {
-        self.planner.row_positions(row, &epochs)
-    }
-
-    /// What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`,
-    /// `up_front`, `knob`), computed as the lane sizes them.
-    fn footprint<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        footprint_dicts(py, self.planner.footprint())
-    }
-
-    /// First global step of epoch `e` (a step belongs to the epoch of its first item).
-    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
-        py.detach(|| self.planner.epoch_first_step(e))
-    }
-
-    /// The samples epoch `e` delivers over every rank (its real items: a partial end's padding and a budget plan's
-    /// filler batches left out).
-    fn epoch_samples(&self, py: Python<'_>, e: u32) -> u64 {
-        py.detach(|| self.planner.epoch_samples(e))
-    }
-
-    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
-    /// padded last step).
-    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
-        py.detach(|| self.planner.valid(step))
-    }
-
-    /// The epoch of each stream position (a batch's `position` values).
-    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
-        py.detach(|| self.planner.epochs_of(&positions))
-    }
-
-    #[new]
-    #[pyo3(signature = (uri, batch, size, **kw))]
-    fn new(
-        py: Python<'_>,
-        uri: &str,
-        batch: usize,
-        size: (u32, u32, u32),
-        kw: Option<&Bound<'_, pyo3::types::PyDict>>,
-    ) -> PyResult<Self> {
-        let cfg = patch_cfg(uri, batch, size, kw)?;
-        let planner = py
-            .detach(|| forebay_image::patch::PatchPlanner::new(cfg))
-            .map_err(err)?;
-        Ok(PatchPlanner {
-            len: planner.len(),
-            epoch_patches: planner.epoch_patches(),
-            planner,
-        })
-    }
-
-    /// (dtype, channels, (D, H, W), chunk, voxels per label value 1..K) of volume `row`.
-    fn volume(&self, row: usize) -> PyResult<VolumeInfo> {
-        let v = self
-            .planner
-            .volume(row)
-            .ok_or_else(|| PyValueError::new_err("no such volume"))?;
-        Ok((
-            v.dtype.name().to_string(),
-            v.channels,
-            (v.dims[0], v.dims[1], v.dims[2]),
-            (v.chunk[0], v.chunk[1], v.chunk[2]),
-            v.classes.iter().map(|c| c.len() as u64).collect(),
-        ))
-    }
-
-    /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
-    #[pyo3(signature = (steps, start=0))]
-    fn tables<'py>(
-        &self,
-        py: Python<'py>,
-        steps: u64,
-        start: u64,
-    ) -> PyResult<(
-        Bound<'py, pyo3::types::PyDict>,
-        Bound<'py, pyo3::types::PyDict>,
-    )> {
-        let (st, tt) = py.detach(|| self.planner.tables(start, steps));
-        let a = pyo3::types::PyDict::new(py);
-        a.set_item("step", st.step)?;
-        a.set_item("slot", st.slot)?;
-        a.set_item("position", st.position)?;
-        a.set_item("epoch", st.epoch)?;
-        a.set_item("row", st.row)?;
-        a.set_item("copy", st.copy)?;
-        a.set_item("class", st.class)?;
-        a.set_item("centre", st.centre)?;
-        a.set_item("start", st.start)?;
-        a.set_item("chunks", st.chunks)?;
-        a.set_item("bytes", st.bytes)?;
-        let b = pyo3::types::PyDict::new(py);
-        b.set_item("step", tt.step)?;
-        b.set_item("samples", tt.samples)?;
-        b.set_item("bytes", tt.bytes)?;
-        b.set_item("gets", tt.gets)?;
-        b.set_item("fetched", tt.fetched)?;
-        b.set_item("chunks", tt.chunks)?;
-        b.set_item("pool_hits", tt.pool_hits)?;
-        Ok((a, b))
-    }
-}
-
-/// (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real items, replaced
-/// (slot, source slot) pairs): the per-item values as int64 buffers.
-type NextPatches<'py> = (
-    u64,
-    LaneTensor,
-    LaneTensor,
-    Bound<'py, PyByteArray>,
-    Bound<'py, PyByteArray>,
-    Bound<'py, PyByteArray>,
-    Bound<'py, PyByteArray>,
-    Bound<'py, PyByteArray>,
-    usize,
-    Bound<'py, PyByteArray>,
-    u64,
-    Vec<(usize, usize)>,
-);
-
-/// Patch lane: 3D patches (image + label) from chunked volumes -> device batches.
-#[pyclass(module = "forebay._forebay")]
-pub struct PatchLane {
-    /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<forebay_image::patch::PatchLane>>>,
-    #[pyo3(get)]
-    len: u64,
-}
-
-#[pymethods]
-impl PatchLane {
-    #[new]
-    #[pyo3(signature = (uri, batch, size, **kw))]
-    fn new(
-        py: Python<'_>,
-        uri: &str,
-        batch: usize,
-        size: (u32, u32, u32),
-        kw: Option<&Bound<'_, pyo3::types::PyDict>>,
-    ) -> PyResult<Self> {
-        let cfg = patch_cfg(uri, batch, size, kw)?;
-        if cfg.device != forebay_runtime::device::Device::Cpu {
-            crate::cuda::require_driver()?;
-        }
-        let lane = py
-            .detach(|| forebay_image::patch::PatchLane::new(cfg))
-            .map_err(err)?;
-        Ok(PatchLane {
-            len: lane.len(),
-            lane: Unattached::new(Mutex::new(Some(lane))),
-        })
-    }
-
-    /// Nothing to signal: the patch lane has no stop handle (`close` waits for a pending `next`).
-    fn stop(&self) {}
-
-    /// Free the lane (its threads, buffers and device memory) with the GIL released; later calls raise. A second
-    /// call does nothing.
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
-        drop_lane(py, &self.lane);
-        Ok(())
-    }
-
-    fn io_stats(&self, py: Python<'_>) -> PyResult<String> {
-        open_lane(py, &self.lane, "patch", |l| {
-            let s = l.scheduler().stats().to_string();
-            match l.window_scheduler() {
-                Some(w) => format!("{s}; window reads: {}", w.stats()),
-                None => s,
-            }
-        })
-    }
-
-    fn step(&self, py: Python<'_>) -> PyResult<u64> {
-        open_lane(py, &self.lane, "patch", |l| l.step())
-    }
-
-    fn counters(&self, py: Python<'_>) -> PyResult<std::collections::HashMap<&'static str, u64>> {
-        let (counts, pool_hits) =
-            open_lane(py, &self.lane, "patch", |l| (l.counters(), l.pool_hits()))?;
-        let [patches, chunks, worker_ns, wait_ns, workers] = counts;
-        Ok([
-            ("pool_hits", pool_hits),
-            ("patches", patches),
-            ("chunks", chunks),
-            ("worker_ns", worker_ns),
-            ("wait_ns", wait_ns),
-            ("workers", workers),
-        ]
-        .into())
-    }
-
-    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextPatches<'py>> {
-        let b = open_lane(py, &self.lane, "patch", |l| l.next_batch())?.map_err(err)?;
-        let wrap = LaneTensor::from;
-        Ok((
-            b.step,
-            wrap(b.image),
-            wrap(b.label),
-            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
-            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
-            i64_buffer(py, b.classes.iter().map(|&c| c as i64)),
-            i64_buffer(py, b.centres.iter().flatten().map(|&c| c as i64)),
-            i64_buffer(py, b.starts.iter().flatten().copied()),
-            b.failures,
-            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
-            b.valid,
-            b.replaced,
-        ))
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4857,14 +4541,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VideoLane>()?;
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;
-    m.add_class::<PatchLane>()?;
     m.add_class::<AugmentExec>()?;
     m.add_class::<GeometricExec>()?;
     m.add_class::<KernelExec>()?;
     m.add_function(wrap_pyfunction!(quiesce, m)?)?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
-    m.add_class::<PatchPlanner>()?;
     m.add_class::<RowSource>()?;
     m.add_class::<Blob>()?;
     m.add_class::<FieldGather>()?;

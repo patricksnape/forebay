@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -267,48 +267,61 @@ def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     Yields:
         `(step, batch)` in plan order.
     """
-    from forebay import _forebay, _resolve_fields
-    from forebay.python_stage import knobs, pinned_bytes
+    lane, batch_of = window_lane(pipe, lanes)
+    while True:
+        step, b = batch_of(lane.next())
+        pipe._propose(step + 1)
+        yield step, b
+
+
+def window_lane(pipe: Pipeline, lanes: list[_Lane],
+                feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, dict[str, Any]]]]:
+    """The box engine of a pipeline's windows (appended to `lanes`) and the function that makes its batches.
+
+    Args:
+        pipe: A pipeline with a window lane.
+        lanes: Receives the engine, so the caller can close it.
+        feed: A native join's shared feed (`_forebay.JoinFeed`): the engine takes its groups from it and reports its
+            failures to the join.
+
+    Returns:
+        The engine and the function.
+    """
+    from forebay import _forebay, _lane_fields
+    from forebay.python_stage import knobs
 
     spec = pipe._python
     assert spec is not None and isinstance(spec.fn, Windowed)
     w = spec.fn
     side = sidecar(pipe)
     p = pipe.plan
-    threads, lookahead, steps_in_flight = knobs(pipe)
+    threads, lookahead, _ = knobs(pipe)
     pools = pipe._tuning.pools if pipe._tuning is not None else None
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
                               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
-                              steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
-                              pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
-                              device=pipe._device, pinned_bytes=pinned_bytes(pipe))
+                              max_batches_out=pipe._max_batches_out, failed_step=pipe._failed_step.value,
+                              decoded_pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
+                              device=pipe._device)
     kw.update(pipe._spec_kw())
     lens = np.load(os.path.join(p.source.uri, CHUNKS))
     array = (side["shape"], side["chunks"], np.dtype(side["dtype"]).itemsize, bool(side["big_endian"]),
              list(side["codecs"]), bytes.fromhex(side["fill"]), side["array"], side["key_encoding"],
              side["separator"], [int(x) for x in lens])
     window = (side["size"], [0] * len(side["size"]), side["stride"], side["counts"])
-    lane = _forebay.WindowLane(p.source.uri, p.local_batch_size, array, window, **kw)
+    lane = _forebay.BoxLane.grid(p.source.uri, p.local_batch_size, array, window, fields=_lane_fields(pipe),
+                                 report_failures=feed is not None, feed=feed, **kw)
     lanes.append(lane)
-    fields = _resolve_fields(pipe) if pipe._fields else None
     lib = pipe._lib
-    fails_out = pipe._state.get("_fails")
-    dtype = np.dtype(w.dtype.value)
-    while True:
-        step, rows, positions, epochs, draws, failures, data = lane.next()
-        r = np.asarray(rows, np.int64)
-        if isinstance(data, _forebay.Column):
-            win = lib.device(np.frombuffer(data, dtype).reshape((len(rows), *w.shape)))
-        else:  # (a GPU lane's windows, uploaded on its stream as bytes)
-            win = lib.bytes_as(lib.wrap(data), w.dtype.value, w.shape)
-        b: dict[str, Any] = {w.name: win}
-        if fields:
-            b.update({k: lib.device(v[r]) for k, v in fields.items()})
-        b.update({Meta.ROW.value: r, Meta.POSITION.value: np.asarray(positions, np.int64),
-                  Meta.EPOCH.value: np.asarray(epochs, np.int64), Meta.DRAW.value: np.asarray(draws, np.int64),
-                  Meta.FAILURES.value: int(failures), "_valid": len(rows)})
-        if fails_out is not None:
-            fails_out.append(int(failures))
-        pipe._propose(step + 1)
-        yield step, b
+
+    def batch_of(got: Any) -> tuple[int, dict[str, Any]]:
+        step, (data,), (row_b, pos_b, epoch_b, draw_b), _, failures, valid, _, field_ts = got
+        # (the windows' bytes, viewed as the array's type: one window per row)
+        b: dict[str, Any] = {w.name: lib.bytes_as(lib.wrap(data), w.dtype.value, w.shape)}
+        b.update({n: lib.wrap(t) for n, t in field_ts})
+        b.update({Meta.ROW.value: np.frombuffer(row_b, np.int64), Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                  Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.DRAW.value: np.frombuffer(draw_b, np.int64),
+                  Meta.FAILURES.value: int(failures), "_valid": int(valid)})
+        return step, b
+
+    return lane, batch_of

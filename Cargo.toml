@@ -21,7 +21,7 @@ members = [
     "crates/forebay-tensor",
     "crates/forebay-tokens",
     "crates/forebay-audio",
-    "crates/forebay-zarr",
+    "crates/forebay-boxes",
     "crates/forebay-pipeline",
     "python",
 ]
@@ -43,7 +43,7 @@ default-members = [
     "crates/forebay-tensor",
     "crates/forebay-tokens",
     "crates/forebay-audio",
-    "crates/forebay-zarr",
+    "crates/forebay-boxes",
     "crates/forebay-pipeline",
 ]
 
@@ -77,7 +77,7 @@ forebay-tensor = { path = "crates/forebay-tensor", version = "=0.1.0-rc.3" }
 forebay-tokens = { path = "crates/forebay-tokens", version = "=0.1.0-rc.3" }
 forebay-video = { path = "crates/forebay-video", version = "=0.1.0-rc.3" }
 forebay-audio = { path = "crates/forebay-audio", version = "=0.1.0-rc.3" }
-forebay-zarr = { path = "crates/forebay-zarr", version = "=0.1.0-rc.3" }
+forebay-boxes = { path = "crates/forebay-boxes", version = "=0.1.0-rc.3" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

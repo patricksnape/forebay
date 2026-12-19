@@ -3,6 +3,7 @@ use pyo3::prelude::*;
 
 mod augment;
 mod borrowed;
+mod boxes;
 mod cpu_stages;
 mod cuda;
 mod decode;
@@ -19,7 +20,6 @@ mod table;
 mod text;
 mod token_writer;
 mod tokens;
-mod zarr;
 
 /// Native extension module, imported as `forebay._forebay`.
 #[pymodule(gil_used = false)]
@@ -41,7 +41,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     join::register(m)?;
     media::register(m)?;
     decode::register(m)?;
-    zarr::register(m)?;
+    boxes::register(m)?;
     tokens::register(m)?;
     token_writer::register(m)?;
     cpu_stages::register(m)?;

@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.patches` and `Pipeline.windows` combine with the tensor and raw byte columns of their rows (`.tensor`,
+  `.raw_bytes`, and `.lane` beside patches): each source reads every box's row, a failed box is replaced in every
+  source at once, and the fields come with every batch, on the CPU or the GPU. Unstable until 0.1.
 - `to_torch(failed_step=)` (and `to_jax`, `to_dlpack`, `to_numpy`) chooses what a step whose every real sample failed
   does: `forebay.FailedStep.RAISE` (the default) raises, and `forebay.FailedStep.DELIVER` delivers the step with each
   failed sample's payload zeroed (ragged outputs empty, patches the pad value) and its planned identity (`row`,
@@ -244,6 +247,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- On a GPU, `Pipeline.windows` cuts its windows into `python.lookahead + 2` pinned regions of one batch, as patches
+  do: `forebay.tuning.Python(pinned_mb=, steps_in_flight=)` no longer apply to it.
 - The API reference is grouped by task, its signatures wrap to one parameter per line, and the main classes and
   methods each open with a short example. The docstrings, and so `help()`, read the same way. Code samples in the
   documentation fit the page at 80 columns.

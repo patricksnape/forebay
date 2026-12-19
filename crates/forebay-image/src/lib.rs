@@ -1,10 +1,8 @@
 //! forebay's image formats: the image lane ([`image`]: encoded images decoded, cropped and resized into device or
-//! host batches), the patch lane ([`patch`]: 3D patches cut from volumes) and the `image_tiles` decoder
-//! ([`decode`]: an image as tiles, on the CPU decoder extension point).
+//! host batches) and the `image_tiles` decoder ([`decode`]: an image as tiles, on the CPU decoder extension point).
 #[doc(hidden)]
 pub mod decode;
 pub mod image;
-pub mod patch;
 mod px_resize;
 
 #[derive(Debug, thiserror::Error)]

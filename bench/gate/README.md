@@ -229,7 +229,7 @@ starts with `image`, and so on.
 | `forebay-augment` `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
 | `forebay.offsets`, `Pipeline.offsets`; `forebay-augment` `offsets.rs` | `tensor-offsets` |
 | `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
-| `Pipeline._iter_patches`; `PatchLane`; `forebay-image` `patch.rs` | `patches*` |
+| `Pipeline._iter_patches`; `BoxLane`; `forebay-boxes` | `patches*`, `zarr` |
 | `Pipeline._iter_video`; `VideoLane`; `forebay-video` `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |
 | `forebay-gpu` `nvcuvid.rs`, `decoder.rs` (NVDEC) | `video`, `video-replace` |
 | `forebay-video` `video_cpu.rs` and `forebay_codec::libav` (`CpuDecoder`: libavcodec decode), `video_color.rs` (its colour conversion) | `video-cpu` |
@@ -237,11 +237,11 @@ starts with `image`, and so on.
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
 | `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`, `size_columns`), `tuning.rs`, `trace.rs` (spans) | every workload |
-| `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*` |
-| `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `zarr` |
+| `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*`, `patches*`, `zarr` |
+| `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `patches*`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
 | `forebay-tensor` `npy.rs` / `forebay-image` `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
-| `forebay.windows`; `WindowLane`; `forebay-zarr` `zarr.rs` | `zarr` |
+| `forebay.windows` (`window_lane`) | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
 | `forebay-runtime` `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |

@@ -57,13 +57,14 @@ The other lanes keep pinned regions too:
 
 - audio keeps `lookahead + 2` regions of one `float32 [B, C, T]` batch, which is the budget's bound with
   [`Budget`][forebay.Budget];
-- patches keep `lookahead + 2` regions of one batch of patches and labels, and more with GPU
-  decompression, which stages compressed chunks;
+- patches and windows (`Pipeline.windows`) keep `lookahead + 2` regions of one batch of patches and labels, or of
+  windows (`loader.lookahead` for patches, `python.lookahead` for windows), and more with GPU decompression, which
+  stages compressed chunks;
 - video keeps 3 audio regions when `.audio` is on;
 - the tensor lane stages `tensor.local_staged_mb` (8 MiB) or `tensor.remote_staged_mb` (64 MiB) of chunks
   in flight, not whole batches, and decompresses FBZC items on the CPU into pinned regions on a GPU, up to
   `tensor.pinned_mb` (256 MiB);
-- decode lanes (`Pipeline.lane`) and window lanes (`Pipeline.windows`) decode into pinned regions on a GPU and
+- decode lanes (`Pipeline.lane`) decode into pinned regions on a GPU and
   upload each step ahead of the loop, so the steps held ahead also hold device memory (a step's outputs each). The
   pinned regions are sized to the steps held: `(python.lookahead + python.steps_in_flight + 2)` times the largest
   step's bytes so far, or `python.pinned_mb` when set. A step past it is decoded into pageable memory and copied
@@ -76,14 +77,14 @@ The other lanes keep pinned regions too:
     real data the lane touches what it decodes. Budget with the full size,
     `staging_buffers x max(batch bytes, 16 MiB)`, not with what a freshly started pipeline shows.
 
-**Decoded pools.** `forebay.tuning.Pools(decoded_pool_mb=)`, for audio and patches, is off by default and
+**Decoded pools.** `forebay.tuning.Pools(decoded_pool_mb=)`, for audio, patches and windows, is off by default and
 takes its full size in host memory when on. What it holds and when it pays is in
 [Reuse and caching](reuse.md#decoded-pools-one-decode-several-uses).
 
 ## GPU memory
 
 - **Output pools.** Each output column has one device buffer per batch in flight, each the size of one
-  batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor and patch lanes
+  batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor, patch and window lanes
   each have their own pools, and a tensor lane has one per tensor column. With `loader.prefetch` (2 by
   default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
   10. Batches waiting in the helper queues count, not only the ones your loop holds. A loop that keeps more
@@ -250,8 +251,8 @@ The window plan's knobs are on `StorageWindow`.
 | `io.read_arena_mb` | every lane's read arena | image and audio: 32 to 256 MiB from the work in flight; otherwise 256 MiB (Python stage 512), more for window plans | many large files per batch (raise it); containers (lower it) |
 | `io.max_inflight_mb` | bytes requested and not yet received | 512 | remote stores: about bandwidth x latency |
 | `tensor.local_staged_mb`, `tensor.remote_staged_mb` | the tensor lane's bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep the local one small so chunks stay in cache |
-| `python.pinned_mb`, `tensor.pinned_mb` | the pinned memory that a decode or window lane, or the tensor lane's CPU decompression, decodes into on a GPU | python: sized to the steps held; tensor: 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
-| `pools.decoded_pool_mb` | the host decoded pool for audio and patches | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |
+| `python.pinned_mb`, `tensor.pinned_mb` | the pinned memory that a decode lane, or the tensor lane's CPU decompression, decodes into on a GPU | python: sized to the steps held; tensor: 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
+| `pools.decoded_pool_mb` | the host decoded pool for audio, patches and windows | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |
 | `video.gpu_pool_mb`, `image.gpu_pool_mb` | the GPU decoded pool in VRAM (video; images with a window plan) | 0 (off) | frames or images repeat (keyframe-aligned clips, oversampled rows) and VRAM is spare |
 | `video.hybrid_extra_mb` | VRAM for the output batches that the CPU workers decode ahead in hybrid video decode | 1024 | VRAM is tight (lower it) |
 | `StorageWindow(pool_mb=)`, `block_mb=` | the window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |

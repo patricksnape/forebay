@@ -228,8 +228,9 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     # (a join is explained by its first engine's report)
     engine = pipe._route().branches[0].engine
     explainers = {Engine.VIDEO: _explain_video, Engine.IMAGE: _explain_image, Engine.AUDIO: _explain_audio,
-                  Engine.PATCHES: _explain_patches, Engine.TENSOR: _explain_tensor, Engine.TOKENS: _explain_tokens,
-                  Engine.ROWS: _explain_python, Engine.WINDOWS: _explain_python, Engine.DECODE: _explain_python}
+                  Engine.BOXES: _explain_patches if pipe._patches is not None else _explain_python,
+                  Engine.TENSOR: _explain_tensor, Engine.TOKENS: _explain_tokens,
+                  Engine.ROWS: _explain_python, Engine.DECODE: _explain_python}
     if engine is Engine.DECODE and pipe._python is None:
         raise NotImplementedError("explain() does not cover raw_bytes alone")
     r = explainers[engine](pipe, st, verdict)
@@ -917,7 +918,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     workers = max(c.get("workers", 1), 1)
     busy = c.get("worker_ns", 0) / 1e9 / (workers * wall)
     patches = max(c.get("patches", 0), 1)
-    per_chunks = c.get("chunks", 0) / patches
+    per_chunks = c.get("patch_chunks", 0) / patches
     hits = c.get("pool_hits", 0)
     vox = math.prod(pa.size)
     # image (float32 with intensity scaling, else the stored dtype: ~2 bytes for CT) + uint8 label

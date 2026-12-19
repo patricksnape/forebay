@@ -16,7 +16,7 @@ export FOREBAY_GPU_TESTS=1
 FOREBAY_TRITON_BASELINE=$PWD/target/triton-baseline
 export FOREBAY_TRITON_BASELINE
 (cd /tmp && "$PY" -m forebay.kernels.aot --baseline "$FOREBAY_TRITON_BASELINE")
-cargo test --release -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-image -p forebay-video -p forebay-codec
+cargo test --release -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-boxes -p forebay-image -p forebay-video -p forebay-codec
 (cd /tmp && "$PY" -m pytest -q "$OLDPWD/python/tests")
 if "$PY" -c "import triton" 2>/dev/null; then "$PY" bench/flow/check_aug_triton.py | tail -3; fi
 S=${SINTEL:-$HOME/.cache/claude-scratch/datasets/flow/sintel}

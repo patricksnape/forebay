@@ -86,8 +86,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-image -p forebay-video -p forebay-encode -p forebay-python --all-targets -- -D warnings
-      - run: cargo test -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-image -p forebay-video -p forebay-encode
+      - run: cargo clippy -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-boxes -p forebay-image -p forebay-video -p forebay-encode -p forebay-python --all-targets -- -D warnings
+      - run: cargo test -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-boxes -p forebay-image -p forebay-video -p forebay-encode
       - name: The wheel, Python tests (GPU tests skip)
         run: |
           pip install maturin pytest pytest-timeout pytest-xdist numpy Pillow
@@ -230,7 +230,7 @@ jobs:
           "C:\forebay-deps\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p forebay-io -p forebay-source -p forebay-pointcloud -p forebay-pipeline -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-zarr -p forebay-image -p forebay-video -p forebay-encode
+      - run: cargo test -p forebay-io -p forebay-source -p forebay-pointcloud -p forebay-pipeline -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-boxes -p forebay-image -p forebay-video -p forebay-encode
         shell: bash
       - name: The wheel, Python tests (GPU tests skip)
         shell: bash

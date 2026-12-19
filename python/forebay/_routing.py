@@ -53,8 +53,7 @@ class Engine(Enum):
     AUDIO = "audio"
     VIDEO = "video"
     TOKENS = "tokens"
-    PATCHES = "patches"
-    WINDOWS = "windows"
+    BOXES = "boxes"
     ROWS = "rows"
 
 
@@ -64,18 +63,26 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.IMAGE, Unit.CLIPS): Engine.IMAGE,
     (Content.TENSOR, Unit.ROWS): Engine.TENSOR,
     (Content.TENSOR, Unit.CLIPS): Engine.VIDEO,  # (a clip's tensors: the video engine cuts them to the clip)
+    (Content.TENSOR, Unit.BOXES): Engine.TENSOR,  # (each box's row's tensors)
+    (Content.TENSOR, Unit.GRID): Engine.TENSOR,  # (each window's row's tensors)
     (Content.DECODED, Unit.ROWS): Engine.DECODE,
+    (Content.DECODED, Unit.BOXES): Engine.DECODE,
     (Content.BYTES, Unit.ROWS): Engine.DECODE,
+    (Content.BYTES, Unit.BOXES): Engine.DECODE,
+    (Content.BYTES, Unit.GRID): Engine.DECODE,
     (Content.AUDIO, Unit.ROWS): Engine.AUDIO,
     (Content.AUDIO, Unit.SPANS): Engine.AUDIO,
     (Content.AUDIO, Unit.CLIPS): Engine.VIDEO,  # (a clip's sound: the video engine reads it with the clip)
     (Content.VIDEO, Unit.CLIPS): Engine.VIDEO,
     (Content.TOKENS, Unit.TOKEN_WINDOWS): Engine.TOKENS,
-    (Content.VOLUME, Unit.BOXES): Engine.PATCHES,
-    (Content.ARRAY, Unit.GRID): Engine.WINDOWS,
+    (Content.VOLUME, Unit.BOXES): Engine.BOXES,
+    (Content.ARRAY, Unit.GRID): Engine.BOXES,
     (Content.PYTHON, Unit.ROWS): Engine.ROWS,
     (Content.FIELDS, Unit.ROWS): Engine.ROWS,
 }
+
+#: The columns of a volume dataset that the box engine reads (`forebay.tools.ingest_volumes`): its arrays.
+VOLUME_COLUMNS = ("image", "label")
 
 #: Engines that read several of a pipeline's sources in one engine (their sources share a branch).
 SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.VIDEO, Engine.ROWS})
@@ -83,6 +90,8 @@ SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.VIDEO, Engine.ROWS}
 #: Engines with a join adapter, by the unit they join on: their branches join natively over one plan's groups.
 JOINS: dict[Unit, frozenset[Engine]] = {
     Unit.ROWS: frozenset({Engine.IMAGE, Engine.TENSOR, Engine.DECODE}),
+    Unit.BOXES: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
+    Unit.GRID: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
 }
 
 
@@ -134,7 +143,9 @@ def sources(pipe: Pipeline) -> list[Source]:
     """The sources a pipeline reads, each with the unit it reads, in the order its branches run.
 
     The plan's unit is the pipeline's clip (a video, or image clips), box, grid window or token window when it has
-    one, and otherwise a row, or an audio span (`seconds=`)."""
+    one, and otherwise a row, or an audio span (`seconds=`). A box or window source runs first: the other sources of
+    its unit read each box's row. Tensor, decoded and raw byte columns read the plan's unit, and the table says
+    whether they can."""
     from forebay._decode import Decoded
     from forebay.python_stage import FieldsOf
     from forebay.windows import Windowed
@@ -154,6 +165,10 @@ def sources(pipe: Pipeline) -> list[Source]:
     else:
         unit = Unit.ROWS
     out: list[Source] = []
+    if pipe._patches is not None:
+        out.append(Source(Content.VOLUME, VOLUME_COLUMNS, Unit.BOXES))
+    if isinstance(fn, Windowed):
+        out.append(Source(Content.ARRAY, (), Unit.GRID))  # (its array is not a dataset column)
     for vd in ([pipe._video] if pipe._video is not None else []) + list(pipe._more_videos):
         out.append(Source(Content.VIDEO, (vd.column,), Unit.CLIPS))
     out.extend(Source(Content.IMAGE, (im.column,), Unit.CLIPS if im.clips is not None else Unit.ROWS)
@@ -164,20 +179,18 @@ def sources(pipe: Pipeline) -> list[Source]:
         au = pipe._audio
         out.append(Source(Content.AUDIO, (au.blob,), unit if unit is Unit.CLIPS else
                           Unit.SPANS if au.window is not None else Unit.ROWS))
-    if pipe._patches is not None:
-        out.append(Source(Content.VOLUME, (), Unit.BOXES))
     if pipe._tokens is not None:
         out.append(Source(Content.TOKENS, (pipe._tokens.column,), Unit.TOKEN_WINDOWS))
     if isinstance(fn, Decoded):
-        out.append(Source(Content.DECODED, (fn.decoder.column,), Unit.ROWS))
+        out.append(Source(Content.DECODED, (fn.decoder.column,), unit))
     elif isinstance(fn, Windowed):
-        out.append(Source(Content.ARRAY, (fn.name,), Unit.GRID))
+        pass  # (the grid's source, first)
     elif isinstance(fn, FieldsOf):
         out.append(Source(Content.FIELDS, (), Unit.ROWS))
     elif fn is not None:
         assert pipe._python is not None
         out.append(Source(Content.PYTHON, pipe._python.columns or (), Unit.ROWS))
-    out.extend(Source(Content.BYTES, (c,), Unit.ROWS) for c in pipe._bytes)
+    out.extend(Source(Content.BYTES, (c,), unit) for c in pipe._bytes)
     return out
 
 
@@ -222,7 +235,8 @@ def route(pipe: Pipeline) -> Route:
                         "rather than before it")
             raise ValueError(f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
                              f"join adapter on {unit.value}: rows of images, tensors, decoded and raw byte columns "
-                             "join, as do a video's clips with their audio and tensor columns" + hint)
+                             "join, as do a video's clips with their audio and tensor columns, and boxes or windows "
+                             "with their rows' tensors, decoded and raw byte columns" + hint)
     return Route(unit, tuple(branches))
 
 

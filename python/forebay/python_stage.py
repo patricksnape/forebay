@@ -66,7 +66,7 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
 
 
 def pinned_bytes(pipe: Pipeline) -> int | None:
-    """The pinned staging (bytes) of a decode or window lane on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
+    """The pinned staging (bytes) of a decode lane on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
     t = pipe._tuning.python if pipe._tuning is not None else None
     return None if t is None or t.pinned_mb is None else int(t.pinned_mb * (1 << 20))
 
@@ -230,13 +230,9 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     """
     spec = pipe._python
     from forebay._decode import Decoded, iter_decoded
-    from forebay.windows import Windowed, iter_windows
 
     if spec is None or isinstance(spec.fn, Decoded):  # (a decode lane, or raw bytes: the engine reads and decodes)
         yield from iter_decoded(pipe, lanes)
-        return
-    if isinstance(spec.fn, Windowed):  # (a window lane: the engine reads and cuts)
-        yield from iter_windows(pipe, lanes)
         return
     src = row_source(pipe)
     lanes.append(src)

@@ -1824,6 +1824,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-boxes"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cudarc",
+ "forebay-codec",
+ "forebay-core",
+ "forebay-gpu",
+ "forebay-io",
+ "forebay-plan",
+ "forebay-runtime",
+ "forebay-source",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
 name = "forebay-codec"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1988,6 +2006,7 @@ dependencies = [
  "datafusion",
  "forebay-audio",
  "forebay-augment",
+ "forebay-boxes",
  "forebay-codec",
  "forebay-columns",
  "forebay-core",
@@ -2005,7 +2024,6 @@ dependencies = [
  "forebay-tensor",
  "forebay-tokens",
  "forebay-video",
- "forebay-zarr",
  "futures",
  "libc",
  "object_store 0.13.2",
@@ -2106,20 +2124,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "forebay-zarr"
-version = "0.1.0-rc.3"
-dependencies = [
- "forebay-codec",
- "forebay-core",
- "forebay-io",
- "forebay-runtime",
- "forebay-source",
- "rayon",
- "thiserror 2.0.21",
- "zstd",
 ]
 
 [[package]]

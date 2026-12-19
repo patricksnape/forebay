@@ -1,6 +1,6 @@
 [package]
 name = "forebay-image"
-description = "forebay's image formats: the image lane (images as resized, cropped device or host batches), the patch lane (3D patches of volumes) and the image_tiles decoder (unstable until 0.1)."
+description = "forebay's image formats: the image lane (images as resized, cropped device or host batches) and the image_tiles decoder (unstable until 0.1)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
