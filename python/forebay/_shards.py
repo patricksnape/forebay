@@ -5,7 +5,7 @@ A prime's work plan is saved beside its output, under `OUT/_forebay/prime/`, as 
 | file | holds |
 |---|---|
 | `rows.arrow` | per primed row: `source_row`, and `ref.<column>`, the unique blob it reads |
-| `blobs.arrow` | per unique blob, in first-use order: column, source object, offset, length, the video it indexes (derived media indexes), its first primed row, its source row |
+| `blobs.arrow` | per unique blob, in first-use order: column, source object, offset, length, the video it indexes (derived media indexes), its first primed row, its source row; a follower of a resized image's frame and size (`follow`) |
 | `objects.arrow` | the source objects' URIs |
 | `transcodes.arrow`, `gops.arrow` | the transcodes, per column (`gops`: per-video GOPs) |
 | `shards.arrow` | per shard: its first row, rows, and unique blob range |
@@ -82,6 +82,11 @@ class Spec:
     #: A task's view (`load_task`): each of its blobs' staging task, and its staging task's blobs in read order.
     b_stage: I64 | None = None
     stage_blobs: I64 | None = None
+    #: Per blob, for a follower of a resized image (`prime(_sources=)`): its image's frame (width, height before)
+    #: and size (after), packed by `pack_follow`; -1 for the other blobs. `None`: no follower is resized.
+    b_follow: I64 | None = None
+    #: Each resized follower's image (`prime(_sources=)`).
+    follows: dict[str, str] = field(default_factory=dict)
 
     @property
     def shards(self) -> int:
@@ -339,12 +344,27 @@ def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | 
 # ---------------------------------------------------------------------------------------------
 # saving and loading the plan
 
+def pack_follow(frame_w: Any, frame_h: Any, size_w: Any, size_h: Any) -> I64:
+    """A follower's image frame and size as one int64 (16 bits each, so up to 65535 pixels a side)."""
+    parts = [np.asarray(x, np.int64) for x in (frame_w, frame_h, size_w, size_h)]
+    if any(((x < 1) | (x > 0xFFFF)).any() for x in parts):
+        raise ValueError("prime: an image side of 1 to 65535 pixels to resize its followers with")
+    packed: I64 = (parts[0] << 48) | (parts[1] << 32) | (parts[2] << 16) | parts[3]
+    return packed
+
+
+def unpack_follow(v: int) -> tuple[int, int, int, int]:
+    """`pack_follow`'s (frame width, frame height, size width, size height)."""
+    return (v >> 48) & 0xFFFF, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF
+
+
 def _tables(spec: Spec) -> dict[str, dict[str, Any]]:
     tr, gops = encode_transcodes(spec.transcode)
+    follow = {} if spec.b_follow is None else {"follow": spec.b_follow}
     return {
         "rows": {"source_row": spec.perm, **{f"ref.{c}": spec.refs[c] for c in spec.cols}},
         "blobs": {"column": spec.b_col, "object": spec.b_obj, "offset": spec.b_off, "len": spec.b_len,
-                  "video": spec.b_vu, "first_row": spec.b_first, "source_row": spec.b_srow},
+                  "video": spec.b_vu, "first_row": spec.b_first, "source_row": spec.b_srow, **follow},
         "objects": {"uri": list(spec.objects), "tag": list(spec.tags)},
         "transcodes": tr,
         "gops": gops,
@@ -379,6 +399,7 @@ def save(spec: Spec, tasks: bool = False) -> None:
         "source": [spec.src_uri], "source_version": [spec.source_version], "endpoint": [spec.endpoint], "out": [spec.out],
         "columns": [list(spec.cols)], "roles": [[r.value for r in spec.roles]],
         "derived": [[spec.derived.get(c, "") for c in spec.cols]],
+        **({"follows": [[spec.follows.get(c, "") for c in spec.cols]]} if spec.follows else {}),
         "group_rows": np.asarray([spec.group_rows], np.int64), "passes": np.asarray([spec.passes], np.int64)},
         spec.endpoint)
 
@@ -405,6 +426,8 @@ def _save_tasks(spec: Spec) -> None:
                "len": spec.b_len[ids], "video": spec.b_vu[ids], "first_row": spec.b_first[ids],
                "source_row": spec.b_srow[ids],
                "stage": stage[ids] if stage is not None else np.full(len(ids), -1, np.int64)}
+        if spec.b_follow is not None:
+            tbl["follow"] = spec.b_follow[ids]
         o = {"id": objs, "uri": [spec.objects[int(x)] for x in objs],
              "tag": [spec.tags[int(x)] for x in objs] if spec.tags else [""] * len(objs)}
         return tbl, o
@@ -488,7 +511,15 @@ def load_task(out: str, endpoint: str | None, i: int, stage: bool = False) -> Sp
         source_version=_table.tolist(head["source_version"])[0],
         s_first=i64(s_["first_row"]), s_rows=i64(s_["rows"]), s_u0=i64(s_["first_blob"]), s_u1=i64(s_["end_blob"]),
         passes=int(head["passes"][0]), t_end=i64(t["stages"]["end"]), fingerprint=fp,
-        b_stage=part("stage"), stage_blobs=stage_blobs)
+        b_stage=part("stage"), stage_blobs=stage_blobs, b_follow=part("follow") if "follow" in b else None,
+        follows=_follows(head, cols))
+
+
+def _follows(head: Any, cols: Sequence[str]) -> dict[str, str]:
+    """The saved plan's resized followers and their images."""
+    if "follows" not in head:
+        return {}
+    return {c: v for c, v in zip(cols, _table.tolist(head["follows"])[0]) if v}
 
 
 _CACHE: dict[tuple[str, str | None], Spec] = {}
@@ -527,7 +558,7 @@ def load(out: str, endpoint: str | None = None, cached: bool = True) -> Spec:
         source_version=_table.tolist(head["source_version"])[0],
         s_first=i64(s["first_row"]), s_rows=i64(s["rows"]), s_u0=i64(s["first_blob"]), s_u1=i64(s["end_blob"]),
         passes=int(head["passes"][0]), t_order=i64(t["stage_order"]["blob"]), t_end=i64(t["stages"]["end"]),
-        fingerprint=fp)
+        fingerprint=fp, b_follow=i64(b["follow"]) if "follow" in b else None, follows=_follows(head, cols))
     _CACHE.clear()
     _CACHE[key] = spec
     return spec
@@ -639,7 +670,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
 
     `us` holds no derived media indexes: a video's rebuilt media index is produced with the video."""
     from forebay.writer import Video
-    from forebay.priming import _image_job, _obj_uri
+    from forebay.priming import _follow_job, _image_job, _obj_uri
 
     cols, transcode = spec.cols, spec.transcode
     role = dict(zip(cols, spec.roles))
@@ -651,7 +682,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
     out = _Produced()
     work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
     nw = workers or default_workers(transcode)
-    pool = cf.ThreadPoolExecutor(nw) if transcode else None
+    pool = cf.ThreadPoolExecutor(nw) if transcode or spec.b_follow is not None else None
     ua = np.asarray(us, np.int64)
     # Read in storage order, so each READ_BLOBS chunk covers one region of the source: in the order given (a
     # shard's first-use order, shuffled), every chunk's merged ranges would span whole objects again.
@@ -666,7 +697,11 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
             for u in part.tolist():
                 c = cols[int(spec.b_col[u])]
                 t = transcode.get(c)
-                if t is not None and spec.b_len[u]:
+                follow = -1 if spec.b_follow is None else int(spec.b_follow[u])
+                if follow >= 0 and spec.b_len[u]:  # (a follower of a resized image: its image's resize, once)
+                    assert pool is not None
+                    jobs[u] = pool.submit(_follow_job, raw[u], role[c], unpack_follow(follow))
+                elif t is not None and spec.b_len[u]:
                     assert pool is not None
                     jobs[u] = (pool.submit(_video_job, raw[u], t, int(spec.b_srow[u]) if spec.b_srow[u] >= 0 else None,
                                            probes.get(c, {}), work, u) if isinstance(t, Video)
@@ -674,7 +709,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
             for u in part.tolist():
                 if u in jobs:
                     res = jobs[u].result()
-                    if isinstance(transcode[cols[int(spec.b_col[u])]], Video):
+                    if isinstance(transcode.get(cols[int(spec.b_col[u])]), Video):
                         out.values[u], index, st = res
                     else:
                         (out.values[u], st), index = res, b""
@@ -968,6 +1003,18 @@ class Committed:
     notes: list[str] = field(default_factory=list)
 
 
+def _resized_followers(spec: Spec) -> dict[str, str]:
+    """Each follower a prime resizes with its image, and the image: the columns whose blobs carry `follow`."""
+    if spec.b_follow is None:
+        return {}
+    out: dict[str, str] = {}
+    for c, role in zip(spec.cols, spec.roles):
+        r = spec.refs[c]
+        if len(r) and (np.asarray(spec.b_follow[r]) >= 0).any():
+            out[c] = spec.follows.get(c, "")
+    return out
+
+
 def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
                 check: "Callable[[M.Staged], None] | None" = None) -> Committed:
     """Write the manifest of a fully run prime: rows in the new order pointing at the shards' media files.
@@ -1049,11 +1096,13 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     scalars.setdefault("source_row", [int(r) for r in perm])
     transcode = spec.transcode
     videos = [c for c, v in transcode.items() if isinstance(v, Video)]
+    followers = _resized_followers(spec)
     geo = [c for c in transcode if c in cols]
     # A transcoded column's recorded sizes follow its transcode: its own `<column>_width` / `_height`, or the
     # dataset's `width` / `height` when they describe it (the first video, else the one transcoded column), which
-    # also owns `fps` and `duration_s`.
+    # also owns `fps` and `duration_s`. A resized follower's own sizes follow its resize.
     owner = videos[0] if videos else (geo[0] if len(geo) == 1 else None)
+    geo += [c for c in followers if c not in transcode]
     for c in geo:
         names = _forebay.size_columns(c, list(scalars))
         own: dict[str, str] = {}
@@ -1078,6 +1127,17 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
             out_kinds[c] = Kind(Codec.RAW, kd.role, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
+    for c, image in followers.items():
+        kd = out_kinds.get(c, Kind(role=spec.roles[cols.index(c)]))
+        if kd.role is Role.MASK:  # (a resized mask is stored losslessly)
+            out_kinds[c] = Kind(Codec.PNG, Role.MASK, kd.dtype, kd.shape)
+        # The frame the followers' coordinates map back to: the image's size in the first source (kept through a
+        # prime of a primed dataset), beside the size it is stored at now.
+        for side, j in (("width", 0), ("height", 1)):
+            name = f"{image}_frame_{side}"
+            if name not in scalars:
+                b = spec.b_follow[spec.refs[c]] if spec.b_follow is not None else np.zeros(0, np.int64)
+                scalars[name] = ((b >> (48 - 16 * j)) & 0xFFFF).astype(np.int64)
     rep = PrimeReport(rows=len(perm), columns=cols, unique_blobs=n_blobs, blob_refs=0, source_bytes=0, unique_bytes=0)
     # (the source's kind corrections and annotation sets, re-joined on the primed rows by their source key)
     staged = M.stage_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,

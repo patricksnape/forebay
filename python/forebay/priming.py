@@ -67,7 +67,7 @@ from forebay._paths import location
 
 if TYPE_CHECKING:
 
-    from forebay import Dataset, Pack, Pipeline, StorageWindow, _Image, _Video
+    from forebay import Dataset, Pack, Pipeline, StorageWindow, _declare, _Image, _Video
     from forebay._forebay import _IngestValue
     from forebay.gop import GopReport, PerVideoReport
     from forebay.writer import Video
@@ -301,13 +301,116 @@ def _parity(x: float, like: int) -> int:
     return max(n, 1)
 
 
+def _target_size(h: int, w: int, spec: "writer.Image") -> tuple[int, int]:
+    """The (height, width) an image of (h, w) is stored at under `spec`."""
+    return spec.geometry.size(h, w) if spec.geometry else _scale(h, w, spec)
+
+
+def _resizes(spec: "writer.Image | Video") -> bool:
+    """Whether a transcode can change an image's size."""
+    return isinstance(spec, writer.Image) and bool(spec.geometry or spec.short_side or spec.max_side)
+
+
+#: The array layouts priming resizes a coordinate follower in: values per point or box, in float32.
+_COORDS = {Role.POINTS: 2, Role.POINTS_INDEX: 2, Role.BOXES: 4}
+
+
+def _follow_job(data: bytes, role: Role, follow: tuple[int, int, int, int]) -> tuple[bytes, dict[str, int]]:
+    """Resize one follower with its image: from the image's frame (width, height) to its size (width, height).
+
+    A mask is resampled (nearest neighbour) to the image's size and stored as PNG; points and boxes (float32 x, y
+    pairs) are scaled, points of pixel indexes about pixel centres."""
+    from forebay import _forebay
+
+    fw, fh, sw, sh = follow
+    if role is Role.MASK:
+        out, tw, th = _forebay.transcode_image(data, True, (sw, sh), "png")
+        return out, {"width": tw, "height": th}
+    a = np.frombuffer(data, "<f4").astype(np.float64).reshape(-1, 2)
+    s = np.asarray([sw / fw, sh / fh])
+    a = (a + 0.5) * s - 0.5 if role is Role.POINTS_INDEX else a * s
+    return a.astype("<f4").tobytes(), {}
+
+
+def _follow_plan(sources: "Sequence[_declare.Source]", transcode: "Mapping[str, writer.Image | Video]",
+                 rows_tbl: "_table.Table", perm: I64, cols: Sequence[str], refs: Mapping[str, I64], n_blobs: int,
+                 ks: "Mapping[str, Kind]") -> tuple[I64 | None, dict[str, str], dict[str, Role]]:
+    """Each follower blob's resize from the declared sources.
+
+    Returns its image's frame and size, packed per blob (-1: not a follower of a resized image); each resized
+    follower's image; and each declared column's role.
+
+    Raises:
+        ValueError: The resize is ambiguous: a resized column not declared an image, a follower given a transcode of
+            its own, an image whose size the manifest does not record, a follower value shared by rows whose images
+            resize differently, or a follower priming cannot resize."""
+    from forebay import _declare, _forebay
+    from forebay._shards import pack_follow
+
+    decl = _declare.by_column(sources)
+    for c, t in transcode.items():
+        if _resizes(t) and (c not in decl or decl[c].role is not Role.IMAGE):
+            if c in decl and decl[c].belongs_to is not None:
+                raise ValueError(f"prime: {c!r} follows {decl[c].belongs_to!r}: it takes its image's resize, so give "
+                                 "it no transcode of its own")
+            what = f"declared {decl[c].role}" if c in decl else "not declared"
+            raise ValueError(f"prime: transcode resizes {c!r}, {what}: a resize needs its image declared, and a "
+                             "follower takes its image's resize (_declare.image / _declare.follower)")
+    if any(_resizes(t) for t in transcode.values()):
+        for c in cols:
+            k = ks.get(c)
+            if k is not None and k.role in _declare.FOLLOWING and c not in decl:
+                raise ValueError(f"prime: {c!r} is recorded as {k.role} and an image is resized: declare which image "
+                                 "it follows (_declare.follower), or leave it out of columns=")
+    follow = np.full(n_blobs, -1, np.int64)
+    follows: dict[str, str] = {}
+    for c, d in decl.items():
+        if d.belongs_to is None or not _resizes(transcode.get(d.belongs_to, writer.Image())):
+            continue
+        image = d.belongs_to
+        if c in transcode:
+            raise ValueError(f"prime: {c!r} follows {image!r}, which is resized: it takes its image's resize, so give "
+                             "it no transcode of its own")
+        if c not in cols or image not in cols:
+            raise ValueError(f"prime: {c!r} follows {image!r}: copy both columns")
+        k = ks.get(c)
+        if d.role in _COORDS:
+            if k is None or k.codec is not Codec.RAW or k.dtype is not DType.FLOAT32 or (
+                    k.shape is not None and k.shape[-1] != _COORDS[d.role]):
+                raise ValueError(f"prime: {c!r} ({d.role}) is resized as float32 RAW arrays of {_COORDS[d.role]} "
+                                 f"values per item (forebay.kinds.set_kinds); its kind is {k}")
+        elif d.role is not Role.MASK:
+            raise ValueError(f"prime: resizing a {d.role} follower ({c!r}) is not supported; masks, points and boxes "
+                             "are")
+        names = _forebay.size_columns(image, list(rows_tbl))
+        if names is None:
+            raise ValueError(f"prime: the manifest records no size of {image!r} to resize its followers by")
+        spec = transcode[image]
+        assert isinstance(spec, writer.Image)
+        w = np.asarray(rows_tbl[names[0]], np.int64)[perm]
+        h = np.asarray(rows_tbl[names[1]], np.int64)[perm]
+        size = np.asarray([_target_size(int(y), int(x), spec) for y, x in zip(h, w)], np.int64).reshape(-1, 2)
+        packed = pack_follow(w, h, size[:, 1], size[:, 0])
+        blobs = np.asarray(refs[c], np.int64)
+        order = np.argsort(blobs, kind="stable")
+        b, v = blobs[order], packed[order]
+        first = np.r_[True, b[1:] != b[:-1]]
+        same = v == np.repeat(v[first], np.diff(np.r_[np.flatnonzero(first), len(b)]))
+        if not same.all():
+            raise ValueError(f"prime: a value of {c!r} is shared by rows whose {image!r} resize differently: it "
+                             "cannot follow both")
+        follow[b[first]] = v[first]
+        follows[c] = image
+    return (follow if follows else None), follows, {c: d.role for c, d in decl.items()}
+
+
 def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict[str, int]]:
     """Transcode one image (forebay_codec::image::transcode, in Rust: decode, resize, encode; the GIL is released)."""
     from forebay import _forebay
 
     mask = role is Role.MASK
     w, h = _forebay.image_size(data)
-    nh, nw = spec.geometry.size(h, w) if spec.geometry else _scale(h, w, spec)
+    nh, nw = _target_size(h, w, spec)
     size = None if (nh, nw) == (h, w) else (nw, nh)
     if spec.codec is Codec.RAW:
         assert spec.geometry is not None  # (checked in Image.__post_init__)
@@ -332,7 +435,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
          group_rows: int = 64, file_mb: int | None = None, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
-         _shard_only: bool = False) -> PrimeReport:
+         _shard_only: bool = False, _sources: "Sequence[_declare.Source]" = ()) -> PrimeReport:
     """Write a copy of a dataset in the order that training reads it, optionally re-encoded.
 
     Reads that were scattered become large and sequential. To let forebay choose the order, sizes and formats for a
@@ -432,6 +535,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         if ic in cols:
             cols.remove(ic)
         cols.insert(cols.index(c) + 1, ic)
+    follow_blobs: I64 | None = None
+    follows: dict[str, str] = {}
     gop_reports: dict[str, GopReport | PerVideoReport] = {}
     probes: dict[str, dict[tuple[float, int], str]] = {}
     pv_work: list[str] = []
@@ -458,6 +563,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
                np.asarray(rows_tbl[f"{c}.len"])) for c in cols}
     bt = _blob_table(perm, cols, loc, transcode, derived, set(videos))
     refs, src_bytes = bt.refs, bt.src_bytes
+    if _sources:  # (the declared sources: every follower of a resized image is resized with it, once)
+        follow_blobs, follows, declared = _follow_plan(_sources, transcode, rows_tbl, perm, cols, refs, len(bt.len), ks)
+        role.update(declared)
     def vlabel(v: Video) -> str:
         g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict)
              else "encoder GOP" if v.gop is None else f"gop {v.gop:g} s")
@@ -486,7 +594,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     spec = _shards.Spec(
         src_uri=src_uri, endpoint=endpoint, out=out_uri, cols=cols, derived=derived,
         roles=[role.get(c, ks[c].role if c in ks else Role.NONE) for c in cols],
-        transcode=transcode, group_rows=group_rows, perm=perm, refs=refs,
+        transcode=transcode, group_rows=group_rows, perm=perm, refs=refs, b_follow=follow_blobs, follows=follows,
         b_col=bt.col, b_obj=bt.obj, b_off=bt.off, b_len=b_len, b_vu=bt.vu, b_first=b_first, b_srow=bt.srow,
         objects=list(objs),
         s_first=s_first, s_rows=s_rows, s_u0=s_u0, s_u1=s_u1,
@@ -522,7 +630,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
 
     def check(staged: M.Staged) -> None:  # (on the version before it is published)
         if verify:
-            rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
+            # (followers resized with their image are not re-encodes of their own: the image's check covers the resize)
+            rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, [c for c in cols if c not in follows], transcode,
+                                 derived, role, verify, endpoint)
             failed = [c for c, v in rep.verify.items() if not v["ok"]]
             if failed:
                 raise VerifyFailed(rep, failed, staged.dir)
@@ -669,7 +779,7 @@ def _verify_image(src: bytes, primed: bytes, t: "writer.Image", role: Role) -> t
 
     mask = role is Role.MASK
     w, h = _forebay.image_size(src)
-    nh, nw = t.geometry.size(h, w) if t.geometry else _scale(h, w, t)
+    nh, nw = _target_size(h, w, t)
     size = None if (nh, nw) == (h, w) else (nw, nh)
     if t.codec is Codec.RAW:
         assert t.geometry is not None  # (checked in Image.__post_init__)
