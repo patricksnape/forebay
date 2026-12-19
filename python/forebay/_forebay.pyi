@@ -67,7 +67,7 @@ __all__ = [
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
-    "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "JoinFeed", "Join", "WindowPlan", "build_pack", "decoders", "decoder_outputs", "Column",
+    "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "JoinFeed", "Join", "WindowPlan", "TokenPlan", "build_pack", "decoders", "decoder_outputs", "Column",
     "DecodeLane",
     "WindowLane",
 ]
@@ -1502,6 +1502,9 @@ _NextTokens: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray
 class TokenLane:
     """Token lane: windows of token shards as int32 [B, seq + 1] batches."""
 
+    @property
+    def token_plan(self) -> TokenPlan: ...
+
     def __new__(
         cls,
         uri: str,
@@ -1537,6 +1540,7 @@ class TokenLane:
         int64: bool = ...,
         last: str = ...,
         shuffle_documents: bool = ...,
+        plan: TokenPlan | None = ...,
     ) -> Self: ...
     def io_stats(self) -> str: ...
     def next(self) -> _NextTokens: ...
@@ -1566,8 +1570,22 @@ class TokenShardWriter:
     def close(self) -> tuple[list[str], int, int]: ...
 
 @final
+class TokenPlan:
+    """A token plan computed once for a pipeline, read by its planners and its lane (`plan=`)."""
+
+    @property
+    def packs(self) -> int: ...
+    @property
+    def repacks(self) -> int: ...
+    def same(self, other: TokenPlan) -> bool: ...
+
+@final
 class TokenPlanner:
     """What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`)."""
+
+    @property
+    def token_plan(self) -> TokenPlan: ...
+    def bins(self, steps: int, start: int = ...) -> dict[str, list[Any]]: ...
 
     def __new__(
         cls,
@@ -1604,6 +1622,7 @@ class TokenPlanner:
         int64: bool = ...,
         last: str = ...,
         shuffle_documents: bool = ...,
+        plan: TokenPlan | None = ...,
     ) -> Self: ...
     def footprint(self) -> list[dict[str, Any]]:
         """What the lane holds while it runs: its read arena, staging regions and output batches."""

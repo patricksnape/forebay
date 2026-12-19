@@ -177,7 +177,7 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         out.append(("audio", _forebay.AudioPlanner(*aa, **akw)))
     if pipe._tokens is not None:
         ka, kkw = pipe._token_args()
-        out.append(("tokens", _forebay.TokenPlanner(*ka, **kkw)))
+        out.append(("tokens", _forebay.TokenPlanner(*ka, **kkw, plan=pipe._shared_token_plan())))
     images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
     for im in images:  # (each image column is a lane of its own, with its own arena and staging)
         sub = replace(pipe, _image=im, _more_images=())

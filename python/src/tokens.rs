@@ -5,7 +5,7 @@ use forebay_runtime::Rank;
 use forebay_runtime::device::Device;
 use forebay_source::{Engine, Start, Stop};
 use forebay_tokens::tokens::{
-    PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner,
+    Item, PreparedTokens, TokenLane as Lane, TokenLaneConfig, TokenPlanner as Planner, TokenPlans,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
@@ -13,6 +13,32 @@ use pyo3::types::{PyByteArray, PyDict};
 use crate::engine::{
     LaneTensor, Unattached, Values, close_lane, err, i64_buffer, open_lane, tuning_of,
 };
+
+/// A token plan computed once for a pipeline (its windows or packed bins, its steps): the planner that previews it
+/// and the lanes that read it take this one plan (`plan=`), so a corpus is packed once.
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct TokenPlan(std::sync::Arc<TokenPlans>);
+
+#[pymethods]
+impl TokenPlan {
+    /// The source epochs packed so far: each once, while it is in use (0 without packing).
+    #[getter]
+    fn packs(&self) -> u64 {
+        self.0.packs()
+    }
+
+    /// The source epochs packed again, after they left the kept ones (each source epoch's packing is kept while
+    /// it is in use: 0 unless a preview reaches far from where the lane reads).
+    #[getter]
+    fn repacks(&self) -> u64 {
+        self.0.repacks()
+    }
+
+    /// Whether `other` is this very plan (not an equal one).
+    fn same(&self, other: PyRef<'_, TokenPlan>) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 /// FIM's Python form: (rate, spm_rate, prefix id, middle id, suffix id).
 type Fim = (f64, f64, i32, i32, i32);
@@ -124,16 +150,24 @@ pub struct TokenLane {
     lane: Unattached<Mutex<Option<Lane>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
+    /// The plan the lane reads.
+    plans: std::sync::Arc<TokenPlans>,
 }
 
 #[pymethods]
 impl TokenLane {
+    /// The plan the lane reads: the pipeline's, when it was opened with `plan=`.
+    #[getter]
+    fn token_plan(&self) -> TokenPlan {
+        TokenPlan(self.plans.clone())
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, seq, sources, weights, token_bytes=4, chunk=0, pool=64, block=4096, seed=0, ordered=false,
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
-        shuffle_documents=false))]
+        shuffle_documents=false, plan=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -170,6 +204,7 @@ impl TokenLane {
         int64: bool,
         last: &str,
         shuffle_documents: bool,
+        plan: Option<PyRef<'_, TokenPlan>>,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -211,16 +246,19 @@ impl TokenLane {
             last,
             shuffle_documents,
         )?;
-        let lane = py
+        let shared = plan.map(|p| p.0.clone());
+        let (lane, plans) = py
             .detach(|| {
-                let prepared = PreparedTokens::new(cfg)?;
+                let prepared = PreparedTokens::new_with(cfg, shared)?;
+                let plans = prepared.plans();
                 let feed = prepared.feed();
-                prepared.start(feed)
+                prepared.start(feed).map(|l| (l, plans))
             })
             .map_err(err)?;
         Ok(TokenLane {
             stop: lane.stop_handle(),
             lane: Unattached::new(Mutex::new(Some(lane))),
+            plans,
         })
     }
 
@@ -295,7 +333,7 @@ impl TokenPlanner {
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
-        shuffle_documents=false))]
+        shuffle_documents=false, plan=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -332,6 +370,7 @@ impl TokenPlanner {
         int64: bool,
         last: &str,
         shuffle_documents: bool,
+        plan: Option<PyRef<'_, TokenPlan>>,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
             uri,
@@ -370,8 +409,80 @@ impl TokenPlanner {
             last,
             shuffle_documents,
         )?;
-        let planner = py.detach(|| Planner::new(&cfg)).map_err(err)?;
+        let shared = plan.map(|p| p.0.clone());
+        let planner = py.detach(|| Planner::new_with(&cfg, shared)).map_err(err)?;
         Ok(TokenPlanner { planner, cfg })
+    }
+
+    /// The plan the planner previews: the one every planner and lane of the pipeline reads.
+    #[getter]
+    fn token_plan(&self) -> TokenPlan {
+        TokenPlan(self.planner.opened.plans.clone())
+    }
+
+    /// Each sample of this rank's steps `[start, start + steps)` as the plan packs it: its step, slot, position,
+    /// training epoch, source, source epoch, bin (its number in the source epoch) and whether it is real (not a
+    /// `Last.PARTIAL` epoch end's padding), with its documents as values plus offsets (`documents`,
+    /// `document_offsets`) and each document's tokens in its source's stream (`document_first`, `document_end`,
+    /// the stored span, before a long document is cut to the sample).
+    #[pyo3(signature = (steps, start=0))]
+    fn bins<'py>(&self, py: Python<'py>, steps: u64, start: u64) -> PyResult<Bound<'py, PyDict>> {
+        let pl = &self.planner;
+        let o = &pl.opened;
+        let Some(dp) = o.docs_plan.clone() else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "bins: the plan packs no documents",
+            ));
+        };
+        let st = o.steps;
+        let mut a: [Vec<u64>; 8] = Default::default();
+        let (mut docs, mut offsets, mut first, mut end) =
+            (Vec::new(), vec![0u64], Vec::new(), Vec::new());
+        py.detach(|| {
+            for t in start..start + steps {
+                let g = pl.groups.group(t);
+                let valid = g.valid_prefix;
+                for (slot, (p, it)) in g.selection.into_iter().enumerate() {
+                    let Item::Bin(b) = it else {
+                        unreachable!("a packing plan's samples are bins")
+                    };
+                    for (c, v) in a.iter_mut().zip([
+                        t,
+                        slot as u64,
+                        p,
+                        st.epoch_of(p),
+                        b.source as u64,
+                        b.epoch,
+                        b.bin,
+                        (slot < valid) as u64,
+                    ]) {
+                        c.push(v);
+                    }
+                    for &d in &b.docs {
+                        let (f, e) = dp.doc(b.source, d);
+                        docs.push(d);
+                        first.push(f);
+                        end.push(e);
+                    }
+                    offsets.push(docs.len() as u64);
+                }
+            }
+        });
+        let out = PyDict::new(py);
+        let [step, slot, position, epoch, source, source_epoch, bin, real] = a;
+        out.set_item("step", step)?;
+        out.set_item("slot", slot)?;
+        out.set_item("position", position)?;
+        out.set_item("epoch", epoch)?;
+        out.set_item("source", source)?;
+        out.set_item("source_epoch", source_epoch)?;
+        out.set_item("bin", bin)?;
+        out.set_item("real", real.into_iter().map(|x| x == 1).collect::<Vec<_>>())?;
+        out.set_item("documents", docs)?;
+        out.set_item("document_offsets", offsets)?;
+        out.set_item("document_first", first)?;
+        out.set_item("document_end", end)?;
+        Ok(out)
     }
 
     /// (documents, cut, lost) of a packing plan: its documents, those longer than a sample (cut to it), and the
@@ -569,5 +680,6 @@ impl TokenPlanner {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TokenLane>()?;
     m.add_class::<TokenPlanner>()?;
+    m.add_class::<TokenPlan>()?;
     Ok(())
 }

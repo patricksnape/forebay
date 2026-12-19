@@ -1697,6 +1697,9 @@ class Pipeline:
     #: The window plan the lanes and planners of a pipeline share (`_shared_window_plan`): set on the one-lane
     #: pipelines of a pipeline of several, and on the copies that iterate from a step.
     _window_plan: _forebay.WindowPlan | None = None
+    #: The token plan the planners and lane of a token pipeline share (`_shared_token_plan`): set on the copies that
+    #: iterate from a step.
+    _token_plan: _forebay.TokenPlan | None = None
     #: prime.block_plan's choice for a primed pipeline: (Window, its tradeoffs row), or None.
     _prime_plan: tuple[StorageWindow | None, TradeoffRow, dict[str, float]] | None = None
     #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
@@ -4175,7 +4178,8 @@ class Pipeline:
         The pipeline's own resume point is unchanged. With `progress`, the copy reports its progress to this
         pipeline (`state_dict`, `stats`): the step stream; without, it is an inspection that leaves it as it was."""
         sub = replace(self, _start_step=step, _start_position=None if start_position is None else int(start_position),
-                      _resume_step=None, _window_plan=self._shared_window_plan())
+                      _resume_step=None, _window_plan=self._shared_window_plan(),
+                      _token_plan=self._shared_token_plan() if self._tokens is not None else None)
         if progress:
             object.__setattr__(sub, "_state", self._state)
         return sub.__iter__()
@@ -4405,7 +4409,7 @@ class Pipeline:
         from forebay.schema import BatchSchema, describe
 
         sub = replace(self)
-        for k in ("_planner", "_window_plan", "_order", "_order_errors"):
+        for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
         it = sub.steps()
@@ -4859,6 +4863,20 @@ class Pipeline:
         shared: _forebay.WindowPlan | None = self._state["_window_plan"]
         return shared
 
+    def _shared_token_plan(self) -> _forebay.TokenPlan:
+        """The token plan every planner and the lane of this token pipeline read, computed once.
+
+        Its windows or its packed bins: a corpus is packed once, whatever previews, counts or delivers its
+        samples."""
+        if self._token_plan is not None:
+            return self._token_plan
+        if "_token_plan" not in self._state:
+            if "_planner" not in self._state:
+                self._state["_planner"] = self._planner()
+            self._state["_token_plan"] = cast(_forebay.TokenPlanner, self._state["_planner"]).token_plan
+        shared: _forebay.TokenPlan = self._state["_token_plan"]
+        return shared
+
     def _known_window_plan(self) -> _forebay.WindowPlan | None:
         """The shared window plan once built (`_shared_window_plan`), without building it."""
         known: _forebay.WindowPlan | None = self._window_plan or self._state.get("_window_plan")
@@ -5207,7 +5225,7 @@ class Pipeline:
         tk = self._tokens
         assert tk is not None
         args, kw = self._token_args()
-        lane = _forebay.TokenLane(*args, **kw)
+        lane = _forebay.TokenLane(*args, **kw, plan=self._shared_token_plan())
         lanes.append(lane)
         if "_planner" not in self._state:
             self._state["_planner"] = self._planner()
@@ -5869,7 +5887,8 @@ class Pipeline:
         if self._tokens is not None:
             token_args, token_kw = self._token_args()
             token_kw.pop("device", None)
-            return _forebay.TokenPlanner(*token_args, **token_kw)
+            known = self._token_plan or self._state.get("_token_plan")
+            return _forebay.TokenPlanner(*token_args, **token_kw, plan=known)
         if self._video is not None:
             video_args, video_kw = self._video_args()
             return _forebay.VideoPlanner(*video_args, **video_kw)
@@ -5941,7 +5960,7 @@ class Pipeline:
             A `(step, batch)` pair for each step."""
         a, b = self.epoch_bounds(epoch)
         sub = replace(self)
-        for k in ("_planner", "_window_plan", "_order", "_order_errors"):
+        for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
         resume = self._resume_step  # (load_state_dict's step: the epoch that holds it continues from it)
@@ -6099,6 +6118,27 @@ class Pipeline:
         view.intended = self._label_distribution  # (asked for by summary(): the labels the plan uses)
         return view
 
+    def _packed_view(self, steps: int = 200, start: int | None = None) -> dict[str, NDArray]:
+        """Each sample of this rank's steps `[start, start + steps)` as the token plan packs it.
+
+        Private until the Plan owns its units. Per sample: `step`, `slot`, `position`, `epoch` (the training
+        epoch), `source`, `source_epoch` (the epoch of the source's documents it packs: a training epoch can reach
+        into the next one), `bin` (its number in that source epoch) and `real` (not a `Last.PARTIAL` epoch end's
+        padding); its documents as values plus offsets (`documents`, `document_offsets`), with each document's
+        tokens in its source's stream (`document_first`, `document_end`). It reads the pipeline's one token plan:
+        nothing is packed again.
+
+        Raises:
+            ValueError: The pipeline does not pack documents."""
+        if self._tokens is None or self._tokens.packing is None:
+            raise ValueError("_packed_view: a pipeline of packed documents (Pipeline.tokens(packing=))")
+        self._shared_token_plan()
+        if "_planner" not in self._state:
+            self._state["_planner"] = self._planner()
+        planner = cast(_forebay.TokenPlanner, self._state["_planner"])
+        cols = planner.bins(steps, self._start_step if start is None else start)
+        return {k: np.asarray(v, bool if k == "real" else np.int64) for k, v in cols.items()}
+
     def _plan_view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,
                    resolve: bool = False, media_sample: int = 32) -> PlanView:
         """What this pipeline will read, step by step, without a GPU.
@@ -6149,7 +6189,7 @@ class Pipeline:
                 raise ValueError("plan_view(shuffle=) on a token pipeline: set the plan's shuffle instead")
             token_args, token_kw = self._token_args()
             token_kw.pop("device", None)
-            token_planner = _forebay.TokenPlanner(*token_args, **token_kw)
+            token_planner = _forebay.TokenPlanner(*token_args, **token_kw, plan=self._shared_token_plan())
             samples, steps_t = token_planner.tables(steps, start=start)
             return PlanView(samples, steps_t, kind=_options.Lane.TOKENS, shuffle=shuf,
                             epoch_samples=int(token_planner.len), **common)

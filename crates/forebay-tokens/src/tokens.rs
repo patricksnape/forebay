@@ -495,6 +495,87 @@ struct Cuda {
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
 }
 
+/// What a token plan is computed from: two configurations with the same key plan the same samples in the same
+/// steps, whatever they deliver of each (document boundaries, FIM, loss masks) and wherever they run.
+#[derive(Debug, Clone, PartialEq)]
+struct PlanKey {
+    uri: String,
+    column: String,
+    sources: Vec<u32>,
+    weights: Vec<f64>,
+    token_bytes: usize,
+    seq: u64,
+    chunk: u64,
+    pool: u64,
+    block: u64,
+    seed: u64,
+    ordered: bool,
+    shuffle_documents: bool,
+    packing: bool,
+    global: u64,
+    last: Last,
+}
+
+impl PlanKey {
+    fn of(cfg: &TokenLaneConfig) -> Self {
+        PlanKey {
+            uri: cfg.uri.clone(),
+            column: cfg.column.clone(),
+            sources: cfg.sources.clone(),
+            weights: cfg.weights.clone(),
+            token_bytes: cfg.token_bytes,
+            seq: cfg.seq,
+            chunk: cfg.chunk,
+            pool: cfg.pool,
+            block: cfg.block,
+            seed: cfg.seed,
+            ordered: cfg.ordered,
+            shuffle_documents: cfg.shuffle_documents,
+            packing: cfg.packing.is_some(),
+            global: cfg.batch as u64 * cfg.rank.size,
+            last: cfg.last,
+        }
+    }
+}
+
+/// A token dataset's plan, computed once: the windows or packed bins of every source, each source's rows and
+/// document starts, and how positions fall into steps and training epochs. The planner that previews it and every
+/// lane that reads it share one (`open_with`), so a large corpus is packed once and every consumer reads the same
+/// samples. A source epoch is packed when first reached, and its packing is kept while it is in use.
+pub struct TokenPlans {
+    key: PlanKey,
+    pub plan: Arc<TokenPlan>,
+    /// The packing plan, when samples are packed documents.
+    pub docs_plan: Option<Arc<DocPlan>>,
+    /// Each source's rows (shards), in stream order.
+    pub rows_of: Arc<Vec<Vec<u64>>>,
+    /// Each source's document starts: read when the plan packs or shuffles documents, else when a lane first
+    /// delivers boundaries or applies FIM.
+    doc_starts: std::sync::OnceLock<Arc<Vec<Vec<u64>>>>,
+    /// How stream positions fall into steps and epochs.
+    pub steps: Steps,
+}
+
+impl TokenPlans {
+    /// Each source's samples in its first epoch (its first epoch's bins, when packing): one training epoch.
+    pub fn per_epoch(&self) -> Vec<u64> {
+        match &self.docs_plan {
+            Some(dp) => dp.bins(),
+            None => self.plan.windows(),
+        }
+    }
+
+    /// The source epochs packed so far (each packed once; 0 without packing).
+    pub fn packs(&self) -> u64 {
+        self.docs_plan.as_ref().map_or(0, |dp| dp.packs())
+    }
+
+    /// The source epochs packed again after they left the kept ones (0 without packing).
+    pub fn repacks(&self) -> u64 {
+        self.docs_plan.as_ref().map_or(0, |dp| dp.repacks())
+    }
+}
+
 /// A token dataset opened for planning: its plan, and where each source's shards are.
 pub struct Opened {
     pub plan: Arc<TokenPlan>,
@@ -502,15 +583,17 @@ pub struct Opened {
     pub objects: Vec<Arc<str>>,
     pub(crate) locs: Locs,
     /// Each source's rows (shards), in stream order.
-    pub rows_of: Vec<Vec<u64>>,
+    pub rows_of: Arc<Vec<Vec<u64>>>,
     /// Each source's document starts, when the lane delivers boundaries or applies FIM (else empty).
-    pub doc_starts: Vec<Vec<u64>>,
+    pub doc_starts: Arc<Vec<Vec<u64>>>,
     /// Each row's loss mask location, when the lane delivers it.
     pub(crate) loss_locs: Option<Locs>,
     /// The packing plan, when samples are packed documents.
     pub docs_plan: Option<Arc<DocPlan>>,
     /// How stream positions fall into steps and epochs.
     pub steps: Steps,
+    /// The plan the fields above come from, for another consumer to share.
+    pub plans: Arc<TokenPlans>,
 }
 
 /// What a sample position holds: a window of the stream, or packed documents.
@@ -625,10 +708,7 @@ impl Opened {
 
     /// Each source's samples per epoch (its first epoch's bins, when packing).
     pub fn per_epoch(&self) -> Vec<u64> {
-        match &self.docs_plan {
-            Some(dp) => dp.bins(),
-            None => self.plan.windows(),
-        }
+        self.plans.per_epoch()
     }
 
     /// The chunks an item reads (sorted).
@@ -727,6 +807,16 @@ impl Opened {
 
 /// Open `cfg`'s dataset: its manifest, each source's shards and the plan (no token is read).
 pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opened> {
+    open_with(cfg, rt, None)
+}
+
+/// Open `cfg`'s dataset on the plan `shared` another consumer computed from the same plan configuration (or
+/// computed here when `None`): its windows or packing are reused, not computed again.
+pub fn open_with(
+    cfg: &TokenLaneConfig,
+    rt: &tokio::runtime::Runtime,
+    shared: Option<Arc<TokenPlans>>,
+) -> Result<Opened> {
     if !matches!(cfg.token_bytes, 2 | 4) {
         return Err(Error::Other(format!(
             "token ids of {} bytes: 2 or 4",
@@ -756,6 +846,83 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             cfg.sources.len()
         )));
     }
+    if cfg.packing.is_some() && cfg.fim.is_some() {
+        return Err(Error::Other(
+            "packing and FIM together: pack the documents, or rewrite them".into(),
+        ));
+    }
+    if cfg.loss_mask && cfg.fim.is_some() {
+        return Err(Error::Other(
+            "a loss mask and FIM together: FIM moves the ids the mask covers".into(),
+        ));
+    }
+    let plans = match shared {
+        Some(p) if p.key == PlanKey::of(cfg) => p,
+        Some(_) => {
+            return Err(Error::Other(
+                "the shared token plan was made for another plan configuration".into(),
+            ));
+        }
+        None => Arc::new(plan_tokens(cfg, &manifest, &locs, &transport, rt)?),
+    };
+    // (document starts the lane needs and the plan did not: read once, for every consumer of the plan)
+    let doc_starts = match plans.doc_starts.get() {
+        Some(d) => d.clone(),
+        None if cfg.docs.any() || cfg.fim.is_some() => {
+            let d = Arc::new(doc_starts(
+                cfg,
+                &manifest,
+                &plans.rows_of,
+                &locs,
+                &transport,
+                rt,
+            )?);
+            plans.doc_starts.get_or_init(|| d).clone()
+        }
+        None => Arc::new(vec![Vec::new(); plans.rows_of.len()]),
+    };
+    let loss_locs = if cfg.loss_mask {
+        let has = forebay_manifest::Manifest::open(&manifest)
+            .map(|m| m.blob("loss_mask").is_some())
+            .unwrap_or(false);
+        if has {
+            let (_, l) = forebay_runtime::rows::manifest_locs(
+                &manifest,
+                &["loss_mask".to_string()],
+                &cfg.uri,
+            )?;
+            Some(l)
+        } else {
+            // (no masks: every target counts, but those of packing's padding and next documents, and with an
+            // end-of-document id, those after it)
+            None
+        }
+    } else {
+        None
+    };
+    Ok(Opened {
+        plan: plans.plan.clone(),
+        transport,
+        objects,
+        locs,
+        rows_of: plans.rows_of.clone(),
+        doc_starts,
+        loss_locs,
+        docs_plan: plans.docs_plan.clone(),
+        steps: plans.steps,
+        plans,
+    })
+}
+
+/// Compute `cfg`'s token plan: each source's rows, the windows or packed bins and the steps (document starts are
+/// read when the plan packs or shuffles documents).
+fn plan_tokens(
+    cfg: &TokenLaneConfig,
+    manifest: &std::path::Path,
+    locs: &Locs,
+    transport: &Arc<dyn forebay_io::Transport>,
+    rt: &tokio::runtime::Runtime,
+) -> Result<TokenPlans> {
     let n_src = cfg.weights.len();
     let mut rows_of: Vec<Vec<u64>> = vec![Vec::new(); n_src];
     for (r, &s) in cfg.sources.iter().enumerate() {
@@ -783,17 +950,16 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             "packing and shuffled documents together: packing sets the documents' order".into(),
         ));
     }
-    let doc_starts =
-        if cfg.docs.any() || cfg.fim.is_some() || cfg.packing.is_some() || cfg.shuffle_documents {
-            doc_starts(cfg, &manifest, &rows_of, &locs, &transport, rt)?
-        } else {
-            vec![Vec::new(); rows_of.len()]
-        };
+    let doc_starts = if cfg.packing.is_some() || cfg.shuffle_documents {
+        Some(doc_starts(cfg, manifest, &rows_of, locs, transport, rt)?)
+    } else {
+        None
+    };
     // Each source's documents' bounds in its stream (0 first, its end last).
     let bounds = || -> Vec<Vec<u64>> {
         rows_of
             .iter()
-            .zip(&doc_starts)
+            .zip(doc_starts.as_deref().unwrap_or_default())
             .map(|(rows, starts)| {
                 let total: u64 = rows.iter().map(|&r| locs.at(r, 0).2 as u64 / tb).sum();
                 std::iter::once(0)
@@ -821,53 +987,22 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
     }));
     let docs_plan = match cfg.packing {
         None => None,
-        Some(_) => {
-            if cfg.fim.is_some() {
-                return Err(Error::Other(
-                    "packing and FIM together: pack the documents, or rewrite them".into(),
-                ));
-            }
-            Some(Arc::new(DocPlan::new(DocConfig {
-                bounds: bounds(),
-                weights: cfg.weights.clone(),
-                rule: forebay_plan::CostRule::new(
-                    forebay_plan::Quantity::Tokens,
-                    (cfg.seq + 1) as f64,
-                    forebay_plan::Fill::Packed,
-                    forebay_plan::Oversized::Cut,
-                )
-                .map_err(Error::Other)?,
-                chunk: cfg.chunk.max(1),
-                pool: cfg.pool.max(1),
-                block: cfg.block.max(n_src as u64),
-                seed: cfg.seed,
-                ordered: cfg.ordered,
-            })))
-        }
-    };
-    let loss_locs = if cfg.loss_mask {
-        if cfg.fim.is_some() {
-            return Err(Error::Other(
-                "a loss mask and FIM together: FIM moves the ids the mask covers".into(),
-            ));
-        }
-        let has = forebay_manifest::Manifest::open(&manifest)
-            .map(|m| m.blob("loss_mask").is_some())
-            .unwrap_or(false);
-        if has {
-            let (_, l) = forebay_runtime::rows::manifest_locs(
-                &manifest,
-                &["loss_mask".to_string()],
-                &cfg.uri,
-            )?;
-            Some(l)
-        } else {
-            // (no masks: every target counts, but those of packing's padding and next documents, and with an
-            // end-of-document id, those after it)
-            None
-        }
-    } else {
-        None
+        Some(_) => Some(Arc::new(DocPlan::new(DocConfig {
+            bounds: bounds(),
+            weights: cfg.weights.clone(),
+            rule: forebay_plan::CostRule::new(
+                forebay_plan::Quantity::Tokens,
+                (cfg.seq + 1) as f64,
+                forebay_plan::Fill::Packed,
+                forebay_plan::Oversized::Cut,
+            )
+            .map_err(Error::Other)?,
+            chunk: cfg.chunk.max(1),
+            pool: cfg.pool.max(1),
+            block: cfg.block.max(n_src as u64),
+            seed: cfg.seed,
+            ordered: cfg.ordered,
+        }))),
     };
     let per_epoch: u64 = match &docs_plan {
         Some(dp) => dp.bins().iter().sum(),
@@ -884,15 +1019,16 @@ pub fn open(cfg: &TokenLaneConfig, rt: &tokio::runtime::Runtime) -> Result<Opene
             steps.global
         )));
     }
-    Ok(Opened {
+    let starts = std::sync::OnceLock::new();
+    if let Some(d) = doc_starts {
+        let _ = starts.set(Arc::new(d));
+    }
+    Ok(TokenPlans {
+        key: PlanKey::of(cfg),
         plan,
-        transport,
-        objects,
-        locs,
-        rows_of,
-        doc_starts,
-        loss_locs,
         docs_plan,
+        rows_of: Arc::new(rows_of),
+        doc_starts: starts,
         steps,
     })
 }
@@ -1163,6 +1299,11 @@ pub struct TokenPlanner {
 
 impl TokenPlanner {
     pub fn new(cfg: &TokenLaneConfig) -> Result<Self> {
+        Self::new_with(cfg, None)
+    }
+
+    /// The planner of `cfg` on the plan `shared` (see [`open_with`]).
+    pub fn new_with(cfg: &TokenLaneConfig, shared: Option<Arc<TokenPlans>>) -> Result<Self> {
         let rt = cfg.tuning.runtime(1)?;
         // (positions and windows only: no document arrays)
         let cfg = &TokenLaneConfig {
@@ -1171,7 +1312,7 @@ impl TokenPlanner {
             loss_mask: false,
             ..cfg.clone()
         };
-        let opened = open(cfg, &rt)?;
+        let opened = open_with(cfg, &rt, shared)?;
         Ok(TokenPlanner {
             groups: opened.groups(cfg.batch as u64, cfg.rank),
             opened,
@@ -1238,8 +1379,13 @@ pub struct PreparedTokens {
 
 impl PreparedTokens {
     pub fn new(cfg: TokenLaneConfig) -> Result<Self> {
+        Self::new_with(cfg, None)
+    }
+
+    /// The source of `cfg` on the plan `shared` (see [`open_with`]).
+    pub fn new_with(cfg: TokenLaneConfig, shared: Option<Arc<TokenPlans>>) -> Result<Self> {
         let rt = cfg.tuning.runtime(4)?;
-        let opened = open(&cfg, &rt)?;
+        let opened = open_with(&cfg, &rt, shared)?;
         let groups = opened.groups(cfg.batch as u64, cfg.rank);
         Ok(PreparedTokens {
             cfg,
@@ -1247,6 +1393,11 @@ impl PreparedTokens {
             opened,
             groups,
         })
+    }
+
+    /// The plan the source reads.
+    pub fn plans(&self) -> Arc<TokenPlans> {
+        self.opened.plans.clone()
     }
 
     /// The source's groups from its start step.
@@ -1288,6 +1439,7 @@ where
             loss_locs,
             docs_plan,
             steps: _,
+            plans: _,
         } = opened;
         let ctx = match cfg.device {
             Device::Cpu => None,
@@ -1362,8 +1514,8 @@ where
             sched: sched.clone(),
             objects: Arc::new(objects),
             locs: Arc::new(locs),
-            rows_of: Arc::new(rows_of),
-            doc_starts: Arc::new(doc_starts),
+            rows_of,
+            doc_starts,
             loss_locs: Arc::new(loss_locs),
             docs_plan,
             free_rx,

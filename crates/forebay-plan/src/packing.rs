@@ -12,6 +12,7 @@
 //! An epoch's bins depend on its packing, so a source's epochs are packed when first needed (all of an epoch at
 //! once: O(documents log documents)) and the most recent are kept.
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::cost::{CostRule, Fill, Oversized, Quantity};
@@ -71,6 +72,11 @@ pub struct DocPlan {
     /// Per source: the bins before each packed epoch (0 first).
     before: Mutex<Vec<Vec<u64>>>,
     cache: Mutex<HashMap<(u32, u64), Arc<Epoch>>>,
+    /// Source epochs packed so far, and those packed again (after leaving the kept ones).
+    packs: AtomicU64,
+    repacks: AtomicU64,
+    /// Every (source, epoch) packed so far: a pack of one of them is a repack.
+    packed: Mutex<std::collections::HashSet<(u32, u64)>>,
 }
 
 impl DocPlan {
@@ -102,6 +108,9 @@ impl DocPlan {
             blend,
             before: Mutex::new(vec![vec![0]; n]),
             cache: Mutex::new(HashMap::new()),
+            packs: AtomicU64::new(0),
+            repacks: AtomicU64::new(0),
+            packed: Mutex::new(Default::default()),
         }
     }
 
@@ -214,8 +223,22 @@ impl DocPlan {
         ep
     }
 
+    /// The source epochs packed so far.
+    pub fn packs(&self) -> u64 {
+        self.packs.load(Ordering::Relaxed)
+    }
+
+    /// The source epochs packed again: reached after they left the kept ones.
+    pub fn repacks(&self) -> u64 {
+        self.repacks.load(Ordering::Relaxed)
+    }
+
     /// Pack epoch `e` of source `s`.
     fn pack(&self, s: u32, e: u64) -> Epoch {
+        self.packs.fetch_add(1, Ordering::Relaxed);
+        if !self.packed.lock().unwrap().insert((s, e)) {
+            self.repacks.fetch_add(1, Ordering::Relaxed);
+        }
         let c = &self.cfg;
         let bounds = &c.bounds[s as usize];
         let n = bounds.len() as u64 - 1;
