@@ -85,6 +85,9 @@ def _target(w: int, h: int) -> tuple[int, int]:
 def _check_round_trip(primed: forebay.Dataset, src: str) -> None:
     rows = forebay.source_rows(primed)
     a = forebay.attributes(primed)
+    frame = forebay.priming._provenance(primed)["image"]
+    assert frame.followers == ("mask", "points")
+    assert not any(c.endswith(("_frame_width", "_frame_height")) for c in a.keys()), "the frame is not a row column"
     got = _delivered(primed)
     assert sorted(r for r, _ in got) == list(range(ROWS))
     for row, blobs in got:
@@ -94,7 +97,7 @@ def _check_round_trip(primed: forebay.Dataset, src: str) -> None:
         image, mask = _pixels(blobs["image"]), _pixels(blobs["mask"])
         assert image.shape == (th, tw, 3) and mask.shape == (th, tw), (row, s)
         assert (int(a["width"][row]), int(a["height"][row])) == (tw, th)  # (the image's recorded size)
-        assert (int(a["image_frame_width"][row]), int(a["image_frame_height"][row])) == (w, h)
+        assert (int(frame.width[row]), int(frame.height[row])) == (w, h)
         # The mask: the source mask resampled (nearest) once, to the image's size.
         ref, _, _ = forebay._forebay.transcode_image((Path(src).parent / f"{s}-mask.png").read_bytes(), True,
                                                      (tw, th), "png")
@@ -104,8 +107,8 @@ def _check_round_trip(primed: forebay.Dataset, src: str) -> None:
         pts = np.frombuffer(blobs["points"], np.float32).reshape(-1, 2)
         scale = np.asarray([tw / w, th / h])
         np.testing.assert_array_equal(pts, (_points(s).astype(np.float64) * scale).astype(np.float32))
-        back = pts.astype(np.float64) * np.asarray([a["image_frame_width"][row] / a["width"][row],
-                                                    a["image_frame_height"][row] / a["height"][row]])
+        back = pts.astype(np.float64) * np.asarray([frame.width[row] / a["width"][row],
+                                                    frame.height[row] / a["height"][row]])
         np.testing.assert_allclose(back, _points(s), rtol=0, atol=1e-4)
 
 
@@ -154,3 +157,11 @@ def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations
         s = int(forebay.source_rows(plain)[row])
         assert blobs["points"] == (Path(source).parent / f"{s}.pts").read_bytes()
     assert _declare.targets(SOURCES) == {"mask": forebay.Role.MASK, "points": forebay.Role.POINTS}
+
+
+def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_path: Path) -> None:
+    """A prime of the primed copy that resizes nothing keeps the dataset's provenance, row by row in its new order:
+    every follower still maps back to the first source."""
+    once = _prime(source, tmp_path / "once")
+    again = _prime(once.uri, tmp_path / "again", order=list(range(ROWS))[3:] + [0, 1, 2], transcode={}, _sources=())
+    _check_round_trip(again, source)

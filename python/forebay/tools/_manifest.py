@@ -339,6 +339,11 @@ META_FILE = "meta.arrow"
 COLUMNS_FILE = "columns.arrow"
 #: Kind corrections recorded by `forebay.kinds.set_kinds` (the manifest is untouched).
 KINDS_FILE = "kinds.arrow"
+
+#: A primed version's provenance (`forebay.priming._provenance`): per resized image, the frame its followers map
+#: back to, per row.
+PROVENANCE_FILE = "provenance.arrow"
+
 #: Version 2: metadata in Arrow (meta.arrow + columns.arrow); version 1 kept it in a JSON file.
 FORMAT_VERSION = 2
 
@@ -663,7 +668,8 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
                    group_rows: int | None = None, tmpdir: str | None = None,
                    carry: "str | None | bool" = True, carry_endpoint: str | None = None,
-                   categories: Sequence[str] = (), texts: Sequence[str] = ()) -> "Staged":
+                   categories: Sequence[str] = (), texts: Sequence[str] = (),
+                   extra: Mapping[str, bytes] | None = None) -> "Staged":
     """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -684,6 +690,8 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     the role `category`: attributes however many distinct values they have. `texts`: string columns declared text
     (`writer.Text`), stored in text.arrow however few distinct values they have. Other string columns are
     categories when at most half their values are distinct (`is_text_column`).
+
+    `extra`: further tables of the version, by name (a primed version's `PROVENANCE_FILE`).
 
     Returns the staged version."""
     n = len(next(iter(blobs.values()))[0]) if blobs else len(next(iter(scalars.values())))
@@ -724,6 +732,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         from forebay.annotations import carried
 
         members.update(carried(carry, carry_endpoint, {**rows, **text}))
+    members.update(extra or {})
     if split(base)[0] == "file":
         work = os.path.join(split(base)[2], "staging")
         os.makedirs(work, exist_ok=True)

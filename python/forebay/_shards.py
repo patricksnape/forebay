@@ -24,7 +24,7 @@ import hashlib
 import os
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -1127,24 +1127,38 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
             out_kinds[c] = Kind(Codec.RAW, kd.role, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
+    # The frame each resized image's followers map back to: the image's size in the first source (a prime of a
+    # primed dataset keeps its source's, in the new row order), recorded once for the dataset.
+    from forebay.priming import _Frame, _provenance, _provenance_table
+
+    before = _provenance(spec.src_uri, spec.endpoint)
+    frames: dict[str, _Frame] = {}
     for c, image in followers.items():
         kd = out_kinds.get(c, Kind(role=spec.roles[cols.index(c)]))
         if kd.role is Role.MASK:  # (a resized mask is stored losslessly)
             out_kinds[c] = Kind(Codec.PNG, Role.MASK, kd.dtype, kd.shape)
-        # The frame the followers' coordinates map back to: the image's size in the first source (kept through a
-        # prime of a primed dataset), beside the size it is stored at now.
-        for side, j in (("width", 0), ("height", 1)):
-            name = f"{image}_frame_{side}"
-            if name not in scalars:
-                b = spec.b_follow[spec.refs[c]] if spec.b_follow is not None else np.zeros(0, np.int64)
-                scalars[name] = ((b >> (48 - 16 * j)) & 0xFFFF).astype(np.int64)
+        if image in frames:
+            frames[image] = replace(frames[image], followers=(*frames[image].followers, c))
+            continue
+        if image in before:
+            p = np.asarray(perm, np.int64)
+            old = before[image]
+            frames[image] = _Frame((c,), old.width[p], old.height[p])
+        else:
+            b = spec.b_follow[spec.refs[c]] if spec.b_follow is not None else np.zeros(0, np.int64)
+            frames[image] = _Frame((c,), ((b >> 48) & 0xFFFF).astype(np.int64), ((b >> 32) & 0xFFFF).astype(np.int64))
+    for image, old in before.items():  # (a repack that resizes nothing keeps the source's frames, rows reordered)
+        if image not in frames and image in cols:
+            p = np.asarray(perm, np.int64)
+            frames[image] = _Frame(tuple(c for c in old.followers if c in cols), old.width[p], old.height[p])
     rep = PrimeReport(rows=len(perm), columns=cols, unique_blobs=n_blobs, blob_refs=0, source_bytes=0, unique_bytes=0)
     # (the source's kind corrections and annotation sets, re-joined on the primed rows by their source key)
     staged = M.stage_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
                               group_rows=spec.group_rows,
                               carry=M.manifest_path(spec.src_uri.rstrip("/") + "/_forebay", spec.endpoint),
                               carry_endpoint=spec.endpoint, categories=meta["category_columns"],
-                              texts=meta["text_columns"])
+                              texts=meta["text_columns"],
+                              extra={M.PROVENANCE_FILE: _provenance_table(frames)} if frames else None)
     carried = sorted({n.split("/")[1] for n, _, _, _ in _forebay.penstock_index(staged.path)
                       if n.startswith("annotations/") and n.endswith("/meta.arrow")})
     if carried:

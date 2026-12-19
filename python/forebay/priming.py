@@ -644,6 +644,63 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     return rep
 
 
+@dataclass(frozen=True)
+class _Frame:
+    """The frame a resized image's followers map back to: the image's size in the first source, per row.
+
+    A follower's coordinates in the primed dataset scale back to that source by `width / <image width>` and
+    `height / <image height>` (the primed sizes the manifest records).
+
+    Attributes:
+        followers: The columns resized with the image.
+        width: Each row's image width in the first source.
+        height: Each row's image height in the first source."""
+
+    followers: tuple[str, ...]
+    width: I64
+    height: I64
+
+
+def _provenance(ds: "str | Dataset", endpoint: str | None = None) -> dict[str, _Frame]:
+    """Return what priming recorded about each image it resized with its followers.
+
+    Priming a primed dataset again keeps the first source's frame, so coordinates are never scaled twice.
+
+    Args:
+        ds: The primed dataset, or its location.
+        endpoint: The URL of an S3-compatible service, if `ds` is a location on one.
+
+    Returns:
+        `{image column: _Frame}`; empty for a dataset no prime resized followers of."""
+    import json
+
+    from forebay import _forebay
+
+    uri = ds if isinstance(ds, str) else ds.uri
+    endpoint = endpoint if isinstance(ds, str) else getattr(ds, "endpoint", None)
+    try:
+        path = M.manifest_path(uri.rstrip("/") + "/_forebay", endpoint)
+    except FileNotFoundError:
+        return {}
+    if M.PROVENANCE_FILE not in {n for n, _, _, _ in _forebay.penstock_index(path, endpoint)}:
+        return {}
+    t, meta = _table.decode(_table.get(f"{path}/{M.PROVENANCE_FILE}", endpoint))
+    return {image: _Frame(tuple(cols), np.asarray(t[f"{image}.width"], np.int64),
+                         np.asarray(t[f"{image}.height"], np.int64))
+            for image, cols in json.loads(meta["followers"]).items()}
+
+
+def _provenance_table(frames: Mapping[str, _Frame]) -> bytes:
+    """The provenance table of a version (`M.PROVENANCE_FILE`): two columns per image, its followers in metadata."""
+    import json
+
+    cols: dict[str, I64] = {}
+    for image, f in frames.items():
+        cols[f"{image}.width"] = f.width
+        cols[f"{image}.height"] = f.height
+    return _table.encode(cols, metadata={"followers": json.dumps({k: list(f.followers) for k, f in frames.items()})})
+
+
 class VerifyFailed(RuntimeError):
     """Raised when primed data does not match its source.
 
