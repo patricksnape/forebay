@@ -2249,7 +2249,8 @@ class Pipeline:
                 takes the next sample instead.
             buckets: A list of `(H, W)` or `(T, H, W)` shapes. Each batch uses one of them. Start the transform
                 chain with `forebay.Resize(None, fit=...)` to choose how frames fit; without it they are
-                stretched.
+                stretched. Further cameras share the first camera's buckets: each clip's bucket is the one nearest
+                the first camera's aspect ratio.
             bucket_of: The bucket index of each video. By default, forebay picks the nearest aspect ratio.
             manifest: Read this manifest (a `_forebay` directory or one version's file) instead of the dataset's
                 current version.
@@ -2270,7 +2271,7 @@ class Pipeline:
             -1 where a frame was repeated as padding.
 
         Raises:
-            ValueError: Both `stride` and `fps` are given, or `buckets` is used with several cameras."""
+            ValueError: Both `stride` and `fps` are given, or a further camera is given buckets of its own."""
         align = Align.of(align, "Pipeline.video(align=)")
         short = Short.of(short, "Pipeline.video(short=)")
         decode = VideoDecode.of(decode, "Pipeline.video(decode=)")
@@ -2292,9 +2293,14 @@ class Pipeline:
                       buckets=shapes,
                       sample_buckets=None if bucket_of is None else tuple(int(b) for b in bucket_of), column=column)
         if self._video is not None and self._video.column != column:
-            # Another camera: its own video lane over the same plan (same units, starts and draws).
-            if spec.buckets or self._video.buckets:
-                raise ValueError("several video columns cannot use buckets")
+            # Another camera: its own video lane over the same plan (same units, starts and draws), and the first
+            # camera's buckets: every camera of a clip is batched at its bucket (`_camera_buckets`).
+            first = self._video
+            if spec.buckets is not None and spec.buckets != first.buckets or bucket_of is not None:
+                raise ValueError("Pipeline.video: a further camera shares the first camera's buckets: give buckets= "
+                                 "and bucket_of= on the first .video() only")
+            spec = replace(spec, buckets=first.buckets, sample_buckets=first.sample_buckets,
+                           size=spec.size if first.buckets is None else (first.buckets[0][1], first.buckets[0][2]))
             others = tuple(m for m in self._more_videos if m.column != column)
             return replace(self, _more_videos=others + (spec,))
         return replace(self._without_implicit_lane(), _video=spec)
@@ -4879,6 +4885,31 @@ class Pipeline:
         known: _forebay.WindowPlan | None = self._window_plan or self._state.get("_window_plan")
         return known
 
+    def _camera_buckets(self) -> tuple[int, ...]:
+        """Each row's bucket for every camera of a bucketed join.
+
+        `bucket_of=`, else the bucket whose aspect ratio is nearest (log scale; the first of equals) the first
+        camera's, from its sizes in the manifest.
+
+        Raises:
+            ValueError: The manifest records no sizes of the first camera."""
+        vd = self._video
+        assert vd is not None and vd.buckets is not None
+        if vd.sample_buckets is not None:
+            return vd.sample_buckets
+        if "_camera_buckets" not in self._state:
+            a = self.attributes()
+            names = _forebay.size_columns(vd.column, list(a.keys()))
+            if names is None:
+                raise ValueError(f"Pipeline.video: bucketed cameras take each clip's bucket from the first camera's "
+                                 f"size, and the dataset records no sizes of {vd.column!r}: give bucket_of=")
+            w, h = (np.asarray(a[n], np.float64) for n in names)
+            ar = np.log(np.maximum(w, 1) / np.maximum(h, 1))
+            shapes = np.log(np.asarray([s[2] / s[1] for s in vd.buckets]))
+            self._state["_camera_buckets"] = tuple(int(x) for x in np.abs(ar[:, None] - shapes[None, :]).argmin(1))
+        out: tuple[int, ...] = self._state["_camera_buckets"]
+        return out
+
     def _lane_subs(self) -> list[tuple[str, Self]]:
         """The one-engine pipelines a joined pipeline runs, one per branch of its route, as `(name, pipeline)`.
 
@@ -4906,7 +4937,10 @@ class Pipeline:
             if b.engine is E.IMAGE:
                 sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
             elif b.engine is E.VIDEO:  # (a camera: the first reads the clip's audio and tensors too)
-                sub = replace(bare, _video=videos[src.columns[0]], _more_videos=(), _fields=fields)
+                vd = videos[src.columns[0]]
+                if vd.buckets is not None:  # (every camera at the first camera's bucket of each clip)
+                    vd = replace(vd, sample_buckets=self._camera_buckets())
+                sub = replace(bare, _video=vd, _more_videos=(), _fields=fields)
             elif b.engine is E.AUDIO:
                 sub = replace(bare, _audio=self._audio, _fields=fields)
             elif b.engine is E.TENSOR:

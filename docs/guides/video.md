@@ -412,7 +412,9 @@ rows [3, 1] start [1.69, 1.31]
 
 With two or more columns, the batch keys are the column names (`front`, `front.frame`, `front.crop`).
 With one column, the key is `video` whatever the column is called. Each column has its own size, frame
-count and crop, but buckets are not available. The dataset is built by
+count and crop. With `buckets=` on the first `.video()`, every camera of a clip takes that clip's bucket: the one
+nearest the first camera's aspect ratio (or `bucket_of=`), so each step holds one bucket in every camera. The
+dataset is built by
 `index_table(..., files={"front": File(), "side": File()})` (see `make_toy_video.py` above), which indexes
 every video file column in place. In the zoo, `lerobot_pusht` and `av2_cbgs` use several video columns.
 
@@ -502,4 +504,4 @@ and a variable-length caption embedding in a training batch.
 - A folder source has no manifest, so `forebay.attributes` and `UnitTable.multiview` are unavailable.
   Index the folder to use them.
 - Keyframe-aligned clip starts (`align=KEYFRAME`) are as coarse as the GOP. Check `starts_per_s`.
-- A batch has a single shape unless you give `buckets=`. Several video columns cannot use buckets.
+- A batch has a single shape unless you give `buckets=`. Several video columns share the first column's buckets.
