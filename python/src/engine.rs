@@ -1515,7 +1515,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false, feed=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, failed_step="raise", report_failures=false, feed=None, media=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1587,9 +1587,15 @@ impl ImageLane {
         failed_step: &str,
         report_failures: bool,
         feed: Option<Bound<'_, crate::join::JoinFeed>>,
+        media: Option<PyRef<'_, crate::media::MediaFeed>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
+        // (fed by a media plan: its image steps, each one bucket of its own batch size)
+        let (batch, start_step) = match &media {
+            Some(m) => (m.largest_batch() as usize, m.first_step()),
+            None => (batch, start_step),
+        };
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
@@ -1732,6 +1738,19 @@ impl ImageLane {
         cfg.blob = blob.into();
         cfg.buckets = buckets.unwrap_or_default();
         cfg.sample_buckets = sample_buckets.map(std::sync::Arc::new);
+        if let Some(m) = &media {
+            if feed.is_some() {
+                return Err(PyValueError::new_err(
+                    "image lane: a media plan's lane is not part of a join",
+                ));
+            }
+            let keys = m.buckets();
+            let sizes = &m.plan().config().buckets;
+            cfg.buckets = keys.iter().map(|(k, _)| sizes[k.bucket as usize]).collect();
+            cfg.bucket_batch = keys.iter().map(|(_, n)| *n).collect();
+            cfg.sample_buckets = Some(std::sync::Arc::new(m.row_buckets()));
+            cfg.start_position = None;
+        }
         if cfg.crop != forebay_image::image::CropMode::RandomResized && cfg.clips.is_some() {
             return Err(PyValueError::new_err(
                 "crop modes apply to item mode, not clips",
@@ -1744,9 +1763,13 @@ impl ImageLane {
         {
             w.plan = Some(p);
         }
+        let media_groups = media.as_ref().map(|m| m.row_groups());
         let lane = py
             .detach(|| {
                 let prepared = PreparedImage::new(cfg)?;
+                if let Some(g) = media_groups {
+                    return prepared.start(g);
+                }
                 match shared {
                     Some(j) => {
                         let tap = j.tap(prepared.feed(), prepared.feed())?;
@@ -2689,7 +2712,7 @@ impl VideoLane {
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false, failed_step="raise",
-        report_failures=false, feed=None))]
+        report_failures=false, feed=None, media=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2755,9 +2778,36 @@ impl VideoLane {
         failed_step: &str,
         report_failures: bool,
         feed: Option<Bound<'_, crate::join::JoinFeed>>,
+        media: Option<PyRef<'_, crate::media::MediaFeed>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
+        // (fed by a media plan: its clip steps, each one key (frames, bucket) of its own batch size)
+        let (batch, start_step, buckets, sample_buckets) = match &media {
+            Some(m) => {
+                if feed.is_some() {
+                    return Err(PyValueError::new_err(
+                        "video lane: a media plan's lane is not part of a join",
+                    ));
+                }
+                let sizes = &m.plan().config().buckets;
+                let shapes = m
+                    .buckets()
+                    .iter()
+                    .map(|(k, _)| {
+                        let (h, w) = sizes[k.bucket as usize];
+                        (k.frames, h, w)
+                    })
+                    .collect();
+                (
+                    m.largest_batch() as usize,
+                    m.first_step(),
+                    Some(shapes),
+                    Some(m.row_buckets()),
+                )
+            }
+            None => (batch, start_step, buckets, sample_buckets),
+        };
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
@@ -2824,6 +2874,17 @@ impl VideoLane {
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let shared = crate::join::shared(feed.as_ref(), report_failures)?;
+        if let Some(m) = &media {
+            cfg.bucket_batch = m.buckets().iter().map(|(_, n)| *n).collect();
+            cfg.start_position = None;
+            let clips = m.clips();
+            let lane = py.detach(|| VLane::new_media(cfg, clips)).map_err(err)?;
+            let len = lane.len();
+            return Ok(VideoLane {
+                lane: Unattached::new(Mutex::new(Some(lane))),
+                len,
+            });
+        }
         let lane = py
             .detach(|| {
                 VLane::new_in(

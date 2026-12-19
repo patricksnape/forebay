@@ -1,25 +1,32 @@
 //! Joint image and clip batches (Wan-style training on images and videos): rows of a dataset are either images or
-//! videos; a video row is one clip of a fixed number of frames (the unit's), an image row a one-frame clip. Each
-//! sample falls into the spatial bucket nearest its aspect ratio, and a rank's batch holds samples of one medium and
-//! one bucket, as many as its pixel budget allows (frames x height x width each), at most its share of the global
-//! batch.
+//! videos. A video row is one clip of the longest frame-count tier its frames allow (rows shorter than every tier
+//! are never used); an image row is a one-frame clip. Each sample falls into the spatial bucket nearest its aspect
+//! ratio, so its bucket key is (frames, bucket), and a rank's batch holds samples of one key, as many as the key's
+//! batch size in the per-key table.
 //!
-//! A step is single-medium across ranks: every rank's batch of a step is images, or every one is clips. Batches are
-//! emitted per (medium, bucket) as their queue over the epoch's stream fills, and every `world` consecutive batches
-//! of one medium make a step, in the order the steps fill. At an epoch's end each bucket's queue is emitted as a
-//! partial batch, oldest first, and a medium's last step is completed with filler batches (another rank's samples
-//! again, every slot a filler): every rank runs every step, and each of the epoch's samples is delivered exactly
-//! once. A partial batch's empty slots repeat its own samples as fillers. Fillers weigh nothing; each real sample of
-//! a step weighs one over the step's real samples, so the ranks' weighted losses sum to the step's mean.
+//! A step is single-medium across ranks: every rank's batch of a step is images, or every one is clips (ranks may
+//! hold different keys of that medium). Batches are emitted per key as their queue over the stream fills, and every
+//! `world` consecutive batches of one medium make a step, in the order the steps fill.
 //!
-//! An epoch is planned whole when first reached (the batches depend on every sample before them) and the most recent
-//! are kept. A sample's draws stay keyed on the plan's seed and its use (its stream position), never on its rank or
-//! step. Internal: planned and previewed; no engine reads it yet.
-use std::collections::HashMap;
+//! An epoch's end follows [`Last`]:
+//! - `Wrap`: each key's queue, and a medium's batches still short of a step, carry into the next epoch, whose
+//!   samples join them. Every sample is delivered once and no slot is a filler.
+//! - `Partial`: each key's queue is emitted as a partial batch, oldest first, and a medium's last step is completed
+//!   with filler batches (another rank's samples again, every slot a filler). A partial batch's empty slots repeat
+//!   its own samples as fillers.
+//! - `Drop`: the queues and the batches short of a step are dropped.
+//!
+//! Fillers weigh nothing; each real sample of a step weighs one over the step's real samples, so the ranks' weighted
+//! losses sum to the step's mean.
+//!
+//! An epoch is planned whole when first reached (its batches depend on every sample before them, and under `Wrap` on
+//! what the epoch before carried); the most recent are kept. A sample's draws stay keyed on the plan's seed and its
+//! use (its stream position), never on its rank or step.
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use crate::items::{PerSample, Repeats};
-use crate::plan::{Config, Plan};
+use crate::plan::{Config, Item, Last, Plan};
 
 /// What a sample is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -30,26 +37,46 @@ pub enum Medium {
     Clip = 1,
 }
 
+/// A batch's key: the frames of its samples (1: images) and their spatial bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Key {
+    pub frames: u32,
+    pub bucket: u32,
+}
+
+impl Key {
+    pub fn medium(self) -> Medium {
+        if self.frames <= 1 {
+            Medium::Image
+        } else {
+            Medium::Clip
+        }
+    }
+}
+
 /// A media plan's settings.
 #[derive(Debug, Clone)]
 pub struct MediaConfig {
     /// Per row: its stored height and width.
     pub sizes: Vec<(u32, u32)>,
-    /// Per row: its frames (an image row has at most one).
+    /// Per row: the frames a clip of it can hold at the unit's spacing (an image row: at most one).
     pub frames: Vec<u32>,
-    /// Per row: its expected uses per epoch (a mixture's weights); a video shorter than a clip is never used.
+    /// Per row: its expected uses per epoch (a mixture's weights); a video shorter than every tier is never used.
     pub weights: Vec<f64>,
-    /// The frames of a clip.
-    pub clip_frames: u32,
+    /// The clips' frame-count tiers: a video row's clip has the longest that fits.
+    pub tiers: Vec<u32>,
     /// The buckets' spatial sizes, (height, width).
     pub buckets: Vec<(u32, u32)>,
-    /// Each rank's pixel budget per step: frames x height x width summed over its batch.
-    pub pixels: u64,
-    /// Samples per step over every rank: no step holds more.
-    pub global_batch: u64,
+    /// Each key's batch size per rank (images: frames 1). Every key a used row falls in needs one.
+    pub batch: Vec<(Key, u32)>,
+    /// The epoch's end.
+    pub last: Last,
     pub world: u64,
     pub seed: u64,
     pub shuffle: crate::Shuffle,
+    pub draws: crate::Draws,
+    /// The stream's global batch (the shuffle's blocks); it does not size the media batches.
+    pub global_batch: u64,
 }
 
 /// One slot of a rank's batch.
@@ -61,12 +88,11 @@ pub struct Slot {
     pub real: bool,
 }
 
-/// One rank's batch of a step: one medium and one bucket.
+/// One rank's batch of a step: one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankBatch {
-    pub medium: Medium,
-    pub bucket: u32,
-    /// As many slots as the bucket's capacity: the real samples first, then fillers.
+    pub key: Key,
+    /// As many slots as the key's batch size: the real samples first, then fillers.
     pub slots: Vec<Slot>,
 }
 
@@ -90,18 +116,28 @@ impl MediaStep {
 /// Epochs kept planned.
 const KEEP: usize = 3;
 
-/// Batches of one medium on their way to a step: each one's bucket and stream positions.
-type Batches = Vec<(u32, Vec<u64>)>;
+/// Batches of one medium on their way to a step: each one's key and stream positions.
+type Batches = Vec<(Key, Vec<u64>)>;
+
+/// What an epoch's end leaves for the next epoch (`Last::Wrap`): each key's queue and each medium's batches short
+/// of a step.
+#[derive(Debug, Clone, Default)]
+struct Carry {
+    queues: BTreeMap<Key, Vec<u64>>,
+    pending: [Batches; 2],
+}
 
 pub struct MediaPlan {
     cfg: MediaConfig,
     plan: Plan<PerSample>,
-    /// Per row: its medium and bucket (`None`: never used).
-    keys: Vec<Option<(Medium, u32)>>,
-    /// Each (medium, bucket)'s capacity per rank.
-    caps: HashMap<(Medium, u32), usize>,
+    /// Per row: its key (`None`: never used).
+    keys: Vec<Option<Key>>,
+    /// Each key's batch size per rank.
+    caps: HashMap<Key, usize>,
     /// Each epoch's first global step, as far as planned.
     starts: Mutex<Vec<u64>>,
+    /// What each epoch starts from (`carries[e]`), as far as planned.
+    carries: Mutex<Vec<Arc<Carry>>>,
     cache: Mutex<HashMap<u32, Arc<Vec<MediaStep>>>>,
 }
 
@@ -109,8 +145,8 @@ impl MediaPlan {
     /// The plan of `cfg`.
     ///
     /// # Errors
-    /// No bucket, rows and weights of different lengths, a global batch that the ranks do not divide, or a used
-    /// sample whose frames x height x width (its bucket's) exceed a rank's pixel budget.
+    /// No bucket or tier, rows and weights of different lengths, a tier of fewer than two frames, a batch size of
+    /// 0, or a used key without a batch size.
     pub fn new(cfg: MediaConfig) -> Result<Self, String> {
         let n = cfg.sizes.len();
         if cfg.buckets.is_empty() || cfg.buckets.iter().any(|&(h, w)| h == 0 || w == 0) {
@@ -123,64 +159,72 @@ impl MediaPlan {
                 cfg.weights.len()
             ));
         }
-        if cfg.clip_frames < 2 {
-            return Err("media plan: a clip of at least two frames (an image is one)".into());
+        if cfg.tiers.is_empty() || cfg.tiers.iter().any(|&t| t < 2) {
+            return Err(
+                "media plan: clip tiers of at least two frames each (an image is one)".into(),
+            );
         }
-        if cfg.world == 0 || cfg.global_batch == 0 || !cfg.global_batch.is_multiple_of(cfg.world) {
-            return Err(format!(
-                "media plan: a global batch of {} over {} ranks",
-                cfg.global_batch, cfg.world
-            ));
+        if cfg.world == 0 || cfg.global_batch == 0 {
+            return Err("media plan: at least one rank and a global batch".into());
         }
-        let local = cfg.global_batch / cfg.world;
+        let mut tiers = cfg.tiers.clone();
+        tiers.sort_unstable_by(|a, b| b.cmp(a));
+        tiers.dedup();
+        let table: HashMap<Key, usize> = cfg.batch.iter().map(|&(k, b)| (k, b as usize)).collect();
+        if table.values().any(|&b| b == 0) {
+            return Err("media plan: batch sizes of at least 1".into());
+        }
         let mut weights = cfg.weights.clone();
-        let keys: Vec<Option<(Medium, u32)>> = weights
+        let keys: Vec<Option<Key>> = weights
             .iter_mut()
             .zip(cfg.frames.iter().zip(&cfg.sizes))
             .map(|(w, (&frames, &size))| {
-                let medium = match frames {
-                    0 | 1 => Medium::Image,
-                    f if f >= cfg.clip_frames => Medium::Clip,
-                    _ => {
-                        // (a video shorter than the clip has no sample)
-                        *w = 0.0;
-                        return None;
+                let frames = if frames <= 1 {
+                    1
+                } else {
+                    match tiers.iter().find(|&&t| t <= frames) {
+                        Some(&t) => t,
+                        None => {
+                            // (a video shorter than every tier has no sample)
+                            *w = 0.0;
+                            return None;
+                        }
                     }
                 };
-                (*w > 0.0).then(|| (medium, nearest_bucket(size, &cfg.buckets)))
+                (*w > 0.0).then(|| Key {
+                    frames,
+                    bucket: nearest_bucket(size, &cfg.buckets),
+                })
             })
             .collect();
         let mut caps = HashMap::new();
+        let mut missing = std::collections::BTreeSet::new();
         for k in keys.iter().flatten() {
-            if caps.contains_key(k) {
-                continue;
+            match table.get(k) {
+                Some(&b) => {
+                    caps.insert(*k, b);
+                }
+                None => {
+                    missing.insert(*k);
+                }
             }
-            let (medium, b) = *k;
-            let cost = cost(medium, cfg.buckets[b as usize], cfg.clip_frames);
-            let fit = cfg.pixels / cost;
-            if fit == 0 {
-                let (h, w) = cfg.buckets[b as usize];
-                return Err(format!(
-                    "media plan: one {} in bucket {h}x{w} costs {cost} pixels ({} x {h} x {w}), over the pixel \
-                     budget of {} per rank",
-                    if medium == Medium::Image {
-                        "image"
-                    } else {
-                        "clip"
-                    },
-                    if medium == Medium::Image {
-                        1
-                    } else {
-                        cfg.clip_frames
-                    },
-                    cfg.pixels
-                ));
-            }
-            caps.insert(*k, fit.min(local) as usize);
+        }
+        if !missing.is_empty() {
+            let named: Vec<String> = missing
+                .iter()
+                .map(|k| {
+                    let (h, w) = cfg.buckets[k.bucket as usize];
+                    format!("({}, {h}, {w})", k.frames)
+                })
+                .collect();
+            return Err(format!(
+                "media plan: no batch size for the keys (frames, height, width) {}",
+                named.join(", ")
+            ));
         }
         if caps.is_empty() {
             return Err(
-                "media plan: no row is used (every weight 0, or every video shorter than a clip)"
+                "media plan: no row is used (every weight 0, or every video shorter than every tier)"
                     .into(),
             );
         }
@@ -193,7 +237,7 @@ impl MediaPlan {
                 shuffle: cfg.shuffle,
                 sampler: crate::Sampler::Whole,
                 aug_epoch_offset: 0,
-                draws: Default::default(),
+                draws: cfg.draws,
             },
         );
         Ok(MediaPlan {
@@ -202,6 +246,7 @@ impl MediaPlan {
             keys,
             caps,
             starts: Mutex::new(vec![0]),
+            carries: Mutex::new(vec![Arc::new(Carry::default())]),
             cache: Mutex::new(HashMap::new()),
         })
     }
@@ -210,23 +255,26 @@ impl MediaPlan {
         &self.cfg
     }
 
-    /// Row `r`'s medium and bucket (`None`: never used).
-    pub fn key(&self, r: u64) -> Option<(Medium, u32)> {
+    /// Row `r`'s key (`None`: never used).
+    pub fn key(&self, r: u64) -> Option<Key> {
         self.keys[r as usize]
     }
 
-    /// A rank's capacity for a (medium, bucket).
-    pub fn capacity(&self, medium: Medium, bucket: u32) -> Option<usize> {
-        self.caps.get(&(medium, bucket)).copied()
+    /// A key's batch size per rank (`None`: no row has it).
+    pub fn capacity(&self, key: Key) -> Option<usize> {
+        self.caps.get(&key).copied()
     }
 
-    /// The planned cost of one sample: frames x height x width of its bucket.
-    pub fn cost(&self, medium: Medium, bucket: u32) -> u64 {
-        cost(
-            medium,
-            self.cfg.buckets[bucket as usize],
-            self.cfg.clip_frames,
-        )
+    /// Every key a used row has, with its batch size, in key order.
+    pub fn used_keys(&self) -> Vec<(Key, usize)> {
+        let mut v: Vec<(Key, usize)> = self.caps.iter().map(|(k, b)| (*k, *b)).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The sample at stream position `p`: its row, use, epoch and draw keys.
+    pub fn item(&self, p: u64) -> Item {
+        self.plan.item(p)
     }
 
     /// The row and draw key of the sample at stream position `p`.
@@ -245,9 +293,13 @@ impl MediaPlan {
         self.plan.locate(p).0
     }
 
-    /// Epoch `e`'s samples: every one is delivered once, in its steps.
+    /// Epoch `e`'s samples: its own stream (`Wrap`: each delivered once, in its steps or, carried, in the next
+    /// epoch's; `Partial`: each in its steps), or under `Drop` the ones its steps deliver.
     pub fn epoch_samples(&self, e: u32) -> u64 {
-        self.plan.epoch_len(e)
+        match self.cfg.last {
+            Last::Drop => self.epoch(e).iter().map(MediaStep::real).sum(),
+            _ => self.plan.epoch_len(e),
+        }
     }
 
     /// Epoch `e`'s steps.
@@ -274,14 +326,26 @@ impl MediaPlan {
         }
     }
 
-    /// Global step `s`: its epoch and the step.
-    pub fn step(&self, s: u64) -> (u32, MediaStep) {
+    /// The epoch of global step `s`.
+    pub fn epoch_of_step(&self, s: u64) -> u32 {
         let mut e = 0;
         while self.epoch_first_step(e + 1) <= s {
             e += 1;
         }
+        e
+    }
+
+    /// Global step `s`: its epoch and the step.
+    pub fn step(&self, s: u64) -> (u32, MediaStep) {
+        let e = self.epoch_of_step(s);
         let k = s - self.epoch_first_step(e);
         (e, self.epoch(e)[k as usize].clone())
+    }
+
+    /// The medium of global step `s`.
+    pub fn medium(&self, s: u64) -> Medium {
+        let e = self.epoch_of_step(s);
+        self.epoch(e)[(s - self.epoch_first_step(e)) as usize].medium
     }
 
     /// Epoch `e`'s steps, planned (cached).
@@ -289,7 +353,15 @@ impl MediaPlan {
         if let Some(x) = self.cache.lock().unwrap().get(&e) {
             return x.clone();
         }
-        let steps = Arc::new(self.plan_epoch(e));
+        let carry = self.carry(e);
+        let (steps, out) = self.plan_epoch(e, &carry);
+        let steps = Arc::new(steps);
+        {
+            let mut cs = self.carries.lock().unwrap();
+            if cs.len() == e as usize + 1 {
+                cs.push(Arc::new(out));
+            }
+        }
         let mut c = self.cache.lock().unwrap();
         c.insert(e, steps.clone());
         if c.len() > KEEP {
@@ -302,40 +374,75 @@ impl MediaPlan {
         steps
     }
 
-    /// Plan epoch `e`: its batches in stream order, grouped into single-medium steps.
-    fn plan_epoch(&self, e: u32) -> Vec<MediaStep> {
+    /// What epoch `e` starts from: what the epochs before it left (empty unless `Last::Wrap`).
+    fn carry(&self, e: u32) -> Arc<Carry> {
+        loop {
+            let (k, have) = {
+                let cs = self.carries.lock().unwrap();
+                if let Some(c) = cs.get(e as usize) {
+                    return c.clone();
+                }
+                (cs.len() as u32 - 1, cs.last().unwrap().clone())
+            };
+            let (steps, out) = self.plan_epoch(k, &have);
+            let mut cs = self.carries.lock().unwrap();
+            if cs.len() as u32 == k + 1 {
+                cs.push(Arc::new(out));
+            }
+            drop(cs);
+            self.cache
+                .lock()
+                .unwrap()
+                .entry(k)
+                .or_insert(Arc::new(steps));
+        }
+    }
+
+    /// Plan epoch `e` from what the epoch before left: its batches in stream order, grouped into single-medium
+    /// steps, and what it leaves for the next.
+    fn plan_epoch(&self, e: u32, carry: &Carry) -> (Vec<MediaStep>, Carry) {
         let world = self.cfg.world as usize;
         let first = self.plan.epoch_start(e);
         let len = self.plan.epoch_len(e);
-        let mut queues: HashMap<(Medium, u32), Vec<u64>> = HashMap::new();
-        let mut pending: [Batches; 2] = Default::default();
+        let Carry {
+            mut queues,
+            mut pending,
+        } = carry.clone();
         let mut steps = Vec::new();
         let close = |medium: Medium, batches: Batches, steps: &mut Vec<MediaStep>| {
             steps.push(self.make_step(medium, batches));
         };
         for p in first..first + len {
             let (unit, _) = self.sample(p);
-            let key = self.keys[unit as usize].expect("a used row has a medium");
+            let key = self.keys[unit as usize].expect("a used row has a key");
             let q = queues.entry(key).or_default();
             q.push(p);
             if q.len() == self.caps[&key] {
                 let batch = std::mem::take(q);
-                let pend = &mut pending[key.0 as usize];
-                pend.push((key.1, batch));
+                let pend = &mut pending[key.medium() as usize];
+                pend.push((key, batch));
                 if pend.len() == world {
-                    close(key.0, std::mem::take(pend), &mut steps);
+                    close(key.medium(), std::mem::take(pend), &mut steps);
                 }
             }
         }
-        // The epoch's end: each bucket's queue as a partial batch, oldest first.
-        let mut left: Vec<((Medium, u32), Vec<u64>)> =
+        match self.cfg.last {
+            Last::Wrap => {
+                queues.retain(|_, q| !q.is_empty());
+                return (steps, Carry { queues, pending });
+            }
+            Last::Drop => return (steps, Carry::default()),
+            Last::Partial => {}
+        }
+        // The epoch's end: each key's queue as a partial batch, oldest first.
+        let mut left: Vec<(Key, Vec<u64>)> =
             queues.into_iter().filter(|(_, q)| !q.is_empty()).collect();
         left.sort_by_key(|(_, q)| q[0]);
-        for ((medium, bucket), q) in left {
-            let pend = &mut pending[medium as usize];
-            pend.push((bucket, q));
+        for (key, q) in left {
+            let pend = &mut pending[key.medium() as usize];
+            pend.push((key, q));
             if pend.len() == world {
-                close(medium, std::mem::take(pend), &mut steps);
+                close(key.medium(), std::mem::take(pend), &mut steps);
             }
         }
         // Each medium's last step, completed with fillers, the older first.
@@ -348,7 +455,7 @@ impl MediaPlan {
         for (medium, batches) in last {
             close(medium, batches, &mut steps);
         }
-        steps
+        (steps, Carry::default())
     }
 
     /// A step of `medium` from its batches (fewer than `world`: the rest are filler batches, repeating the last).
@@ -356,8 +463,8 @@ impl MediaPlan {
         let world = self.cfg.world as usize;
         let mut ranks: Vec<RankBatch> = batches
             .into_iter()
-            .map(|(bucket, ps)| {
-                let cap = self.caps[&(medium, bucket)];
+            .map(|(key, ps)| {
+                let cap = self.caps[&key];
                 let n = ps.len();
                 let slots = (0..cap)
                     .map(|i| Slot {
@@ -365,11 +472,7 @@ impl MediaPlan {
                         real: i < n,
                     })
                     .collect();
-                RankBatch {
-                    medium,
-                    bucket,
-                    slots,
-                }
+                RankBatch { key, slots }
             })
             .collect();
         while ranks.len() < world {
@@ -397,71 +500,83 @@ pub fn nearest_bucket(size: (u32, u32), buckets: &[(u32, u32)]) -> u32 {
     best.1
 }
 
-/// The planned cost of one sample of `medium` in a bucket: frames x height x width.
-fn cost(medium: Medium, (h, w): (u32, u32), clip_frames: u32) -> u64 {
-    let t = if medium == Medium::Image {
-        1
-    } else {
-        clip_frames as u64
-    };
-    t * h as u64 * w as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cfg(n: usize, world: u64) -> MediaConfig {
+    const TIERS: [u32; 3] = [81, 49, 17];
+
+    fn cfg(n: usize, world: u64, last: Last) -> MediaConfig {
+        let mut batch = Vec::new();
+        for b in 0..2 {
+            batch.push((
+                Key {
+                    frames: 1,
+                    bucket: b,
+                },
+                9,
+            ));
+            for (t, s) in TIERS.iter().zip([2, 3, 5]) {
+                batch.push((
+                    Key {
+                        frames: *t,
+                        bucket: b,
+                    },
+                    s,
+                ));
+            }
+        }
         MediaConfig {
             sizes: (0..n)
                 .map(|r| if r % 3 == 0 { (480, 832) } else { (832, 480) })
                 .collect(),
             frames: (0..n)
-                .map(|r| {
-                    if r % 4 == 0 {
-                        120
-                    } else if r % 7 == 0 {
-                        40
-                    } else {
-                        1
-                    }
+                .map(|r| match r % 4 {
+                    0 => 120,
+                    1 if r % 7 == 0 => 10,
+                    1 => 30 + (r % 40) as u32,
+                    _ => 1,
                 })
                 .collect(),
             weights: vec![1.0; n],
-            clip_frames: 81,
+            tiers: TIERS.to_vec(),
             buckets: vec![(480, 832), (832, 480)],
-            pixels: 81 * 480 * 832 * 2,
-            global_batch: 64 * world,
+            batch,
+            last,
             world,
             seed: 3,
             shuffle: crate::Shuffle::GLOBAL,
+            draws: Default::default(),
+            global_batch: 8,
         }
     }
 
-    #[test]
-    fn steps_are_single_medium_and_every_sample_once() {
-        for world in [1u64, 2, 3] {
-            let p = MediaPlan::new(cfg(301, world)).unwrap();
-            for e in 0..2 {
-                let a = p.epoch_first_step(e);
-                let b = p.epoch_first_step(e + 1);
-                let mut seen = Vec::new();
-                for s in a..b {
-                    let (se, st) = p.step(s);
-                    assert_eq!(se, e);
-                    assert_eq!(st.ranks.len(), world as usize);
-                    for rb in &st.ranks {
-                        assert_eq!(rb.medium, st.medium);
-                        let cost: u64 = rb.slots.len() as u64 * p.cost(rb.medium, rb.bucket);
-                        assert!(cost <= p.config().pixels);
-                        for sl in rb.slots.iter().filter(|s| s.real) {
-                            let (row, _) = p.sample(sl.position);
-                            assert_eq!(p.key(row), Some((rb.medium, rb.bucket)));
-                            seen.push(sl.position);
-                        }
-                    }
+    /// Every real slot of steps [a, b), and that each step is single-medium with batches of their key's size.
+    fn delivered(p: &MediaPlan, a: u64, b: u64) -> Vec<u64> {
+        let mut seen = Vec::new();
+        for s in a..b {
+            let (_, st) = p.step(s);
+            assert_eq!(st.ranks.len(), p.config().world as usize);
+            for rb in &st.ranks {
+                assert_eq!(rb.key.medium(), st.medium);
+                assert_eq!(Some(rb.slots.len()), p.capacity(rb.key));
+                for sl in rb.slots.iter().filter(|s| s.real) {
+                    let (row, _) = p.sample(sl.position);
+                    assert_eq!(p.key(row), Some(rb.key));
+                    seen.push(sl.position);
                 }
-                seen.sort_unstable();
+            }
+        }
+        seen.sort_unstable();
+        seen
+    }
+
+    #[test]
+    fn partial_delivers_every_sample_of_its_epoch_once() {
+        for world in [1u64, 2, 3] {
+            let p = MediaPlan::new(cfg(301, world, Last::Partial)).unwrap();
+            for e in 0..2 {
+                let seen = delivered(&p, p.epoch_first_step(e), p.epoch_first_step(e + 1));
                 let first = p.plan.epoch_start(e);
                 assert_eq!(
                     seen,
@@ -472,19 +587,72 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_over_the_budget_raises() {
-        let mut c = cfg(20, 1);
-        c.pixels = 81 * 480 * 832 - 1;
+    fn wrap_carries_leftovers_and_has_no_fillers() {
+        for world in [1u64, 2, 3] {
+            let p = MediaPlan::new(cfg(301, world, Last::Wrap)).unwrap();
+            let end = p.epoch_first_step(3);
+            let seen = delivered(&p, 0, end);
+            // (no filler anywhere, and every position delivered once, in order of the stream up to the carry)
+            let total: u64 = (0..end)
+                .map(|s| {
+                    let st = p.step(s).1;
+                    assert!(st.ranks.iter().all(|r| r.slots.iter().all(|x| x.real)));
+                    st.real()
+                })
+                .sum();
+            assert_eq!(total as usize, seen.len());
+            let mut d = seen.clone();
+            d.dedup();
+            assert_eq!(d.len(), seen.len());
+            // Epoch 1's steps hold some of epoch 0's samples: its carry.
+            let (a, b) = (p.epoch_first_step(1), p.epoch_first_step(2));
+            let e1 = delivered(&p, a, b);
+            assert!(e1.iter().any(|&q| p.epoch_of(q) == 0));
+            assert_eq!(p.epoch_samples(0), p.plan.epoch_len(0));
+        }
+    }
+
+    #[test]
+    fn drop_delivers_only_whole_steps_of_its_epoch() {
+        let p = MediaPlan::new(cfg(301, 2, Last::Drop)).unwrap();
+        for e in 0..2 {
+            let seen = delivered(&p, p.epoch_first_step(e), p.epoch_first_step(e + 1));
+            assert!(seen.iter().all(|&q| p.epoch_of(q) == e));
+            assert_eq!(seen.len() as u64, p.epoch_samples(e));
+            assert!(seen.len() as u64 <= p.plan.epoch_len(e));
+        }
+    }
+
+    #[test]
+    fn a_video_takes_its_longest_tier_and_shorter_ones_are_dropped() {
+        let p = MediaPlan::new(cfg(64, 1, Last::Wrap)).unwrap();
+        for r in 0..64u64 {
+            let f = p.config().frames[r as usize];
+            let want = if f <= 1 {
+                Some(1)
+            } else {
+                TIERS.iter().copied().find(|&t| t <= f)
+            };
+            assert_eq!(p.key(r).map(|k| k.frames), want, "row {r} of {f} frames");
+        }
+    }
+
+    #[test]
+    fn a_key_without_a_batch_size_raises() {
+        let mut c = cfg(64, 1, Last::Wrap);
+        c.batch.retain(|(k, _)| k.frames != 49);
         let e = MediaPlan::new(c).err().unwrap();
-        assert!(e.contains("over the pixel budget"), "{e}");
+        assert!(e.contains("no batch size") && e.contains("(49, "), "{e}");
     }
 
     #[test]
     fn a_fresh_plan_agrees_at_any_step() {
-        let p = MediaPlan::new(cfg(200, 2)).unwrap();
-        let q = MediaPlan::new(cfg(200, 2)).unwrap();
-        let s = p.epoch_first_step(2) - 1;
-        assert_eq!(q.step(s), p.step(s));
-        assert_eq!(q.step(3), p.step(3));
+        for last in [Last::Wrap, Last::Partial, Last::Drop] {
+            let p = MediaPlan::new(cfg(200, 2, last)).unwrap();
+            let q = MediaPlan::new(cfg(200, 2, last)).unwrap();
+            let s = p.epoch_first_step(2) - 1;
+            assert_eq!(q.step(s), p.step(s));
+            assert_eq!(q.step(3), p.step(3));
+        }
     }
 }

@@ -175,6 +175,9 @@ pub struct VideoConfig {
     pub buckets: Vec<(u32, u32, u32)>,
     /// Explicit bucket per video (index into `buckets`).
     pub sample_buckets: Option<Vec<u32>>,
+    /// Per bucket: its batch size per rank (a media plan's per-key table; at most `batch`, which sizes the
+    /// stream's slot numbering). Empty: every batch holds `batch` clips.
+    pub bucket_batch: Vec<usize>,
     /// Crop boxes [x0, y0, x1, y1] (source pixels): output that region of each frame (expanded to
     /// the output's aspect ratio) instead of the whole frame. Per video, or per unit (unit tables).
     pub crops: Option<Crops>,
@@ -326,6 +329,7 @@ impl VideoConfig {
             short: Short::Pad,
             buckets: Vec::new(),
             sample_buckets: None,
+            bucket_batch: Vec::new(),
             index_cache: true,
             index_builders: 4,
             cpu_decoders: 0,
@@ -1714,6 +1718,8 @@ pub struct VideoLane {
     /// The run of the join's shared groups ([`forebay_source::Feed::generation`]; 0 outside a join): its joined
     /// parts' keys.
     generation: u64,
+    /// Fed by a media plan ([`VideoLane::new_media`]): every slot of a batch is planned.
+    media: bool,
     jobs: Arc<JobQueue>,
     last_batch: Option<std::time::Instant>,
     cfg: VideoConfig,
@@ -1795,7 +1801,10 @@ struct Planned {
     span: f64,
 }
 
-type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
+/// A rank's clip stream: (index in the stream, planner item, bucket), in step order. A lane fed from outside
+/// ([`VideoLane::new_media`]) numbers its steps' slots `step * batch + slot`.
+pub type ClipFeed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
+type Feed = ClipFeed;
 
 /// Bytes of the pieces clips are read in through the disk cache: each piece is an entry, found again
 /// by later clips of its video (their byte ranges differ from epoch to epoch).
@@ -2276,7 +2285,17 @@ impl Sizes {
             .map(|&(f, h, w)| f as usize * 3 * (h * w) as usize)
             .max()
             .unwrap_or(0);
-        let out_bytes = cfg.batch * slot_bytes;
+        // (per-bucket batch sizes: the largest batch's bytes)
+        let out_bytes = if cfg.bucket_batch.is_empty() {
+            cfg.batch * slot_bytes
+        } else {
+            shapes
+                .iter()
+                .zip(&cfg.bucket_batch)
+                .map(|(&(f, h, w), &n)| n * f as usize * 3 * (h * w) as usize)
+                .max()
+                .unwrap_or(0)
+        };
         // Each batch holds an output buffer from creation (decoders write into it), so the pool bounds
         // batches in flight. Hybrid needs CPU items' batches far enough ahead to have slack: add the
         // lookahead's batches (at most 1 GiB more), else CPU workers find no item they can take.
@@ -3209,6 +3228,26 @@ impl VideoLane {
     /// A lane opened in a join (`join`): it takes its clips from the join's shared groups, never skips one, and
     /// reports its failed clips ([`forebay_source::Reports`]; `cfg.failures` must be `Policy::Report`).
     pub fn new_in(cfg: VideoConfig, join: Option<&dyn ClipJoining>) -> Result<Self> {
+        Self::open(cfg, join, None)
+    }
+
+    /// A lane whose clips come from `feed`, step by step (a media plan's clip steps of this rank): each step one
+    /// bucket, of `cfg.bucket_batch[bucket]` clips. It never skips a clip; a failed one is replaced by another of
+    /// its batch (`cfg.failures`).
+    pub fn new_media(cfg: VideoConfig, feed: ClipFeed) -> Result<Self> {
+        Self::open(cfg, None, Some(feed))
+    }
+
+    fn open(
+        cfg: VideoConfig,
+        join: Option<&dyn ClipJoining>,
+        media: Option<ClipFeed>,
+    ) -> Result<Self> {
+        if media.is_some() && cfg.gpu_pool_bytes > 0 {
+            return Err(Error::Other(
+                "video lane: a lane fed by a media plan has no GPU decoded pool".into(),
+            ));
+        }
         if join.is_some() && cfg.failures != forebay_source::example::Policy::Report {
             return Err(Error::Other(
                 "video lane: a lane in a join reports its failures".into(),
@@ -3465,8 +3504,10 @@ impl VideoLane {
             )
         };
         // (in a join, the groups every lane of the join shares)
-        let (feed, generation) = match join {
-            Some(j) => {
+        let media_fed = media.is_some();
+        let (feed, generation) = match (join, media) {
+            (_, Some(m)) => (m, 0),
+            (Some(j), None) => {
                 let groups = || ClipGroups {
                     items: own(),
                     batch: b,
@@ -3476,7 +3517,7 @@ impl VideoLane {
                 let generation = forebay_source::Feed::generation(&tap);
                 (tapped(tap, panicked.clone()), generation)
             }
-            None => (own(), 0),
+            (None, None) => (own(), 0),
         };
         // (the pool's read-ahead walks the same stream)
         let pool_uses = (pool_cap > 0)
@@ -3493,7 +3534,7 @@ impl VideoLane {
         let draws_mode = cfg.draws;
         let wcache = window.clone();
         let window_sched = window.as_ref().map(|(_, rc)| rc.scheduler().clone());
-        let no_skip = bucketed || window.is_some() || join.is_some();
+        let no_skip = bucketed || window.is_some() || join.is_some() || media_fed;
         let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2, frames_rx) = (
             sched.clone(),
             rows.clone(),
@@ -3505,6 +3546,7 @@ impl VideoLane {
             frames_free.clone(),
         );
         let shapes2 = shapes.clone();
+        let bucket_batch = cfg.bucket_batch.clone();
         let crops = Arc::new(cfg.crops.clone());
         let unit_clamp_io = cfg.unit_clamp.clone();
         let crop_jitter = cfg.crop_jitter;
@@ -3778,6 +3820,11 @@ impl VideoLane {
                     debug(format_args!("position {q}: skipped (read / plan failed)"));
                     continue;
                 }
+                // (this step's clips: its bucket's batch size, else the lane's)
+                let bb = bucket_batch
+                    .get(bucket as usize)
+                    .copied()
+                    .unwrap_or(b as usize);
                 if slot == 0 {
                     // New batch: its buffer, writable once the previous consumer released it.
                     let got = tokio::task::block_in_place(|| match (&ctx2, &pool2, &stream2) {
@@ -3825,28 +3872,24 @@ impl VideoLane {
                         bucket,
                         shape: shapes2[bucket as usize],
                         short: AtomicUsize::new(0),
-                        frame_index: Mutex::new(vec![
-                            -1;
-                            b as usize
-                                * shapes2[bucket as usize].0 as usize
-                        ]),
-                        crops: Mutex::new(vec![[f32::NAN; 4]; b as usize]),
+                        frame_index: Mutex::new(vec![-1; bb * shapes2[bucket as usize].0 as usize]),
+                        crops: Mutex::new(vec![[f32::NAN; 4]; bb]),
                         out_ptr: ptr,
                         out: Mutex::new(Some(out)),
                         writable,
                         copies: Mutex::new(Vec::new()),
-                        left: AtomicUsize::new(b as usize),
+                        left: AtomicUsize::new(bb),
                         fails: AtomicUsize::new(0),
-                        labels: Mutex::new(vec![-1; b as usize]),
-                        rows: Mutex::new(vec![0; b as usize]),
-                        units: Mutex::new(vec![0; b as usize]),
-                        positions: Mutex::new(vec![0; b as usize]),
-                        starts: Mutex::new(vec![f64::NAN; b as usize]),
-                        failed: Mutex::new(vec![false; b as usize]),
+                        labels: Mutex::new(vec![-1; bb]),
+                        rows: Mutex::new(vec![0; bb]),
+                        units: Mutex::new(vec![0; bb]),
+                        positions: Mutex::new(vec![0; bb]),
+                        starts: Mutex::new(vec![f64::NAN; bb]),
+                        failed: Mutex::new(vec![false; bb]),
                         skipped: AtomicUsize::new(std::mem::take(&mut skipped)),
                         end_position: AtomicU64::new(0),
                         audio: audio_buf,
-                        feat_len: Mutex::new(vec![vec![0; b as usize]; feat_buf.len()]),
+                        feat_len: Mutex::new(vec![vec![0; bb]; feat_buf.len()]),
                         feats: feat_buf,
                         hits: Mutex::new(Vec::new()),
                     }));
@@ -3884,7 +3927,7 @@ impl VideoLane {
                         .skipped
                         .fetch_add(std::mem::take(&mut skipped), Relaxed);
                 }
-                if slot + 1 == b as usize {
+                if slot + 1 == bb {
                     batch.end_position.store(q + 1, Relaxed);
                 }
                 {
@@ -3920,7 +3963,12 @@ impl VideoLane {
                     return;
                 }
                 slot += 1;
-                if slot == b as usize {
+                if slot
+                    == bucket_batch
+                        .get(bucket as usize)
+                        .copied()
+                        .unwrap_or(b as usize)
+                {
                     slot = 0;
                     step += 1;
                 }
@@ -3953,6 +4001,7 @@ impl VideoLane {
         };
         Ok(VideoLane {
             generation,
+            media: media_fed,
             panicked,
             window_sched,
             jobs,
@@ -4102,8 +4151,13 @@ impl VideoLane {
         // A failed clip is replaced, whole, by another example of the batch (forebay_source::example): its frames on
         // the lane stream (host: a copy), audio in the pinned buffer before its upload, features, and below its
         // label, row, unit, position, start, frame numbers, crop and fields.
-        let valid = self.epochs.valid(b.step);
         let failed = b.failed.lock().unwrap().clone();
+        // (fed by a media plan: every slot is the plan's, its fillers included)
+        let valid = if self.media {
+            failed.len() as u64
+        } else {
+            self.epochs.valid(b.step)
+        };
         let failures = forebay_source::example::failed_examples(&failed, valid as usize);
         let (subs, zeroed) = match forebay_source::example::settle(
             &failed,
@@ -4197,7 +4251,9 @@ impl VideoLane {
             .unwrap()
             .take()
             .ok_or_else(|| Error::Other("batch taken".into()))?;
-        let fshape = vec![self.cfg.batch as i64, frames as i64, 3, h as i64, w as i64];
+        // (the batch's clips: its bucket's batch size)
+        let nb = rows.len();
+        let fshape = vec![nb as i64, frames as i64, 3, h as i64, w as i64];
         let field_idx: &[u64] = if self.cfg.fields_by_unit {
             &units
         } else {
@@ -4209,7 +4265,7 @@ impl VideoLane {
                 // done).
                 let audio = match (&cu.audio_pool, &b.audio, self.audio_shape) {
                     (Some(pool), Some(region), Some((c, n))) => {
-                        let bytes = self.cfg.batch * c as usize * n * 4;
+                        let bytes = nb * c as usize * n * 4;
                         let mut dst = pool.get(&cu.stream)?;
                         // SAFETY: the region holds `bytes` floats written by the sessions (every
                         // slot written or zero-filled) and stays alive in `inflight` until the
@@ -4252,7 +4308,7 @@ impl VideoLane {
                         dst,
                         pool,
                         cu.stream.clone(),
-                        vec![self.cfg.batch as i64, c as i64, n as i64],
+                        vec![nb as i64, c as i64, n as i64],
                         DType::F32,
                         ready.clone(),
                         ordinal,
@@ -4282,7 +4338,7 @@ impl VideoLane {
                             region.clone(),
                             0,
                             free,
-                            vec![self.cfg.batch as i64, c as i64, n as i64],
+                            vec![nb as i64, c as i64, n as i64],
                             DType::F32,
                         )?))
                     }
@@ -4309,9 +4365,9 @@ impl VideoLane {
         let lens = std::mem::take(&mut *b.feat_len.lock().unwrap());
         let mut feats = Vec::with_capacity(b.feats.len());
         for (k, ((region, f), len)) in b.feats.iter().zip(&self.cfg.feats).zip(lens).enumerate() {
-            let mut shape = vec![self.cfg.batch as i64, f.rows as i64];
+            let mut shape = vec![nb as i64, f.rows as i64];
             shape.extend(&f.shape);
-            let bytes = self.cfg.batch * f.rows * f.row_bytes;
+            let bytes = nb * f.rows * f.row_bytes;
             let t = match &mut self.cuda {
                 Some(cu) => {
                     // One H2D of the batch's pinned windows (released once the copy is done).

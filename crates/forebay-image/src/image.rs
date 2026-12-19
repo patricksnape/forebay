@@ -641,6 +641,9 @@ pub struct ImageConfig {
     pub buckets: Vec<(u32, u32)>,
     /// Bucket of each row (index into `buckets`).
     pub sample_buckets: Option<Arc<Vec<u32>>>,
+    /// Per bucket: its batch size per rank, for a lane fed by a media plan (its groups are its image steps, each
+    /// one bucket of that many images, every slot planned; `batch` is the largest). Empty: not fed by one.
+    pub bucket_batch: Vec<usize>,
     /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
@@ -697,6 +700,7 @@ impl ImageConfig {
             crop: CropMode::RandomResized,
             buckets: Vec::new(),
             sample_buckets: None,
+            bucket_batch: Vec::new(),
             blob: "image".into(),
             tuning: Default::default(),
         }
@@ -4552,6 +4556,8 @@ where
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
         let draws_mode = cfg.draws;
         let out_size = cfg.size;
+        let bucket_batch_io = cfg.bucket_batch.clone();
+        let (sample_buckets_io2, buckets_io2) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
         let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
         let failures = cfg.failures;
@@ -4564,9 +4570,12 @@ where
             let ok_len = cfg.sample_buckets.as_ref().is_some_and(|b| {
                 b.len() as u64 == n && b.iter().all(|&x| (x as usize) < cfg.buckets.len())
             });
-            if planner.model.window.is_none() || clips.is_some() || !ok_len {
+            let media = !cfg.bucket_batch.is_empty();
+            if (planner.model.window.is_none() && !media) || clips.is_some() || !ok_len {
                 return Err(Error::Other(
-                    "image buckets: need a window plan, item mode and one bucket per row".into(),
+                    "image buckets: need a window plan (or a media plan's groups), item mode and one bucket per \
+                     row"
+                        .into(),
                 ));
             }
         }
@@ -5187,6 +5196,8 @@ where
                 // deterministic for the same failures), except beside other sources, where an
                 // unreadable item keeps its slot and is reported as failed.
                 let report = matches!(failures, forebay_source::example::Policy::Report);
+                // Fed by a media plan: each group is one step of its own size and bucket, every slot kept.
+                let media = !bucket_batch_io.is_empty();
                 let span = (group * batch) as u64;
                 // Stage 1 (sequential): plan each group and reserve its read bytes in order, one
                 // permit per item (returned when that item's batch has decoded). Concurrent
@@ -5204,6 +5215,7 @@ where
                     async move {
                         // `group` successive groups from the feed, each use with its index in this rank's stream.
                         let mut items: Vec<(u64, RowUse)> = Vec::with_capacity(span as usize);
+                        let mut sizes: Vec<usize> = Vec::with_capacity(group);
                         for k in 0..group {
                             let h = match feed.take_group() {
                                 Ok(h) => h,
@@ -5214,6 +5226,7 @@ where
                             };
                             let g: &Group<RowSelection> = h.borrow();
                             let from = if k == 0 { skip } else { 0 };
+                            sizes.push(g.slots);
                             let q0 = g.step * batch as u64;
                             items.extend(
                                 g.selection.uses[from..]
@@ -5245,15 +5258,15 @@ where
                             .iter()
                             .map(|&u| all.as_mut().and_then(|p| p.split(u as usize)))
                             .collect();
-                        Some(((items, reqs, permits), (feed, 0)))
+                        Some(((items, reqs, permits, sizes), (feed, 0)))
                     }
                 });
                 let reads = planned
-                    .map(|(items, reqs, permits)| {
+                    .map(|(items, reqs, permits, sizes)| {
                         let sched = sched2.clone();
                         async move {
                             let bufs = sched.read_many(reqs).await;
-                            (items, bufs, permits)
+                            (items, bufs, permits, sizes)
                         }
                     })
                     .buffered(lookahead.div_ceil(group).max(1) + usize::from(group > 1));
@@ -5264,7 +5277,12 @@ where
                 // Consecutive failed reads: skip + shift would otherwise read an unreadable dataset
                 // forever. A run this long with no success means reading cannot succeed.
                 let (mut run, give_up) = (0usize, (64 * batch).max(1024));
-                while let Some((items, bufs, permits)) = reads.next().await {
+                // (fed by a media plan: the sizes of the steps read, in order)
+                let mut step_sizes: std::collections::VecDeque<usize> = Default::default();
+                while let Some((items, bufs, permits, sizes)) = reads.next().await {
+                    if media {
+                        step_sizes.extend(sizes);
+                    }
                     for (((q, it), buf), permit) in items.into_iter().zip(bufs).zip(permits) {
                         match buf {
                             Ok(b) if !injected_fail(it.row) => {
@@ -5273,10 +5291,10 @@ where
                             }
                             // Beside other sources an unreadable item keeps its slot and fails there: the
                             // join resolves it in every source.
-                            Ok(_) if report => good.push_back((q, it, None, permit)),
+                            Ok(_) if report || media => good.push_back((q, it, None, permit)),
                             Ok(_) => skipped += 1,
                             Err(e) => {
-                                if report {
+                                if report || media {
                                     good.push_back((q, it, None, permit));
                                 } else {
                                     skipped += 1;
@@ -5291,7 +5309,20 @@ where
                             }
                         }
                     }
-                    while good.len() >= batch {
+                    loop {
+                    // (this step's images: a media plan's step is its own size)
+                    let batch = if media {
+                        match step_sizes.front() {
+                            Some(&n) => n,
+                            None => break,
+                        }
+                    } else {
+                        batch
+                    };
+                    if good.len() < batch {
+                        break;
+                    }
+                    step_sizes.pop_front();
                     let taken: Vec<_> = good.drain(..batch).collect();
                     let end_position = taken.last().unwrap().0 + 1;
                     let Ok(staging) = tokio::task::block_in_place(|| free_rx.take()) else {
@@ -5342,7 +5373,11 @@ where
                         jpeg_slots: Mutex::new(Vec::new()),
                         jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
-                        out: out_size,
+                        // (a media plan's step: its bucket's size, the bucket of its first row)
+                        out: match (&sample_buckets_io2, items.first()) {
+                            (Some(sb), Some(it)) if media => buckets_io2[sb[it.row as usize] as usize],
+                            _ => out_size,
+                        },
                     });
                     for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
                         let job = Job {
@@ -5662,7 +5697,7 @@ impl ImageLane {
     /// in `b.zeroed` instead (every frame of a zeroed clip).
     fn substitutes(&self, b: &Batch, failed: &[bool]) -> Result<Option<Vec<usize>>> {
         use forebay_source::example::{Resolution, settle};
-        let valid = self.planner.valid(b.step) as usize;
+        let valid = self.valid(b) as usize;
         let t = self.clip_frames(b);
         let per_example: Vec<bool> = failed.chunks(t).map(|f| f.iter().any(|&x| x)).collect();
         match settle(&per_example, valid, self.cfg.failures, "image lane", b.step)? {
@@ -5724,6 +5759,16 @@ impl ImageLane {
     }
 
     /// Image slots per example: a clip's frames, else 1.
+    /// The batch's real examples: every slot of a media plan's step (its fillers are the plan's), else the
+    /// plan's count for its step.
+    fn valid(&self, b: &Batch) -> u64 {
+        if self.cfg.bucket_batch.is_empty() {
+            self.planner.valid(b.step)
+        } else {
+            b.rows.len() as u64
+        }
+    }
+
     fn clip_frames(&self, b: &Batch) -> usize {
         match &self.cfg.clips {
             Some(c) if c.frames > 0 && !b.units.is_empty() => c.frames as usize,
@@ -6238,7 +6283,7 @@ impl ImageLane {
         let fields = forebay_runtime::device::field_tensors(
             &self.cfg.fields,
             &rows,
-            self.field_valid(self.planner.valid(b.step)),
+            self.field_valid(self.valid(&b)),
             &self.field_shape(rows.len()),
             Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
         )?;
@@ -6301,7 +6346,7 @@ impl ImageLane {
         let loaded: Vec<u64> = b.sizes.iter().map(|s| s.load(Relaxed)).collect();
         let loaded = forebay_source::example::gather(&loaded, ex);
         self.planner.delivered(b.step);
-        let valid = self.planner.valid(b.step);
+        let valid = self.valid(b);
         // Items: the crop and flip each image drew, replayed from its size and draw key (the decode threads drew the
         // same: the draws depend only on them) for the batch's output size, so the batch carries them.
         // Each item's size is the one its decode read from the header (the manifest's when it was not read).

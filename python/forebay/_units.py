@@ -68,14 +68,16 @@ class Rows:
 
 @dataclass(frozen=True)
 class Clips:
-    """Clips of `frames` frames at `stride`, per row or per span of `within`.
+    """Clips of `frames` frames at `stride` (or at `fps`), per row or per span of `within`.
 
-    Each span gets `per_row` clips placed by `placement`, cropped to the box `crop` or cut into `views`.
+    Each span gets `per_row` clips placed by `placement`, cropped to the box `crop` or cut into `views`. `frames`
+    may be a tuple of frame-count tiers (a media plan's, `forebay._media`): each video's clip has the longest tier
+    its frames hold at the clip's spacing, and a video shorter than every tier is not used.
 
     Raises:
-        ValueError: A count is below 1, or both `crop` and `views` are given."""
+        ValueError: A count is below 1, both `crop` and `views` are given, or both `stride` and `fps`."""
 
-    frames: int
+    frames: int | tuple[int, ...]
     stride: int = 1
     per_row: int = 1
     placement: Placement = Placement.RANDOM
@@ -83,12 +85,34 @@ class Clips:
     crop: str | None = None
     views: ThreeCrop | CentreCrop | None = None
     column: str = "media"
+    #: Frames at this rate, whatever each video's own (`None`: at `stride`).
+    fps: float | None = None
 
     def __post_init__(self) -> None:
-        if self.frames < 1 or self.stride < 1 or self.per_row < 1:
+        if min(self.tiers) < 1 or self.stride < 1 or self.per_row < 1:
             raise ValueError(f"Clips(frames={self.frames}, stride={self.stride}, per_row={self.per_row}): at least 1")
         if self.crop is not None and self.views is not None:
             raise ValueError("Clips: give crop= (a box per span) or views= (boxes per clip), not both")
+        if self.fps is not None and (self.stride != 1 or self.fps <= 0):
+            raise ValueError(f"Clips(fps={self.fps}): a positive rate, without stride=")
+
+    @property
+    def tiers(self) -> tuple[int, ...]:
+        """The clip's frame counts, longest first (one for a fixed count)."""
+        f = self.frames
+        return tuple(sorted(set(f), reverse=True)) if isinstance(f, tuple) else (f,)
+
+    def frames_held(self, frames: Any, fps: Any) -> Any:
+        """The frames a clip at this spacing can take from videos of `frames` frames at `fps` (arrays).
+
+        A clip of `n` frames fits when its last frame falls on or before the video's: `(n - 1) * stride <=
+        frames - 1`, or `(n - 1) / self.fps <= (frames - 1) / fps` (the video engine's rule)."""
+        f = np.asarray(frames, np.float64)
+        if self.fps is None:
+            held = np.floor((f - 1) / self.stride) + 1
+        else:
+            held = np.floor((f - 1) * self.fps / np.maximum(np.asarray(fps, np.float64), 1e-9) + 1e-9) + 1
+        return np.where(f >= 1, held, 0).astype(np.int64)
 
 
 def box_columns(crop: str) -> tuple[str, ...]:
@@ -164,7 +188,10 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> UnitTable:
     st: list[float] = []
     en: list[float] = []
     box: list[tuple[float, float, float, float]] = []
-    span_frames = clips.frames * clips.stride
+    if len(clips.tiers) > 1:
+        raise ValueError("unit_table: frame-count tiers are a media plan's (forebay._media)")
+    frames = clips.tiers[0]
+    span_frames = frames * clips.stride
     for i, (r, a, b) in enumerate(zip(row.tolist(), start.tolist(), end.tolist())):
         views = (_view_boxes(clips.views, int(sizes[0][r]), int(sizes[1][r])) if clips.views is not None
                  and sizes is not None else [crops[i] if crops is not None else None])
@@ -176,7 +203,7 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> UnitTable:
             avg = (n - span_frames + 1) / clips.per_row
             offs = [int(k * avg + avg / 2) if n > span_frames - 1 else 0 for k in range(clips.per_row)]
             # (exactly the clip: no slack to draw a start in)
-            spans = [(a + o / f, a + (o + (clips.frames - 1) * clips.stride + 1) / f) for o in offs]
+            spans = [(a + o / f, a + (o + (frames - 1) * clips.stride + 1) / f) for o in offs]
         else:
             spans = [(a, b)] * clips.per_row
         for s0, s1 in spans:

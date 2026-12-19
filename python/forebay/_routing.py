@@ -42,6 +42,8 @@ class Unit(Enum):
     BOXES = "Boxes"
     GRID = "Grid"
     TOKEN_WINDOWS = "TokenWindows"
+    MEDIA = "Media"
+    """A media plan's sample (`forebay._media`): an image row, or a clip of a video row."""
 
 
 class Engine(Enum):
@@ -77,6 +79,8 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.AUDIO, Unit.SPANS): Engine.AUDIO,
     (Content.AUDIO, Unit.CLIPS): Engine.VIDEO,  # (a clip's sound: the video engine reads it with the clip)
     (Content.VIDEO, Unit.CLIPS): Engine.VIDEO,
+    (Content.IMAGE, Unit.MEDIA): Engine.IMAGE,  # (a media plan's image steps)
+    (Content.VIDEO, Unit.MEDIA): Engine.VIDEO,  # (a media plan's clip steps)
     (Content.TOKENS, Unit.TOKEN_WINDOWS): Engine.TOKENS,
     (Content.VOLUME, Unit.BOXES): Engine.BOXES,
     (Content.ARRAY, Unit.GRID): Engine.BOXES,
@@ -102,6 +106,10 @@ JOINS: dict[Unit, frozenset[Engine]] = {
     Unit.BOXES: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
     Unit.GRID: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
 }
+
+#: Engines that take turns over one plan, by unit: each step is one engine's (a media plan's image steps are the
+#: image engine's and its clip steps the video engine's), so their branches alternate rather than join.
+ALTERNATES: dict[Unit, frozenset[Engine]] = {Unit.MEDIA: frozenset({Engine.IMAGE, Engine.VIDEO})}
 
 #: Joined engines that plan their own storage-window reads: they take no window plan shared by a join.
 OWN_WINDOWS: frozenset[Engine] = frozenset({Engine.AUDIO, Engine.VIDEO})
@@ -150,7 +158,12 @@ class Route:
     @property
     def joined(self) -> bool:
         """Whether the route runs several engines as one native join."""
-        return len(self.branches) > 1
+        return len(self.branches) > 1 and not self.alternating
+
+    @property
+    def alternating(self) -> bool:
+        """Whether the route's engines take turns, step by step (a media plan's)."""
+        return self.unit in ALTERNATES
 
 
 def sources(pipe: Pipeline) -> list[Source]:
@@ -166,7 +179,9 @@ def sources(pipe: Pipeline) -> list[Source]:
 
     images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
     fn = pipe._python.fn if pipe._python is not None else None
-    if pipe._video is not None or any(im.clips is not None for im in images):
+    if pipe._media is not None:
+        unit = Unit.MEDIA
+    elif pipe._video is not None or any(im.clips is not None for im in images):
         unit = Unit.CLIPS
     elif pipe._patches is not None:
         unit = Unit.BOXES
@@ -184,9 +199,9 @@ def sources(pipe: Pipeline) -> list[Source]:
     if isinstance(fn, Windowed):
         out.append(Source(Content.ARRAY, (), Unit.GRID))  # (its array is not a dataset column)
     for vd in ([pipe._video] if pipe._video is not None else []) + list(pipe._more_videos):
-        out.append(Source(Content.VIDEO, (vd.column,), Unit.CLIPS))
-    out.extend(Source(Content.IMAGE, (im.column,), Unit.CLIPS if im.clips is not None else Unit.ROWS)
-               for im in images)
+        out.append(Source(Content.VIDEO, (vd.column,), unit if unit is Unit.MEDIA else Unit.CLIPS))
+    out.extend(Source(Content.IMAGE, (im.column,), unit if unit is Unit.MEDIA else
+                      Unit.CLIPS if im.clips is not None else Unit.ROWS) for im in images)
     if pipe._tensors:
         out.append(Source(Content.TENSOR, tuple(t[0] for t in pipe._tensors), unit))
     if pipe._audio is not None:
@@ -239,6 +254,12 @@ def route(pipe: Pipeline) -> Route:
     if Engine.VIDEO in {b.engine for b in branches} and not any(s.content is Content.VIDEO for s in srcs):
         raise ValueError("forebay: a clip's audio and tensor columns are read with its video: add .video(...) "
                          "first, or read the image clips alone")
+    if unit in ALTERNATES:
+        others = [b for b in branches if b.engine not in ALTERNATES[unit] or len(b.sources) > 1]
+        if others or len(branches) > len(ALTERNATES[unit]):
+            raise ValueError(f"forebay: a media plan's steps are read by one image and one video source; "
+                             f"{' + '.join(_what(s) for b in branches for s in b.sources)} cannot take turns")
+        return Route(unit, tuple(branches))
     if len(branches) > 1:
         joinable = JOINS.get(unit, frozenset())
         missing = [b for b in branches if b.engine not in joinable]

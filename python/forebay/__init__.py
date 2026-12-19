@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
     from forebay._decode import Decoded
     from forebay._forebay import CpuPool
+    from forebay._media import MediaPlan
     from forebay._outputs import Output
     from forebay.annotations import Attributes
     from forebay.resources import Resources
@@ -1705,6 +1706,9 @@ class Pipeline:
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
     _failed_step: FailedStep = FailedStep.RAISE
+    #: A media plan whose image and clip steps the image and video engines take turns to deliver
+    #: (`forebay._media.pipeline`).
+    _media: MediaPlan | None = None
     #: Run-time state: iteration progress (step, position, stats) and caches derived from this
     #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder method
     #: derives (dataclasses.replace) starts with its own: it neither resumes at the parent's progress
@@ -2103,6 +2107,10 @@ class Pipeline:
                     owned.setdefault(K.length_of(feat[0]), f"the lengths of tensor {feat[0]!r} (forebay.keys.length_of)")
         if self._audio is not None:
             add(K.AudioKey)
+        if self._media is not None:
+            from forebay._media import MediaKey
+
+            add(MediaKey)
         if self._patches is not None:
             add(K.PatchKey)
         if self._tokens is not None:
@@ -3792,7 +3800,7 @@ class Pipeline:
         fails: collections.deque[int] = self._state["_fails"]
         # (the python stage and the window lane count their own: a python stage's output may not be a dict)
         route = self._route()
-        own = not route.joined and route.engine is _routing.Engine.ROWS
+        own = len(route.branches) == 1 and route.engine is _routing.Engine.ROWS
         # (list fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders): gathered natively by
         # its delivered rows here, on the consumer's side, overlapping the next batch's assembly; the native lanes
         # and the joins deliver them already)
@@ -4554,7 +4562,8 @@ class Pipeline:
             return planner[0]
 
         p = self.plan
-        if p.last is Last.DROP and p.window is None and p.weights is None and p.where is None and p.epoch_size is None:
+        if p.last is Last.DROP and p.window is None and p.weights is None and p.where is None and p.epoch_size is None \
+                and self._media is None:
             rows = int(get().len)
             if rows < p.global_batch_size:
                 raise ValueError(f"Plan(last=forebay.Last.DROP): an epoch of {rows} items holds no whole batch of {p.global_batch_size}")
@@ -4804,6 +4813,9 @@ class Pipeline:
         route = self._route()
         if route.joined:
             yield from self._timed(self._pipelined(lambda p: p._iter_joined(lanes)), lanes, n_of)
+            return
+        if route.alternating:
+            yield from self._timed(self._pipelined(lambda p: p._iter_media(lanes)), lanes, n_of)
             return
         E = _routing.Engine
         engine = route.engine
@@ -5325,8 +5337,8 @@ class Pipeline:
             self._propose(step + 1, end_position)
             yield step, batch
 
-    def _video_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
-                    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+    def _video_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None,
+                    media: _forebay.MediaFeed | None = None) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
         """The video lane and its batches: `of(lane.next())` is `(step, batch, end position)`.
 
         `feed`: the lane is one camera of a join, which takes its clips from the shared feed and reports its failed
@@ -5338,7 +5350,8 @@ class Pipeline:
         per_unit = self.unit_attributes() is not None
         lane_fields = _lane_fields(self, by_unit=per_unit)
         lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit,
-                                  failed_step=self._failed_step.value, report_failures=feed is not None, feed=feed)
+                                  failed_step=self._failed_step.value, report_failures=feed is not None, feed=feed,
+                                  media=media)
         lanes.append(lane)
 
         def of(got: Any) -> tuple[int, Batch, int]:
@@ -5923,6 +5936,8 @@ class Pipeline:
 
         Returns:
             `(first, end)`, where `end` is not part of the epoch."""
+        if self._media is not None:
+            return self._media.epoch_bounds(epoch)
         if "_planner" not in self._state:
             self._state["_planner"] = self._planner()
         pl = self._state["_planner"]
@@ -5952,6 +5967,8 @@ class Pipeline:
 
         Its real samples: a `Last.PARTIAL` end's padding, a `Last.DROP` end's dropped samples and a budget plan's
         filler batches left out. Read from the plan alone."""
+        if self._media is not None:
+            return self._media.samples(epoch)
         if "_planner" not in self._state:
             self._state["_planner"] = self._planner()
         return int(self._state["_planner"].epoch_samples(epoch))
@@ -6191,6 +6208,8 @@ class Pipeline:
         route = self._route()
         if route.joined:
             return self._plan_view_lanes(steps, start, shuffle)
+        if route.alternating:
+            raise ValueError("plan_view: a media plan's steps are its own view (forebay._media.MediaPlan.view)")
         engine = route.engine
         if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import plan_view_python
@@ -6317,6 +6336,39 @@ class Pipeline:
         self._state["ceiling"] = res
         return res
 
+    def _iter_media(self, lanes: list[_Lane]) -> _Gen:
+        """A media plan's steps: each from the image engine (its image steps) or the video engine (its clip steps).
+
+        Both engines run ahead on their own steps; each step's batch is taken from the engine of its medium, with
+        the plan's medium, frames, per-sample epochs, real slots and weights."""
+        from forebay._media import MediaKey
+
+        mp = self._media
+        assert mp is not None and self._image is not None and self._video is not None
+        native, rank, s = mp._native, self.plan.rank, self._start_step
+        used = {f for f, _, _ in native.used_keys()}
+        lane_of: dict[int, tuple[Any, Callable[[Any], tuple[int, Batch, int]]]] = {}
+        if 1 in used:
+            lane_of[0] = self._image_lane(lanes, media=_forebay.MediaFeed(native, 0, rank, s))
+        if used - {1}:
+            lane_of[1] = self._video_lane(lanes, media=_forebay.MediaFeed(native, 1, rank, s))
+        key = VideoKey.VIDEO.value
+        while True:
+            medium, frames, real, weight = native.rank_step(s, rank)
+            lane, of = lane_of[medium]
+            _, batch, _ = of(lane.next())
+            if medium == 0:
+                img = batch.pop(self._image.column)
+                batch[key] = self._lib.bytes_as(img, "uint8", (1, *img.shape[1:]))  # (a one-frame clip each)
+            batch[Meta.EPOCH.value] = np.asarray(native.epochs(batch[Meta.POSITION.value]), np.int64)
+            batch[MediaKey.MEDIUM.value] = medium
+            batch[MediaKey.FRAMES.value] = frames
+            batch[MediaKey.REAL.value] = np.asarray(real, bool)
+            batch[MediaKey.WEIGHT.value] = batch[MediaKey.REAL.value] * weight
+            self._propose(s + 1)
+            yield s, batch
+            s += 1
+
     def _iter_image(self, lanes: list[_Lane]) -> _Gen:
         """The image lane's batches."""
         lane, batch_of = self._image_lane(lanes)
@@ -6325,8 +6377,8 @@ class Pipeline:
             self._propose(step + 1, end_position)
             yield step, batch
 
-    def _image_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
-                    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+    def _image_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None,
+                    media: _forebay.MediaFeed | None = None) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
         """The image lane (appended to `lanes`) and the function that turns its `next()` into a step's batch.
 
         The function returns the step, its batch and the stream position after it. `feed`: the lane takes its groups
@@ -6359,7 +6411,7 @@ class Pipeline:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane_fields = _lane_fields(self)
         lane = _forebay.ImageLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                  report_failures=feed is not None, feed=feed)
+                                  report_failures=feed is not None, feed=feed, media=media)
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
 
@@ -6408,7 +6460,7 @@ class Pipeline:
             }
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
-            if im.buckets:
+            if im.buckets and media is None:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
                 batch[ImageKey.IMAGE_SIZE.value] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))

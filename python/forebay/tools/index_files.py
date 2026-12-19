@@ -157,7 +157,8 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
                     raise ValueError(f"files[{c!r}].path: its field {k!r} is already a column of the table")
                 cols[k] = v
     # Video file columns (local): forebay's media index per file as a sidecar `<column>_index`
-    # (under the dataset directory), the first video column's planner columns (duration, fps, ...).
+    # (under the dataset directory), the first video column's planner columns (duration, fps, ...). A row without
+    # a video (None: an image row of a dataset of both) has no index, and keeps the table's own planner values.
     files = dict(files)
     if "://" not in dataset_uri:
         first_video = True
@@ -165,12 +166,18 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
             vals = [v for v in cols[c] if isinstance(v, str)]
             if vals and all(v.lower().endswith(VIDEO_EXT) for v in vals) and f"{c}_index" not in cols:
                 root = files[c].root or dataset_uri
-                idx = _media_indexes(dataset_uri, [_resolve(v, root) for v in cols[c]], c)
+                at = [i for i, v in enumerate(cols[c]) if isinstance(v, str)]
+                got = _media_indexes(dataset_uri, [_resolve(cols[c][i], root) for i in at], c)
+                idx: dict[str, list[Any]] = {k: [None] * n for k in got}
+                for k, vv in got.items():
+                    for i, x in zip(at, vv):
+                        idx[k][i] = x
                 cols[f"{c}_index"] = idx.pop("media_index")
                 files[f"{c}_index"] = File()
                 if first_video:
                     for k, vv in idx.items():
-                        cols.setdefault(k, vv)
+                        mine = cols.get(k)
+                        cols[k] = vv if mine is None else [x if v is None else v for v, x in zip(mine, vv)]
                     first_video = False
     # Image file columns (local): the first one's `width` and `height` from each file's header, so batches report
     # the crop and flip each sample drew (`batch["crop"]`) and short-edge / bucket planning has the sizes.

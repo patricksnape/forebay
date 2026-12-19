@@ -12,6 +12,9 @@ All notable changes to forebay are recorded here. The format follows
 - `Pipeline.video(buckets=)` works with several video columns (cameras): every camera of a clip is batched at the
   first camera's bucket of it (the one nearest the first camera's aspect ratio, or `bucket_of=`), so each step holds
   one bucket in every camera. Give `buckets=` and `bucket_of=` on the first `.video()` only.
+- `forebay.index.table` indexes a video column with empty rows (`None`): a dataset of image rows and video rows
+  keeps each video's planner columns (`frames`, `fps`, `width`, `height`, `duration`) on its own rows and the table's
+  values on the others.
 - `Pipeline.audio` combines with the image, tensor, decoded and raw byte columns of its rows (`.image`,
   `.tensor`, `.lane`, `.raw_bytes`), and audio windows (`.audio(seconds=)`) with their rows' tensor, decoded and
   raw byte columns: a clip that fails is replaced, whole, in every source at once, on the CPU or the GPU. Beside
