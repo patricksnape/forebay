@@ -1903,7 +1903,7 @@ pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) ->
 
 /// (step, frames, audio, labels, rows, positions, starts, meta, labels on the GPU (None on the CPU)): labels, rows
 /// and positions as int64 buffers, starts as float64.
-type NextClips<'py> = (
+pub(crate) type NextClips<'py> = (
     u64,
     LaneTensor,
     Option<LaneTensor>,
@@ -1919,7 +1919,7 @@ type NextClips<'py> = (
 /// (decode failures, items skipped, ((slot, source slot) replacements, zeroed slots), end position, bucket, short,
 /// frame index [B * T] (int64), crop rects (float32 x4), plan unit per clip (int64), feature windows and their rows
 /// per clip (int64), epochs (int64), real clips in the batch).
-type ClipMeta<'py> = (
+pub(crate) type ClipMeta<'py> = (
     usize,
     usize,
     Settled,
@@ -2674,7 +2674,7 @@ impl VideoPlanner {
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    lane: Unattached<Mutex<Option<VLane>>>,
+    pub(crate) lane: Unattached<Mutex<Option<VLane>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -2689,7 +2689,7 @@ impl VideoLane {
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false, failed_step="raise",
-        report_failures=false))]
+        report_failures=false, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2754,6 +2754,7 @@ impl VideoLane {
         fields_by_unit: bool,
         failed_step: &str,
         report_failures: bool,
+        feed: Option<Bound<'_, crate::join::JoinFeed>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -2822,7 +2823,15 @@ impl VideoLane {
         cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
-        let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
+        let shared = crate::join::shared(feed.as_ref(), report_failures)?;
+        let lane = py
+            .detach(|| {
+                VLane::new_in(
+                    cfg,
+                    shared.map(|j| j as &dyn forebay_video::video::ClipJoining),
+                )
+            })
+            .map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
             lane: Unattached::new(Mutex::new(Some(lane))),
@@ -2858,41 +2867,7 @@ impl VideoLane {
     /// Next batch: (step, frames GpuTensor, labels, rows, positions, clip starts, failures).
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextClips<'py>> {
         let b = open_lane(py, &self.lane, "video", |l| l.next_batch())?.map_err(err)?;
-        let audio = b.audio.map(LaneTensor::from);
-        let label_tensor = b.label_tensor.map(LaneTensor::from);
-        let fields: Vec<(String, LaneTensor)> = b
-            .fields
-            .into_iter()
-            .map(|(n, t)| (n, LaneTensor::from(t)))
-            .collect();
-        Ok((
-            b.step,
-            LaneTensor::from(b.frames),
-            audio,
-            i64_buffer(py, b.labels.iter().copied()),
-            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
-            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
-            le_buffer(py, b.starts.iter().map(|s| s.to_le_bytes())),
-            (
-                b.failures,
-                b.skipped,
-                (b.replaced, b.zeroed),
-                b.end_position,
-                b.bucket,
-                b.short,
-                i64_buffer(py, b.frame_index.iter().copied()),
-                le_buffer(py, b.crops.iter().flatten().map(|v| v.to_le_bytes())),
-                i64_buffer(py, b.units.iter().map(|&u| u as i64)),
-                b.feats
-                    .into_iter()
-                    .map(|(t, n)| (LaneTensor::from(t), i64_buffer(py, n.into_iter())))
-                    .collect(),
-                i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
-                b.valid,
-            ),
-            label_tensor,
-            fields,
-        ))
+        Ok(video_next(py, b))
     }
 
     /// Lane counters since start (items, bytes, packets fed, lead-in, index builds, times in ns).
@@ -2924,6 +2899,45 @@ impl VideoLane {
         d.set_item("remote", f.remote)?;
         Ok(d)
     }
+}
+
+/// A video lane's batch as `VideoLane.next` returns it.
+pub(crate) fn video_next(py: Python<'_>, b: forebay_video::video::VideoBatch) -> NextClips<'_> {
+    let audio = b.audio.map(LaneTensor::from);
+    let label_tensor = b.label_tensor.map(LaneTensor::from);
+    let fields: Vec<(String, LaneTensor)> = b
+        .fields
+        .into_iter()
+        .map(|(n, t)| (n, LaneTensor::from(t)))
+        .collect();
+    (
+        b.step,
+        LaneTensor::from(b.frames),
+        audio,
+        i64_buffer(py, b.labels.iter().copied()),
+        i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+        i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+        le_buffer(py, b.starts.iter().map(|s| s.to_le_bytes())),
+        (
+            b.failures,
+            b.skipped,
+            (b.replaced, b.zeroed),
+            b.end_position,
+            b.bucket,
+            b.short,
+            i64_buffer(py, b.frame_index.iter().copied()),
+            le_buffer(py, b.crops.iter().flatten().map(|v| v.to_le_bytes())),
+            i64_buffer(py, b.units.iter().map(|&u| u as i64)),
+            b.feats
+                .into_iter()
+                .map(|(t, n)| (LaneTensor::from(t), i64_buffer(py, n.into_iter())))
+                .collect(),
+            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+            b.valid,
+        ),
+        label_tensor,
+        fields,
+    )
 }
 
 fn parse_dtype(s: &str) -> PyResult<DType> {

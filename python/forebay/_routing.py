@@ -3,8 +3,8 @@
 A source is what a pipeline reads (an image column, the tensor columns, a decoder's column, ...). Each one reads the
 plan's unit (a row, a clip, a box, a grid window, a token window), and the table maps `(content, unit)` to the engine
 that decodes it there. Sources that map to one engine share it when that engine reads several columns at once (the
-tensor engine; the video engine's cameras and its clip's audio and tensors), and otherwise each has an engine of its
-own. Several engines over one plan run as one native join, which needs every engine to have a join adapter and to read
+tensor engine), or when they are read with another source's medium (a clip's audio and tensors, with the first
+camera's video), and otherwise each has an engine of its own (each camera). Several engines over one plan run as one native join, which needs every engine to have a join adapter and to read
 the same unit. Nothing here reads data: a route is a function of the pipeline's sources and the plan.
 """
 from __future__ import annotations
@@ -85,11 +85,16 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
 VOLUME_COLUMNS = ("image", "label")
 
 #: Engines that read several of a pipeline's sources in one engine (their sources share a branch).
-SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.VIDEO, Engine.ROWS})
+SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.ROWS})
+
+#: Sources an engine reads with its own medium, in the branch of the first source of that medium: a clip's audio
+#: and tensor columns are read by the video engine of the first camera.
+COMPANIONS: dict[Engine, Content] = {Engine.VIDEO: Content.VIDEO}
 
 #: Engines with a join adapter, by the unit they join on: their branches join natively over one plan's groups.
 JOINS: dict[Unit, frozenset[Engine]] = {
     Unit.ROWS: frozenset({Engine.IMAGE, Engine.TENSOR, Engine.DECODE}),
+    Unit.CLIPS: frozenset({Engine.VIDEO}),
     Unit.BOXES: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
     Unit.GRID: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
 }
@@ -116,6 +121,8 @@ class Branch:
         """The branch's name in a join: its one column, or its engine's name for an engine of several columns."""
         if self.engine is Engine.TENSOR:
             return "tensors"
+        if self.engine in COMPANIONS:
+            return self.sources[0].columns[0]
         cols = [c for s in self.sources for c in s.columns]
         return cols[0] if len(cols) == 1 and self.engine not in SHARED else self.engine.value
 
@@ -215,8 +222,9 @@ def route(pipe: Pipeline) -> Route:
         engine = ROUTES.get((s.content, s.unit))
         if engine is None:
             raise ValueError(f"forebay: {_what(s)} cannot be read on {s.unit.value}")
+        own = COMPANIONS.get(engine)
         shared = next((i for i, b in enumerate(branches) if b.engine is engine), None) \
-            if engine in SHARED else None
+            if engine in SHARED or (own is not None and s.content is not own) else None
         if shared is None:
             branches.append(Branch(engine, (s,)))
         else:
@@ -235,7 +243,7 @@ def route(pipe: Pipeline) -> Route:
                         "rather than before it")
             raise ValueError(f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
                              f"join adapter on {unit.value}: rows of images, tensors, decoded and raw byte columns "
-                             "join, as do a video's clips with their audio and tensor columns, and boxes or windows "
+                             "join, as do the clips of several cameras with their audio and tensor columns, and boxes or windows "
                              "with their rows' tensors, decoded and raw byte columns" + hint)
     return Route(unit, tuple(branches))
 

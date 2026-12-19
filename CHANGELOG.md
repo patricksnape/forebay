@@ -247,6 +247,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
+  a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it
+  raised before), and counts once in `batch["failures"]`.
 - On a GPU, `Pipeline.windows` cuts its windows into `python.lookahead + 2` pinned regions of one batch, as patches
   do: `forebay.tuning.Python(pinned_mb=, steps_in_flight=)` no longer apply to it.
 - The API reference is grouped by task, its signatures wrap to one parameter per line, and the main classes and

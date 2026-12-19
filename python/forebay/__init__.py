@@ -4831,7 +4831,7 @@ class Pipeline:
             run = {E.IMAGE: lambda p: p._iter_image(lanes), E.TENSOR: lambda p: p._iter_tensors(lanes),
                    E.TOKENS: lambda p: p._iter_tokens(lanes), E.BOXES: lambda p: p._iter_patches(lanes),
                    E.AUDIO: lambda p: p._iter_audio(lanes),
-                   E.VIDEO: lambda p: p._iter_multi_video(lanes) if p._more_videos else p._iter_video(lanes),
+                   E.VIDEO: lambda p: p._iter_video(lanes),
                    }[engine]
         yield from self._timed(self._pipelined(run), lanes, n_of)
 
@@ -4911,6 +4911,7 @@ class Pipeline:
                        _patches=None, _window_columns=wc, _window_plan=shared,
                        _box_uses=self._patches.samples if self._patches is not None else 1)
         images = {m.column: m for m in ([self._image] if self._image is not None else []) + list(self._more_images)}
+        videos = {m.column: m for m in ([self._video] if self._video is not None else []) + list(self._more_videos)}
         E, C = _routing.Engine, _routing.Content
         subs: list[tuple[str, Self]] = []
         for i, b in enumerate(route.branches):
@@ -4918,6 +4919,8 @@ class Pipeline:
             src = b.sources[0]
             if b.engine is E.IMAGE:
                 sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
+            elif b.engine is E.VIDEO:  # (a camera: the first reads the clip's audio and tensors too)
+                sub = replace(bare, _video=videos[src.columns[0]], _more_videos=(), _fields=fields)
             elif b.engine is E.TENSOR:
                 sub = replace(bare, _tensors=self._tensors, _fields=fields)
             elif b.engine is E.BOXES and src.content is C.VOLUME:
@@ -4981,6 +4984,8 @@ class Pipeline:
             of: Callable[[Any], tuple[Any, ...]]
             if b.engine is E.IMAGE:
                 lane, of = _checked(replace(sub, _threads=th))._image_lane(lanes, feed=feed)
+            elif b.engine is E.VIDEO:
+                lane, of = _checked(sub)._video_lane(lanes, feed=feed)
             elif b.engine is E.TENSOR:
                 lane, of = _checked(sub)._tensor_lane(lanes, feed=feed)
             elif b.engine is E.BOXES and sub._patches is not None:
@@ -4997,20 +5002,25 @@ class Pipeline:
         join = _forebay.Join(members, names, failed_step=self._failed_step.value)
         shared = {Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value, ImageKey.LABEL.value,
                   "_valid"}
-        lists = _list_gather(self)
+        cameras = [b.engine is E.VIDEO for b in route.branches]
+        per_unit = any(cameras) and self.unit_attributes() is not None
+        lists = _list_gather(self, by_unit=per_unit)
         lib = self._lib
         while True:
             step, parts, failures, _ = join.next()
             merged: Batch = {}
-            for name, part, batch_of in zip(names, parts, batch_ofs):
+            for name, part, batch_of, camera in zip(names, parts, batch_ofs, cameras):
                 for k, v in batch_of(part).items():
-                    if k not in merged:
+                    if camera and k in _CAMERA_OWN:  # (each camera's clip and its frames, crops and audio)
+                        merged[name if k == VideoKey.VIDEO.value else camera_key(name, k)] = v
+                    elif k not in merged:
                         merged[k] = v
-                    elif k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
+                    elif not camera and k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
                         merged[camera_key(name, k)] = v
             merged[Meta.FAILURES.value] = failures
             if lists is not None:
-                got = _gathered(lists, np.asarray(merged[Meta.ROW.value], np.int64), merged.get("_valid"))
+                at = merged[VideoKey.UNIT.value] if per_unit else merged[Meta.ROW.value]
+                got = _gathered(lists, np.asarray(at, np.int64), merged.get("_valid"))
                 merged.update({k: lib.device(v) for k, v in got.items()})
             self._propose(step + 1)
             yield step, merged
@@ -5268,69 +5278,34 @@ class Pipeline:
             self._propose(step + 1)
             yield step, batch
 
-    def _iter_multi_video(self, lanes: list[_Lane]) -> _Gen:
-        """Several video columns (cameras) over one plan, advanced in lockstep.
-
-        Every lane plans the
-        same units, starts and draws (one plan), so the clips are synchronised. Per camera
-        batch[column], batch[column + ".frame"] / [".crop"]; shared keys once."""
-        assert self._video is not None
-        specs = [self._video, *self._more_videos]
-        # (the first lane delivers the fields: the lanes plan the same units; list fields are gathered by the
-        # joined batch's rows or units)
-        lists = _list_fields(self)
-        own_fields = tuple(n for n in self._fields if n not in lists)
-        subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=own_fields if i == 0 else (),
-                                            _maps=()))) for i, m in enumerate(specs)]
-        gens = [sub._iter_video(lanes, joined=True) for _, sub in subs]
-        own = ("video", "frame", "crop", "audio", "short")
-        per_unit = self.unit_attributes() is not None
-        gather = _list_gather(self, by_unit=per_unit)
-        lib = self._lib
-        names = [name for name, _ in subs]
+    def _iter_video(self, lanes: list[_Lane]) -> _Gen:
+        """The video lane's batches."""
+        lane, batch_of = self._video_lane(lanes)
         while True:
-            reports = [next(g) for g in gens]
-            _check_join(names, reports, _CAMERA_IDENTITY, "video lanes")  # (before any replacement can hide a shift)
-            # (a failed clip is replaced, whole, in every camera)
-            outs, swaps = _whole_examples(reports, self._failed_step, lib)
-            for _, b_ in outs:
-                b_[VideoKey.REPLACED.value] = swaps
-            step = outs[0][0]
-            merged: Batch = {}
-            for (name, _), (_, b) in zip(subs, outs):
-                for k, v in b.items():
-                    if k == VideoKey.VIDEO:
-                        merged[name] = v
-                    elif k in own:
-                        merged[camera_key(name, k)] = v
-                    elif k in ("failures", "skipped"):
-                        merged[k] = merged.get(k, 0) + (v or 0)
-                    elif k not in merged:
-                        merged[k] = v
-            if gather is not None:
-                at = np.asarray(merged[VideoKey.UNIT.value] if per_unit else merged[Meta.ROW.value], np.int64)
-                merged.update({k: lib.device(v) for k, v in _gathered(gather, at, merged.get("_valid")).items()})
-            self._propose(step + 1)
-            yield step, merged
+            step, batch, end_position = batch_of(lane.next())
+            self._propose(step + 1, end_position)
+            yield step, batch
 
-    def _iter_video(self, lanes: list[_Lane], joined: bool = False) -> _Gen:
-        """The video lane's batches.
+    def _video_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
+                    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+        """The video lane and its batches: `of(lane.next())` is `(step, batch, end position)`.
 
-        `joined`: beside other cameras, each failed clip is zeroed and reported (`_zeroed`, with the `_payload`
-        keys) for `_whole_examples`."""
+        `feed`: the lane is one camera of a join, which takes its clips from the shared feed and reports its failed
+        clips to the join."""
         lib = self._lib
-        vd, p = self._video, self.plan
+        vd = self._video
         assert vd is not None
         args, kw = self._video_args()
         per_unit = self.unit_attributes() is not None
         lane_fields = _lane_fields(self, by_unit=per_unit)
         lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit,
-                                  failed_step=self._failed_step.value, report_failures=joined)
+                                  failed_step=self._failed_step.value, report_failures=feed is not None, feed=feed)
         lanes.append(lane)
-        while True:
-            step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = lane.next()
-            (failures, skipped, (replaced, zeroed), end_position, bucket, short, frame_b, crop_b, unit_b, feats, epoch_b,
-             valid) = meta
+
+        def of(got: Any) -> tuple[int, Batch, int]:
+            step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = got
+            (failures, skipped, (replaced, _), end_position, bucket, short, frame_b, crop_b, unit_b, feats,
+             epoch_b, valid) = meta
             rows = np.frombuffer(row_b, np.int64)
             units = np.frombuffer(unit_b, np.int64)
             batch = {
@@ -5360,13 +5335,9 @@ class Pipeline:
                 batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
-            if joined:  # (for the join of several cameras: this lane's failed clips, zeroed)
-                batch["_zeroed"] = zeroed
-                batch["_payload"] = tuple(k for k in (VideoKey.VIDEO.value, VideoKey.AUDIO.value,
-                                                      *(k for f in vd.feats for k in (f[0], length_of(f[0]))))
-                                          if k in batch)
-            self._propose(step + 1, end_position)
-            yield step, batch
+            return step, batch, end_position
+
+        return lane, of
 
     def _tensor_codecs(self, columns: Iterable[str]) -> dict[str, Codec]:
         """How the dataset stores each column: `Codec.FBZC` for a compressed tensor, else `Codec.RAW`."""
@@ -6408,113 +6379,16 @@ class Pipeline:
 
 
 
-#: The identity of a join's example in each lane's own report: the keys every lane of the join must agree on.
-_JOIN_IDENTITY = (Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value)
-#: The same for cameras, whose example is a clip: its unit as well.
-_CAMERA_IDENTITY = ("unit", *_JOIN_IDENTITY)
+#: The keys of a camera's batch that are its own in a join of several cameras: its clip (`batch[column]`), and its
+#: frames, crops, audio and short clips (`camera_key(column, key)`). The others are the clip's, delivered once.
+_CAMERA_OWN = frozenset({VideoKey.VIDEO.value, VideoKey.FRAME.value, VideoKey.CROP.value, VideoKey.AUDIO.value,
+                         VideoKey.SHORT.value})
 
 
 def _batch_part(of: Callable[[Any], tuple[Any, ...]], got: Any) -> Batch:
     """The batch of a joined engine's part: `of(got)` is `(step, batch, ...)`."""
     batch: Batch = of(got)[1]
     return batch
-
-
-def _check_join(names: Sequence[str], outs: list[_Step], identity: tuple[str, ...], what: str) -> None:
-    """Raise unless every lane of a join reports the same step and the same examples, slot by slot.
-
-    It runs on the lanes' own reports, before `_whole_examples` resolves failures: a replacement copies a healthy
-    slot into the failed one in every lane, which can make lanes that read different examples look aligned. Each
-    lane's step, real items (`_valid`, where both report it), skipped reads, and the `identity` keys it reports (rows, positions, epochs,
-    draw keys; a camera's unit) are compared with the first lane's. A lane that skipped an unreadable item moved its
-    later slots on to the following positions while the others kept theirs, so any difference raises.
-
-    Raises:
-        RuntimeError: The lanes disagree; the message names the lane and, for a skipped read, the row."""
-    step, first = outs[0]
-    if not isinstance(first, dict):
-        return
-    skipped0 = _count(first.get(Meta.SKIPPED.value))
-    for name, (s, b) in zip(names[1:], outs[1:]):
-        if not isinstance(b, dict):
-            continue
-        bad = None
-        if s != step:
-            bad = f"it delivered step {s}"
-        elif None not in (b.get("_valid"), first.get("_valid")) and b["_valid"] != first["_valid"]:
-            bad = f"it holds {b.get('_valid')} real items and the {names[0]} lane {first.get('_valid')}"
-        else:
-            for k in identity:
-                if k in b and k in first and not np.array_equal(b[k], first[k]):
-                    bad = f"its {k}s differ"
-                    break
-        skipped = _count(b.get(Meta.SKIPPED.value))
-        if bad is None and skipped == skipped0:
-            continue
-        msg = f"forebay: {what} disagree at step {step} ({name}): {bad or 'their skipped reads differ'}"
-        if skipped != skipped0:
-            # (the lane that skipped more, and the other: the first slot whose positions differ names the row)
-            (skipper, sb), (other, ob) = sorted(((names[0], first), (name, b)),
-                                                key=lambda nb: -_count(nb[1].get(Meta.SKIPPED.value)))
-            rows_o = np.asarray(ob.get(Meta.ROW.value, ()))
-            pos_o, pos_s = np.asarray(ob.get(Meta.POSITION.value, ())), np.asarray(sb.get(Meta.POSITION.value, ()))
-            n = min(len(pos_o), len(pos_s))
-            at = np.flatnonzero(pos_o[:n] != pos_s[:n])
-            row = f" (row {int(rows_o.reshape(len(pos_o), -1)[at[0], 0])} in the {other} lane)" \
-                if len(at) and rows_o.size else ""
-            msg += (f"; the {skipper} lane skipped {max(skipped, skipped0) - min(skipped, skipped0)} unreadable "
-                    f"item(s){row}, which moves its later examples on, and the {other} lane did not")
-        raise RuntimeError(msg + "; several lanes need every item readable (a failed decode is replaced in every "
-                           "lane, a failed read is not)")
-
-
-def _whole_examples(outs: list[_Step], failed_step: FailedStep,
-                    lib: Library) -> tuple[list[_Step], list[tuple[int, int]]]:
-    """The lanes' batches of one step with every failed example resolved, whole, in every lane.
-
-    Also returns the replacements, as (slot, source slot) pairs.
-
-    Beside other lanes, a lane zeroes its failed examples and reports them (`_zeroed`: slots, and `_payload`: the
-    keys of its payload). A slot any lane failed takes, in every lane, the example the engine's policy picks from
-    the slots no lane failed (`_forebay.substitutes`), so slot i of every output is one example. A step with no
-    such slot follows `failed_step`: it raises, or every lane's payload of the failed slots is zeroed and the slots
-    keep their planned identity. Each failed example counts once in `failures`."""
-    zeroed = [b.pop("_zeroed", None) if isinstance(b, dict) else None for _, b in outs]
-    payload = [b.pop("_payload", ()) if isinstance(b, dict) else () for _, b in outs]
-    failed = sorted({s for z in zeroed if z for s in z})
-    if not failed:
-        return outs, []
-    step, first = outs[0]
-    assert isinstance(first, dict)
-    n = len(first["row"])
-    valid = n if first.get("_valid") is None else int(first["_valid"])
-    src, zero = _forebay.substitutes([i in set(failed) for i in range(n)], valid, step, failed_step.value)
-    idx = None if src is None else np.asarray(src, np.int64)
-    joined: list[_Step] = []
-    for (s, b), z, keys in zip(outs, zeroed, payload):
-        assert isinstance(b, dict)
-        nb: Batch = {}
-        for k, v in b.items():
-            shape = getattr(v, "shape", None)
-            per_slot = shape is not None and len(shape) and shape[0] == n
-            if idx is not None and per_slot:
-                v = v[idx]
-            elif zero and per_slot and k in keys:
-                if isinstance(v, np.ndarray):  # (host metadata, as ragged lengths, whatever the library)
-                    v = v.copy()
-                    v[zero] = 0
-                else:
-                    v = lib.zero_slots(v, zero)
-            nb[k] = v
-        if z is not None:  # (a lane that reports its failures counted them: the join counts them once)
-            nb[Meta.FAILURES.value] = 0
-        joined.append((s, nb))
-    b0 = joined[0][1]
-    assert isinstance(b0, dict)
-    b0[Meta.FAILURES.value] = _count(b0.get(Meta.FAILURES.value)) + sum(1 for i in failed if i < valid)
-    if src is None:
-        return joined, []
-    return joined, [(i, int(j)) for i, j in enumerate(src) if i != j and i < valid]
 
 
 class Epochs:

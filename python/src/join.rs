@@ -13,6 +13,9 @@ use forebay_source::{
     Branch, BranchOf, Decision, Export, Feed, Group, Recovery, Staged, Stop, Tap, fanout,
 };
 use forebay_tensor::tensor::{TensorBatch, TensorLane as TLane};
+use forebay_video::video::{
+    ClipGroups, ClipJoining, ClipSelection, VideoBatch, VideoLane as VLane,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -20,14 +23,14 @@ use forebay_runtime::decode::{DecodedStep, ItemRunner};
 
 use crate::boxes::{BoxLane, box_next};
 use crate::decode::{DecodeLane, Lane as DLane};
-use crate::engine::{ImageLane, TensorLane, err, image_next, tensor_next};
+use crate::engine::{ImageLane, TensorLane, VideoLane, err, image_next, tensor_next, video_next};
 
 type RowFeed = PlanFeed<RowGroups>;
 
 /// The groups of one plan, shared by the lanes of a join: each lane opened with `feed=` takes its own tap, and every
 /// group is planned once. A window plan is built once too: the first lane's, which every later lane reads
 /// ([`JoinFeed::window`]). Every lane must plan the same first group, its window batch included (checked as each
-/// lane opens).
+/// lane opens). The rows engines share row groups; the video lanes of several cameras share their clip groups.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct JoinFeed {
     state: Mutex<FeedState>,
@@ -35,10 +38,21 @@ pub struct JoinFeed {
 
 struct FeedState {
     branches: usize,
-    first: Option<Group<RowSelection>>,
-    /// The first lane's window plan.
-    window: Option<Arc<WindowPlan>>,
-    taps: VecDeque<Tap<RowFeed>>,
+    shared: Option<Shared>,
+}
+
+/// The groups the first lane planned, and the taps left for the later lanes.
+enum Shared {
+    Rows {
+        first: Group<RowSelection>,
+        /// The first lane's window plan.
+        window: Option<Arc<WindowPlan>>,
+        taps: VecDeque<Tap<RowFeed>>,
+    },
+    Clips {
+        first: Group<ClipSelection>,
+        taps: VecDeque<Tap<ClipGroups>>,
+    },
 }
 
 #[pymethods]
@@ -53,18 +67,27 @@ impl JoinFeed {
         Ok(JoinFeed {
             state: Mutex::new(FeedState {
                 branches,
-                first: None,
-                window: None,
-                taps: VecDeque::new(),
+                shared: None,
             }),
         })
     }
 }
 
+fn mixed() -> String {
+    "join: a lane that reads clips and a lane that reads rows share one feed".into()
+}
+
 impl JoinFeed {
     /// The window plan of the lanes already opened (the first lane's), for the next lane to read.
     pub(crate) fn window(&self) -> Option<Arc<WindowPlan>> {
-        self.state.lock().unwrap().window.clone()
+        match &self.state.lock().unwrap().shared {
+            Some(Shared::Rows { window, .. }) => window.clone(),
+            _ => None,
+        }
+    }
+
+    fn more(branches: usize) -> String {
+        format!("join: more lanes than the feed's {branches}")
     }
 
     /// The next lane's tap. `check` is the lane's own feed: its first group must be the first lane's. The first
@@ -76,13 +99,23 @@ impl JoinFeed {
     ) -> forebay_runtime::Result<Tap<RowFeed>> {
         let g = check.take_group()?;
         let mut st = self.state.lock().unwrap();
-        match &st.first {
+        let branches = st.branches;
+        let other = forebay_runtime::Error::Other;
+        match &mut st.shared {
             None => {
-                st.window = feed.plan().window().cloned();
-                st.taps = fanout(feed, st.branches).into();
-                st.first = Some(g);
+                let window = feed.plan().window().cloned();
+                let mut taps: VecDeque<_> = fanout(feed, branches).into();
+                let tap = taps
+                    .pop_front()
+                    .ok_or_else(|| other(Self::more(branches)))?;
+                st.shared = Some(Shared::Rows {
+                    first: g,
+                    window,
+                    taps,
+                });
+                Ok(tap)
             }
-            Some(f) => {
+            Some(Shared::Rows { first: f, taps, .. }) => {
                 let same = f.step == g.step
                     && f.slots == g.slots
                     && f.valid_prefix == g.valid_prefix
@@ -90,7 +123,7 @@ impl JoinFeed {
                     && f.selection.positions() == g.selection.positions()
                     && f.selection.window == g.selection.window;
                 if !same {
-                    return Err(forebay_runtime::Error::Other(format!(
+                    return Err(other(format!(
                         "join: a lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",
                         g.step,
                         g.selection.rows(),
@@ -98,20 +131,50 @@ impl JoinFeed {
                         f.selection.rows()
                     )));
                 }
+                taps.pop_front().ok_or_else(|| other(Self::more(branches)))
             }
+            Some(Shared::Clips { .. }) => Err(other(mixed())),
         }
-        st.taps.pop_front().ok_or_else(|| {
-            forebay_runtime::Error::Other(format!(
-                "join: more lanes than the feed's {}",
-                st.branches
-            ))
-        })
     }
 }
 
 impl forebay_runtime::decode::Joining for JoinFeed {
     fn tap(&self, check: RowFeed, feed: RowFeed) -> forebay_runtime::Result<Tap<RowFeed>> {
         JoinFeed::tap(self, check, feed)
+    }
+}
+
+impl ClipJoining for JoinFeed {
+    fn tap(&self, mut check: ClipGroups, feed: ClipGroups) -> Result<Tap<ClipGroups>, String> {
+        let g = check.take_group().map_err(|e| e.to_string())?;
+        let mut st = self.state.lock().unwrap();
+        let branches = st.branches;
+        match &mut st.shared {
+            None => {
+                let mut taps: VecDeque<_> = fanout(feed, branches).into();
+                let tap = taps.pop_front().ok_or_else(|| Self::more(branches))?;
+                st.shared = Some(Shared::Clips { first: g, taps });
+                Ok(tap)
+            }
+            Some(Shared::Clips { first: f, taps }) => {
+                if f.step != g.step || !f.selection.same(&g.selection) {
+                    let rows = |s: &ClipSelection| {
+                        s.0.iter()
+                            .map(|(_, it, _)| it.span.sample)
+                            .collect::<Vec<_>>()
+                    };
+                    return Err(format!(
+                        "join: a video lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",
+                        g.step,
+                        rows(&g.selection),
+                        f.step,
+                        rows(&f.selection)
+                    ));
+                }
+                taps.pop_front().ok_or_else(|| Self::more(branches))
+            }
+            Some(Shared::Rows { .. }) => Err(mixed()),
+        }
     }
 }
 
@@ -139,6 +202,16 @@ enum Part {
     Tensor(TensorBatch),
     Decode(DecodedStep),
     Boxes(BoxBatch),
+    Video(VideoBatch),
+}
+
+impl Export<Parts> for VideoBatch {
+    type Error = forebay_video::Error;
+
+    fn export(self, out: &mut Parts) -> forebay_video::Result<()> {
+        out.0.push(Part::Video(self));
+        Ok(())
+    }
 }
 
 impl Export<Parts> for BoxBatch {
@@ -184,6 +257,13 @@ enum LaneError {
     Tensor(forebay_tensor::Error),
     Decode(forebay_runtime::Error),
     Boxes(forebay_boxes::Error),
+    Video(forebay_video::Error),
+}
+
+impl From<forebay_video::Error> for LaneError {
+    fn from(e: forebay_video::Error) -> Self {
+        LaneError::Video(e)
+    }
 }
 
 impl From<forebay_boxes::Error> for LaneError {
@@ -199,6 +279,7 @@ impl std::fmt::Display for LaneError {
             LaneError::Tensor(e) => e.fmt(f),
             LaneError::Decode(e) => e.fmt(f),
             LaneError::Boxes(e) => e.fmt(f),
+            LaneError::Video(e) => e.fmt(f),
         }
     }
 }
@@ -268,6 +349,7 @@ enum Member {
     Tensor(Py<TensorLane>),
     Decode(Py<DecodeLane>),
     Boxes(Py<BoxLane>),
+    Video(Py<VideoLane>),
 }
 
 enum LaneLock<'a> {
@@ -275,6 +357,7 @@ enum LaneLock<'a> {
     Tensor(&'a Mutex<Option<TLane>>),
     Decode(&'a Mutex<Option<DLane>>),
     Boxes(&'a Mutex<Option<BLane>>),
+    Video(&'a Mutex<Option<VLane>>),
 }
 
 enum Guard<'a> {
@@ -282,6 +365,7 @@ enum Guard<'a> {
     Tensor(std::sync::MutexGuard<'a, Option<TLane>>),
     Decode(std::sync::MutexGuard<'a, Option<DLane>>),
     Boxes(std::sync::MutexGuard<'a, Option<BLane>>),
+    Video(std::sync::MutexGuard<'a, Option<VLane>>),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -290,6 +374,7 @@ enum Adapter<'a> {
     Tensor(Lift<BranchOf<'a, TLane>>),
     Decode(Lift<BranchOf<'a, Box<dyn ItemRunner>>>),
     Boxes(Lift<BranchOf<'a, BLane>>),
+    Video(Lift<BranchOf<'a, VLane>>),
 }
 
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
@@ -323,9 +408,11 @@ impl Join {
                     Ok(Member::Decode(d.clone().unbind()))
                 } else if let Ok(b) = l.cast::<BoxLane>() {
                     Ok(Member::Boxes(b.clone().unbind()))
+                } else if let Ok(v) = l.cast::<VideoLane>() {
+                    Ok(Member::Video(v.clone().unbind()))
                 } else {
                     Err(PyValueError::new_err(
-                        "Join: an image, tensor, decode or box lane opened with feed=",
+                        "Join: an image, tensor, decode, box or video lane opened with feed=",
                     ))
                 }
             })
@@ -344,6 +431,7 @@ impl Join {
             Tensor(PyRef<'py, TensorLane>),
             Decode(PyRef<'py, DecodeLane>),
             Boxes(PyRef<'py, BoxLane>),
+            Video(PyRef<'py, VideoLane>),
         }
         let refs: Vec<Ref<'_>> = self
             .members
@@ -353,6 +441,7 @@ impl Join {
                 Member::Tensor(p) => Ref::Tensor(p.bind(py).borrow()),
                 Member::Decode(p) => Ref::Decode(p.bind(py).borrow()),
                 Member::Boxes(p) => Ref::Boxes(p.bind(py).borrow()),
+                Member::Video(p) => Ref::Video(p.bind(py).borrow()),
             })
             .collect();
         // (each member's lane, in member order)
@@ -363,6 +452,7 @@ impl Join {
                 Ref::Tensor(l) => LaneLock::Tensor(&l.lane),
                 Ref::Decode(l) => LaneLock::Decode(&l.lane),
                 Ref::Boxes(l) => LaneLock::Boxes(&l.lane),
+                Ref::Video(l) => LaneLock::Video(&l.lane),
             })
             .collect();
         let join = &self.join;
@@ -376,6 +466,7 @@ impl Join {
                         LaneLock::Tensor(m) => Guard::Tensor(m.lock().unwrap()),
                         LaneLock::Decode(m) => Guard::Decode(m.lock().unwrap()),
                         LaneLock::Boxes(m) => Guard::Boxes(m.lock().unwrap()),
+                        LaneLock::Video(m) => Guard::Video(m.lock().unwrap()),
                     })
                     .collect();
                 let closed = |kind: &str| format!("forebay: the {kind} lane is closed");
@@ -410,6 +501,10 @@ impl Join {
                                 l.as_mut()
                                     .ok_or_else(|| forebay_boxes::Error::Other(closed("box")))?,
                             ))),
+                            Guard::Video(l) => Adapter::Video(Lift(BranchOf::new(
+                                l.as_mut()
+                                    .ok_or_else(|| forebay_video::Error::Other(closed("video")))?,
+                            ))),
                         })
                     })
                     .collect::<Result<_, LaneError>>()?;
@@ -420,6 +515,7 @@ impl Join {
                         Adapter::Tensor(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                         Adapter::Decode(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                         Adapter::Boxes(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
+                        Adapter::Video(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
                     })
                     .collect();
                 let mut out = Parts(Vec::with_capacity(list.len()));
@@ -441,6 +537,7 @@ impl Join {
                     Part::Image(b) => image_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Tensor(b) => tensor_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Boxes(b) => box_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                    Part::Video(b) => video_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Decode(s) => {
                         let lane = decoders.next().expect("one decode lane per decode part");
                         let pool = pools.next().expect("one value pool per decode lane");

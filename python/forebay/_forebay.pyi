@@ -1430,6 +1430,7 @@ class VideoLane:
         fields_by_unit: bool = ...,
         failed_step: str = ...,
         report_failures: bool = ...,
+        feed: JoinFeed | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1667,7 +1668,7 @@ class JoinFeed:
 
 @final
 class Join:
-    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane], names: Sequence[str],
+    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane], names: Sequence[str],
                 failed_step: str = ...) -> Self: ...
     def next(self) -> tuple[int, list[Any], int, int]: ...
 

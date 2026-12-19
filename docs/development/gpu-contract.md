@@ -70,7 +70,8 @@ step when the consumer reaches it, after the steps before it.
 
 Beside other lanes (images with tensor columns, several cameras), each lane zeroes its failed examples and reports
 them; a slot that any lane failed takes, in every lane, the example the same policy picks from the slots no lane
-failed, and a step with no such slot follows `failed_step`.
+failed, and a step with no such slot follows `failed_step`. Several cameras read one shared clip plan and never skip
+a clip: a clip that one camera cannot read fails in that camera, and is replaced in every camera like any failure.
 
 ## Reservation
 

@@ -188,16 +188,26 @@ def cameras(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(d / "ds")
 
 
-def test_cameras_that_read_different_clips_raise_before_step_0(cameras: str) -> None:
+def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str) -> None:
+    """The cameras join natively over one shared clip plan: a clip the side camera cannot read (its file is gone)
+    fails in that camera only, and the join replaces it, whole, by another clip of the step in both cameras, so the
+    cameras never read different clips. Reference: the slot's every output is its donor's, and the failure counts
+    once."""
     plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 1, 2, 3, 4, 5]))
     pipe = forebay.Pipeline(plan).video(frames=2).video(frames=2, column="side").to_numpy()
-    it = pipe.epoch(0)
-    try:
-        with pytest.raises(RuntimeError, match="lanes disagree at step 0"):
-            next(it)
-    finally:
-        it.close()
-    assert pipe.state_dict()["step"] == 0 and "position" not in pipe.state_dict()
+    steps = list(pipe.epoch(0))
+    assert [s for s, _ in steps] == [0, 1]
+    b = steps[0][1]
+    assert b["failures"] == 1 and steps[1][1]["failures"] == 0
+    src = list(range(3))
+    for slot, j in b["replaced"]:
+        src[slot] = j
+    assert src[1] != 1 and 1 not in b["row"].tolist()
+    assert b["row"].tolist() == [[0, 1, 2][j] for j in src]
+    for k in ("media", "side", forebay.keys.camera_key("media", "frame"), forebay.keys.camera_key("side", "frame"), "unit",
+              "position", "label"):
+        np.testing.assert_array_equal(np.asarray(b[k])[1], np.asarray(b[k])[src[1]], err_msg=k)
+    assert steps[1][1]["row"].tolist() == [3, 4, 5]
 
 
 def test_cameras_without_failures_are_unchanged(cameras: str, tmp_path: Path) -> None:

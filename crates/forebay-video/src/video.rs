@@ -1711,6 +1711,9 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
 }
 
 pub struct VideoLane {
+    /// The run of the join's shared groups ([`forebay_source::Feed::generation`]; 0 outside a join): its joined
+    /// parts' keys.
+    generation: u64,
     jobs: Arc<JobQueue>,
     last_batch: Option<std::time::Instant>,
     cfg: VideoConfig,
@@ -2096,6 +2099,86 @@ fn video_feed(
     } else {
         Box::new((start_pos..).map(move |q| (q, plan.item(rank.position(b, q)), 0)))
     }
+}
+
+/// One step's clips of a video plan, slot by slot: (index in the rank's stream, planner item, bucket).
+#[derive(Debug, Clone)]
+pub struct ClipSelection(pub Vec<(u64, PlanItem, u32)>);
+
+impl ClipSelection {
+    /// Whether two selections name the same clips: stream indexes, units, rows, positions and draws.
+    pub fn same(&self, other: &ClipSelection) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().zip(&other.0).all(|((q, a, _), (r, b, _))| {
+                q == r
+                    && a.unit == b.unit
+                    && a.span.sample == b.span.sample
+                    && a.position == b.position
+                    && a.draw == b.draw
+            })
+    }
+}
+
+/// A video lane's plan as groups, one per step, every slot a planned clip: the feed the video lanes of a join share
+/// (a joined lane never skips a clip; one it cannot read fails, and the join replaces it in every lane).
+pub struct ClipGroups {
+    items: Feed,
+    batch: u64,
+    rank: u64,
+}
+
+impl forebay_source::Feed for ClipGroups {
+    type Selection = ClipSelection;
+    type Handle = forebay_source::Group<ClipSelection>;
+    type Error = Error;
+
+    fn take_group(&mut self) -> Result<forebay_source::Group<ClipSelection>> {
+        let items: Vec<_> = self.items.by_ref().take(self.batch as usize).collect();
+        let Some(&(q0, ..)) = items.first() else {
+            return Err(Error::Other("video plan: no more clips".into()));
+        };
+        Ok(forebay_source::Group {
+            step: q0 / self.batch,
+            rank: self.rank,
+            slots: items.len(),
+            valid_prefix: items.len(),
+            selection: ClipSelection(items),
+        })
+    }
+}
+
+impl forebay_source::ReadyFeed for ClipGroups {}
+
+/// Where a video lane opened in a join takes its clips: a tap of the groups every lane of the join shares.
+/// `check` is the lane's own plan, whose first group must be the first lane's; the first lane's `feed` becomes the
+/// shared one.
+pub trait ClipJoining {
+    fn tap(
+        &self,
+        check: ClipGroups,
+        feed: ClipGroups,
+    ) -> std::result::Result<forebay_source::Tap<ClipGroups>, String>;
+}
+
+/// The clips of a join's shared groups, slot by slot (a feed error is recorded in `failed` and ends the stream).
+fn tapped(mut tap: forebay_source::Tap<ClipGroups>, failed: Arc<Mutex<Option<String>>>) -> Feed {
+    use forebay_source::Feed as _;
+    let mut cur = std::collections::VecDeque::new();
+    Box::new(std::iter::from_fn(move || {
+        if cur.is_empty() {
+            match tap.take_group() {
+                Ok(g) => cur.extend(g.selection.0.iter().cloned()),
+                Err(e) => {
+                    failed
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(|| format!("video join: {e}"));
+                    return None;
+                }
+            }
+        }
+        cur.pop_front()
+    }))
 }
 
 /// How a whole frame maps to a clip's output size.
@@ -3120,6 +3203,17 @@ fn aspect_buckets(sizes: &[(u32, u32)], shapes: &[(u32, u32, u32)]) -> Vec<u32> 
 
 impl VideoLane {
     pub fn new(cfg: VideoConfig) -> Result<Self> {
+        Self::new_in(cfg, None)
+    }
+
+    /// A lane opened in a join (`join`): it takes its clips from the join's shared groups, never skips one, and
+    /// reports its failed clips ([`forebay_source::Reports`]; `cfg.failures` must be `Policy::Report`).
+    pub fn new_in(cfg: VideoConfig, join: Option<&dyn ClipJoining>) -> Result<Self> {
+        if join.is_some() && cfg.failures != forebay_source::example::Policy::Report {
+            return Err(Error::Other(
+                "video lane: a lane in a join reports its failures".into(),
+            ));
+        }
         let t_setup = std::time::Instant::now();
         let rt = cfg.tuning.runtime(2)?;
         if cfg.device == Device::Cpu {
@@ -3359,15 +3453,31 @@ impl VideoLane {
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with
         // stream index q = step * b + slot.
         let wp_feed = window.as_ref().map(|(wp, _)| wp.clone());
-        let feed = rank_feed(
-            wp_feed.clone(),
-            plan.clone(),
-            bucketed,
-            rank,
-            start,
-            start_pos,
-            b,
-        );
+        let own = || {
+            rank_feed(
+                wp_feed.clone(),
+                plan.clone(),
+                bucketed,
+                rank,
+                start,
+                start_pos,
+                b,
+            )
+        };
+        // (in a join, the groups every lane of the join shares)
+        let (feed, generation) = match join {
+            Some(j) => {
+                let groups = || ClipGroups {
+                    items: own(),
+                    batch: b,
+                    rank: rank.rank,
+                };
+                let tap = j.tap(groups(), groups()).map_err(Error::Other)?;
+                let generation = forebay_source::Feed::generation(&tap);
+                (tapped(tap, panicked.clone()), generation)
+            }
+            None => (own(), 0),
+        };
         // (the pool's read-ahead walks the same stream)
         let pool_uses = (pool_cap > 0)
             .then(|| {
@@ -3383,7 +3493,7 @@ impl VideoLane {
         let draws_mode = cfg.draws;
         let wcache = window.clone();
         let window_sched = window.as_ref().map(|(_, rc)| rc.scheduler().clone());
-        let no_skip = bucketed || window.is_some();
+        let no_skip = bucketed || window.is_some() || join.is_some();
         let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2, frames_rx) = (
             sched.clone(),
             rows.clone(),
@@ -3842,6 +3952,7 @@ impl VideoLane {
             _ => None,
         };
         Ok(VideoLane {
+            generation,
             panicked,
             window_sched,
             jobs,
@@ -4360,6 +4471,165 @@ impl VideoLane {
             ("index_memory_hits", x.memory_hits.load(Relaxed)),
             ("index_failed", x.failed.load(Relaxed)),
         ]
+    }
+}
+
+impl forebay_source::Batch for VideoBatch {
+    fn step(&self) -> u64 {
+        self.step
+    }
+
+    fn valid(&self) -> usize {
+        self.valid as usize
+    }
+}
+
+impl forebay_source::Engine for VideoLane {
+    type Batch = VideoBatch;
+    type Error = Error;
+
+    fn next_batch(&mut self) -> Result<VideoBatch> {
+        VideoLane::next_batch(self)
+    }
+
+    /// The lane's threads and buffers go when it drops.
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// The video lane has nothing to signal: a pending `next_batch` returns once its batch is complete.
+    fn stop_handle(&self) -> forebay_source::Stop {
+        forebay_source::Stop::new()
+    }
+}
+
+/// A batch of a video lane opened in a join ([`VideoLane::new_in`]): each failed clip keeps its slot, zeroed, and is
+/// reported to the join, which resolves it in every source at once.
+pub struct ReportedVideo {
+    key: forebay_source::GroupKey,
+    batch: VideoBatch,
+}
+
+impl forebay_source::Batch for ReportedVideo {
+    fn step(&self) -> u64 {
+        self.batch.step
+    }
+
+    fn valid(&self) -> usize {
+        self.batch.valid as usize
+    }
+}
+
+impl forebay_source::JoinPart for ReportedVideo {
+    type Delivered = VideoBatch;
+    type Error = Error;
+
+    fn key(&self) -> forebay_source::GroupKey {
+        self.key
+    }
+
+    fn slots(&self) -> usize {
+        self.batch.positions.len()
+    }
+
+    fn positions(&self) -> &[u64] {
+        &self.batch.positions
+    }
+
+    fn failed_slots(&self) -> &[usize] {
+        &self.batch.zeroed
+    }
+
+    /// `Gather` copies each failed slot's frames, audio, tensor windows, label and fields from its donor (on the
+    /// lane's stream; host: in place) with its identity, frame numbers and crop; `ZeroAll` zeroes every real clip.
+    fn resolve(
+        self,
+        d: forebay_source::Decision<'_>,
+        _cx: &mut forebay_source::Recovery,
+    ) -> Result<VideoBatch> {
+        use forebay_source::Decision;
+        use forebay_source::example::gather;
+        let mut b = self.batch;
+        let valid = b.valid as usize;
+        b.failures = 0;
+        b.zeroed.clear();
+        b.replaced.clear();
+        match d {
+            Decision::Keep => {}
+            Decision::Gather(src) => {
+                let moves: Vec<(usize, usize)> = (0..src.len())
+                    .filter(|&i| src[i] != i)
+                    .map(|i| (i, src[i]))
+                    .collect();
+                for t in std::iter::once(&mut b.frames)
+                    .chain(b.audio.as_mut())
+                    .chain(b.label_tensor.as_mut())
+                    .chain(b.feats.iter_mut().map(|(t, _)| t))
+                    .chain(b.fields.iter_mut().map(|(_, t)| t))
+                {
+                    t.copy_slots(&moves)?;
+                }
+                for (_, n) in &mut b.feats {
+                    *n = gather(n, Some(src));
+                }
+                b.labels = gather(&b.labels, Some(src));
+                b.rows = gather(&b.rows, Some(src));
+                b.units = gather(&b.units, Some(src));
+                b.positions = gather(&b.positions, Some(src));
+                b.epochs = gather(&b.epochs, Some(src));
+                b.starts = gather(&b.starts, Some(src));
+                b.crops = gather(&b.crops, Some(src));
+                let t = b.shape.0 as usize;
+                if b.frame_index.len() == src.len() * t {
+                    let fi: Vec<Vec<i64>> = b
+                        .frame_index
+                        .chunks(t.max(1))
+                        .map(<[i64]>::to_vec)
+                        .collect();
+                    b.frame_index = gather(&fi, Some(src)).concat();
+                }
+                b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
+            }
+            Decision::ZeroAll => {
+                let real: Vec<usize> = (0..valid).collect();
+                for t in std::iter::once(&mut b.frames)
+                    .chain(b.audio.as_mut())
+                    .chain(b.feats.iter_mut().map(|(t, _)| t))
+                {
+                    t.zero_slots(&real)?;
+                }
+                for (_, n) in &mut b.feats {
+                    for &s in &real {
+                        n[s] = 0;
+                    }
+                }
+                b.zeroed = real;
+            }
+        }
+        Ok(b)
+    }
+}
+
+impl forebay_source::Reports for VideoLane {
+    type Part = ReportedVideo;
+
+    /// The next batch as a join's part: only for a lane opened in a join ([`VideoLane::new_in`]).
+    fn next_part(&mut self) -> Result<ReportedVideo> {
+        if self.cfg.failures != forebay_source::example::Policy::Report {
+            return Err(Error::Other(
+                "video lane: a join takes a lane that reports its failures".into(),
+            ));
+        }
+        let batch = self.next_batch()?;
+        Ok(ReportedVideo {
+            key: forebay_source::GroupKey {
+                generation: self.generation,
+                rank: self.cfg.rank.rank,
+                step: batch.step,
+                attempt: 0,
+            },
+            batch,
+        })
     }
 }
 
