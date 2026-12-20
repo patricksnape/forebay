@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Codec.VOLUME` and `forebay.Codec.ZARR` mark chunked arrays: `forebay.tools.ingest_volumes` records
+  `VOLUME` for a volume's `image` and `label`, and `forebay.index.zarr` records `ZARR` for the array it indexes.
+  A `.tensor` of such a column beside `.patches` or `.windows` is each box's (or window's) piece of the array, cut by
+  the same engine; other tensor columns are read whole per row. Ingest volumes and index Zarr stores again to record
+  the kinds.
 - `Pipeline.video` decodes MPEG-4 Part 2, VP8 and VP9 videos on the CPU threads, as FFmpeg decodes them: index them
   again (`forebay.index.*`) to record their codec. With `decode=forebay.VideoDecode.AUTO` or `HYBRID` on a GPU, the
   clips of a codec the GPU's NVDEC lacks (these three, and AV1 before Ampere) go to the CPU threads, and the rest

@@ -2142,7 +2142,8 @@ class Pipeline:
             if self._more_videos:
                 out.append((vd.column, "video column"))
             out.extend((feat[0], "tensor column") for feat in vd.feats)
-        out.extend((t[0], "tensor column") for t in self._tensors)
+        cut = {c for src in _routing.sources(self) if src.content in _routing.CHUNKED.values() for c in src.columns}
+        out.extend((t[0], "tensor column") for t in self._tensors if t[0] not in cut)  # (cut: the box engine's keys)
         if self._python is not None and self._python.columns is not None and self._engine() is None:
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
@@ -4955,8 +4956,8 @@ class Pipeline:
                 sub = replace(bare, _video=vd, _more_videos=(), _fields=fields)
             elif b.engine is E.AUDIO:
                 sub = replace(bare, _audio=self._audio, _fields=fields)
-            elif b.engine is E.TENSOR:
-                sub = replace(bare, _tensors=self._tensors, _fields=fields)
+            elif b.engine is E.TENSOR:  # (the per-row tensors: the box engine cuts the chunked ones)
+                sub = replace(bare, _tensors=tuple(t for t in self._tensors if t[0] in src.columns), _fields=fields)
             elif b.engine is E.BOXES and src.content is C.VOLUME:
                 sub = replace(bare, _patches=self._patches, _fields=fields, _box_uses=1)
             elif b.engine is E.BOXES:

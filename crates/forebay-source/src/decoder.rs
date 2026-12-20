@@ -96,11 +96,13 @@ pub enum Codec {
     Aac,
     Utf8,
     ShuffleZstd,
+    Volume,
+    Zarr,
 }
 
 impl Codec {
     /// Every codec.
-    pub const ALL: [Codec; 18] = [
+    pub const ALL: [Codec; 20] = [
         Codec::Opaque,
         Codec::Auto,
         Codec::Jpeg,
@@ -119,6 +121,8 @@ impl Codec {
         Codec::Aac,
         Codec::Utf8,
         Codec::ShuffleZstd,
+        Codec::Volume,
+        Codec::Zarr,
     ];
 
     /// The wire name, as a manifest records it (`"raw"`, `"npy"`, ...).
@@ -142,6 +146,8 @@ impl Codec {
             Codec::Aac => "aac",
             Codec::Utf8 => "utf8",
             Codec::ShuffleZstd => "shuffle-zstd",
+            Codec::Volume => "volume",
+            Codec::Zarr => "zarr",
         }
     }
 

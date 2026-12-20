@@ -1,0 +1,144 @@
+"""A chunked array says so in its kind, and a tensor of it on boxes or a grid is cut by the box engine.
+
+`forebay.tools.ingest_volumes` records `Codec.VOLUME` for a volume's image and label, and `forebay.index.zarr`
+records `Codec.ZARR` for the array it indexes. On boxes (`.patches`) or a grid (`.windows`), a `.tensor` of such a
+column is the box engine's box of it, checked against the volume or array cut by hand; a tensor of any other kind
+is read whole per row by the tensor engine, beside it. Without the marker (a volume written with the plain
+writer), the same column is a per-row tensor."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import forebay
+from forebay import _routing, writer
+from forebay.kinds import Kind, kinds
+
+pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
+
+VOLUMES = 6
+SIZE = (6, 6, 6)
+
+
+def _volume(r: int) -> tuple[np.ndarray, np.ndarray]:
+    img = (np.arange(12 ** 3).reshape(12, 12, 12) + 1000 * r).astype(np.int16)
+    lab = ((np.arange(12 ** 3) % 2) * (r % 3)).reshape(12, 12, 12).astype(np.uint8)
+    return img, lab
+
+
+@pytest.fixture(scope="module")
+def vols(tmp_path_factory: pytest.TempPathFactory) -> str:
+    from forebay.tools.ingest_volumes import ingest
+
+    d = str(tmp_path_factory.mktemp("chunked") / "vols")
+    return ingest(d, [_volume(r) for r in range(VOLUMES)], chunk=4, verbose=False)
+
+
+def _box_of(vol: np.ndarray, image: np.ndarray) -> tuple[int, int, int]:
+    """The origin of the box `image` inside `vol` (each voxel of `vol` is distinct)."""
+    z, y, x = np.argwhere(vol == image[(0,) * image.ndim])[0]
+    return int(z), int(y), int(x)
+
+
+def test_ingest_records_the_chunked_kind(vols: str) -> None:
+    ks = kinds(forebay.Dataset(vols))
+    assert ks["image"].codec is forebay.Codec.VOLUME and ks["label"].codec is forebay.Codec.VOLUME
+
+
+def test_volume_tensor_on_boxes_is_the_box(vols: str) -> None:
+    """`.tensor("label")` on boxes is each box's label: the label volume cut at the image box's origin."""
+    ds = forebay.Dataset(vols)
+    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=2)).patches(size=SIZE, samples=2)
+    p = p.tensor("label", forebay.DType.UINT8, SIZE)
+    route = _routing.route(p)
+    assert [b.engine for b in route.branches] == [_routing.Engine.BOXES]
+    assert [s.content for s in route.branches[0].sources] == [_routing.Content.VOLUME] * 2
+    seen = 0
+    for _, b in p.to_numpy().epoch(0):
+        for i, r in enumerate(np.asarray(b["row"]).tolist()):
+            img, lab = _volume(r)
+            z, y, x = _box_of(img, np.asarray(b["image"][i, 0]))
+            np.testing.assert_array_equal(np.asarray(b["label"][i, 0]), lab[z:z + 6, y:y + 6, x:x + 6])
+            seen += 1
+    assert seen >= VOLUMES
+
+
+def test_row_tensor_beside_boxes_joins(tmp_path: Path) -> None:
+    """A per-row tensor beside the boxes is read whole by the tensor engine, joined with the box engine, while the
+    chunked label stays the box engine's."""
+    from forebay.tools.ingest_volumes import encode_case
+
+    d = str(tmp_path / "v")
+    blobs = [encode_case(*_volume(r), chunk=4, frame_kb=16) for r in range(VOLUMES)]
+    chunked = Kind(forebay.Codec.VOLUME)
+    writer.write(d, {"image": writer.Blob(), "label": writer.Blob(), "patch_index": writer.Blob(),
+                     "meta": writer.Tensor(forebay.DType.INT32, (2,)), "label_max": np.int32},
+                 [{"image": [b[0] for b in blobs], "label": [b[1] for b in blobs],
+                   "patch_index": [b[2] for b in blobs],
+                   "meta": [np.array([r, -r], np.int32) for r in range(VOLUMES)],
+                   "label_max": [r % 3 for r in range(VOLUMES)]}], group_rows=1,
+                 kinds={"image": chunked, "label": chunked})
+    p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(d), global_batch_size=4, seed=1))
+         .patches(size=SIZE, samples=2).tensor("label", forebay.DType.UINT8, SIZE)
+         .tensor("meta", forebay.DType.INT32, (2,)))
+    route = _routing.route(p)
+    assert [b.engine for b in route.branches] == [_routing.Engine.BOXES, _routing.Engine.TENSOR]
+    assert route.branches[1].sources[0].columns == ("meta",)
+    for _, b in p.to_numpy().epoch(0):
+        rows = np.asarray(b["row"])
+        np.testing.assert_array_equal(np.asarray(b["meta"]), np.stack([rows, -rows], 1))
+        for i, r in enumerate(rows.tolist()):
+            img, lab = _volume(r)
+            z, y, x = _box_of(img, np.asarray(b["image"][i, 0]))
+            np.testing.assert_array_equal(np.asarray(b["label"][i, 0]), lab[z:z + 6, y:y + 6, x:x + 6])
+
+
+def test_unmarked_volume_column_is_a_row_tensor(tmp_path: Path) -> None:
+    """Without the chunked kind, a tensor of the label column is a per-row tensor (the tensor engine's)."""
+    from forebay.tools.ingest_volumes import encode_case
+
+    d = str(tmp_path / "v")
+    blobs = [encode_case(*_volume(r), chunk=4, frame_kb=16) for r in range(VOLUMES)]
+    writer.write(d, {"image": writer.Blob(), "label": writer.Blob(), "patch_index": writer.Blob(),
+                     "other": writer.Blob(), "label_max": np.int32},
+                 [{"image": [b[0] for b in blobs], "label": [b[1] for b in blobs],
+                   "patch_index": [b[2] for b in blobs], "other": [b[1] for b in blobs],
+                   "label_max": [r % 3 for r in range(VOLUMES)]}], group_rows=1)
+    p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(d), global_batch_size=4, seed=1))
+         .patches(size=SIZE, samples=2).tensor("other", forebay.DType.UINT8, (4,)))
+    assert [s.content for b in _routing.route(p).branches for s in b.sources] == [
+        _routing.Content.VOLUME, _routing.Content.TENSOR]
+
+
+def test_zarr_array_on_its_grid(tmp_path: Path) -> None:
+    """`forebay.index.zarr` records the array's kind; `.tensor(<array>)` on its grid is the grid's window (the
+    array cut at each window's origin), and another chunked column is refused."""
+    zarr = pytest.importorskip("zarr")
+    shape, chunks = (20, 17, 15), (8, 8, 8)
+    v = np.random.default_rng(0).standard_normal(shape).astype(np.float32)
+    path = str(tmp_path / "store.zarr")
+    root = zarr.open_group(path, mode="w", zarr_format=3)
+    a = root.create_array("t2m", shape=shape, chunks=chunks, dtype="float32", fill_value=0,
+                          dimension_names=("time", "lat", "lon"))
+    a[:] = v
+    ix = forebay.index.zarr(str(tmp_path / "w"), path, "t2m",
+                            forebay.Window(dims={"time": 4, "lat": 5, "lon": 6}, stride={"time": 4, "lat": 4}))
+    k = kinds(ix.dataset)["t2m"]
+    assert (k.codec, k.dtype, k.shape) == (forebay.Codec.ZARR, forebay.DType.FLOAT32, shape)
+    p = (forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=8, seed=0, last=forebay.Last.PARTIAL))
+         .windows().tensor("t2m", forebay.DType.FLOAT32, (4, 5, 6)).fields("time", "lat", "lon"))
+    assert [b.engine for b in _routing.route(p).branches] == [_routing.Engine.BOXES]
+    n = 0
+    for _, b in p.to_numpy().epoch(0):
+        for i in range(len(b["row"])):
+            t, la, lo = int(b["time"][i]), int(b["lat"][i]), int(b["lon"][i])
+            np.testing.assert_array_equal(np.asarray(b["t2m"][i]), v[t:t + 4, la:la + 5, lo:lo + 6])
+            n += 1
+    assert n == ix.rows
+    forebay.kinds.set_kinds(ix.dataset, {"other": Kind(forebay.Codec.ZARR)})
+    q = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=8, seed=0)).windows().tensor(
+        "other", forebay.DType.FLOAT32, (4, 5, 6))
+    with pytest.raises(ValueError, match="the grid cuts 't2m'"):
+        _routing.route(q)

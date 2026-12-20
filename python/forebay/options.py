@@ -792,6 +792,12 @@ class Codec(Option):
     """UTF-8 text."""
     SHUFFLE_ZSTD = "shuffle-zstd"
     """Byte-shuffled zstd (image-clip extras: e.g. float32 optical flow)."""
+    VOLUME = "volume"
+    """One array of a volume dataset (`forebay.tools.ingest_volumes`): 3-D chunks compressed one by one, located by
+    the row's chunk index. It is read box by box (`Pipeline.patches`), never whole."""
+    ZARR = "zarr"
+    """A Zarr v3 array indexed in place (`forebay.index.zarr`): read window by window (`Pipeline.windows`), never
+    whole."""
 
 
 class Role(Option):

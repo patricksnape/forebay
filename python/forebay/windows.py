@@ -11,7 +11,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Generator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -159,6 +159,9 @@ def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Inde
             lane does not read (sharding, `transpose`, codecs other than `zstd` and `blosc` with LZ4 or Zstandard and
             byte or no shuffle), or the window does not fit the array."""
     from forebay._paths import location
+    from forebay.kinds import Kind, set_kinds
+    from forebay.options import Codec, dtype_of
+    from forebay.tools import _manifest as M
     from forebay.tools.index_files import index_table
 
     if "://" in store or "://" in dataset_uri:
@@ -195,9 +198,15 @@ def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Inde
     n = int(np.prod(counts))
     origins = np.indices(counts).reshape(len(counts), -1) * np.asarray(stride)[:, None] if n else np.zeros((len(counts), 0))
     cols = {d: origins[k].astype(np.int64) for k, d in enumerate(names)}
+    name = os.path.basename(path.rstrip("/")) or "array"
+    if name in cols:
+        raise ValueError(f"{path}: the array {name!r} has a dimension of the same name")
     ix = index_table(dest, cols, files={})
+    # (the array is the dataset's chunked column: its kind routes a Tensor of it on a grid to the box engine)
+    set_kinds(dest, {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))})
+    ix = replace(ix, manifest_path=M.current(os.path.join(dest, "_forebay")))
     np.save(os.path.join(dest, CHUNKS), lens)
-    side = {"array": path, "name": os.path.basename(path.rstrip("/")) or "array", "dims": names, "shape": shape,
+    side = {"array": path, "name": name, "dims": names, "shape": shape,
             "chunks": chunks, "dtype": dtype.name, "big_endian": big, "codecs": codecs,
             "fill": _fill(meta, dtype).hex(), "key_encoding": enc.get("name"), "separator": sep,
             "size": size, "stride": stride, "counts": counts}

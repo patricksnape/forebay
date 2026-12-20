@@ -153,6 +153,8 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
            frame_kb: int = 16, image_threshold: float | None = None, verbose: bool = True) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as the dataset `out` (`forebay.writer`); `verbose` prints each case."""
     from forebay import writer as fl
+    from forebay.kinds import Kind
+    from forebay.options import Codec
 
     out = location(out)
     sch = {"id": np.int64, "source": str, "shape": fl.List(np.int32), "label_max": np.int32, "image": fl.Blob(),
@@ -177,8 +179,10 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
             yield dict(zip(sch, (list(col) for col in zip(*rows))))
 
     # (one volume per record batch: a patch read touches one row's chunks)
+    # (the image and label are chunked arrays: their kind routes a Tensor of them on boxes to the box engine)
+    chunked = Kind(Codec.VOLUME)
     fl.write(out, sch, batches(), endpoint=endpoint, overwrite=True, group_rows=1,
-             builder="forebay.tools.ingest_volumes")
+             builder="forebay.tools.ingest_volumes", kinds={"image": chunked, "label": chunked})
     _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
     return out
 

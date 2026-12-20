@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from forebay.options import Codec
+
 if TYPE_CHECKING:
     from forebay import Pipeline
 
@@ -92,8 +94,13 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
 #: The columns of a volume dataset that the box engine reads (`forebay.tools.ingest_volumes`): its arrays.
 VOLUME_COLUMNS = ("image", "label")
 
-#: Engines that read several of a pipeline's sources in one engine (their sources share a branch).
-SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.ROWS})
+#: Engines that read several of a pipeline's sources in one engine (their sources share a branch): the box engine
+#: cuts every chunked array of its unit.
+SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.ROWS, Engine.BOXES})
+
+#: What a tensor column whose kind has one of these codecs is: a chunked array, cut box by box (or window by window)
+#: by the box engine rather than read whole per row by the tensor engine.
+CHUNKED: dict[Codec, Content] = {Codec.VOLUME: Content.VOLUME, Codec.ZARR: Content.ARRAY}
 
 #: Sources an engine reads with its own medium, in the branch of the first source of that medium: a clip's audio
 #: and tensor columns are read by the video engine of the first camera.
@@ -204,7 +211,11 @@ def sources(pipe: Pipeline) -> list[Source]:
     out.extend(Source(Content.IMAGE, (im.column,), unit if unit is Unit.MEDIA else
                       Unit.CLIPS if im.clips is not None else Unit.ROWS) for im in images)
     if pipe._tensors:
-        out.append(Source(Content.TENSOR, tuple(t[0] for t in pipe._tensors), unit))
+        chunked = _chunked(pipe, unit, fn)
+        out.extend(Source(content, (c,), unit) for c, content in chunked.items())
+        rows = tuple(t[0] for t in pipe._tensors if t[0] not in chunked)
+        if rows:
+            out.append(Source(Content.TENSOR, rows, unit))
     if pipe._audio is not None:
         au = pipe._audio
         out.append(Source(Content.AUDIO, (au.blob,), unit if unit is Unit.CLIPS else
@@ -221,6 +232,29 @@ def sources(pipe: Pipeline) -> list[Source]:
         assert pipe._python is not None
         out.append(Source(Content.PYTHON, pipe._python.columns or (), Unit.ROWS))
     out.extend(Source(Content.BYTES, (c,), unit) for c in pipe._bytes)
+    return out
+
+
+def _chunked(pipe: Pipeline, unit: Unit, fn: object) -> dict[str, Content]:
+    """The pipeline's tensor columns that are chunked arrays, by their content, on boxes or a grid (else none).
+
+    The dataset's kinds say which: `Codec.VOLUME` (a volume dataset's image and label) and `Codec.ZARR` (the array
+    `forebay.index.zarr` indexed). On a grid, the chunked column must be the grid's own array.
+
+    Raises:
+        ValueError: A chunked column on a grid is not the array the grid cuts."""
+    from forebay.kinds import kinds
+    from forebay.windows import Windowed
+
+    if unit not in (Unit.BOXES, Unit.GRID):
+        return {}
+    ks = kinds(pipe.plan.source)
+    out = {t[0]: CHUNKED[k.codec] for t in pipe._tensors if (k := ks.get(t[0])) is not None and k.codec in CHUNKED}
+    if unit is Unit.GRID and isinstance(fn, Windowed):
+        other = [c for c in out if c != fn.name]
+        if other:
+            raise ValueError(f"forebay: tensor {other[0]!r} is a chunked array, but the grid cuts {fn.name!r}: a grid "
+                             "reads windows of its own array")
     return out
 
 
