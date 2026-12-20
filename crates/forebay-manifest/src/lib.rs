@@ -2,7 +2,7 @@
 //!
 //! On disk a manifest is a directory:
 //! - `rows.arrow`: Arrow IPC file, one row per sample, written batch by batch. For every blob column
-//!   `b` it has `b.object` (u32 index into the object table), `b.offset` (u64) and `b.len` (u32),
+//!   `b` it has `b_object` (u32 index into the object table), `b_offset` (u64) and `b_len` (u32),
 //!   followed by any carried scalar/list columns.
 //! - `objects.arrow`: object table (`path`: utf8), relative to the object store root.
 //! - `fragments.arrow`: (`fragment_id`, `first_row`, `rows`) so Lance row addresses can be derived
@@ -38,7 +38,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const FORMAT_VERSION: u32 = 2;
+/// Version 3: a blob column's locations are `<column>_object`, `_offset` and `_len` (`_base` and `_rel` grouped).
+pub const FORMAT_VERSION: u32 = 3;
 pub const ROWS: &str = "rows.arrow";
 pub const OBJECTS: &str = "objects.arrow";
 pub const FRAGMENTS: &str = "fragments.arrow";
@@ -281,7 +282,9 @@ pub enum ManifestError {
     Io(#[from] std::io::Error),
     #[error("arrow: {0}")]
     Arrow(#[from] arrow::error::ArrowError),
-    #[error("unsupported manifest format version {0}")]
+    #[error(
+        "manifest format version {0}: this forebay reads version 3 (index the dataset again, or prime it again)"
+    )]
     Version(u32),
     #[error("{0}")]
     Invalid(String),
@@ -353,14 +356,14 @@ fn local_slashes(p: &str) -> String {
 }
 
 /// Arrow fields holding the location of blob column `blob`, as this crate writes them. A manifest may store them
-/// more compactly (forebay's writer does): no `.object` when each row's object is the row's own (files indexed in
-/// place, in row order), no `.offset` when every value starts its object, and a `UInt32` `.offset` when every
+/// more compactly (forebay's writer does): no `_object` when each row's object is the row's own (files indexed in
+/// place, in row order), no `_offset` when every value starts its object, and a `UInt32` `_offset` when every
 /// offset fits in 32 bits.
 pub fn location_fields(blob: &str) -> [Field; 3] {
     [
-        Field::new(format!("{blob}.object"), DataType::UInt32, false),
-        Field::new(format!("{blob}.offset"), DataType::UInt64, false),
-        Field::new(format!("{blob}.len"), DataType::UInt32, false),
+        Field::new(format!("{blob}_object"), DataType::UInt32, false),
+        Field::new(format!("{blob}_offset"), DataType::UInt64, false),
+        Field::new(format!("{blob}_len"), DataType::UInt32, false),
     ]
 }
 
@@ -877,15 +880,15 @@ impl Grouped {
         let mut base = Vec::new();
         for c in names {
             let o = g
-                .column_by_name(&format!("{c}.object"))
-                .ok_or_else(|| ManifestError::Invalid(format!("{gp}: no {c}.object")))?;
+                .column_by_name(&format!("{c}_object"))
+                .ok_or_else(|| ManifestError::Invalid(format!("{gp}: no {c}_object")))?;
             object.push(
                 arrow::compute::cast(o, &DataType::UInt32)?
                     .as_primitive::<UInt32Type>()
                     .values()
                     .to_vec(),
             );
-            base.push(u64s(&g, &format!("{c}.base"))?);
+            base.push(u64s(&g, &format!("{c}_base"))?);
         }
         let h = files.small(INDEX)?;
         let part_first = u64s(&h, "first_row")?;
@@ -1043,8 +1046,8 @@ impl Parts {
         let mut rel = Vec::new();
         let mut len = Vec::new();
         for c in &self.names {
-            rel.push(col(&format!("{c}.rel"))?);
-            len.push(col(&format!("{c}.len"))?);
+            rel.push(col(&format!("{c}_rel"))?);
+            len.push(col(&format!("{c}_len"))?);
         }
         let mut shared = HashMap::new();
         if self.shared[p] {
@@ -1289,7 +1292,7 @@ impl Manifest {
         for c in meta.blob_columns.iter().filter(|_| grouped.is_none()) {
             // (a column stored in every batch, or in none: the writer decides per manifest)
             let get = |suffix: &str| -> Result<Option<Vec<ArrayRef>>, ManifestError> {
-                let name = format!("{c}.{suffix}");
+                let name = format!("{c}_{suffix}");
                 let cols: Vec<Option<ArrayRef>> = batches
                     .iter()
                     .map(|b| b.column_by_name(&name).cloned())
@@ -1331,7 +1334,7 @@ impl Manifest {
                         .map(|a| {
                             a.as_primitive_opt::<UInt64Type>().cloned().ok_or_else(|| {
                                 ManifestError::Invalid(format!(
-                                    "{c}.offset is {}, not UInt32 or UInt64",
+                                    "{c}_offset is {}, not UInt32 or UInt64",
                                     a.data_type()
                                 ))
                             })
@@ -1342,12 +1345,12 @@ impl Manifest {
             let object = get("object")?.map(u32s).transpose()?;
             if object.is_none() && meta.rows > 0 && objects_n != meta.rows {
                 return Err(ManifestError::Invalid(format!(
-                    "{c}: no .object column, so one object per row, but {} rows and {objects_n} objects",
+                    "{c}: no {c}_object column, so one object per row, but {} rows and {objects_n} objects",
                     meta.rows
                 )));
             }
             let len = u32s(
-                get("len")?.ok_or_else(|| ManifestError::Invalid(format!("missing {c}.len")))?,
+                get("len")?.ok_or_else(|| ManifestError::Invalid(format!("missing {c}_len")))?,
             )?;
             blobs.push(BlobCols {
                 object,
@@ -2010,9 +2013,9 @@ mod tests {
             GROUPS,
             batch(vec![
                 ("first_row", Arc::new(UInt64Array::from(vec![0u64, 2, 4]))),
-                ("img.object", Arc::new(UInt32Array::from(vec![0u32, 0, 1]))),
+                ("img_object", Arc::new(UInt32Array::from(vec![0u32, 0, 1]))),
                 (
-                    "img.base",
+                    "img_base",
                     Arc::new(UInt64Array::from(vec![100u64, 500, 0])),
                 ),
             ]),
@@ -2032,11 +2035,11 @@ mod tests {
             "index/part-00000.arrow",
             batch(vec![
                 (
-                    "img.rel",
+                    "img_rel",
                     Arc::new(UInt32Array::from(vec![0u32, 10, 0, 0, 7])),
                 ),
                 (
-                    "img.len",
+                    "img_len",
                     Arc::new(UInt32Array::from(vec![10u32, 20, 30, 0, 3])),
                 ),
             ]),

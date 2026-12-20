@@ -31,8 +31,8 @@ def test_hf_parquet_roundtrip(tmp_path):
     assert meta["rows"] == 6 and set(meta["scalar_columns"]) >= {"id", "caption", "label"}
     assert meta["blob_columns"] == ["image"]                  # the bytes where the manifest says they are
     objs = _objects_at(objs, meta["dataset_uri"], out)
-    got = [_table.get_range(os.path.join(os.sep, objs[int(rows["image.object"][i])]), int(rows["image.offset"][i]),
-                            int(rows["image.len"][i])) for i in range(6)]
+    got = [_table.get_range(os.path.join(os.sep, objs[int(rows["image_object"][i])]), int(rows["image_offset"][i]),
+                            int(rows["image_len"][i])) for i in range(6)]
     assert got == blobs
     assert _table.tolist(rows["label"]) == [i % 2 for i in range(6)]
     assert column_strings(fb.Dataset(out), "caption") == [f"caption {i}" for i in range(6)]

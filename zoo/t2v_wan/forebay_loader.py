@@ -204,7 +204,7 @@ def cache_latents(
             "height",
             "frames",
             "source_row",
-            "t5_len",
+            "text_words",
         )
     }
     schema |= {
@@ -233,7 +233,7 @@ def cache_latents(
                         "source_row": [r],
                         "latent_sum": [float(x.astype(np.float64).sum())],
                         "latent": [x],
-                        "t5_len": [len(text)],
+                        "text_words": [len(text)],
                         "t5": [text],
                     }
                 )

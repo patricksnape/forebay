@@ -127,10 +127,10 @@ def union(manifest_dir: str, datasets: Sequence["Dataset"], names: Sequence[str]
         objects += _objects_at(objs, meta["dataset_uri"], u)
         cols = set(rows)
         for c in blob_cols:
-            if f"{c}.object" in cols:
-                blobs[c][0].extend(base + int(x) for x in rows[f"{c}.object"])
-                blobs[c][1].extend(int(x) for x in rows[f"{c}.offset"])
-                blobs[c][2].extend(int(x) for x in rows[f"{c}.len"])
+            if f"{c}_object" in cols:
+                blobs[c][0].extend(base + int(x) for x in rows[f"{c}_object"])
+                blobs[c][1].extend(int(x) for x in rows[f"{c}_offset"])
+                blobs[c][2].extend(int(x) for x in rows[f"{c}_len"])
             else:
                 for x in blobs[c]:
                     x.extend([0] * n)

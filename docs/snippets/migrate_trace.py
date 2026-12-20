@@ -46,13 +46,13 @@ def byte_ranges(
     group = table("groups.arrow").to_pylist()[0]  # this dataset is one group
     index = table("index/part-00000.arrow").to_pylist()
     name = os.path.basename(
-        table("objects.arrow")["path"][group["image.object"]].as_py()
+        table("objects.arrow")["path"][group["image_object"]].as_py()
     )
     return [
         (
             name,
-            group["image.base"] + index[r]["image.rel"],
-            group["image.base"] + index[r]["image.rel"] + index[r]["image.len"],
+            group["image_base"] + index[r]["image_rel"],
+            group["image_base"] + index[r]["image_rel"] + index[r]["image_len"],
         )
         for r in rows
     ]

@@ -44,7 +44,7 @@ def test_sql_and_parquet(tmp_path):
     path = v.save(str(tmp_path / "plan"), estimate=v.estimate(latency_ms=10, concurrency=2, bandwidth_gbps=1000))
     pq = {t: [f"{path}/{t}.parquet"] for t in ("samples", "estimate", "meta")}
     assert sql.query("SELECT COUNT(*) AS n FROM estimate", {}, parquet=pq) == [{"n": 10}]
-    (meta,) = sql.query('SELECT kind, "estimate.binding" AS b FROM meta', {}, parquet=pq)
+    (meta,) = sql.query('SELECT kind, estimate_binding AS b FROM meta', {}, parquet=pq)
     assert meta == {"kind": "image", "b": "io"}
     v.save(path)  # (replaces the tables)
     assert sql.query("SELECT COUNT(*) AS n FROM samples", {}, parquet=pq) == [{"n": 40}]

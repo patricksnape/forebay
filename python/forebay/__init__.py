@@ -40,7 +40,8 @@ from forebay import _forebay
 from forebay import options as _options
 from forebay import _routing
 from forebay import _trace
-from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of, offsets_of
+from forebay.keys import (AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, _copy_key, camera_key, length_of,
+                          meta_of, offsets_of)
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, FailedStep, Reads,
                              ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoDecode,
@@ -643,10 +644,10 @@ def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
     if source is None:
         raise ValueError("Pixels(channels=None): the pipeline has no dataset to read the first image from")
     rows, objs, meta = _read_manifest(source._root, getattr(source, "endpoint", None))
-    if f"{column}.object" not in rows or rows.num_rows == 0:
+    if f"{column}_object" not in rows or rows.num_rows == 0:
         raise ValueError(f"Pixels(channels=None): no images in column {column!r} to read the channels from")
     objs = _objects_at(objs, meta["dataset_uri"], source._root)
-    obj, off, ln = (int(np.asarray(rows[f"{column}.{k}"])[0]) for k in ("object", "offset", "len"))
+    obj, off, ln = (int(np.asarray(rows[f"{column}_{k}"])[0]) for k in ("object", "offset", "len"))
     data = _read(_obj_uri(source._root, objs[obj]), off, ln, getattr(source, "endpoint", None))
     return int(_forebay.image_info(data)[2])
 
@@ -1322,13 +1323,13 @@ def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
 
     Renamed are the key itself, the keys derived from it (`forebay.keys.length_of`, `offsets_of`, `is_null_of`, `is_pad_of`, `tokens_of`, `dim_of`) and its per-camera
     copies (`forebay.keys.camera_key`)."""
-    from forebay.keys import _derived
+    from forebay.keys import _copy_of, _derived
 
     for old, new in pairs:
         if key == old:
             return new
-        if key.startswith(old + "."):
-            return new + key[len(old):]
+        if (rest := _copy_of(key, old)) is not None:
+            return f"{new}_{rest}"
         for d_old, d_new in zip(_derived(old), _derived(new)):
             if key == d_old:
                 return d_new
@@ -1339,9 +1340,10 @@ def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
 
 
 def _derived(key: str, declared: set[str]) -> bool:
-    """Whether a key is one lane's copy of a declared key, `<column>.<key>` (several cameras or image lanes)."""
-    column, dot, rest = key.rpartition(".")
-    return bool(dot) and rest in declared and (column in declared or column == "tensors")
+    """Whether a key is one lane's copy of a declared key, `<column>_<key>` (several cameras or image lanes)."""
+    from forebay.keys import _copy_of
+
+    return any(_copy_of(key, column) in declared for column in (*declared, "tensors"))
 
 
 def _forebay_stage(f: object) -> bool:
@@ -2013,7 +2015,7 @@ class Pipeline:
         at = next((i for i, f in enumerate(maps) if isinstance(f, FollowCrops)), None)
         if at is None:
             image = next(m.column for m in sized if m.interpolation is not Interpolation.NEAREST)
-            crop = ImageKey.CROP.value if specs[0].column == image else camera_key(image, ImageKey.CROP.value)
+            crop = ImageKey.CROP.value if specs[0].column == image else meta_of(image, ImageKey.CROP)
             # (first: before any stage changes the batch)
             maps.insert(0, FollowCrops(follow, self._key_of(image), self._key_of(crop)))
         else:
@@ -2988,7 +2990,7 @@ class Pipeline:
                 p = replace(p, _video=vs[0], _more_videos=tuple(vs[1:]))
             if follow or masks:
                 image = next(m.column for m in specs if m.column in ecols and m.column not in masks)
-                crop = ImageKey.CROP.value if specs[0].column == image else camera_key(image, ImageKey.CROP.value)
+                crop = ImageKey.CROP.value if specs[0].column == image else meta_of(image, ImageKey.CROP)
                 key_of = self._key_of
                 stage = FollowCrops({key_of(c): r for c, r in follow.items()}, key_of(image), key_of(crop),
                                     tuple(key_of(c) for c in masks))
@@ -4715,7 +4717,7 @@ class Pipeline:
         checks each step's examples agree, settles the failures of every engine once and resolves them all with the
         same decision (`_forebay.Join`), so slot i of every output is one example and each failed example counts once.
         A batch holds the first engine's keys, then each other engine's (a key it shares with an earlier one, other
-        than the example's identity, prefixed with the engine's name)."""
+        than the example's identity, as `<engine's name>_<key>`)."""
         from forebay._decode import decode_lane
 
         if any(m.buckets for m in ([self._image] if self._image is not None else []) + list(self._more_images)):
@@ -4767,7 +4769,7 @@ class Pipeline:
                     elif k not in merged:
                         merged[k] = v
                     elif not camera and k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
-                        merged[camera_key(name, k)] = v
+                        merged[_copy_key(name, k)] = v
             merged[Meta.FAILURES.value] = failures
             if lists is not None:
                 at = merged[VideoKey.UNIT.value] if per_unit else merged[Meta.ROW.value]

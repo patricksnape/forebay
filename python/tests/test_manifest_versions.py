@@ -119,3 +119,38 @@ def test_a_manifest_published_elsewhere_reads_the_files_where_they_are(tmp_path)
                             forebay.Bytes(col))
     _, batch = next(iter(pipe.epoch(0)))
     assert list(batch[col]) == [bytes([65 + i]) * (5 + i) for i in range(4)]
+
+
+def test_a_manifest_of_another_format_version_is_refused_naming_the_fix(tmp_path):
+    """Format version 3 names a blob's locations `<column>_object`, `_offset`, `_len`; an older manifest is indexed
+    again, not read with the wrong names."""
+    pa = pytest.importorskip("pyarrow")
+    import io
+
+    import pyarrow.ipc as ipc
+
+    from forebay import _forebay
+
+    (tmp_path / "files").mkdir()
+    for i in range(3):
+        (tmp_path / "files" / f"{i}.txt").write_bytes(b"x" * (i + 1))
+    ix = forebay.index.files(str(tmp_path / "files"), str(tmp_path / "files" / "*.txt"), column="text")
+    path = ix.manifest_path
+    raw = open(path, "rb").read()
+    members = [(n, raw[o:o + ln]) for n, o, ln, _ in _forebay.penstock_index(path, None) if n != "penstock"]
+    rows = ipc.open_file(pa.BufferReader(dict(members)["rows.arrow"])).schema.names
+    assert "text_len" in rows and not any("." in c for c in rows)
+    meta = ipc.open_file(pa.BufferReader(dict(members)["meta.arrow"])).read_all()
+    i = meta.schema.get_field_index("format_version")
+    meta = meta.set_column(i, meta.schema.field(i), pa.array([2], meta.schema.field(i).type))
+    out = io.BytesIO()
+    with ipc.new_file(out, meta.schema) as w:
+        w.write_table(meta)
+    members = [(n, out.getvalue() if n == "meta.arrow" else d) for n, d in members]
+    with open(path, "wb") as f:
+        f.write(_forebay.penstock_encode(members))
+    with pytest.raises(ValueError, match="manifest format version 2.*index the dataset again"):
+        len(forebay.Dataset(str(tmp_path / "files")))
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "files")), global_batch_size=3)
+    with pytest.raises(Exception, match="manifest format version 2"):
+        next(iter(forebay.Pipeline(plan, forebay.Bytes("text")).to_numpy().epoch(0)))

@@ -35,6 +35,7 @@ from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay.arrays import pinned_copy
 from forebay.options import Coords, Dist, Role
 from forebay.random import batch_draws, normal, uniform
+from forebay.keys import ImageKey, meta_of
 
 if TYPE_CHECKING:
     import torch
@@ -886,8 +887,8 @@ class FollowCrops:
         targets: `{column: role}` of the targets to move. Columns missing from a batch are skipped: a key that a
             later `.map` makes is already in the sized images' coordinates.
         image: The sized image column whose crops the targets follow.
-        crop_key: The batch key of that column's crops (`"crop"`, or `"<column>.crop"` in a batch of several image
-            lanes); its flips are under the same prefix.
+        crop_key: The batch key of that column's crops (`"crop"`, or `forebay.keys.meta_of(column, ImageKey.CROP)`
+            in a batch of several images); its flips are under the same prefix.
         masks: Image columns that are masks, sized by the decoder with the same crops.
     """
 
@@ -924,7 +925,7 @@ class FollowCrops:
         flip = (np.zeros(len(crop), np.uint8) if flip_v is None
                 else np.asarray(flip_v).reshape(-1).view(np.uint8))  # (bool as bytes: no copy)
         for m in self.masks:
-            k = f"{m}.crop"
+            k = meta_of(m, ImageKey.CROP)
             if k in batch and not np.array_equal(np.asarray(batch[k], np.float32).reshape(-1, 4), crop):
                 raise ValueError(f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is sized "
                                  f"with its image only when both are stored at the same size")

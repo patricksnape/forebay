@@ -29,7 +29,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
 
     m = M.read_rows(forebay.Dataset(out).manifest_path())  # (a primed manifest is grouped: locations from its index)
     assert not [c for c in m if c.startswith("aux.")]
-    off, ln = (np.asarray(m[f"image.{k}"], np.int64) for k in ("offset", "len"))
+    off, ln = (np.asarray(m[f"image_{k}"], np.int64) for k in ("offset", "len"))
     order = np.argsort(off)
     gaps = off[order][1:] - (off[order][:-1] + ln[order][:-1])
     # Nothing but Arrow's own framing between rows: a global shuffle primes one row per record batch, whose

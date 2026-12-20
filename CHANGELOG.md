@@ -305,7 +305,7 @@ All notable changes to forebay are recorded here. The format follows
     belongs_to="image")`, and transforms move it without `targets=`. Each source checks the plan's unit when the
     pipeline is made, and raises naming the `units=` it needs.
   - Every source's `name=` is its batch key, and renames its derived keys (`_len`, `_offsets`, `_is_null`, `_is_pad`,
-    `_tokens`, per-axis lengths, `<name>.<key>` camera copies) with it. The defaults: an `Image`, `Tensor`, `Text`,
+    `_tokens`, per-axis lengths, `<name>_<key>` camera copies) with it. The defaults: an `Image`, `Tensor`, `Text`,
     `Fields` or `Bytes` column's name, `"video"`, `"audio"` and `"tokens"`. Two sources of one batch key raise, so
     several cameras take names (`forebay.Video("side", name="side")`), and `columns=`, `belongs_to=` and `.map`
     functions see names. A decoder's tensor arrives under its source's name: `Tensor("cloud",
@@ -375,6 +375,14 @@ All notable changes to forebay are recorded here. The format follows
     named a batch key is `key=`: `forebay.Mixup(key=)`, `forebay.Heatmaps(key=)`. The command-line tools follow:
     `index_files MANIFEST_DIR FILE_PATHS --fields-from-path --files-dir --file-column`, `index_shards --manifest-dir
     --shard-paths`, `index_lance --manifest-dir`, `calibrate --json-path`, `plan_report --html-path`.
+  - Every key derived from another joins them with `_`, in batches and in manifest columns: a camera's frames and
+    crops are `cam0_frame` and `cam0_crop` (`forebay.keys.camera_key`), a further image's crop and flip `rgb_crop`
+    and `rgb_flip` (`forebay.keys.meta_of(column, forebay.keys.ImageKey.CROP)`, new), a decoder's further outputs
+    `cloud_intensity` (`forebay.keys.field_of(column, "intensity")`, new; they kept their own names), and a blob
+    column's manifest locations `rgb_object`, `rgb_offset` and `rgb_len` (manifest format version 3: index or
+    prime a dataset of an earlier version again). A derived key that is also a column of the dataset raises when
+    the pipeline is made, naming both. A plan view's `meta` table names its fields `ceiling_step_ms`,
+    `summary_gets_per_sample` and `estimate_*`.
 
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it

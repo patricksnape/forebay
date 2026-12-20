@@ -409,12 +409,12 @@ stay synchronised.
 ```
 
 ```text
-{'front': (2, 4, 3, 32, 32), 'label': (2,), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front.frame': (2, 4), 'front.crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side.frame': (2, 4), 'side.crop': (2, 4), 'draw': (2,)}
+{'front': (2, 4, 3, 32, 32), 'label': (2,), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front_frame': (2, 4), 'front_crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side_frame': (2, 4), 'side_crop': (2, 4), 'draw': (2,)}
 rows [3, 1] start [1.69, 1.31]
 ```
 
 Each camera's keys come from its name: the clip is `batch[name]` and its frames, crops and audio are
-`batch[forebay.keys.camera_key(name, key)]` (`front`, `front.frame`, `front.crop`). A `Video` without a `name=`
+`batch[forebay.keys.camera_key(name, key)]` (`front`, `front_frame`, `front_crop`). A `Video` without a `name=`
 delivers `video`, whatever the column is called, so two cameras without names raise. A transform of several
 cameras names them with `columns=`. Each column has its own size, frame
 count and crop. With `Plan(batching=forebay.Buckets(...))`, every camera of a clip takes that clip's bucket: the one

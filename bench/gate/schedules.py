@@ -638,10 +638,10 @@ def _flatten(batch: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, Any
     for k in sorted(batch, key=str):
         v = batch[k]
         if isinstance(v, dict):
-            yield from _flatten(v, f"{prefix}{k}.")
+            yield from _flatten(v, f"{prefix}{k}_")
         elif isinstance(v, (list, tuple)) and v and (hasattr(v[0], "detach") or isinstance(v[0], np.ndarray)):
             for i, x in enumerate(v):
-                yield f"{prefix}{k}.{i}", x
+                yield f"{prefix}{k}_{i}", x
         else:
             yield f"{prefix}{k}", v
 

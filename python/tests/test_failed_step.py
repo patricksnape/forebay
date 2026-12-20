@@ -276,7 +276,7 @@ CASES: dict[str, Case] = {
                     [_zero("media", "side")], [], [_label, _uid], inject=BAD, units=_CLIPS),
     "cameras+companions": Case("videos", lambda p: _video(p, _FEAT, forebay.Video("side", name="side"),
                                                           forebay.Fields("uid"), audio=True, name="media"),
-                               [_zero("media", "side", "media.audio", "feat", "feat_len")], [], [_label, _uid],
+                               [_zero("media", "side", "media_audio", "feat", "feat_len")], [], [_label, _uid],
                                inject=BAD, units=_CLIPS),
     "patches": Case("volumes", lambda p: forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE),
                                                           forebay.Tensor("label", role=forebay.Role.MASK,

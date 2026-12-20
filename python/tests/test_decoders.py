@@ -14,7 +14,7 @@ import pytest
 import forebay
 from forebay import writer
 from forebay._outputs import validate
-from forebay.keys import is_null_of, length_of, offsets_of
+from forebay.keys import field_of, is_null_of, length_of, offsets_of
 
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
 ROWS = 12
@@ -75,8 +75,9 @@ def _check_clouds(b: dict[str, Any]) -> None:
     np.testing.assert_array_equal(np.asarray(b[length_of("cloud")]), np.diff(off))
     for i, r in enumerate(rows):
         np.testing.assert_array_equal(b["cloud"][off[i]:off[i + 1]], cloud(int(r)))
-        if "intensity" in b:
-            np.testing.assert_array_equal(b["intensity"][off[i]:off[i + 1]], np.full(r % 4, r / 10, np.float32))
+        if field_of("cloud", "intensity") in b:
+            np.testing.assert_array_equal(b[field_of("cloud", "intensity")][off[i]:off[i + 1]],
+                                          np.full(r % 4, r / 10, np.float32))
     np.testing.assert_array_equal(np.asarray(b["label"]), rows)
 
 
@@ -100,6 +101,7 @@ def test_clouds_arrive_ragged_by_row_and_match_their_declarations(clouds: str) -
     for _, b in pipe.epoch(0):
         assert validate(pipe._outputs(), b) == []
         assert b["cloud"].dtype == np.float32 and b["cloud"].shape[1:] == (3,)
+        assert field_of("cloud", "intensity") in b and "intensity" not in b  # (named after the source)
         _check_clouds(b)
         seen += np.asarray(b["row"]).tolist()
     assert sorted(seen) == list(range(ROWS))
@@ -349,8 +351,9 @@ def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: 
         plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=3)
         src = forebay.Tensor(col) if dec.name == "npy" else forebay.Tensor(col, decoder=dec)
         cpu = [_host(b) for _, b in forebay.Pipeline(plan, src).to_numpy().epoch(0)]
-        keys = [key for o in dec.outputs(forebay.kinds.kinds(forebay.Dataset(ds)).get(col))
-                for key in (o.name, offsets_of(o.name), length_of(o.name), is_null_of(o.name))]
+        outs = dec.outputs(forebay.kinds.kinds(forebay.Dataset(ds)).get(col))
+        keys = [key for name in [col, *(field_of(col, o.name) for o in outs[1:])]
+                for key in (name, offsets_of(name), length_of(name), is_null_of(name))]
         got = []
         for _, b in forebay.Pipeline(plan, src).to_torch("cuda:0", tuning=tuning).epoch(0):
             assert all(b[k].is_cuda for k in keys if k in b)

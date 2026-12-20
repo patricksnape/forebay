@@ -161,8 +161,8 @@ class PlanView:
         """Return the view as a dict of tables, each a dict of columns.
 
         - `samples` and `steps` are the view's own tables.
-        - `meta` has one row, with the plan's settings, the ceiling (`ceiling.step_ms`, ...) and the summary
-          (`summary.gets_per_sample`, ...).
+        - `meta` has one row, with the plan's settings, the ceiling (`ceiling_step_ms`, ...) and the summary
+          (`summary_gets_per_sample`, ...).
         - `estimate`, when you pass one, has one row per step.
 
         Args:
@@ -188,7 +188,7 @@ class PlanView:
         """Run a SQL query on the view and return the rows as dicts.
 
         Tables are `samples`, `steps` and `meta` (see `tables`). The engine is DataFusion (`forebay.sql`), whose
-        dialect is close to PostgreSQL's; quote column names with dots, as in `"image.len"`.
+        dialect is close to PostgreSQL's; quote a column name that is not a plain name, as in `"my column"`.
 
         Args:
             query: The SQL, with `?` placeholders.
@@ -410,12 +410,12 @@ def _nvdec() -> tuple[float, float, float, str]:
 
 
 def _flatten(out: dict[str, Any], prefix: str, d: Mapping[str, Any]) -> None:
-    """Add `d`'s values to `out` as `prefix.key` (nested mappings as `prefix.key.sub`; lists as text)."""
+    """Add `d`'s values to `out` as `prefix_key` (nested mappings as `prefix_key_sub`; lists as text)."""
     for k, v in d.items():
         if isinstance(v, Mapping):
-            _flatten(out, f"{prefix}.{k}", v)
+            _flatten(out, f"{prefix}_{k}", v)
         else:
-            out[f"{prefix}.{k}"] = v
+            out[f"{prefix}_{k}"] = v
 
 
 def _column(v: Any) -> Any:

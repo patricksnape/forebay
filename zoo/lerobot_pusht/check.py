@@ -85,7 +85,7 @@ it = iter(p2.to_torch("cuda:0"))
 _, b2 = next(it)
 it.close()
 r.check("two cameras (video columns) in one pipeline: synchronised clips",
-        bool(torch.equal(b2["cam_a.frame"], b2["cam_b.frame"])) and bool(torch.equal(b2["cam_a"], b2["cam_b"])),
+        bool(torch.equal(b2["cam_a_frame"], b2["cam_b_frame"])) and bool(torch.equal(b2["cam_a"], b2["cam_b"])),
         keys=",".join(k for k in sorted(b2) if k.startswith("cam_")))
 r.gap("AV1 on the GPU needs NVDEC AV1 (Ampere+); Turing / older decode AV1 on the CPU (libdav1d)")
 r.done()

@@ -17,7 +17,7 @@ for step, batch in pipe:
         {
             k: tuple(v.shape)
             for k, v in batch.items()
-            if k in ("image", "other", "crop", "other.crop")
+            if k in ("image", "other", "crop", "other_crop")
         }
     )
     break
@@ -33,7 +33,7 @@ pipe = (
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
-    same_crop = bool((batch["crop"] == batch["same.crop"]).all())
+    same_crop = bool((batch["crop"] == batch["same_crop"]).all())
     assert same_crop
     same_pixels = bool((batch["image"] == batch["same"]).all())
     assert same_pixels

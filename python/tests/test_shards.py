@@ -41,9 +41,9 @@ def test_index_tar(tmp_path):
     assert objs[0].endswith("a.tar")
     raw = (tmp_path / "a.tar").read_bytes()
     for i in range(5):
-        o, ln = rows["image.offset"][i], rows["image.len"][i]
+        o, ln = rows["image_offset"][i], rows["image_len"][i]
         assert raw[o:o + ln] == data[(f"d/k{i}", "jpg")]
-    assert rows["seg.png.len"][2] == 0 and rows["seg.png.len"][4] == 4
+    assert rows["seg.png_len"][2] == 0 and rows["seg.png_len"][4] == 4
 
 
 def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
@@ -72,7 +72,7 @@ def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
     assert len(set(rows["source"])) == 2 and all(s.endswith("#0001") for s in rows["source"])
     raw = {s: (tmp_path / f"{s}.tar").read_bytes() for s in ("a", "b")}
     for i, s in enumerate(("a", "b")):
-        o, ln = rows["image.offset"][i], rows["image.len"][i]
+        o, ln = rows["image_offset"][i], rows["image_len"][i]
         assert raw[s][o:o + ln] == imgs[s]
 
 

@@ -139,16 +139,16 @@ class _Ranged(io.RawIOBase):
 def _locations(name: str, o: Any, off: Any, lens: NDArray, n_objects: int) -> dict[str, NDArray]:
     """Blob column `name`'s location columns in their compact stored form.
 
-    `.object` is left out when every row's object is the row's own (files indexed in place, in row order), and
-    `.offset` when every value starts its object; otherwise `.offset` is 32-bit when every offset fits. Readers
+    `_object` is left out when every row's object is the row's own (files indexed in place, in row order), and
+    `_offset` when every value starts its object; otherwise `_offset` is 32-bit when every offset fits. Readers
     rebuild the full columns (`widen_rows`; the Rust manifest reads the stored form directly)."""
     o, off = np.asarray(o, np.int64), np.asarray(off, np.int64)
     out: dict[str, NDArray] = {}
     if not (n_objects == len(o) and np.array_equal(o, np.arange(len(o)))):
-        out[f"{name}.object"] = o.astype(np.uint32)
+        out[f"{name}_object"] = o.astype(np.uint32)
     if off.any():
-        out[f"{name}.offset"] = off.astype(np.uint32 if int(off.max()) < 1 << 32 else np.uint64)
-    out[f"{name}.len"] = lens.astype(np.uint32)
+        out[f"{name}_offset"] = off.astype(np.uint32 if int(off.max()) < 1 << 32 else np.uint64)
+    out[f"{name}_len"] = lens.astype(np.uint32)
     return out
 
 
@@ -165,16 +165,16 @@ def _narrow(col: Any) -> Any:
 def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str], dtypes: Mapping[str, str]) -> dict[str, Any]:
     """`rows` (a manifest's rows.arrow columns) with the compact stored forms rebuilt, in place.
 
-    Each blob column gets its full `.object` (uint32), `.offset` (uint64) and `.len` columns, and an int32 column
+    Each blob column gets its full `_object` (uint32), `_offset` (uint64) and `_len` columns, and an int32 column
     becomes int64 unless it was written as int32 (`dtypes`: `read_meta`'s), so every column has the dtype it was
     written with."""
     n = len(next(iter(rows.values()))) if rows else 0
     for c in blob_columns:
-        if f"{c}.len" not in rows:  # (grouped: the locations are in the index)
+        if f"{c}_len" not in rows:  # (grouped: the locations are in the index)
             continue
-        if f"{c}.object" not in rows:
-            rows[f"{c}.object"] = np.arange(n, dtype=np.uint32)
-        rows[f"{c}.offset"] = (np.asarray(rows[f"{c}.offset"], np.uint64) if f"{c}.offset" in rows
+        if f"{c}_object" not in rows:
+            rows[f"{c}_object"] = np.arange(n, dtype=np.uint32)
+        rows[f"{c}_offset"] = (np.asarray(rows[f"{c}_offset"], np.uint64) if f"{c}_offset" in rows
                                else np.zeros(n, np.uint64))
     for k, v in rows.items():
         if isinstance(v, np.ndarray) and v.dtype == np.int32 and dtypes.get(k) != "int32":
@@ -201,7 +201,7 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
 
 
 def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
-    """The total of the manifest's blob lengths: its `.len` columns alone, not the whole table.
+    """The total of the manifest's blob lengths: its `_len` columns alone, not the whole table.
 
     A grouped manifest keeps its lengths in its location index, which is read instead. A local manifest is
     summed in Rust, over its memory-mapped columns."""
@@ -210,7 +210,7 @@ def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
 
         return int(_forebay.manifest_blob_bytes(manifest_path.removeprefix("file://")))
     d = current(manifest_path, endpoint)
-    cols = [f"{c}.len" for c in read_meta(d, endpoint)["blob_columns"]]
+    cols = [f"{c}_len" for c in read_meta(d, endpoint)["blob_columns"]]
     if not cols:
         return 0
     t: Mapping[str, Any]
@@ -344,8 +344,16 @@ KINDS_FILE = "kinds.arrow"
 #: back to, per row.
 PROVENANCE_FILE = "provenance.arrow"
 
-#: Version 2: metadata in Arrow (meta.arrow + columns.arrow); version 1 kept it in a JSON file.
-FORMAT_VERSION = 2
+#: Version 3: a blob column's locations are `<column>_object`, `_offset` and `_len` (`_base` and `_rel` grouped).
+FORMAT_VERSION = 3
+
+#: The location columns of a blob column, `<column>_<suffix>` (`locator_columns`).
+LOCATORS = ("object", "offset", "len")
+
+
+def locator_columns(blob_columns: Iterable[str]) -> list[str]:
+    """The rows.arrow columns that may hold the locations of `blob_columns`: `<column>_object`, `_offset`, `_len`."""
+    return [f"{c}_{x}" for c in blob_columns for x in LOCATORS]
 
 
 def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
@@ -542,9 +550,13 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
         FileNotFoundError: No manifest there."""
     dest = current(dest, endpoint)
     m = _table.read(f"{dest}/{META_FILE}", endpoint)
+    version = int(m["format_version"][0])
+    if version != FORMAT_VERSION:
+        raise ValueError(f"{dest}: manifest format version {version}: this forebay reads version {FORMAT_VERSION} "
+                         "(index the dataset again, or prime it again)")
     c = _table.read(f"{dest}/{COLUMNS_FILE}", endpoint)
     names, roles = _table.tolist(c["name"]), _table.tolist(c["role"])
-    return {"format_version": int(m["format_version"][0]), "dataset_uri": _table.tolist(m["dataset_uri"])[0],
+    return {"format_version": version, "dataset_uri": _table.tolist(m["dataset_uri"])[0],
             "dataset_version": int(m["dataset_version"][0]), "rows": int(m["rows"][0]),
             "builder": _table.tolist(m["builder"])[0],
             "blob_columns": [n for n, r in zip(names, roles) if r == "blob"],
@@ -600,10 +612,10 @@ def grouped_index(blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequen
         base = np.minimum.reduceat(cand, starts) if n else np.zeros(0, np.int64)
         rel = off - base[gid]
         ok = same & (rel >= 0) & (rel < (1 << 32))
-        groups[f"{c}.object"] = g_obj.astype(np.uint32)
-        groups[f"{c}.base"] = base.astype(np.uint64)
-        rel_cols[f"{c}.rel"] = np.where(ok, rel, 0).astype(np.uint32)
-        rel_cols[f"{c}.len"] = np.where(ok, ln, 0).astype(np.uint32)
+        groups[f"{c}_object"] = g_obj.astype(np.uint32)
+        groups[f"{c}_base"] = base.astype(np.uint64)
+        rel_cols[f"{c}_rel"] = np.where(ok, rel, 0).astype(np.uint32)
+        rel_cols[f"{c}_len"] = np.where(ok, ln, 0).astype(np.uint32)
         bad = np.flatnonzero(~ok)
         sh_row.append(bad)
         sh_col.append(np.full(len(bad), ci, np.int64))
@@ -628,7 +640,7 @@ def grouped_index(blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequen
 
 
 def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None = None) -> dict[str, np.ndarray]:
-    """Return per-row `{c}.object / .offset / .len` of the grouped manifest version in `d`.
+    """Return per-row `{c}_object / _offset / _len` of the grouped manifest version in `d`.
 
     This is `grouped_index`'s inverse, for Python readers; `{}` when the manifest is not grouped."""
     try:
@@ -644,10 +656,10 @@ def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None 
     gid = np.searchsorted(firsts, np.arange(n), "right") - 1
     out: dict[str, np.ndarray] = {}
     for ci, c in enumerate(blob_columns):
-        rel = np.concatenate([np.asarray(p[f"{c}.rel"], np.int64) for p, _ in parts])
-        ln = np.concatenate([np.asarray(p[f"{c}.len"], np.int64) for p, _ in parts])
-        obj = np.asarray(g[f"{c}.object"], np.int64)[gid]
-        off = np.asarray(g[f"{c}.base"], np.int64)[gid] + rel
+        rel = np.concatenate([np.asarray(p[f"{c}_rel"], np.int64) for p, _ in parts])
+        ln = np.concatenate([np.asarray(p[f"{c}_len"], np.int64) for p, _ in parts])
+        obj = np.asarray(g[f"{c}_object"], np.int64)[gid]
+        off = np.asarray(g[f"{c}_base"], np.int64)[gid] + rel
         for _, sh in parts:
             if sh is None:
                 continue
@@ -656,9 +668,9 @@ def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None 
             obj[rr] = np.asarray(sh["object"], np.int64)[m]
             off[rr] = np.asarray(sh["offset"], np.int64)[m]
             ln[rr] = np.asarray(sh["len"], np.int64)[m]
-        out[f"{c}.object"] = obj.astype(np.uint32)
-        out[f"{c}.offset"] = off.astype(np.uint64)
-        out[f"{c}.len"] = ln.astype(np.uint32)
+        out[f"{c}_object"] = obj.astype(np.uint32)
+        out[f"{c}_offset"] = off.astype(np.uint64)
+        out[f"{c}_len"] = ln.astype(np.uint32)
     return out
 
 
@@ -697,6 +709,10 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     n = len(next(iter(blobs.values()))[0]) if blobs else len(next(iter(scalars.values())))
     rows: dict[str, Any] = {}
     required: list[str] = []
+    clash = sorted(set(scalars) & set(locator_columns(blobs)))
+    if clash:
+        raise ValueError(f"the columns {clash} are named as the locations of a blob column "
+                         "(<column>_object, _offset, _len): rename them")
     for name, (o, off, ln) in blobs.items():
         lens = np.asarray(ln, np.uint64)
         if len(lens) and int(lens.max()) >= 1 << 32:
@@ -704,7 +720,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         if group_rows:
             continue  # (grouped: the index files)
         rows.update(_locations(name, o, off, lens, len(objects)))
-        required += [k for k in (f"{name}.object", f"{name}.offset", f"{name}.len") if k in rows]
+        required += [k for k in (f"{name}_object", f"{name}_offset", f"{name}_len") if k in rows]
     index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
     dtypes: dict[str, str] = {}  # (each number column's dtype as written: rows.arrow may hold it narrower)

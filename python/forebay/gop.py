@@ -152,9 +152,9 @@ def _extract(src_uri: str, objs: Sequence[str], rows_tbl: "Table", col: str, row
     from forebay.priming import _obj_uri
     from forebay.tools import _manifest as M
 
-    o = np.asarray(rows_tbl[f"{col}.object"])
-    off = np.asarray(rows_tbl[f"{col}.offset"])
-    ln = np.asarray(rows_tbl[f"{col}.len"])
+    o = np.asarray(rows_tbl[f"{col}_object"])
+    off = np.asarray(rows_tbl[f"{col}_offset"])
+    ln = np.asarray(rows_tbl[f"{col}_len"])
     paths: list[str] = []
     for r in rows:
         p = os.path.join(tmp, f"src{r}.mp4")

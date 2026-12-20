@@ -76,7 +76,7 @@ for k, (_, b) in enumerate(it):
     rws = b["row"]
     for c in CAMS:
         for j, row in enumerate(rws):
-            p_ = opaths[int(np.asarray(mrows[f"{c}.object"])[row])]
+            p_ = opaths[int(np.asarray(mrows[f"{c}_object"])[row])]
             p_ = p_ if os.path.isabs(p_) else "/" + p_
             ref = np.asarray(Image.open(p_).convert("RGB").resize((512, 256), Image.BILINEAR)).astype(np.float32)
             diffs.append(np.abs(b[c][j].permute(1, 2, 0).cpu().numpy().astype(np.float32) - ref).mean())

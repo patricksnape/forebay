@@ -18,8 +18,8 @@ def _values(uri):
     rows = _table.read(f"{man}/rows.arrow")
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
     out = []
-    for i in range(len(rows["image.len"])):
-        o, off, ln = (int(rows[f"image.{k}"][i]) for k in ("object", "offset", "len"))
+    for i in range(len(rows["image_len"])):
+        o, off, ln = (int(rows[f"image_{k}"][i]) for k in ("object", "offset", "len"))
         # (a local object's path is absolute without its leading "/"; on Windows it is already absolute)
         with M.open_ranged(objs[o] if os.path.isabs(objs[o]) else "/" + objs[o]) as f:
             f.seek(off)

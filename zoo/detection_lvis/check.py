@@ -100,7 +100,7 @@ from forebay.tools._manifest import read_rows  # noqa: E402
 mrows = read_rows(os.path.join(uri, "_forebay"), None)
 objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_path()).read("objects.arrow"))).read_all()
 opaths = objs.column(objs.column_names[0]).to_pylist()
-src_obj = np.asarray(mrows["image.object"])
+src_obj = np.asarray(mrows["image_object"])
 it = iter(tp.to_torch("cuda:0"))
 for k, (_, b) in enumerate(it):
     x, sz = b["image"], b["image_size"].numpy()

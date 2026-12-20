@@ -103,3 +103,35 @@ def test_text_beside_a_sizing_transform(tmp_path: Path) -> None:
     b = _first(forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Text("caption"))
                .transform(forebay.Resize((8, 8))))
     assert np.asarray(b["image"]).shape == (4, 3, 8, 8) and b["caption"] == [f"caption {r}" for r in b["row"]]
+
+
+def test_derived_keys_join_their_key_with_an_underscore() -> None:
+    from forebay.keys import ImageKey, VideoKey, camera_key, field_of, meta_of
+
+    assert camera_key("cam0", VideoKey.FRAME) == "cam0_frame"
+    assert meta_of("rgb", ImageKey.CROP) == "rgb_crop" and meta_of("rgb", ImageKey.FLIP) == "rgb_flip"
+    assert field_of("cloud", "intensity") == "cloud_intensity"
+
+
+def test_a_second_image_delivers_its_crop_and_flip_under_its_name(tmp_path: Path) -> None:
+    from forebay.keys import ImageKey, meta_of
+
+    ds = _dataset(tmp_path)
+    pipe = forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Image("mask", name="m")).transform(
+        forebay.RandomResizedCrop(8), forebay.HFlip(), columns=["image", "m"])
+    b = _first(pipe)
+    assert {"crop", "flip", meta_of("m", ImageKey.CROP), meta_of("m", ImageKey.FLIP)} <= set(b)
+
+
+def test_a_derived_key_that_is_a_column_of_the_dataset_raises_naming_both(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    path = str(tmp_path / "clash")
+    writer.write(path, {"image": writer.Image(), "other": writer.Image(), "other_crop": np.int64},
+                 [{"image": [rng.integers(0, 256, (16, 20, 3), np.uint8) for _ in range(N)],
+                   "other": [rng.integers(0, 256, (16, 20, 3), np.uint8) for _ in range(N)],
+                   "other_crop": np.arange(N, dtype=np.int64)}])
+    ds = forebay.Dataset(path)
+    with pytest.raises(ValueError, match="'other_crop', which is also a column of the dataset"):
+        forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Image("other"))
+    named = forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Image("other", name="b"))  # (b_crop: no clash)
+    assert "b_crop" in _first(named)

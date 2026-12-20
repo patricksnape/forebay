@@ -4,12 +4,15 @@ Every batch has the entries in [`Meta`][forebay.keys.Meta], and each lane adds i
 [`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and `batch[forebay.keys.Meta.ROW]`
 are the same.
 
-Entries that belong to one of your columns are named after it. Functions such as
+Entries that belong to one of your columns are named after it, joined to it with `_`. Functions such as
 [`length_of`][forebay.keys.length_of] return these names:
 
 ```python
 offsets = batch[forebay.keys.offsets_of("history")]  # batch["history_offsets"]
+crop = batch[forebay.keys.meta_of("rgb", forebay.keys.ImageKey.CROP)]  # batch["rgb_crop"]
 ```
+
+A derived name that is also a column of the dataset raises when the pipeline is made, naming both.
 
 Your own columns and stages cannot use a name that the pipeline's lanes write. A `.map` function must keep these
 entries as they are. """
@@ -19,7 +22,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "dim_of", "tokens_of",
+           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "meta_of", "field_of", "dim_of", "tokens_of",
            "kept_of"]
 
 
@@ -227,9 +230,53 @@ def _derived(key: str) -> tuple[str, ...]:
 
 
 def camera_key(camera: str, key: str) -> str:
-    """The key of one camera's (or one lane's) copy of a key: `<camera>.<key>`.
+    """The key of one camera's copy of a key, in a batch of several cameras: `<camera>_<key>`.
+
+    Each camera's clip is its own key, `batch[camera]`; its frame numbers, crops, audio and short-clip count are
+    `camera_key(camera, forebay.keys.VideoKey.FRAME)` and so on.
 
     Args:
-        camera: The camera's (or lane's) column.
+        camera: The camera's key (its `forebay.Video`'s name).
         key: The key."""
-    return f"{camera}.{key}"
+    return _copy_key(camera, key)
+
+
+def meta_of(column: str, key: ImageKey) -> str:
+    """The key of one image's metadata, in a batch of several images: `<column>_<key>`.
+
+    The first image's crop and flip are `batch["crop"]` and `batch["flip"]`; each other image's are
+    `meta_of(column, ImageKey.CROP)` and `meta_of(column, ImageKey.FLIP)`.
+
+    Args:
+        column: The image's key (its `forebay.Image`'s name).
+        key: The metadata, an [`ImageKey`][forebay.keys.ImageKey]."""
+    return _copy_key(column, ImageKey(key).value)
+
+
+def field_of(column: str, name: str) -> str:
+    """The key of a decoder's further output: `<column>_<name>`.
+
+    A decoder's first output is its source's key; each other output is named after it, such as
+    `field_of("cloud", "intensity")` for the point cloud decoder's intensities.
+
+    Args:
+        column: The source's key.
+        name: The decoder's name for the output."""
+    return f"{column}_{name}"
+
+
+def _copy_key(name: str, key: str) -> str:
+    """`<name>_<key>`: source `name`'s own copy of an engine key in a joined batch (`camera_key`, `meta_of`)."""
+    return f"{name}_{key}"
+
+
+def _copied() -> frozenset[str]:
+    """The keys a camera, or an engine joined after the first, may deliver as its own copy (`<name>_<key>`)."""
+    return frozenset(m.value for e in (ImageKey, VideoKey, AudioKey, PatchKey, TokenKey) for m in e) - {
+        m.value for m in Meta}
+
+
+def _copy_of(key: str, name: str) -> str | None:
+    """The key `key` is a copy of under `name` (`<name>_<copied key>`), else None."""
+    rest = key[len(name) + 1:] if key.startswith(name + "_") else None
+    return rest if rest is not None and rest in _copied() else None

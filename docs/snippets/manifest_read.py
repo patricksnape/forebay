@@ -22,13 +22,13 @@ print(rows.num_rows, "rows;", objects.num_rows, "objects")
 
 # A sample's bytes are the range [offset, offset + len) of its object, so one
 # ranged read gets them.
-cols = ["image.object", "image.offset", "image.len", "label"]
+cols = ["image_object", "image_offset", "image_len", "label"]
 r = rows.select(cols).slice(3, 1).to_pylist()[0]
 # Object paths are relative to the store root.
-path = os.path.join(os.sep, objects["path"][r["image.object"]].as_py())
+path = os.path.join(os.sep, objects["path"][r["image_object"]].as_py())
 with open(path, "rb") as f:
-    f.seek(r["image.offset"])
-    jpeg = f.read(r["image.len"])
+    f.seek(r["image_offset"])
+    jpeg = f.read(r["image_len"])
 is_jpeg = jpeg[:2] == b"\xff\xd8"
 assert is_jpeg
 print(r, "->", os.path.basename(path), len(jpeg), "bytes, JPEG:", is_jpeg)

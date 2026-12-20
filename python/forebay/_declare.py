@@ -139,7 +139,7 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
     version = M.manifest_path(ds._root.rstrip("/") + "/_forebay", endpoint)
     rows = M.grouped_locations(version, [column], endpoint) or _table.read(version + "/rows.arrow", endpoint)
     per = np.dtype(k.dtype.value).itemsize * int(np.prod([d for d in k.shape[1:] if d is not None], dtype=np.int64))
-    return np.asarray(rows[f"{column}.len"], np.int64) // max(per, 1)
+    return np.asarray(rows[f"{column}_len"], np.int64) // max(per, 1)
 
 
 def check_aligned(ds: Dataset | Pack, sources: Iterable[Source]) -> None:

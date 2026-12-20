@@ -85,8 +85,8 @@ version of the dataset carries them over.
 </table>
 </div>
 
-Each blob column, here `image`, is stored as up to three columns: which object holds the blob (`image.object`,
-u32), at what byte offset (`image.offset`) and how many bytes (`image.len`, u32). The manifest stores them as
+Each blob column, here `image`, is stored as up to three columns: which object holds the blob (`image_object`,
+u32), at what byte offset (`image_offset`) and how many bytes (`image_len`, u32). The manifest stores them as
 small as they go. The offset is u32 when every offset fits in 32 bits, and u64 otherwise. A column is left out
 when its value follows from the row: files indexed in place, one per row in row order, need neither the object
 (row `r` is in object `r`) nor the offset (each blob starts its file). Integer columns such as `label` are stored in

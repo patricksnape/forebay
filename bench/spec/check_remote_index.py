@@ -42,7 +42,7 @@ for name, n, size in (("big", 20, 3 << 20), ("small", 2000, 3000)):
     srv.shutdown()
     rows = _read_rows(os.path.join(out, "_forebay")).to_pydict()
     with open(os.path.join(d, "a.tar"), "rb") as f:
-        for k, off, ln in zip(rows["source"], rows["image.offset"], rows["image.len"]):
+        for k, off, ln in zip(rows["source"], rows["image_offset"], rows["image_len"]):
             f.seek(off)
             assert f.read(ln) == data[k], f"{k}: manifest offset wrong"
     assert rows["label"] == [i % 7 for i in range(n)]

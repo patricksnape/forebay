@@ -525,7 +525,88 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
                          "forebay.Image or forebay.Video")
     p = replace(p, _names=names(p, sources))
     p._check_lanes()  # (the engines of the sources, and whether they combine: raised when the pipeline is made)
+    check_derived(p)
     return p
+
+
+def derived_keys(p: Pipeline) -> dict[str, str]:
+    """The batch keys `p` derives from its sources' keys, each with what it is.
+
+    Lengths, offsets and null masks of ragged and nullable outputs, a decoder's further outputs, a text's tokens,
+    each joined camera's and further image's own copies (`camera_key`, `meta_of`) and a mosaic's kept-box sources."""
+    from forebay import _list_fields
+    from forebay import _routing
+    from forebay._decode import Decoded
+    from forebay._routing import Engine
+    from forebay.keys import ImageKey, VideoKey, camera_key, is_null_of, length_of, meta_of, offsets_of
+    from forebay.mosaic import MosaicStage
+    from forebay.text import Text as TextStage
+
+    out: dict[str, str] = {}
+
+    def add(key: str, what: str) -> None:
+        out.setdefault(p._key_of(key), what)
+
+    for name in _list_fields(p):
+        add(offsets_of(name), f"the offsets of list field {name!r}")
+        add(length_of(name), f"the lengths of list field {name!r}")
+    for f in p._fields:
+        add(is_null_of(f), f"the null mask of field {f!r}")
+    for name, _dt, _shape, ragged, _dec in p._tensors:
+        if ragged:
+            add(length_of(name), f"the lengths of tensor {name!r}")
+            add(offsets_of(name), f"the offsets of tensor {name!r}")
+    for vd in ([p._video] if p._video is not None else []) + list(p._more_videos):
+        for feat in vd.feats:
+            add(length_of(feat[0]), f"the lengths of tensor {feat[0]!r}")
+    eng = p._engine()
+    if isinstance(eng, Decoded):  # (a decoder's outputs: the first is its source's key, the others derived from it)
+        outs = eng.decoder.outputs(eng.kind)
+        for i, o in enumerate(outs):
+            if i:
+                add(o.name, f"the decoder output {o.name!r}")
+            if o.ragged:
+                add(offsets_of(o.name), f"the offsets of decoder output {o.name!r}")
+                add(length_of(o.name), f"the lengths of decoder output {o.name!r}")
+            if o.nullable:
+                add(is_null_of(o.name), f"the null mask of decoder output {o.name!r}")
+    for m in p._maps:
+        if isinstance(m, TextStage) and m.tokenizer is not None:
+            out.setdefault(m.out, f"the tokens of text {m.key!r}")
+        if isinstance(m, MosaicStage) and m.kept is not None:
+            out.setdefault(m.kept, f"the sources of the kept boxes of {m.boxes!r} (forebay.keys.kept_of)")
+    route = p._route() if _routing.sources(p) else None
+    if route is not None and route.joined:
+        for b in route.branches[1:]:
+            if b.engine is Engine.VIDEO:
+                for vk in (VideoKey.FRAME, VideoKey.CROP, VideoKey.AUDIO, VideoKey.SHORT):
+                    add(camera_key(b.name, vk.value), f"camera {b.name!r}'s {vk.value}")
+            elif b.engine is Engine.IMAGE:
+                for ik in (ImageKey.CROP, ImageKey.FLIP):
+                    add(meta_of(b.name, ik), f"image {b.name!r}'s {ik.value}")
+    return out
+
+
+def check_derived(p: Pipeline) -> None:
+    """Raise when a key the pipeline derives from a source's key is also a column of its dataset.
+
+    Raises:
+        ValueError: A derived key is a column of the dataset (the message names both)."""
+    from forebay import Dataset, SourceKind
+    from forebay.tools import _manifest as M
+
+    ds = p.plan.dataset
+    if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST:
+        return
+    try:
+        meta = M.read_meta(ds.dataset_dir.rstrip("/") + "/_forebay", ds.endpoint)
+    except Exception:  # noqa: BLE001 (an unreadable manifest: reading the dataset raises in its own words)
+        return
+    columns = set(meta["blob_columns"]) | set(meta["scalar_columns"])
+    for key, what in derived_keys(p).items():
+        if key in columns:
+            raise ValueError(f"forebay: {what} is delivered as {key!r}, which is also a column of the dataset "
+                             f"{ds.dataset_dir}: name the source otherwise (name=), or rename the column")
 
 
 def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
@@ -561,7 +642,12 @@ def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
 def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
     """The renames of a pipeline's batches.
 
-    `(engine key, batch key)` of each source whose name is not the key its engine writes (`engine_keys`). An image under a media plan is delivered in the clips' key, the Video's."""
+    `(engine key, batch key)` of each source whose name is not the key its engine writes (`engine_keys`), and of a
+    decoder's further outputs (`forebay.keys.field_of`). An image under a media plan is delivered in the clips' key,
+    the Video's."""
+    from forebay.keys import field_of
+    from forebay.kinds import _kinds_of
+
     out: list[tuple[str, str]] = []
     for s in sources:
         if isinstance(s, Image) and p._media is not None:
@@ -569,6 +655,9 @@ def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
         for e, k in zip(engine_keys(p, s), keys(s)):
             if e != k:
                 out.append((e, k))
+        if isinstance(s, Tensor) and s.decoder is not None:  # (a decoder's further outputs: `field_of(key, output)`)
+            outs = replace(s.decoder, column=s.column).outputs(_kinds_of(p.plan.dataset).get(s.column))
+            out.extend((o.name, field_of(s.key, o.name)) for o in outs[1:])
     return tuple(out)
 
 

@@ -44,10 +44,10 @@ view.sql(
 view.save("plan", estimate=view.estimate(step_ms=100))
 ```
 
-Queries run on DataFusion, whose SQL is close to PostgreSQL's. The `meta` table has one row: kind, source,
-batch, shuffle, resolved and epoch_samples, then the ceiling's and the summary's fields as `ceiling.step_ms`,
-`summary.gets_per_sample` and so on. Quote those names in SQL, as in `SELECT "summary.gets_per_sample" FROM
-meta`. With an estimate, `meta` also holds its model and per-stage rates as `estimate.*`, and the `estimate`
+Queries run on DataFusion, whose SQL is close to PostgreSQL's. The `meta` table has one row: kind,
+dataset_dir, batch, shuffle, resolved and epoch_samples, then the ceiling's and the summary's fields as
+`ceiling_step_ms`, `summary_gets_per_sample` and so on, as in `SELECT summary_gets_per_sample FROM meta`. With an
+estimate, `meta` also holds its model and per-stage rates as `estimate_*`, and the `estimate`
 table holds each step's times. The saved Parquet files open in any Parquet reader, such as DuckDB, pandas
 or Polars.
 

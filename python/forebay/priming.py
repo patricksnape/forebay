@@ -566,8 +566,8 @@ def prime(source: "Dataset | Pack", dataset_dir: str, order: "PrimeOrder | str |
             gop_reports[c] = gop_report
             videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
     n = len(perm)
-    loc = {c: (np.asarray(rows_tbl[f"{c}.object"]), np.asarray(rows_tbl[f"{c}.offset"]),
-               np.asarray(rows_tbl[f"{c}.len"])) for c in cols}
+    loc = {c: (np.asarray(rows_tbl[f"{c}_object"]), np.asarray(rows_tbl[f"{c}_offset"]),
+               np.asarray(rows_tbl[f"{c}_len"])) for c in cols}
     bt = _blob_table(perm, cols, loc, transcode, derived, set(videos))
     refs, src_bytes = bt.refs, bt.src_bytes
     from forebay import sources as _src
@@ -695,8 +695,8 @@ def _provenance(ds: "str | Dataset", endpoint: str | None = None) -> dict[str, _
     if M.PROVENANCE_FILE not in {n for n, _, _, _ in _forebay.penstock_index(path, endpoint)}:
         return {}
     t, meta = _table.decode(_table.get(f"{path}/{M.PROVENANCE_FILE}", endpoint))
-    return {image: _Frame(tuple(cols), np.asarray(t[f"{image}.width"], np.int64),
-                         np.asarray(t[f"{image}.height"], np.int64))
+    return {image: _Frame(tuple(cols), np.asarray(t[f"{image}_width"], np.int64),
+                         np.asarray(t[f"{image}_height"], np.int64))
             for image, cols in json.loads(meta["followers"]).items()}
 
 
@@ -706,8 +706,8 @@ def _provenance_table(frames: Mapping[str, _Frame]) -> bytes:
 
     cols: dict[str, I64] = {}
     for image, f in frames.items():
-        cols[f"{image}.width"] = f.width
-        cols[f"{image}.height"] = f.height
+        cols[f"{image}_width"] = f.width
+        cols[f"{image}_height"] = f.height
     return _table.encode(cols, metadata={"followers": json.dumps({k: list(f.followers) for k, f in frames.items()})})
 
 
@@ -882,10 +882,10 @@ def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri:
         ok = True
         for new in pick:
             r = int(perm[new])
-            sb = _read(uri_of[int(rows_tbl[f"{c}.object"][r])], int(rows_tbl[f"{c}.offset"][r]),
-                       int(rows_tbl[f"{c}.len"][r]), endpoint)
-            bb = _read(b_uri[int(brows[f"{c}.object"][new])], int(brows[f"{c}.offset"][new]),
-                       int(brows[f"{c}.len"][new]), endpoint)
+            sb = _read(uri_of[int(rows_tbl[f"{c}_object"][r])], int(rows_tbl[f"{c}_offset"][r]),
+                       int(rows_tbl[f"{c}_len"][r]), endpoint)
+            bb = _read(b_uri[int(brows[f"{c}_object"][new])], int(brows[f"{c}_offset"][new]),
+                       int(brows[f"{c}_len"][new]), endpoint)
             if t is None:
                 ok &= sb == bb
             elif isinstance(t, Video):
@@ -1149,9 +1149,9 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
     picks = sorted(set(np.linspace(0, n - 1, min(samples, n)).round().astype(int).tolist())) if n else []
     out: dict[str, Codec] = {}
     for c in cols:
-        if f"{c}.object" not in rows_tbl:
+        if f"{c}_object" not in rows_tbl:
             continue
-        o, off = np.asarray(rows_tbl[f"{c}.object"]), np.asarray(rows_tbl[f"{c}.offset"])
+        o, off = np.asarray(rows_tbl[f"{c}_object"]), np.asarray(rows_tbl[f"{c}_offset"])
         try:
             found = {codec_of(_read(_obj_uri(uri, objs[int(o[r])]), int(off[r]), 16, endpoint)) for r in picks}
         except Exception:  # noqa: BLE001 (unreadable: leave the column unknown)

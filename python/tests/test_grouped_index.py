@@ -28,8 +28,8 @@ def test_grouped_index_round_trips_with_shared_values(tmp_path, monkeypatch):
                          group_rows=g)
     rows = M.read_rows(d)
     for c, (o, f, ll) in blobs.items():
-        assert np.array_equal(rows[f"{c}.object"], o) and np.array_equal(rows[f"{c}.offset"], f)
-        assert np.array_equal(rows[f"{c}.len"], ll)
+        assert np.array_equal(rows[f"{c}_object"], o) and np.array_equal(rows[f"{c}_offset"], f)
+        assert np.array_equal(rows[f"{c}_len"], ll)
     assert np.array_equal(rows["label"], np.arange(n))
 
 
@@ -40,15 +40,15 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
         w.write({"blob": vals, "label": list(range(150))})
     man = forebay.Dataset(out).manifest_path()
     assert {"groups.arrow", "index/part-00000.arrow"} <= set(zipfile.ZipFile(man).namelist())
-    assert "blob.offset" not in _table.read(f"{man}/rows.arrow")  # (no per-row locations in rows.arrow)
+    assert "blob_offset" not in _table.read(f"{man}/rows.arrow")  # (no per-row locations in rows.arrow)
     rows = M.read_rows(man)
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
     # (a local object's path is absolute without its leading "/": "home/..." on Unix, already "C:/..." on Windows)
     def local(p):
         return p if os.path.isabs(p) else "/" + p
 
-    got = [_table.get_range(local(objs[int(rows["blob.object"][i])]), int(rows["blob.offset"][i]),
-                            int(rows["blob.len"][i])) for i in range(150)]
+    got = [_table.get_range(local(objs[int(rows["blob_object"][i])]), int(rows["blob_offset"][i]),
+                            int(rows["blob_len"][i])) for i in range(150)]
     assert got == vals
     # The engine reads it too (Rust: groups.arrow at open, the part on first use).
     pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(out), global_batch_size=10, seed=0, shuffle=forebay.Shuffle.NONE), forebay.Python(lambda s: {"n": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, columns=["blob"]))

@@ -176,7 +176,7 @@ def check_latents(mp_l, got, rank):
         ok &= t5.shape == (table[key], L.TEXT_MAX, L.TEXT_DIM)
         for i, (x, real) in enumerate(zip(rows, b["real"].tolist())):
             ok &= bool(np.isclose(lat[i].astype(np.float64).sum(), ca["latent_sum"][x], rtol=1e-6))
-            ok &= lens[i] == int(ca["t5_len"][x]) and not t5[i, lens[i] :].any()
+            ok &= lens[i] == int(ca["text_words"][x]) and not t5[i, lens[i] :].any()
             if real:
                 counts[x] += 1
     return ok, counts

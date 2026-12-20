@@ -477,7 +477,7 @@ def source_paths(uri, column="image"):
     rows = read_rows(os.path.join(uri, "_forebay"), None)
     keys = _table.tolist(_table.read(os.path.join(forebay.Dataset(uri).manifest_path(), "objects.arrow"))["path"])
     out = []
-    for o in np.asarray(rows[f"{column}.object"]).tolist():
+    for o in np.asarray(rows[f"{column}_object"]).tolist():
         p = keys[int(o)]
         if not os.path.isabs(p):
             p = os.path.join(uri, p) if os.path.exists(os.path.join(uri, p)) else "/" + p

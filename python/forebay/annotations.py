@@ -122,8 +122,10 @@ def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _
     from forebay.tools import _manifest as M
 
     # (each number column in the dtype it was written with: rows.arrow can store int64 as int32)
-    tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [], M.read_meta(version, endpoint)["dtypes"])
-    out = _table.Table({c: v for c, v in tbl.items() if not c.endswith((".object", ".offset", ".len")) and c != "_row"})
+    meta = M.read_meta(version, endpoint)
+    tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [], meta["dtypes"])
+    located = set(M.locator_columns(meta["blob_columns"]))
+    out = _table.Table({c: v for c, v in tbl.items() if c not in located and c != "_row"})
     if text:
         t = M.read_text_table(version, endpoint)
         if t is not None:

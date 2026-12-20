@@ -65,7 +65,7 @@ def values(out: str, endpoint: str, rows: list[int]) -> list[bytes]:
     bucket = out.split("/")[2]
     got = []
     for r in rows:
-        o, off, ln = (int(t[f"image.{k}"][r]) for k in ("object", "offset", "len"))
+        o, off, ln = (int(t[f"image_{k}"][r]) for k in ("object", "offset", "len"))
         with M.open_ranged(f"s3://{bucket}/{objs[o]}", endpoint) as f:
             f.seek(off)
             got.append(f.read(ln))
