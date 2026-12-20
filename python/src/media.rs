@@ -245,13 +245,15 @@ impl MediaPlanner {
     }
 }
 
-/// One rank's steps of one medium of a media plan, from a global step: what an engine fed by the plan reads.
-/// Each engine numbers its own steps (`local`, from the count of the medium's steps before the start); a batch's
-/// stream index is `local * batch + slot`, `batch` the medium's largest batch size.
+/// One rank's steps of one medium of a media plan (or of both), from a global step: what an engine fed by the plan
+/// reads. Each engine numbers its own steps (`local`, from the count of its steps before the start: the global step
+/// for an engine of both media); a batch's stream index is `local * batch + slot`, `batch` the largest batch size of
+/// its keys.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct MediaFeed {
     plan: Arc<MediaPlan>,
-    medium: Medium,
+    /// The medium whose steps the engine takes (None: every step).
+    medium: Option<Medium>,
     rank: u64,
     start: u64,
     /// Per key of the medium, in key order: its index in the engine's buckets.
@@ -261,20 +263,26 @@ pub struct MediaFeed {
 
 #[pymethods]
 impl MediaFeed {
-    /// The steps of `medium` (0 image, 1 clip) for `rank` from global step `start`. The engine's buckets are the
-    /// medium's used keys in key order.
+    /// The steps of `medium` (0 image, 1 clip; None: every step) for `rank` from global step `start`. The engine's
+    /// buckets are its media's used keys in key order.
     #[new]
-    fn new(planner: &MediaPlanner, medium: u8, rank: u64, start: u64) -> PyResult<Self> {
+    #[pyo3(signature = (planner, medium, rank, start))]
+    fn new(planner: &MediaPlanner, medium: Option<u8>, rank: u64, start: u64) -> PyResult<Self> {
         let medium = match medium {
-            0 => Medium::Image,
-            1 => Medium::Clip,
-            _ => return Err(PyValueError::new_err("medium: 0 (image) or 1 (clip)")),
+            None => None,
+            Some(0) => Some(Medium::Image),
+            Some(1) => Some(Medium::Clip),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "medium: 0 (image), 1 (clip) or None (both)",
+                ));
+            }
         };
         let keys: Vec<(Key, usize)> = planner
             .plan
             .used_keys()
             .into_iter()
-            .filter(|(k, _)| k.medium() == medium)
+            .filter(|(k, _)| medium.is_none_or(|m| k.medium() == m))
             .collect();
         let batch = keys.iter().map(|(_, n)| *n as u64).max().unwrap_or(1);
         Ok(MediaFeed {
@@ -291,22 +299,25 @@ impl MediaFeed {
         })
     }
 
-    /// The engine's first step: the medium's steps before the start.
+    /// The engine's first step: its steps before the start.
     fn local_start(&self, py: Python<'_>) -> u64 {
         py.detach(|| self.first_local())
     }
 }
 
 impl MediaFeed {
-    /// The engine's first step: the medium's steps before the start.
+    /// The engine's first step: its steps before the start.
     pub(crate) fn first_step(&self) -> u64 {
         self.first_local()
     }
 
     fn first_local(&self) -> u64 {
-        (0..self.start)
-            .filter(|&s| self.plan.medium(s) == self.medium)
-            .count() as u64
+        match self.medium {
+            None => self.start,
+            Some(m) => (0..self.start)
+                .filter(|&s| self.plan.medium(s) == m)
+                .count() as u64,
+        }
     }
 
     fn bucket(&self, k: Key) -> u32 {
@@ -322,7 +333,7 @@ impl MediaFeed {
         let index = self.index.clone();
         let mut local = self.first_local();
         (self.start..).filter_map(move |s| {
-            if plan.medium(s) != medium {
+            if medium.is_some_and(|m| plan.medium(s) != m) {
                 return None;
             }
             let (_, st) = plan.step(s);
@@ -337,7 +348,7 @@ impl MediaFeed {
         })
     }
 
-    /// The image engine's groups.
+    /// The image or tensor engine's groups.
     pub(crate) fn row_groups(&self) -> MediaRowGroups {
         MediaRowGroups {
             plan: self.plan.clone(),
@@ -358,7 +369,7 @@ impl MediaFeed {
         }))
     }
 
-    /// The medium's buckets (in the engine's order: its used keys') and their batch sizes.
+    /// The engine's buckets (its used keys, in key order) and their batch sizes.
     pub(crate) fn buckets(&self) -> Vec<(Key, usize)> {
         self.index
             .iter()
@@ -366,12 +377,12 @@ impl MediaFeed {
             .collect()
     }
 
-    /// Each row's bucket in the engine (0 for a row of the other medium or unused).
+    /// Each row's bucket in the engine (0 for a row of another medium or unused).
     pub(crate) fn row_buckets(&self) -> Vec<u32> {
         let n = self.plan.config().sizes.len() as u64;
         (0..n)
             .map(|r| match self.plan.key(r) {
-                Some(k) if k.medium() == self.medium => self.bucket(k),
+                Some(k) if self.medium.is_none_or(|m| k.medium() == m) => self.bucket(k),
                 _ => 0,
             })
             .collect()
@@ -386,7 +397,8 @@ impl MediaFeed {
     }
 }
 
-/// A media plan's image steps of one rank as row groups (the image engine's feed).
+/// A media plan's steps of one rank as row groups (the image engine's feed, its image steps; the tensor engine's,
+/// every step).
 pub struct MediaRowGroups {
     plan: Arc<MediaPlan>,
     rank: u64,

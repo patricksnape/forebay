@@ -84,6 +84,7 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.VIDEO, Unit.CLIPS): Engine.VIDEO,
     (Content.IMAGE, Unit.MEDIA): Engine.IMAGE,  # (a media plan's image steps)
     (Content.VIDEO, Unit.MEDIA): Engine.VIDEO,  # (a media plan's clip steps)
+    (Content.TENSOR, Unit.MEDIA): Engine.TENSOR,  # (a media plan's steps of cached tensors, either medium)
     (Content.TOKENS, Unit.TOKEN_WINDOWS): Engine.TOKENS,
     (Content.VOLUME, Unit.BOXES): Engine.BOXES,
     (Content.ARRAY, Unit.GRID): Engine.BOXES,
@@ -115,9 +116,13 @@ JOINS: dict[Unit, frozenset[Engine]] = {
     Unit.GRID: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
 }
 
-#: Engines that take turns over one plan, by unit: each step is one engine's (a media plan's image steps are the
-#: image engine's and its clip steps the video engine's), so their branches alternate rather than join.
-ALTERNATES: dict[Unit, frozenset[Engine]] = {Unit.MEDIA: frozenset({Engine.IMAGE, Engine.VIDEO})}
+#: Engines that take a plan's steps by unit, each step one engine's, so their branches take turns rather than join:
+#: per unit, the sets of engines that may. A media plan's image steps are the image engine's and its clip steps the
+#: video engine's; or the tensor engine takes every step (cached tensors of images and clips, each step's shapes
+#: its key's).
+STEPPED: dict[Unit, tuple[frozenset[Engine], ...]] = {
+    Unit.MEDIA: (frozenset({Engine.IMAGE, Engine.VIDEO}), frozenset({Engine.TENSOR})),
+}
 
 #: Joined engines that plan their own storage-window reads: they take no window plan shared by a join.
 OWN_WINDOWS: frozenset[Engine] = frozenset({Engine.AUDIO, Engine.VIDEO})
@@ -166,12 +171,12 @@ class Route:
     @property
     def joined(self) -> bool:
         """Whether the route runs several engines as one native join."""
-        return len(self.branches) > 1 and not self.alternating
+        return len(self.branches) > 1 and not self.stepped
 
     @property
-    def alternating(self) -> bool:
-        """Whether the route's engines take turns, step by step (a media plan's)."""
-        return self.unit in ALTERNATES
+    def stepped(self) -> bool:
+        """Whether the route's engines take the plan's steps, each step one engine's (a media plan's)."""
+        return self.unit in STEPPED
 
 
 def sources(pipe: Pipeline) -> list[Source]:
@@ -289,11 +294,13 @@ def route(pipe: Pipeline) -> Route:
     if Engine.VIDEO in {b.engine for b in branches} and not any(s.content is Content.VIDEO for s in srcs):
         raise ValueError("forebay: a clip's audio and tensor columns are read with its video: add .video(...) "
                          "first, or read the image clips alone")
-    if unit in ALTERNATES:
-        others = [b for b in branches if b.engine not in ALTERNATES[unit] or len(b.sources) > 1]
-        if others or len(branches) > len(ALTERNATES[unit]):
-            raise ValueError(f"forebay: a media plan's steps are read by one image and one video source; "
-                             f"{' + '.join(_what(s) for b in branches for s in b.sources)} cannot take turns")
+    if unit in STEPPED:
+        engines = {b.engine for b in branches}
+        one = all(len(b.sources) == 1 for b in branches if b.engine not in SHARED)
+        if not one or not any(engines <= ok for ok in STEPPED[unit]):
+            raise ValueError(f"forebay: a media plan's steps are read by one image and one video source, or by "
+                             f"tensor columns alone; {' + '.join(_what(s) for b in branches for s in b.sources)} "
+                             "cannot take them")
         return Route(unit, tuple(branches))
     if len(branches) > 1:
         joinable = JOINS.get(unit, frozenset())

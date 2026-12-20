@@ -1706,9 +1706,12 @@ class Pipeline:
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
     _failed_step: FailedStep = FailedStep.RAISE
-    #: A media plan whose image and clip steps the image and video engines take turns to deliver
-    #: (`forebay._media.pipeline`).
+    #: A media plan whose image and clip steps the image and video engines take turns to deliver, or whose every
+    #: step the tensor engine delivers (`forebay._media.pipeline`).
     _media: MediaPlan | None = None
+    #: Under a media plan: per key the tensor engine's steps have (its used keys, in key order), each tensor's item
+    #: shape (`forebay._media.Tensor`); empty: every tensor's own.
+    _shapes: tuple[tuple[tuple[int, ...], ...], ...] = ()
     #: Run-time state: iteration progress (step, position, stats) and caches derived from this
     #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder method
     #: derives (dataclasses.replace) starts with its own: it neither resumes at the parent's progress
@@ -4815,7 +4818,7 @@ class Pipeline:
         if route.joined:
             yield from self._timed(self._pipelined(lambda p: p._iter_joined(lanes)), lanes, n_of)
             return
-        if route.alternating:
+        if route.stepped:
             yield from self._timed(self._pipelined(lambda p: p._iter_media(lanes)), lanes, n_of)
             return
         E = _routing.Engine
@@ -5108,18 +5111,21 @@ class Pipeline:
             self._propose(step + 1)
             yield step, batch
 
-    def _tensor_lane(self, lanes: list[_Lane],
-                     feed: _forebay.JoinFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
+    def _tensor_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None,
+                     media: _forebay.MediaFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
         """The tensor lane (appended to `lanes`) and the function that turns its `next()` into a step's batch.
 
-        `feed`: the lane takes its groups from a native join's shared feed and reports its failures to that join."""
+        `feed`: the lane takes its groups from a native join's shared feed and reports its failures to that join.
+        `media`: the lane takes a media plan's steps, each of its key's batch size and tensor shapes."""
         import numpy as np
 
         lib = self._lib
         args, kw = self._tensor_args()
         lane_fields = _lane_fields(self)
+        if media is not None and self._shapes:
+            kw["shapes"] = [[list(sh) for sh in key] for key in self._shapes]
         lane = _forebay.TensorLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                   report_failures=feed is not None, feed=feed)
+                                   report_failures=feed is not None, feed=feed, media=media)
         lanes.append(lane)
 
         def batch_of(got: Any) -> _Step:
@@ -6209,7 +6215,7 @@ class Pipeline:
         route = self._route()
         if route.joined:
             return self._plan_view_lanes(steps, start, shuffle)
-        if route.alternating:
+        if route.stepped:
             raise ValueError("plan_view: a media plan's steps are its own view (forebay._media.MediaPlan.view)")
         engine = route.engine
         if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
@@ -6338,27 +6344,40 @@ class Pipeline:
         return res
 
     def _iter_media(self, lanes: list[_Lane]) -> _Gen:
-        """A media plan's steps: each from the image engine (its image steps) or the video engine (its clip steps).
+        """A media plan's steps, from the image and video engines in turn or from the tensor engine.
 
-        Both engines run ahead on their own steps; each step's batch is taken from the engine of its medium, with
+        Each step comes from the image engine (its image steps) or the video engine (its clip steps), or every one
+        from the tensor engine (each step's tensors of its key's shapes). The engines run ahead on their own steps; each step's batch is taken from the engine of its medium, with
         the plan's medium, frames, per-sample epochs, real slots and weights."""
-        from forebay._media import MediaKey
+        from forebay._media import MediaKey, Medium
 
         mp = self._media
-        assert mp is not None and self._image is not None and self._video is not None
+        assert mp is not None
         native, rank, s = mp._native, self.plan.rank, self._start_step
         used = {f for f, _, _ in native.used_keys()}
         lane_of: dict[int, tuple[Any, Callable[[Any], tuple[int, Batch, int]]]] = {}
-        if 1 in used:
-            lane_of[0] = self._image_lane(lanes, media=_forebay.MediaFeed(native, 0, rank, s))
-        if used - {1}:
-            lane_of[1] = self._video_lane(lanes, media=_forebay.MediaFeed(native, 1, rank, s))
+        if self._tensors:
+            lane, tensors_of = self._tensor_lane(lanes, media=_forebay.MediaFeed(native, None, rank, s))
+
+            def of_tensors(got: Any) -> tuple[int, Batch, int]:
+                step, batch = tensors_of(got)
+                return step, batch, 0
+
+            lane_of = {m.value: (lane, of_tensors) for m in Medium}
+        else:
+            assert self._image is not None or self._video is not None
+            if 1 in used:
+                lane_of[Medium.IMAGE.value] = self._image_lane(
+                    lanes, media=_forebay.MediaFeed(native, Medium.IMAGE.value, rank, s))
+            if used - {1}:
+                lane_of[Medium.CLIP.value] = self._video_lane(
+                    lanes, media=_forebay.MediaFeed(native, Medium.CLIP.value, rank, s))
         key = VideoKey.VIDEO.value
         while True:
             medium, frames, real, weight = native.rank_step(s, rank)
             lane, of = lane_of[medium]
             _, batch, _ = of(lane.next())
-            if medium == 0:
+            if medium == Medium.IMAGE.value and self._image is not None:
                 img = batch.pop(self._image.column)
                 batch[key] = self._lib.bytes_as(img, "uint8", (1, *img.shape[1:]))  # (a one-frame clip each)
             batch[Meta.EPOCH.value] = np.asarray(native.epochs(batch[Meta.POSITION.value]), np.int64)

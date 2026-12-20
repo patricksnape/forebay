@@ -95,6 +95,110 @@ impl TensorSpec {
     }
 }
 
+/// One step's layout: its slots, and each tensor's item shape and bytes.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub slots: usize,
+    pub shapes: Vec<Vec<i64>>,
+    pub bytes: Vec<usize>,
+    /// The specs with this layout's shapes: what each of its items is read and checked as.
+    pub specs: Arc<Vec<TensorSpec>>,
+}
+
+impl Layout {
+    fn new(slots: usize, specs: &[TensorSpec], shapes: Vec<Vec<i64>>) -> Self {
+        let bytes = specs
+            .iter()
+            .zip(&shapes)
+            .map(|(s, sh)| sh.iter().product::<i64>().max(0) as usize * s.dtype.size())
+            .collect();
+        let specs = Arc::new(
+            specs
+                .iter()
+                .zip(&shapes)
+                .map(|(t, sh)| TensorSpec {
+                    shape: sh.clone(),
+                    ..t.clone()
+                })
+                .collect(),
+        );
+        Layout {
+            slots,
+            shapes,
+            bytes,
+            specs,
+        }
+    }
+}
+
+/// Steps whose slots and item shapes vary from step to step, each fixed within a step: a media plan's keys, each
+/// with its batch size and, per tensor, its item shape (cached latents `[16, F', H', W']` per (frames, height,
+/// width)). A step's layout is its rows' (every row of a step has the step's key).
+#[derive(Debug, Clone)]
+pub struct Keyed {
+    /// Each row's layout: an index into `layouts`.
+    pub of_row: Arc<Vec<u32>>,
+    /// Per layout: its slots and each tensor's item shape.
+    pub layouts: Vec<(usize, Vec<Vec<i64>>)>,
+}
+
+/// The lane's step layouts: [`TensorConfig::keyed`]'s, else one (the batch and the specs' shapes).
+fn layouts(cfg: &TensorConfig) -> Vec<Layout> {
+    match &cfg.keyed {
+        Some(k) => k
+            .layouts
+            .iter()
+            .map(|(n, shapes)| Layout::new(*n, &cfg.tensors, shapes.clone()))
+            .collect(),
+        None => vec![Layout::new(
+            cfg.batch,
+            &cfg.tensors,
+            cfg.tensors.iter().map(|s| s.shape.clone()).collect(),
+        )],
+    }
+}
+
+/// Row `row`'s layout (0 without [`TensorConfig::keyed`]).
+fn layout_of(keyed: Option<&Keyed>, row: u64) -> u32 {
+    keyed.map_or(0, |k| k.of_row[row as usize])
+}
+
+/// Check the keyed layouts against the specs and the dataset's `rows`.
+fn check_keyed(cfg: &TensorConfig, rows: u64) -> Result<()> {
+    let Some(k) = &cfg.keyed else {
+        return Ok(());
+    };
+    let bad = |m: String| Err(Error::Other(format!("tensor lane, keyed steps: {m}")));
+    if cfg.plan_window.is_some() {
+        return bad("a window plan makes its own batches".into());
+    }
+    if k.of_row.len() as u64 != rows {
+        return bad(format!("{} rows' layouts for {rows} rows", k.of_row.len()));
+    }
+    if let Some(&x) = k.of_row.iter().find(|&&x| x as usize >= k.layouts.len()) {
+        return bad(format!("layout {x} of {}", k.layouts.len()));
+    }
+    for (n, shapes) in &k.layouts {
+        if *n == 0 || *n > cfg.batch || shapes.len() != cfg.tensors.len() {
+            return bad(format!(
+                "a layout of {n} slots and {} shapes (batch {}, {} tensors)",
+                shapes.len(),
+                cfg.batch,
+                cfg.tensors.len()
+            ));
+        }
+        for (s, sh) in cfg.tensors.iter().zip(shapes) {
+            if sh.iter().any(|&d| d < 1) || (s.ragged && *sh != s.shape) {
+                return bad(format!(
+                    "{}: shape {sh:?} (axes of at least 1; a ragged column's shape is the same in every step)",
+                    s.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct TensorConfig {
     /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
@@ -138,6 +242,9 @@ pub struct TensorConfig {
     pub fields: Vec<forebay_runtime::device::FieldColumn>,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
+    /// Steps of several layouts (a media plan's keys), each step's from its rows; None: every step is `batch`
+    /// items of the specs' shapes.
+    pub keyed: Option<Keyed>,
 }
 
 impl TensorConfig {
@@ -170,6 +277,7 @@ impl TensorConfig {
             tuning: Default::default(),
             threads: 0,
             nvcomp_lib: None,
+            keyed: None,
         }
     }
 }
@@ -287,10 +395,9 @@ pub fn inflight(cfg: &TensorConfig) -> (usize, usize) {
     .max(1);
     let items = match cfg.items_in_flight {
         0 => {
-            let per_item: usize = cfg
-                .tensors
+            let per_item: usize = largest_items(cfg)
                 .iter()
-                .map(|s| s.bytes().clamp(1, window * chunk))
+                .map(|b| (*b).clamp(1, window * chunk))
                 .sum();
             let budget = if local {
                 t.local_staged.unwrap_or(8 << 20)
@@ -302,6 +409,22 @@ pub fn inflight(cfg: &TensorConfig) -> (usize, usize) {
         n => n,
     };
     (items, window)
+}
+
+/// Per tensor: its largest item over the lane's layouts.
+fn largest_items(cfg: &TensorConfig) -> Vec<usize> {
+    let ls = layouts(cfg);
+    (0..cfg.tensors.len())
+        .map(|c| ls.iter().map(|l| l.bytes[c]).max().unwrap_or(0))
+        .collect()
+}
+
+/// Per tensor: its largest batch over the lane's layouts (the bytes of its batch buffers).
+fn largest_batches(cfg: &TensorConfig) -> Vec<usize> {
+    let ls = layouts(cfg);
+    (0..cfg.tensors.len())
+        .map(|c| ls.iter().map(|l| l.slots * l.bytes[c]).max().unwrap_or(0))
+        .collect()
 }
 
 fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSample>> {
@@ -387,11 +510,7 @@ fn host_outputs(cfg: &TensorConfig) -> usize {
 pub fn footprint(cfg: &TensorConfig) -> Vec<forebay_runtime::footprint::Use> {
     use forebay_runtime::footprint::{Place, Use, staging_place};
     let gpu = cfg.device != Device::Cpu;
-    let batch: u64 = cfg
-        .tensors
-        .iter()
-        .map(|s| (s.bytes() * cfg.batch) as u64)
-        .sum();
+    let batch: u64 = largest_batches(cfg).iter().map(|&b| b as u64).sum();
     let mut v = vec![Use::new(
         "read arena",
         staging_place(gpu),
@@ -422,6 +541,8 @@ pub fn footprint(cfg: &TensorConfig) -> Vec<forebay_runtime::footprint::Use> {
 pub struct TensorPlanner {
     window: Option<Arc<forebay_plan::WindowPlan>>,
     cfg: TensorConfig,
+    /// The steps' layouts (see [`Keyed`]).
+    layouts: Vec<Layout>,
     locs: Locs,
     labels: Option<forebay_manifest::IntColumn>,
     plan: Arc<Plan<PerSample>>,
@@ -496,10 +617,12 @@ impl TensorPlanner {
             return Err(Error::Other("empty dataset".into()));
         }
         repeats_of(&cfg, locs.len() as u64)?;
+        check_keyed(&cfg, locs.len() as u64)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, locs.len() as u64);
         let window = tensor_window(&cfg, &locs)?;
         let groups = row_groups(&cfg, &plan, window.as_ref());
         Ok(TensorPlanner {
+            layouts: layouts(&cfg),
             groups,
             gap,
             window,
@@ -520,6 +643,15 @@ impl TensorPlanner {
 
     pub fn batch(&self) -> usize {
         self.cfg.batch
+    }
+
+    /// Whether every tensor of row `r` (its locations `row`) can be read into its slot of the row's layout.
+    fn stored_ok(&self, r: u64, row: &[(u32, u64, u32)]) -> bool {
+        let lay = &self.layouts[layout_of(self.cfg.keyed.as_ref(), r) as usize];
+        lay.specs
+            .iter()
+            .zip(row)
+            .all(|(s, l)| s.stored_ok(l.2 as usize))
     }
 
     /// tables() for a window plan; a window's block reads count at its first viewed step.
@@ -545,11 +677,7 @@ impl TensorPlanner {
             for (i, x) in grp.selection.uses.iter().enumerate() {
                 let row = &self.locs.row(x.row);
                 let item: u64 = row.iter().map(|l| l.2 as u64).sum();
-                let ok = cfg
-                    .tensors
-                    .iter()
-                    .zip(row)
-                    .all(|(sp, l)| sp.stored_ok(l.2 as usize));
+                let ok = self.stored_ok(x.row, row);
                 st.step.push(s);
                 st.slot.push(i as u32);
                 st.position.push(x.position);
@@ -613,11 +741,7 @@ impl TensorPlanner {
             let (mut reads, mut bytes, mut gets) = (0u32, 0u64, 0f64);
             for (slot, it) in groups.group(step).selection.uses.iter().enumerate() {
                 let row = &self.locs.row(it.row);
-                let ok = cfg
-                    .tensors
-                    .iter()
-                    .zip(row)
-                    .all(|(s, l)| s.stored_ok(l.2 as usize));
+                let ok = self.stored_ok(it.row, row);
                 let item_bytes: u64 = row.iter().map(|l| l.2 as u64).sum();
                 if ok {
                     reads += row.len() as u32;
@@ -861,17 +985,13 @@ unsafe impl Region for BatchRegion {
     }
 }
 
-/// The slots of a host batch, per tensor then per slot (None for device batches).
-fn host_slots(
-    outs: &[Out],
-    specs: &[TensorSpec],
-    batch: usize,
-) -> Option<Vec<Vec<Option<forebay_core::BufMut>>>> {
+/// The slots of a host batch of `layout`, per tensor then per slot (None for device batches).
+fn host_slots(outs: &[Out], layout: &Layout) -> Option<Vec<Vec<Option<forebay_core::BufMut>>>> {
+    let batch = layout.slots;
     outs.iter()
-        .zip(specs)
-        .map(|(o, s)| {
+        .zip(&layout.bytes)
+        .map(|(o, &tb)| {
             let Out::Host(r) = o else { return None };
-            let tb = s.bytes();
             let arena = forebay_core::Arena::new(BatchRegion(r.clone()));
             let mut whole = arena.alloc_blocking(tb * batch).ok()?;
             assert_eq!(
@@ -928,6 +1048,10 @@ impl Outs {
 struct Pending {
     outs: Vec<Out>,
     ptrs: Vec<u64>,
+    /// The step's layout, its slots and each tensor's slot bytes.
+    layout: u32,
+    slots: usize,
+    tb: Vec<usize>,
     /// Bytes still to arrive for the whole batch.
     left: usize,
     /// Bytes delivered per (slot, tensor), and whether that tensor failed (later chunks ignored).
@@ -950,7 +1074,9 @@ struct Copier {
     /// (One Arc: a chunk's copy clones it once, as it cloned the stream.)
     cuda: Option<Arc<(Arc<CudaContext>, Arc<CudaStream>)>>,
     specs: Vec<TensorSpec>,
-    batch: usize,
+    /// The steps' layouts (see [`Keyed`]), and each row's.
+    layouts: Arc<Vec<Layout>>,
+    keyed: Option<Keyed>,
     /// What a failed example becomes.
     policy: forebay_source::example::Policy,
     /// Copies in flight and the host memory each copies from.
@@ -1021,13 +1147,13 @@ enum Admit {
 }
 
 impl Copier {
-    /// Where item `buf` of column `col` goes. The decoded size is checked here, before anything is
-    /// written: nothing a blob says can make the GPU write outside its slot.
-    fn admit(&self, col: usize, buf: &[u8]) -> Admit {
+    /// Where item `buf` of column `col` goes, for a slot of `bytes`. The decoded size is checked here, before
+    /// anything is written: nothing a blob says can make the GPU write outside its slot.
+    fn admit(&self, spec: &TensorSpec, buf: &[u8]) -> Admit {
         let (Some(g), Ok(h)) = (&self.gpu, forebay_codec::parse(buf)) else {
             return Admit::Fail;
         };
-        if !self.specs[col].fits(h.total) {
+        if !spec.fits(h.total) {
             return Admit::Fail;
         }
         // (nvCOMP can fault on a malformed frame: the CPU decodes, or fails, any that is not well formed)
@@ -1110,16 +1236,15 @@ impl Copier {
                 .count();
             let group = &order[at..at + n];
             at += n;
-            let tb = self.specs[col].bytes();
-            let ptr0 = self
+            let (tb, ptr0) = self
                 .steps
                 .get(&step)
+                .map(|p| (p.tb[col], p.ptrs[col]))
                 .ok_or_else(|| {
                     Error::Other(format!(
                         "tensor lane: item for step {step} before its buffers"
                     ))
-                })?
-                .ptrs[col];
+                })?;
             // (Items that unshuffle sit one stride apart: a run of neighbouring slots is one launch.)
             let stride = group
                 .iter()
@@ -1330,7 +1455,13 @@ impl Copier {
         self.fault.lock().unwrap().get_or_insert(e.to_string());
     }
 
-    fn begin(&mut self, step: u64, outs: Vec<Out>, delivered: Delivered) {
+    /// Start step `step`. Err: its items are not its layout's slots (it would never complete): the lane stops.
+    fn begin(&mut self, step: u64, outs: Vec<Out>, delivered: Delivered) -> Result<()> {
+        // (every row of a step has the step's layout)
+        let layout = delivered
+            .rows
+            .first()
+            .map_or(0, |&r| layout_of(self.keyed.as_ref(), r));
         let ptrs = outs
             .iter()
             .map(|o| match (o, self.cuda.as_deref()) {
@@ -1342,13 +1473,24 @@ impl Copier {
                 (Out::Cuda(_), None) => unreachable!("device buffers imply a CUDA lane"),
             })
             .collect();
-        let total = self.specs.iter().map(|s| s.bytes()).sum::<usize>() * self.batch;
-        let k = self.batch * self.specs.len();
+        let lay = &self.layouts[layout as usize];
+        if delivered.rows.len() != lay.slots {
+            return Err(Error::Other(format!(
+                "tensor lane: step {step} holds {} items, its layout {} slots",
+                delivered.rows.len(),
+                lay.slots
+            )));
+        }
+        let total = lay.bytes.iter().sum::<usize>() * lay.slots;
+        let k = lay.slots * self.specs.len();
         self.steps.insert(
             step,
             Pending {
                 outs,
                 ptrs,
+                layout,
+                slots: lay.slots,
+                tb: lay.bytes.clone(),
                 left: total,
                 got: vec![0; k],
                 failed: vec![false; k],
@@ -1360,6 +1502,7 @@ impl Copier {
                 lost: None,
             },
         );
+        Ok(())
     }
 
     fn pending(&mut self, step: u64) -> Result<&mut Pending> {
@@ -1394,7 +1537,7 @@ impl Copier {
                 outs,
                 delivered,
             } => {
-                self.begin(step, outs, delivered);
+                self.begin(step, outs, delivered)?;
                 return Ok(None);
             }
             Msg::Chunk {
@@ -1404,10 +1547,10 @@ impl Copier {
                 at,
                 buf,
             } => {
-                let tb = self.specs[col].bytes();
                 let ncol = self.specs.len();
                 let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
+                let tb = p.tb[col];
                 let k = slot * ncol + col;
                 if p.failed[k] {
                     return Ok(None);
@@ -1469,9 +1612,10 @@ impl Copier {
                 col,
                 len,
             } => {
-                let (tb, ncol) = (self.specs[col].bytes(), self.specs.len());
+                let ncol = self.specs.len();
                 let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
+                let tb = p.tb[col];
                 let dst = p.ptrs[col] + (slot * tb + len) as u64;
                 zero(cuda.as_deref(), dst, tb - len);
                 p.left -= tb - len;
@@ -1484,9 +1628,10 @@ impl Copier {
                 col,
                 data,
             } => {
-                let (tb, ncol) = (self.specs[col].bytes(), self.specs.len());
+                let ncol = self.specs.len();
                 let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
+                let tb = p.tb[col];
                 let k = slot * ncol + col;
                 if p.failed[k] {
                     return Ok(None);
@@ -1548,7 +1693,9 @@ impl Copier {
                 col,
                 buf,
             } => {
-                let m = match self.admit(col, &buf) {
+                let layout = self.pending(step)?.layout as usize;
+                let spec = self.layouts[layout].specs.clone();
+                let m = match self.admit(&spec[col], &buf) {
                     Admit::Gpu(header) => {
                         self.queued.push(Queued {
                             step,
@@ -1559,7 +1706,7 @@ impl Copier {
                         });
                         return Ok(None);
                     }
-                    Admit::Cpu => match decode_item(&self.specs[col], &buf, None, &*self.values) {
+                    Admit::Cpu => match decode_item(&spec[col], &buf, None, &*self.values) {
                         Some(data) => Msg::Decoded {
                             step,
                             slot,
@@ -1573,10 +1720,10 @@ impl Copier {
                 return self.handle(m);
             }
             Msg::Fail { step, slot, col } => {
-                let tb = self.specs[col].bytes();
                 let ncol = self.specs.len();
                 let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
+                let tb = p.tb[col];
                 let k = slot * ncol + col;
                 if p.failed[k] {
                     return Ok(None);
@@ -1618,7 +1765,7 @@ impl Copier {
             return Ok(());
         }
         let ncol = self.specs.len();
-        let failed: Vec<bool> = (0..self.batch)
+        let failed: Vec<bool> = (0..p.slots)
             .map(|i| p.failed[i * ncol..(i + 1) * ncol].iter().any(|&f| f))
             .collect();
         let valid = p.delivered.valid as usize;
@@ -1636,9 +1783,9 @@ impl Copier {
             Resolution::Intact | Resolution::Lost => return Ok(()),
             Resolution::Zeroed => {
                 // (a failed tensor's slot is zero already: its row's other tensors are zeroed too)
-                for s in (0..self.batch).filter(|&s| failed[s]) {
+                for s in (0..p.slots).filter(|&s| failed[s]) {
                     for col in 0..ncol {
-                        let tb = self.specs[col].bytes();
+                        let tb = p.tb[col];
                         if !p.failed[s * ncol + col] {
                             zero(cuda.as_deref(), p.ptrs[col] + (s * tb) as u64, tb);
                         }
@@ -1652,7 +1799,7 @@ impl Copier {
         };
         for (s, &j) in src.iter().enumerate().filter(|&(s, &j)| s != j) {
             for col in 0..ncol {
-                let tb = self.specs[col].bytes();
+                let tb = p.tb[col];
                 let (to, from) = (p.ptrs[col] + (s * tb) as u64, p.ptrs[col] + (j * tb) as u64);
                 match cuda.as_deref() {
                     // SAFETY: two distinct slots of the batch tensor, on the lane stream after every write to them.
@@ -1801,6 +1948,8 @@ pub struct TensorLane {
     finished: bool,
     /// The run of the feed it started with ([`forebay_source::Feed::generation`]): its joined parts' keys.
     generation: u64,
+    /// The steps' layouts (see [`Keyed`]): each batch's shapes.
+    layouts: Arc<Vec<Layout>>,
 }
 
 /// A tensor source ready to start: options checked, the dataset opened, the plan made.
@@ -1827,6 +1976,7 @@ impl PreparedTensor {
             return Err(Error::Other("empty dataset".into()));
         }
         repeats_of(&cfg, n)?;
+        check_keyed(&cfg, n)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, n);
         let window = tensor_window(&cfg, &locs)?;
         let groups = row_groups(&cfg, &plan, window.as_ref());
@@ -1904,25 +2054,21 @@ where
         let sched = Scheduler::new(ds.transport.clone(), arena, io_cfg);
         let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
         let waiting = Waiting::default();
+        let lays = Arc::new(layouts(&cfg));
         let outs = match (&ctx, &stream) {
             (Some(ctx), Some(stream)) => Outs::Cuda {
-                pools: cfg
-                    .tensors
-                    .iter()
-                    .map(|s| {
-                        let bytes = s.bytes() * cfg.batch;
-                        BufferPool::new(ctx.clone(), bytes, cfg.max_batches_out, &waiting)
-                    })
+                pools: largest_batches(&cfg)
+                    .into_iter()
+                    .map(|bytes| BufferPool::new(ctx.clone(), bytes, cfg.max_batches_out, &waiting))
                     .collect(),
                 stream: stream.clone(),
                 ctx: ctx.clone(),
             },
             _ => {
                 let n = host_outputs(&cfg);
-                let free = cfg
-                    .tensors
-                    .iter()
-                    .map(|s| HostFree::new(n, s.bytes() * cfg.batch, &waiting))
+                let free = largest_batches(&cfg)
+                    .into_iter()
+                    .map(|bytes| HostFree::new(n, bytes, &waiting))
                     .collect();
                 Outs::Host(free)
             }
@@ -1971,7 +2117,8 @@ where
             let mut c = Copier {
                 cuda: ctx.clone().zip(stream.clone()).map(Arc::new),
                 specs: cfg.tensors.clone(),
-                batch: cfg.batch,
+                layouts: lays.clone(),
+                keyed: cfg.keyed.clone(),
                 policy: cfg.failures,
                 inflight: VecDeque::new(),
                 spare: Vec::new(),
@@ -2001,15 +2148,16 @@ where
         let sched2 = sched.clone();
         let (outs2, chunk_tx2) = (outs.clone(), chunk_tx.clone());
         let global_batch = b * cfg.rank.size;
-        let (host_dsts2, specs2) = (host_dsts.clone(), specs.clone());
+        let host_dsts2 = host_dsts.clone();
         let rank = cfg.rank;
         let device_reads = Arc::new(DeviceReads::default());
         let device_reads2 = device_reads.clone();
         let io = if let Some(wp) = window.clone() {
-            let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
+            let (locs3, objects3) = (locs.clone(), objects.clone());
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
             let (slots3, values3) = (decode_slots.clone(), values.clone());
             let (plan3, fault3) = (plan.clone(), fault.clone());
+            let (keyed3, lays3) = (cfg.keyed.clone(), lays.clone());
             let disk = forebay_runtime::plan_cache::for_dataset(
                 &cfg.tuning,
                 &ds,
@@ -2048,6 +2196,12 @@ where
                         return;
                     };
                     let delivered = Delivered::of(g, Some(&wp), &plan3, global_batch);
+                    let layout = g
+                        .selection
+                        .uses
+                        .first()
+                        .map_or(0, |u| layout_of(keyed3.as_ref(), u.row));
+                    let step_specs = lays3[layout as usize].specs.clone();
                     let o = outs3.clone();
                     let outs = tokio::task::spawn_blocking(move || o.get()).await;
                     let Ok(Ok(outs)) = outs else {
@@ -2066,7 +2220,7 @@ where
                     let mut decodes = futures::stream::FuturesUnordered::new();
                     for (slot, p) in parts.into_iter().enumerate() {
                         for (col, buf) in p.into_iter().enumerate() {
-                            let sp = &specs3[col];
+                            let sp = &step_specs[col];
                             if sp.codec == TensorCodec::Fbzc {
                                 decodes.push(compressed_msg(
                                     slots3.clone(),
@@ -2120,13 +2274,17 @@ where
                 }
             })
         } else {
-            // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions).
-            let disk = forebay_runtime::plan_cache::for_dataset(
-                &cfg.tuning,
-                &ds,
-                sched.arena().clone(),
-                rt.handle(),
-            );
+            // A remote dataset's disk cache, evicted by this plan's next uses (rank-local positions). Keyed steps
+            // come from a feed whose positions are not this plan's: they read without one.
+            let disk = match cfg.keyed {
+                Some(_) => None,
+                None => forebay_runtime::plan_cache::for_dataset(
+                    &cfg.tuning,
+                    &ds,
+                    sched.arena().clone(),
+                    rt.handle(),
+                ),
+            };
             if let Some(dc) = &disk {
                 let (p, lc, ob, sp) = (plan.clone(), locs.clone(), objects.clone(), specs.clone());
                 let at: forebay_runtime::plan_cache::ReadsAt = Arc::new(move |q| {
@@ -2151,7 +2309,7 @@ where
             // release the buffer (the reads into it wait for that event on the host).
             let gds = match (&outs2, &disk) {
                 (Outs::Cuda { ctx, stream, .. }, Some(dc)) if dc.reads_device() => {
-                    let largest = specs.iter().map(|s| s.bytes()).max().unwrap_or(0);
+                    let largest = largest_items(&cfg).into_iter().max().unwrap_or(0);
                     DeviceScratch::new(ctx, largest)
                         .ok()
                         .map(|s| (ctx.clone(), stream.clone(), Arc::new(s)))
@@ -2164,19 +2322,22 @@ where
             let (gds2, dev_dsts2) = (gds.clone(), dev_dsts.clone());
             let device_reads = device_reads2.clone();
             let (plan2, fault2) = (plan.clone(), fault.clone());
+            let (keyed2, lays2) = (cfg.keyed.clone(), lays.clone());
+            // Per layout, the specs with its shapes: each item reads its step's (a plain plan has one), so the
+            // per-item reads take each slot's bytes from their spec as a plain plan's do.
+            let lay_specs: Vec<Arc<Vec<TensorSpec>>> =
+                lays.iter().map(|l| l.specs.clone()).collect();
+            let keyed4 = cfg.keyed.clone();
             rt.spawn(async move {
-                // Step by step, in order: the step's buffers, then its group from the feed.
+                // Step by step, in order: the step's buffers, then its group from the feed, then the step's slots
+                // in those buffers by its layout.
                 let msgs = futures::stream::unfold((feed, start), move |(mut feed, step)| {
                     // A step's buffers before its first item (in step order; waits for the consumer
                     // to release one, which never needs the copier).
-                    let (o, tx, dsts, specs0) = (
-                        outs2.clone(),
-                        chunk_tx2.clone(),
-                        host_dsts2.clone(),
-                        specs2.clone(),
-                    );
+                    let (o, tx, dsts) = (outs2.clone(), chunk_tx2.clone(), host_dsts2.clone());
                     let (gds, dev_dsts) = (gds2.clone(), dev_dsts2.clone());
                     let (plan, fault) = (plan2.clone(), fault2.clone());
+                    let (keyed, lays) = (keyed2.clone(), lays2.clone());
                     async move {
                         // On a blocking thread, awaited: the IO task keeps polling the
                         // reads already in flight (older steps) while this waits.
@@ -2185,8 +2346,25 @@ where
                             .map_err(|e| Error::Other(e.to_string()))
                             .and_then(|r| r)
                             .ok()?;
+                        // (a group the feed cannot make ends the lane with its error, after the steps
+                        // before it)
+                        let h = match feed.take_group() {
+                            Ok(h) => h,
+                            Err(e) => {
+                                fault.lock().unwrap().get_or_insert(e.to_string());
+                                return None;
+                            }
+                        };
+                        let g: &Group<RowSelection> = h.borrow();
+                        debug_assert_eq!(g.step, step, "the feed's groups are the lane's steps");
+                        let layout = g
+                            .selection
+                            .uses
+                            .first()
+                            .map_or(0, |u| layout_of(keyed.as_ref(), u.row));
+                        let lay = &lays[layout as usize];
                         // Host batches: this step's slots, before any item is read.
-                        if let Some(slots) = host_slots(&outs, &specs0, b as usize) {
+                        if let Some(slots) = host_slots(&outs, lay) {
                             dsts.lock().unwrap().insert(step, slots);
                         }
                         if let Some((ctx, stream, _)) = &gds {
@@ -2208,17 +2386,6 @@ where
                                 d.insert(step, Arc::new((ptrs, ev)));
                             }
                         }
-                        // (a group the feed cannot make ends the lane with its error, after the steps
-                        // before it)
-                        let h = match feed.take_group() {
-                            Ok(h) => h,
-                            Err(e) => {
-                                fault.lock().unwrap().get_or_insert(e.to_string());
-                                return None;
-                            }
-                        };
-                        let g: &Group<RowSelection> = h.borrow();
-                        debug_assert_eq!(g.step, step, "the feed's groups are the lane's steps");
                         let delivered = Delivered::of(g, None, &plan, global_batch);
                         let _ = tx
                             .send(Msg::Begin {
@@ -2230,29 +2397,33 @@ where
                         Some((h, (feed, step + 1)))
                     }
                 })
-                .flat_map(|h| {
-                    // (each slot's row, read from the group the handle keeps)
-                    let (step, n) = {
+                .flat_map(move |h| {
+                    // (each slot's row, read from the group the handle keeps, with its step's specs)
+                    let (step, n, specs) = {
                         let g: &Group<RowSelection> = h.borrow();
-                        (g.step, g.selection.uses.len())
+                        let layout = g
+                            .selection
+                            .uses
+                            .first()
+                            .map_or(0, |u| layout_of(keyed4.as_ref(), u.row));
+                        (
+                            g.step,
+                            g.selection.uses.len(),
+                            lay_specs[layout as usize].clone(),
+                        )
                     };
                     futures::stream::iter((0..n).map(move |slot| {
                         let g: &Group<RowSelection> = h.borrow();
-                        (step, slot, g.selection.uses[slot].row)
+                        (step, slot, g.selection.uses[slot].row, specs.clone())
                     }))
                 })
-                .map(move |(step, slot, unit)| {
+                .map(move |(step, slot, unit, specs)| {
                     // (past the planned positions: a read's next use is one after them)
                     if let Some(dc) = &disk {
                         dc.advance(step * b + slot as u64 + 1);
                     }
-                    let (sched, locs, objects, specs, opts) = (
-                        sched2.clone(),
-                        locs.clone(),
-                        objects.clone(),
-                        specs.clone(),
-                        opts.clone(),
-                    );
+                    let (sched, locs, objects, opts) =
+                        (sched2.clone(), locs.clone(), objects.clone(), opts.clone());
                     let row = &locs.row(unit);
                     let dev = dev_dsts.lock().unwrap().get(&step).cloned();
                     let (gds, disk) = (gds.clone(), disk.clone());
@@ -2440,6 +2611,7 @@ where
             stop,
             finished: false,
             generation,
+            layouts: lays,
             device_reads,
             locs: lane_locs,
             uploads: Default::default(),
@@ -2682,6 +2854,7 @@ impl TensorLane {
         self.next += 1;
         let ready = ready.map(Arc::new);
         let lens = p.lens.clone();
+        let lay = &self.layouts[p.layout as usize];
         let tensors = self
             .cfg
             .tensors
@@ -2689,8 +2862,8 @@ impl TensorLane {
             .zip(p.outs)
             .enumerate()
             .map(|(i, (s, out))| {
-                let mut shape = vec![self.cfg.batch as i64];
-                shape.extend(&s.shape);
+                let mut shape = vec![lay.slots as i64];
+                shape.extend(&lay.shapes[i]);
                 let t = match (out, &self.outs, &ready) {
                     (Out::Cuda(out), Outs::Cuda { pools, stream, ctx }, Some(ready)) => {
                         BatchTensor::Cuda(DeviceTensor::new(
@@ -2800,7 +2973,8 @@ fn copier(
     }
     // A batch's worth of compressed items is decompressed together (and whatever has arrived when
     // nothing more is waiting).
-    let flush_at = (c.batch * c.specs.len()).max(1);
+    let slots = c.layouts.iter().map(|l| l.slots).max().unwrap_or(1);
+    let flush_at = (slots * c.specs.len()).max(1);
     // (Every exit goes through the retire below: chunks return to the arena only after their
     // copies completed, or a dropped lane could free arena memory a copy still reads.)
     loop {
@@ -2915,6 +3089,16 @@ mod codec_tests {
         }
     }
 
+    /// Decode for a slot of the spec's own shape.
+    fn decode(
+        spec: &TensorSpec,
+        blob: &[u8],
+        slot: Option<forebay_core::BufMut>,
+        values: &impl Buffers,
+    ) -> Option<Decoded> {
+        decode_item(spec, blob, slot, values)
+    }
+
     fn blob(vals: &[f32]) -> Vec<u8> {
         let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
         forebay_codec::encode(&bytes, Filter::Shuffle { elem: 4 }, 64, 3).unwrap()
@@ -2943,24 +3127,18 @@ mod codec_tests {
     fn a_fixed_item_decodes_to_its_bytes() {
         let vals: Vec<f32> = (0..8).map(|i| i as f32 * 0.5).collect();
         let want: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let got = heap(decode_item(
-            &spec(vec![8], false),
-            &blob(&vals),
-            None,
-            &Fresh,
-        ))
-        .unwrap();
+        let got = heap(decode(&spec(vec![8], false), &blob(&vals), None, &Fresh)).unwrap();
         assert_eq!(got, want);
     }
 
     #[test]
     fn a_wrong_decoded_size_is_refused() {
         let b = blob(&[1.0; 7]);
-        assert!(decode_item(&spec(vec![8], false), &b, None, &Fresh).is_none());
+        assert!(decode(&spec(vec![8], false), &b, None, &Fresh).is_none());
         // (ragged: 3 rows of 2 floats fit up to 4 rows, 7 floats are not whole rows)
-        assert!(decode_item(&spec(vec![4, 2], true), &b, None, &Fresh).is_none());
-        assert!(decode_item(&spec(vec![4, 2], true), &blob(&[1.0; 10]), None, &Fresh).is_none());
-        let ok = heap(decode_item(
+        assert!(decode(&spec(vec![4, 2], true), &b, None, &Fresh).is_none());
+        assert!(decode(&spec(vec![4, 2], true), &blob(&[1.0; 10]), None, &Fresh).is_none());
+        let ok = heap(decode(
             &spec(vec![4, 2], true),
             &blob(&[1.0; 6]),
             None,
@@ -2973,17 +3151,17 @@ mod codec_tests {
     #[test]
     fn an_empty_item_is_no_rows_for_a_ragged_column_only() {
         assert_eq!(
-            heap(decode_item(&spec(vec![4, 2], true), &[], None, &Fresh)),
+            heap(decode(&spec(vec![4, 2], true), &[], None, &Fresh)),
             Some(vec![])
         );
-        assert!(decode_item(&spec(vec![8], false), &[], None, &Fresh).is_none());
+        assert!(decode(&spec(vec![8], false), &[], None, &Fresh).is_none());
     }
 
     #[test]
     fn a_corrupt_blob_is_refused() {
         let mut b = blob(&[2.0; 8]);
         assert!(
-            decode_item(
+            decode(
                 &spec(vec![8], false),
                 b"not a blob at all, really",
                 None,
@@ -2995,9 +3173,9 @@ mod codec_tests {
         for x in &mut b[n - 8..] {
             *x ^= 0xff;
         }
-        assert!(decode_item(&spec(vec![8], false), &b, None, &Fresh).is_none());
+        assert!(decode(&spec(vec![8], false), &b, None, &Fresh).is_none());
         b.truncate(n / 2);
-        assert!(decode_item(&spec(vec![8], false), &b, None, &Fresh).is_none());
+        assert!(decode(&spec(vec![8], false), &b, None, &Fresh).is_none());
     }
 
     #[test]
@@ -3006,7 +3184,7 @@ mod codec_tests {
         let want: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
         for cap in [0, 1 << 20] {
             let pool = ValuePool::pinned(0, Staging::new(None, Some(cap)));
-            let d = decode_item(&spec(vec![8], false), &blob(&vals), None, &pool);
+            let d = decode(&spec(vec![8], false), &blob(&vals), None, &pool);
             let Some(Decoded::Own(v)) = d else {
                 panic!("decoded into memory of its own")
             };
@@ -3020,7 +3198,7 @@ mod codec_tests {
         let arena = forebay_core::Arena::heap(1 << 12);
         let slot = arena.alloc_blocking(64).unwrap();
         let vals: Vec<f32> = (0..6).map(|i| i as f32).collect();
-        let d = decode_item(&spec(vec![4, 2], true), &blob(&vals), Some(slot), &Fresh);
+        let d = decode(&spec(vec![4, 2], true), &blob(&vals), Some(slot), &Fresh);
         assert!(matches!(d, Some(Decoded::InSlot(24))));
     }
 }

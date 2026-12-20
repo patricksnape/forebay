@@ -3682,7 +3682,7 @@ impl TensorLane {
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None, fields=None,
-        threads=0, nvcomp_lib=None, failed_step="raise", report_failures=false, feed=None))]
+        threads=0, nvcomp_lib=None, failed_step="raise", report_failures=false, feed=None, media=None, shapes=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3723,9 +3723,16 @@ impl TensorLane {
         failed_step: &str,
         report_failures: bool,
         feed: Option<Bound<'_, crate::join::JoinFeed>>,
+        media: Option<PyRef<'_, crate::media::MediaFeed>>,
+        shapes: Option<Vec<Vec<Vec<i64>>>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
+        // (fed by a media plan: every step, each one key of its own batch size and, per tensor, item shape)
+        let (batch, start_step) = match &media {
+            Some(m) => (m.largest_batch() as usize, m.first_step()),
+            None => (batch, start_step),
+        };
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
@@ -3764,6 +3771,33 @@ impl TensorLane {
         cfg.threads = threads;
         cfg.nvcomp_lib = nvcomp_lib.map(Into::into);
         cfg.failures = Policy::parse(failed_step, report_failures).map_err(err)?;
+        if let Some(m) = &media {
+            if feed.is_some() {
+                return Err(PyValueError::new_err(
+                    "tensor lane: a media plan's lane is not part of a join",
+                ));
+            }
+            let keys = m.buckets();
+            let shapes = match shapes {
+                Some(s) if s.len() == keys.len() => s,
+                Some(s) => {
+                    return Err(PyValueError::new_err(format!(
+                        "tensor lane: {} layouts' shapes for {} keys",
+                        s.len(),
+                        keys.len()
+                    )));
+                }
+                None => vec![cfg.tensors.iter().map(|t| t.shape.clone()).collect(); keys.len()],
+            };
+            cfg.keyed = Some(forebay_tensor::tensor::Keyed {
+                of_row: std::sync::Arc::new(m.row_buckets()),
+                layouts: keys.iter().map(|(_, n)| *n).zip(shapes).collect(),
+            });
+        } else if shapes.is_some() {
+            return Err(PyValueError::new_err(
+                "tensor lane: shapes per layout are a media plan's (media=)",
+            ));
+        }
         let dir = (
             cfg.uri.clone(),
             cfg.endpoint.clone(),
@@ -3784,9 +3818,13 @@ impl TensorLane {
         {
             w.plan = Some(p);
         }
+        let media_groups = media.as_ref().map(|m| m.row_groups());
         let lane = py
             .detach(|| {
                 let prepared = PreparedTensor::new(cfg)?;
+                if let Some(g) = media_groups {
+                    return prepared.start(g);
+                }
                 match shared {
                     Some(j) => {
                         let tap = j.tap(prepared.feed(), prepared.feed())?;

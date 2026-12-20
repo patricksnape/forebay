@@ -1669,9 +1669,11 @@ class MediaPlanner:
 
 @final
 class MediaFeed:
-    """One rank's steps of one medium of a media plan, from a global step: an image or video engine's feed."""
+    """One rank's steps of one medium of a media plan (or of both), from a global step.
 
-    def __new__(cls, planner: MediaPlanner, medium: int, rank: int, start: int) -> Self: ...
+    An image or video engine's feed (one medium), or the tensor engine's (both)."""
+
+    def __new__(cls, planner: MediaPlanner, medium: int | None, rank: int, start: int) -> Self: ...
     def local_start(self) -> int: ...
 
 @final
@@ -1723,6 +1725,8 @@ class TensorLane:
         failed_step: str = ...,
         report_failures: bool = ...,
         feed: JoinFeed | None = ...,
+        media: MediaFeed | None = ...,
+        shapes: Sequence[Sequence[Sequence[int]]] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
