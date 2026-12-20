@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 from forebay.options import (Blobs, Decompress, Documents, DType, FIM, ImageFormat, Jpeg, Jpeg2000, OnError, ResizeOn,
                              Role, Tiff, VideoDecode, check_option, dtype_of)
-from forebay.units import RowOffsets
+from forebay.units import RowAt, RowOffsets
 
 if TYPE_CHECKING:
     from forebay import Pixels
@@ -360,6 +360,8 @@ class Tensor:
             ([`Decoder`][forebay.Decoder]).
         role: How the column follows its image's geometry: `Role.MASK`, `DEPTH`, `VECTOR_FIELD`, `POINTS`,
             `BOXES`, ..., or `Role.IMAGE` for an array that is an image (a CT volume).
+        rows: Beside clips of frame rows (`Clips(group=)`): read the column at the row another column names
+            ([`RowAt`][forebay.RowAt]), such as a pair's flow stored once on another pass's row.
         belongs_to: With a following role: the image it belongs to, by its name. With `Role.NONE`: a follower this
             column is a companion of (one element per element of it, such as the classes of the boxes).
 
@@ -381,9 +383,11 @@ class Tensor:
     decoder: Decoder | None = None
     role: Role = Role.NONE
     belongs_to: str | None = None
+    rows: RowAt | None = None
 
     def __post_init__(self) -> None:
         s = object.__setattr__
+        check_option(self.rows, (RowAt, type(None)), "Tensor(rows=)")
         if self.dtype is not None:
             s(self, "dtype", dtype_of(self.dtype, "Tensor(dtype=)"))
         if self.shape is not None:

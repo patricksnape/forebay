@@ -18,7 +18,7 @@ for rep in 1 2; do
   run W6-png-aug flow.forebay_png "{\"uri\":\"$S/lance-png\"}"
   warm $S/lance-fbzc
   for dec in gpu cpu; do
-    c="\"uri\":\"$S/lance-fbzc\",\"format\":\"fbzc\",\"flow_codec\":\"fbzc\",\"decompress\":\"$dec\""
+    c="\"uri\":\"$S/lance-fbzc\",\"format\":\"fbzc\",\"decompress\":\"$dec\""
     run W6-fbzc-$dec-loadonly flow.forebay_png "{$c,\"augment\":false}"
     run W6-fbzc-$dec-aug flow.forebay_png "{$c}"
   done

@@ -14,6 +14,8 @@ or when you need region decode.
 ```text
 random     image (4, 8, 3, 32, 32) units [0, 1, 2, 3] first/last row [[24, 31], [69, 76], [168, 175], [208, 215]]
 windowed   image (4, 8, 3, 32, 32) units [0, 1, 2, 3] first/last row [[0, 7], [8, 15], [16, 23], [24, 31]]
+pairs      image (4, 2, 3, 32, 32) units [0, 1, 2, 3] first/last row [[0, 1], [1, 2], [2, 3], [3, 4]]
+pairs per epoch: 252
 extra      image (4, 2, 3, 32, 32) units [0, 1, 2, 3] first/last row [[27, 28], [70, 71], [172, 173], [209, 210]]
 flow (4, 2, 16, 16) from the clip's first row: [0.422, 1.094, 2.688, 3.266]
 box        image (4, 4, 3, 32, 32) units [0, 1, 2, 3] first/last row [[26, 29], [69, 72], [171, 174], [209, 212]]
@@ -38,10 +40,20 @@ it. In `random` above, unit 0 covers rows 0-63 and its clip is rows 24-31.
   start, as in `windowed` above. A remainder of at least half a clip gets a last clip that ends at the unit's
   end, and a unit shorter than a clip is one clip. A long unit therefore contributes `rows / frames` clips per
   epoch, and the plan reads only the frames its clips show.
+- **Overlapping windows** (`tile=forebay.Tile(frames=n, stride=k)`) cut every unit into windows of `n` rows that
+  start every `k` rows, and each window is a unit that a clip is drawn from. With `frames=2`,
+  `Tile(frames=2, stride=1)` gives every pair of consecutive rows once per epoch, as in `pairs` above: four
+  episodes of 64 rows hold 252 pairs. Without `stride=` the windows are back to back. A remainder of at least
+  `min_tail` rows, half a window by default, gets a last window that ends at the unit's end, and a unit shorter
+  than a window is one window.
 - **Extras**: a [`forebay.Tensor`][forebay.Tensor] source beside the `Image` delivers another column per
   clip, from each clip's first row. Above, `batch["flow"]` is `float32 [B, 2, 16, 16]`. For optical flow
   with `frames=2` it is the flow of the first frame pair. The column is stored raw, shuffled and
   zstd-compressed, or FBZC; give `dtype=` and `shape=` when it records no `Kind`.
+- **Extras at another row**: `forebay.Tensor("flow", rows=forebay.RowAt("flow_row"))` reads the column at the
+  row that `flow_row` names on the clip's first row ([`forebay.RowAt`][forebay.RowAt]). Sintel's flow, for
+  example, is stored once per pair, while its clean and final passes are both frame rows: each final-pass row
+  names the clean-pass row that holds its pair's flow. Which clips exist does not change.
 
 The rows of a unit must be consecutive in the dataset, so ingest or index frames in frame order, as the
 glob in `make_toy_video.py` does. Per-frame labels are your own `.map` stage. `batch["row"]` is `[B, T]`
@@ -57,7 +69,7 @@ stage needs to put landmarks or boxes in output pixels, with `forebay.geometric.
 | crop | whole frames decoded, cropped at colour conversion | only the box decoded (libjpeg-turbo region decode, DCT scaling) |
 | decode engine | NVDEC, CPU or hybrid | JPEG on CPU threads, or `forebay.Image`'s GPU JPEG paths |
 | without a GPU | CPU decode, conversion and resize | the decode threads crop, resize and lay out each clip (a box past the frame repeats its edge), and the extras follow the images in host memory |
-| per-frame times, fps, offsets | `fps=`, `offsets=`, `tile=` | rows only: no timestamps, and `stride` is not a parameter |
+| per-frame times, fps, offsets | `fps=`, `offsets=`, `tile=` | rows only: no timestamps; windows of rows with `tile=forebay.Tile(frames=, stride=)` |
 | use when | the data is video, or storage matters | the data is already frames, the crops are small parts of large frames, or random access dominates |
 
 All the numbers below come from the zoo, on the same 300VW face clips (`zoo/faces_star`: 8 clips of 8
@@ -79,12 +91,13 @@ face box x 1.2 and about 13% of the source pixels, is faster still, at the price
 sample is one row, decoded inside its box, as `[B, 3, H, W]`. It reaches 10,362 samples/s (WFLW, 256² output with
 98 heatmaps, batch 32, RTX 2060 SUPER). `zoo/flow_raft` does not use
 clips, because its Sintel pairs are two image columns and a flow tensor column. When pairs are
-consecutive rows of one sequence, `Clips(frames=2, group="sequence")` with `forebay.Image()` and
-`forebay.Tensor("flow")` is the equivalent.
+consecutive rows of one sequence, `Clips(frames=2, group="sequence", tile=forebay.Tile(frames=2, stride=1))`
+with `forebay.Image()` and `forebay.Tensor("flow")` is the equivalent, with every pair once per epoch.
 
 ## Limits
 
-- A clip is `frames` consecutive rows, from a random start or back to back (`cover=True`). There is no stride, fps or offsets, because image
-  rows have no times, and clips never cross a unit's rows.
+- A clip is `frames` consecutive rows, from a random start, back to back (`cover=True`) or in windows (`tile=`).
+  There is no stride between a clip's frames, and no fps or offsets, because image rows have no times. Clips
+  never cross a unit's rows.
 - The batch keys of clips of image rows differ from a video's. The clip is `image`, not `video`, and there is
   no `start` or `frame`. `label` has `B * T` entries, the dataset's per-row label of every frame.

@@ -70,31 +70,45 @@ class CentreCrop:
 
 @dataclass(frozen=True)
 class Tile:
-    """Cut each row, or each span of `within=`, into windows of equal length, for `Clips(tile=)`.
+    """Cut each row, each span of `within=`, or each run of frame rows into windows of equal length (`Clips(tile=)`).
 
     ```python
     # 2-second windows of every video, back to back.
     plan = forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=16, tile=forebay.Tile(2.0)))
+    # Every pair of consecutive frames of each scene's frame rows (optical flow): windows of 2 rows, one per row.
+    plan = forebay.Plan(ds, global_batch_size=6,
+                        units=forebay.Clips(frames=2, group="scene", tile=forebay.Tile(frames=2, stride=1)))
     ```
 
-    Long videos then give more samples per epoch than short ones. A row or span shorter than `seconds` is one window.
+    Each window is a unit a clip is drawn from, so long videos give more samples per epoch than short ones, and
+    windows of the clip's own length place every clip exactly. Videos are cut in seconds, frame rows
+    (`Clips(group=)`) in frames. A row, span or run shorter than a window is one window.
 
     Args:
-        seconds: The length of a window, in seconds.
-        stride: The time between the starts of two windows, in seconds. `None` places them back to back.
-        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window ends at the end of
-            the row or span. `None` means half of `seconds`.
+        seconds: For videos: the length of a window, in seconds.
+        stride: The distance between the starts of two windows, in seconds (videos) or frames (frame rows). `None`
+            places them back to back; less than the window's length overlaps them.
+        min_tail: The shortest remainder, in seconds or frames, that gets a window of its own. That window ends at
+            the end of the row, span or run. `None` means half a window.
+        frames: For frame rows: the length of a window, in frames (rows).
 
     Raises:
-        ValueError: A length is not positive."""
+        ValueError: Neither or both of `seconds` and `frames` are given, or a length is not positive."""
 
-    seconds: float
+    seconds: float | None = None
     stride: float | None = None
     min_tail: float | None = None
+    frames: int | None = None
 
     def __post_init__(self) -> None:
-        if not self.seconds > 0 or (self.stride is not None and not self.stride > 0):
-            raise ValueError(f"Tile(seconds={self.seconds}, stride={self.stride}): lengths are positive")
+        if (self.seconds is None) == (self.frames is None):
+            raise ValueError("Tile: give seconds= (windows of videos) or frames= (windows of frame rows)")
+        length = self.seconds if self.seconds is not None else float(self.frames or 0)
+        if not length > 0 or (self.stride is not None and not self.stride > 0):
+            raise ValueError(f"Tile(seconds={self.seconds}, frames={self.frames}, stride={self.stride}): lengths are "
+                             "positive")
+        if self.frames is not None:
+            object.__setattr__(self, "frames", int(self.frames))
 
 
 @dataclass(frozen=True)
@@ -127,6 +141,25 @@ class RowOffsets:
         object.__setattr__(self, "deltas", tuple(int(d) for d in self.deltas))
         if not self.deltas:
             raise ValueError("RowOffsets: give at least one delta")
+
+
+@dataclass(frozen=True)
+class RowAt:
+    """Read a column at the row each sample's row names: `Tensor(rows=forebay.RowAt("flow_row"))`.
+
+    ```python
+    # The flow of each pair of frames, stored once on another pass's row of the same pair.
+    forebay.Tensor("flow", rows=forebay.RowAt("flow_row"))
+    ```
+
+    `column` holds, on each row, the number of the row to read instead (an integer column of the dataset). A
+    sample of clips of frame rows (`Clips(group=)`) reads the row its clip's window starts on names. Which samples
+    exist does not change.
+
+    Args:
+        column: The integer column naming the row to read."""
+
+    column: str
 
 
 @dataclass(frozen=True)
@@ -274,10 +307,12 @@ class Clips:
             raise ValueError(f"Clips: {' and '.join(froms)} both say which part of a row clips come from")
         if self.align is Align.EVEN and (self.at is not None or self.cover):
             raise ValueError("Clips(align=forebay.Align.EVEN) places per_row clips in each span: not with at= or cover=")
-        if self.group is not None and (self.within is not None or self.tile is not None
-                                       or self.at is not None or self.views is not None):
-            raise ValueError("Clips(group=): clips of image rows come from runs of the group column (cover= cuts "
-                             "each run into back-to-back clips)")
+        if self.group is not None and (self.within is not None or self.at is not None or self.views is not None):
+            raise ValueError("Clips(group=): clips of image rows come from runs of the group column (tile= cuts "
+                             "each run into windows, cover= into back-to-back clips)")
+        if self.tile is not None and (self.tile.frames is None) != (self.group is None):
+            raise ValueError("Clips(tile=): a video's windows are in seconds (forebay.Tile(seconds)), frame rows' "
+                             "(Clips(group=)) in frames (forebay.Tile(frames=))")
 
     @property
     def tiers(self) -> tuple[int, ...]:
@@ -637,4 +672,4 @@ Batching: TypeAlias = "Buckets | Budget"
 UNITS = (Rows, Clips, Spans, Boxes, Grid, TokenWindows)
 
 __all__ = ["Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
-           "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Budget", "box_columns"]
+           "RowAt", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Budget", "box_columns"]

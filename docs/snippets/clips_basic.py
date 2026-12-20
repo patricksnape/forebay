@@ -36,6 +36,19 @@ show(
     "windowed",
     forebay.Clips(frames=8, group="episode", crop="frame", cover=True),
 )
+# Every pair of consecutive rows of each episode: windows of 2 rows, one
+# starting on every row (overlapping, as optical flow trains).
+pairs = forebay.Clips(
+    frames=2,
+    group="episode",
+    crop="frame",
+    tile=forebay.Tile(frames=2, stride=1),
+)
+show("pairs", pairs)
+print(
+    "pairs per epoch:",
+    forebay.Plan(ds, global_batch_size=4, units=pairs).samples(epoch=0),
+)
 b = show(
     "extra",
     forebay.Clips(frames=2, group="episode", crop="frame"),

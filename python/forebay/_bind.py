@@ -73,6 +73,9 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                                  "forebay.Video(audio=forebay.ClipAudio())")
             raise ValueError(f"Pipeline: {_name(s)} reads {' or '.join(t.__name__ for t in reads)}, but the plan's "
                              f"units are {_unit_repr(u)}: use Plan(units={want})")
+        if isinstance(s, Tensor) and s.rows is not None and not (isinstance(u, Clips) and u.group is not None):
+            raise ValueError(f"Pipeline: {_name(s)} with rows=forebay.RowAt(...) reads the tensor of a clip of frame rows "
+                             "at the row its window's first row names: Plan(units=forebay.Clips(group=...))")
         if isinstance(s, Text) and isinstance(u, Clips) and u.group is not None:
             raise ValueError(f"Pipeline: {_name(s)} reads one text per sample: clips of frames stored as rows have a "
                              "row per frame (read the text of a clip's video row with Clips over a video column)")
@@ -167,6 +170,7 @@ def video_units(plan: Plan, clips: Clips) -> Any:
         return _units.unit_table(ds, clips)
     if clips.tile is not None:
         t = clips.tile
+        assert t.seconds is not None  # (Clips: a video's windows are in seconds)
         if clips.within is None:
             return _Segments(t.seconds, t.stride, t.min_tail)
         return TimeWindows(t.seconds, t.stride, clips.within, t.min_tail)
@@ -218,6 +222,7 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
         raise ValueError(f"Pipeline: {_name(src)} reads clips of frames stored as image rows: give "
                          "Clips(group=) (the column naming each row's video or track)")
     extra = None
+    extra_of: Tensor | None = None
     kinds = _kinds(plan)
     for t in sources:
         if isinstance(t, Tensor):
@@ -231,8 +236,13 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
             if extra is not None:
                 raise ValueError("Pipeline: clips of frames deliver one tensor column per clip")
             extra = ClipExtra(t.column, dtype, tuple(int(x) for x in shape if x is not None), codec)
-    return FrameClips(u.tiers[0], _units.group_units(plan.dataset, u, src.column), jitter=u.jitter, extra=extra,
-                      window_stride=u.tiers[0] if u.cover else None)
+            extra_of = t
+    units = _units.group_units(plan.dataset, u, src.column)
+    if u.tile is not None:
+        units = _units.tile_units(units, u.tile)
+    if extra_of is not None and extra_of.rows is not None:
+        units = replace(units, extra_row=tuple(_units.rows_at(plan.dataset, extra_of.rows, units.first)))
+    return FrameClips(u.tiers[0], units, jitter=u.jitter, extra=extra, window_stride=u.tiers[0] if u.cover else None)
 
 
 def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[Any]) -> Pipeline:

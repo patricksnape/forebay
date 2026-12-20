@@ -42,5 +42,5 @@ report("ImageNet-500 train JPEG (batch 256, global shuffle)",
        forebay_images.forebay(f"{D}/in500/train/lance", batch=256, threads=2), 256,
        alts=("runs:16", "runs:64", "block:16,64", "block:64,64", "block:64,16"))
 report("Sintel flow FBZC (frame pairs + flow, batch 6)",
-       flow.forebay_png(f"{D}/flow/sintel/lance-fbzc", format="fbzc", flow_codec="fbzc", augment=False), 6,
+       flow.forebay_png(f"{D}/flow/sintel/lance-fbzc", format="fbzc", augment=False), 6,
        alts=("block:2,64",))

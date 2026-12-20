@@ -13,7 +13,7 @@ OUT=${OUT:-~/.cache/claude-scratch/loadbench/w6-s3.jsonl}
 LOGDIR=${LOGDIR:-${OUT%.jsonl}.logs}; mkdir -p "$LOGDIR"
 ../pause-downloads.sh stop >/dev/null
 run() { LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches ${4:-300} --warmup 5 --tag $1 >>"$LOGDIR/$1.log" 2>&1 || echo "FAIL $1 (log: $LOGDIR/$1.log)"; }
-cfg() { fc=shuffle-zstd; [ $2 = fbzc ] && fc=fbzc; echo "{\"uri\":\"s3://bench/flow/sintel/lance-$1\",\"endpoint\":\"$E\",\"units\":\"$DS/lance-$1/units.json\",\"format\":\"$2\",\"flow_codec\":\"$fc\",\"augment\":$3,\"lookahead\":$4,\"io_limit\":64}"; }
+cfg() { echo "{\"uri\":\"s3://bench/flow/sintel/lance-$1\",\"endpoint\":\"$E\",\"format\":\"$2\",\"augment\":$3,\"lookahead\":$4,\"io_limit\":64}"; }
 for rep in 1 2; do
   for f in png fbzc; do
     fmt=auto; [ $f = fbzc ] && fmt=fbzc

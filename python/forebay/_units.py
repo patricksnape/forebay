@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay.options import Align
-from forebay.units import CentreCrop, Clips, RowOffsets, Rows, ThreeCrop, box_columns
+from forebay.units import CentreCrop, Clips, RowAt, RowOffsets, Rows, ThreeCrop, Tile, box_columns
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pack, _UnitTable
@@ -277,5 +277,65 @@ def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
     return ClipUnits(first=starts, rows=counts, box=boxes)
 
 
-__all__: Sequence[str] = ("unit_table", "clip_units", "group_units", "logical_order", "row_offsets", "box_columns",
+def tile_units(units: ClipUnits, tile: Tile) -> ClipUnits:
+    """`units` (runs of frame rows) cut into windows of `tile.frames` rows (`Clips(group=, tile=Tile(frames=))`).
+
+    Windows start every `tile.stride` rows (back to back without one); a remainder of at least `tile.min_tail` rows
+    (half a window without one) gets a last window that ends at the run's end, and a run shorter than a window is one
+    window. Each window keeps its run's box."""
+    from forebay.clips import ClipUnits
+
+    assert tile.frames is not None
+    w = int(tile.frames)
+    stride = int(tile.stride) if tile.stride is not None else w
+    tail = float(tile.min_tail) if tile.min_tail is not None else w / 2
+    first: list[int] = []
+    rows: list[int] = []
+    box: list[tuple[float, float, float, float]] = []
+    for f, n, b in zip(units.first, units.rows, units.box):
+        if n <= w:
+            starts = [0]
+        else:
+            full = (n - w) // stride + 1
+            starts = [j * stride for j in range(full)]
+            covered = (full - 1) * stride + w
+            if n > covered and n - covered >= tail:
+                starts.append(n - w)
+        for s0 in starts:
+            first.append(f + s0)
+            rows.append(min(w, n - s0))
+            box.append(b)
+    return ClipUnits(first=first, rows=rows, box=box)
+
+
+def rows_at(ds: Dataset | Pack, at: RowAt, rows: Sequence[int]) -> list[int]:
+    """The rows `at` names on each of `rows` (`Tensor(rows=forebay.RowAt(column))`).
+
+    Raises:
+        ValueError: The column is missing, is not integers, has no value on one of `rows`, or names a row outside the
+            dataset."""
+    import forebay
+
+    attrs = forebay.attributes(ds)
+    if at.column not in attrs:
+        raise ValueError(f"RowAt({at.column!r}): the dataset has no such column")
+    col = attrs[at.column]
+    v = np.asarray(np.ma.getdata(col))
+    missing = np.ma.getmaskarray(col) | (np.isnan(v) if v.dtype.kind == "f" else False)
+    whole = v.dtype.kind in "iu" or (v.dtype.kind == "f" and bool((np.where(missing, 0, v) % 1 == 0).all()))
+    if not whole:
+        raise ValueError(f"RowAt({at.column!r}): a column of row numbers (integers), not {v.dtype}")
+    idx = np.asarray(rows, np.int64)
+    missing = np.broadcast_to(missing, v.shape)[idx]
+    got = np.where(missing, -1, v[idx]).astype(np.int64)
+    bad = np.flatnonzero(missing | (got < 0) | (got >= len(v)))
+    if len(bad):
+        r = int(idx[bad[0]])
+        raise ValueError(f"RowAt({at.column!r}): row {r} names {'no row' if missing[bad[0]] else int(got[bad[0]])} "
+                         f"(the dataset has {len(v)} rows)")
+    out: list[int] = got.tolist()
+    return out
+
+
+__all__: Sequence[str] = ("unit_table", "clip_units", "group_units", "tile_units", "rows_at", "logical_order", "row_offsets", "box_columns",
                           "CentreCrop", "ThreeCrop", "Rows", "Clips", "RowOffsets")

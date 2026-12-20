@@ -50,7 +50,7 @@ from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import FrameClips
 from forebay import units as _units_mod
 from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, CentreCrop, Clips, Boxes, Foreground, Grid,
-                           RowOffsets, Rows, Spans, ThreeCrop, Tile, TokenWindows)
+                           RowAt, RowOffsets, Rows, Spans, ThreeCrop, Tile, TokenWindows)
 from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Target, Tensor, Text, Tiles, Tokens, Video
 from forebay._decode import Decoder
 from forebay._paths import location
@@ -174,7 +174,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "Plan", "Order", "StorageWindow", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop",
-           "CentreCrop", "RowOffsets", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Image",
+           "CentreCrop", "RowOffsets", "RowAt", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Image",
            "Video", "ClipAudio", "Audio", "Tokens", "Text", "Target", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",

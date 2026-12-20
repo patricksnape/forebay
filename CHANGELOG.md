@@ -347,6 +347,9 @@ All notable changes to forebay are recorded here. The format follows
     (`Heatmaps(column=, coords=)` are removed; `forebay.heatmap.apply(..., coords=)`).
     `Pipeline.attributes()` is `Plan.attributes()`, the attributes of what the plan samples (rows, spans or
     windows); `forebay.attributes(ds)` gives the dataset's rows.
+  - Frame rows: `Clips(group=, tile=forebay.Tile(frames=n, stride=k))` cuts each run into windows of `n` rows every
+    `k` rows (every consecutive pair with `Tile(frames=2, stride=1)`), and `forebay.Tensor(column,
+    rows=forebay.RowAt(other))` reads a clip's tensor at the row `other` names.
 
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it

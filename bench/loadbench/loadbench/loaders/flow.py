@@ -376,14 +376,15 @@ def gpu_augment_batched(img1, img2, flow, g, crop=(368, 768), scale=(-0.2, 0.6),
 
 
 def sintel_pipeline(uri: str, batch: int, format=None, decompress=None, endpoint: str | None = None):
-    """convert_flow_png's dataset as 2-frame clips: one per consecutive frame pair of a scene (units.json), each
-    with its flow, read from the clean pass's row of that pair.
+    """convert_flow_png's dataset as 2-frame clips: one per consecutive frame pair of a scene (windows of 2 rows,
+    one per row, within each pass and scene), each with its flow, read from the clean pass's row of that pair."""
+    import forebay as fb
 
-    Raises:
-        NotImplementedError: forebay.Clips has no form for every consecutive pair of a group's frame rows with a
-            tensor read from another row (the explicit clip units this used are not public)."""
-    raise NotImplementedError("Sintel pairs: forebay.Clips(group=) cannot yet place a clip at every consecutive "
-                              "pair of a scene's rows, nor read the pair's flow from the clean pass's row")
+    ds = fb.Dataset(uri, endpoint=endpoint) if endpoint else fb.Dataset(uri)
+    plan = fb.Plan(ds, global_batch_size=batch,
+                   units=fb.Clips(frames=2, group="label", tile=fb.Tile(frames=2, stride=1)))
+    image = fb.Image(format=format or fb.ImageFormat.AUTO, decompress=decompress or fb.Decompress.AUTO)
+    return fb.Pipeline(plan, image, fb.Tensor("flow", rows=fb.RowAt("flow_row")))
 
 
 def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), scale=(-0.2, 0.6), batched: bool = True):
@@ -400,8 +401,8 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
 
 def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), augment: bool = True,
                 threads: int = 10, staging_mb: int = 96, format: str = "auto", aug: str = "triton",
-                endpoint: str | None = None, units: str | None = None, lookahead: int | None = None,
-                io_limit: int | None = None, flow_codec: str = "shuffle-zstd", decompress: str = "auto",
+                endpoint: str | None = None, lookahead: int | None = None,
+                io_limit: int | None = None, decompress: str = "auto",
                 use_map: bool = False):
     """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
     zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
