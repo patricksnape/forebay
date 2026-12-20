@@ -60,7 +60,7 @@ The columns come from these methods:
 ```text
 annotations/meta/v1
 {'meta': [1]}
-{'animal': 'category', 'objects': 'tags', 'quality': 'numeric', 'split': 'category', 'tier': 'category'}
+{'animal': 'category', 'height': 'numeric', 'objects': 'tags', 'quality': 'numeric', 'split': 'category', 'tier': 'category', 'width': 'numeric'}
 animal: ['cat', 'dog', 'fox', 'owl'] | objects: ['car', 'dog', 'person', 'tree']
 row 0: cat train 0.27 ['person']
 ```

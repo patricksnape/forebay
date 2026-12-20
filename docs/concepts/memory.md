@@ -190,7 +190,7 @@ resources (at most, while training):
   image device staging   gpu        19 MB  up front  (image.staging_mb)
   image output batches   gpu       193 MB  grows to  (loader.max_batches_out)
 totals:
-  host      149 MB (of which pinned 116 MB) of 12.72 GB available
+  host      149 MB (of which pinned 116 MB) of 17.11 GB available
   gpu       212 MB of 8.18 GB on the GPU (the model's own memory comes on top)
 reads per epoch: 2 MB
 - the epoch's 2 MB fits in the page cache beside the pipeline: epochs after the first read from memory
@@ -275,14 +275,15 @@ counted:
 
 ```text
 one batch: 73 MB ((128, 3, 224, 224) torch.float32)
-host RSS      +176 MB
-GPU (driver)  +120 MB
+host RSS      +67 MB
+GPU (driver)  +278 MB
 ```
 
 This is the pipeline on the toy data, with batches of 128 images at 224 x 224 and `Normalize` making
-float32 batches. After 30 steps, the source's staging regions, read arena and decode threads cost 176 MB of
-host memory, and its output pool, device staging and kernels cost 120 MB of GPU memory. Pool buffers are
-allocated as they are used, so a loop that returns batches promptly never reaches the cap. These sizes are
+float32 batches. After 30 steps, the source's staging regions, read arena and decode threads cost 67 MB of
+host memory, and its output pool, device staging and kernels cost 278 MB of GPU memory. Pool buffers are
+allocated as they are used, so a loop that returns batches promptly never reaches the cap, and the GPU figure
+differs between runs with how many were in use (180 to 410 MB over seven runs). These sizes are
 for the toy data, whose 10 KB images leave the pinned regions mostly untouched (see above), so re-measure
 with your own.
 
@@ -295,13 +296,13 @@ as batches pass. Each unit of `max_batches_out` there is one more batch-sized re
 
 ```text
 one batch: 18 MB
-max_batches_out=1: resident set +409 MB after 41 steps
-max_batches_out=4: resident set +465 MB after 41 steps
-max_batches_out=16: resident set +685 MB after 41 steps
-max_batches_out=4, read_arena_mb=256: resident set +690 MB after 41 steps
+max_batches_out=1: resident set +265 MB after 41 steps
+max_batches_out=4: resident set +317 MB after 41 steps
+max_batches_out=16: resident set +542 MB after 41 steps
+max_batches_out=4, read_arena_mb=256: resident set +583 MB after 41 steps
 ```
 
-Twelve more regions of 18 MB account for the 220 MB between the second and third rows. In the last row the
-arena is raised from its 32 MiB floor to 256 MiB. The rest, 409 MB at `max_batches_out=1`, is the seven
+Twelve more regions of 18 MB account for the 225 MB between the second and third rows. In the last row the
+arena is raised from its 32 MiB floor to 256 MiB. The rest, 265 MB at `max_batches_out=1`, is the seven
 staging regions (about 130 MB), the arena, and what the decode threads and the iteration allocate. These
 numbers are for one machine and these settings; measure your own.
