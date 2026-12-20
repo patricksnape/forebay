@@ -36,11 +36,11 @@ def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
         with open(f, "wb") as fh:
             fh.write(bytes([i]) * 5)
         rows.append({"blob": ref, "label": i})
-    fb.index.table("data/ds", rows, files={"blob": fb.index.File()})
+    fb.index.table("data/ds", rows, file_columns={"blob": fb.index.File()})
     want = [bytes([i]) * 5 for i in range(6)]
     assert _blobs("data/ds", 6) == want
     assert _blobs(str(tmp_path / "data" / "ds"), 6) == want
-    assert fb.Dataset("data/ds").uri == str(tmp_path / "data" / "ds")
+    assert fb.Dataset("data/ds").dataset_dir == str(tmp_path / "data" / "ds")
 
 
 @pytest.mark.parametrize("uri, hint", [("gs://bucket/ds", "storage.googleapis.com"),

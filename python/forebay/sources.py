@@ -217,7 +217,7 @@ class Video:
         decode: The decoder: `VideoDecode.AUTO` uses NVDEC and CPU workers together for a CUDA output and the CPU
             otherwise.
         audio: Also read each clip's audio ([`ClipAudio`][forebay.ClipAudio]).
-        manifest: A manifest file of the videos' media indexes, when they are not stored with the dataset.
+        manifest_path: A manifest file of the videos' media indexes, when they are not stored with the dataset.
 
     Raises:
         TypeError: An option has the wrong type."""
@@ -226,7 +226,7 @@ class Video:
     name: str | None = None
     decode: VideoDecode = VideoDecode.AUTO
     audio: ClipAudio | None = None
-    manifest: str | None = None
+    manifest_path: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "decode", VideoDecode.of(self.decode, "Video(decode=)"))

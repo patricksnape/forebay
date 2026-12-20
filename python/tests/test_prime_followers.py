@@ -45,7 +45,7 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> str:
         (d / f"{r}.pts").write_bytes(_points(r).tobytes())
         for c, p in (("image", f"{r}.png"), ("mask", f"{r}-mask.png"), ("points", f"{r}.pts")):
             table[c].append(str(d / p))
-    forebay.index.table(str(d / "ds"), table, files={c: forebay.index.File() for c in table})
+    forebay.index.table(str(d / "ds"), table, file_columns={c: forebay.index.File() for c in table})
     ds = forebay.Dataset(str(d / "ds"))
     set_kinds(ds, {"points": Kind(forebay.Codec.RAW, forebay.DType.FLOAT32, (None, 2))})
     return str(d / "ds")
@@ -57,7 +57,7 @@ RESIZE = {"image": forebay.writer.Image(forebay.Codec.PNG, short_side=SHORT)}
 
 
 def _prime(src: str, out: Path, **kw: Any) -> forebay.Dataset:
-    forebay.prime(src, str(out), **({"order": list(range(ROWS))[::-1], "transcode": RESIZE, "sources": SOURCES} | kw))
+    forebay.prime(forebay.Dataset(src), str(out), **({"order": list(range(ROWS))[::-1], "transcode": RESIZE, "sources": SOURCES} | kw))
     return forebay.Dataset(str(out))
 
 
@@ -121,7 +121,7 @@ def test_priming_the_primed_copy_transforms_nothing_twice(source: str, tmp_path:
     """The same declarations and resize on the primed copy change no pixel and no coordinate, keep the frame of the
     first source, and its rows still map back to the first source."""
     once = _prime(source, tmp_path / "once")
-    twice = _prime(once.uri, tmp_path / "twice", order=list(range(ROWS)))
+    twice = _prime(once.dataset_dir, tmp_path / "twice", order=list(range(ROWS)))
     _check_round_trip(twice, source)
     by_source = {int(forebay.source_rows(once)[r]): b for r, b in _delivered(once)}
     for r, b in _delivered(twice):
@@ -148,7 +148,7 @@ def test_an_ambiguous_resize_raises(source: str, tmp_path: Path) -> None:
 def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations(source: str, tmp_path: Path) -> None:
     """Without a resize, priming copies every column as is, declarations or none; the declarations give a training
     pipeline its targets."""
-    forebay.prime(source, str(tmp_path / "plain"))
+    forebay.prime(forebay.Dataset(source), str(tmp_path / "plain"))
     plain = forebay.Dataset(str(tmp_path / "plain"))
     for row, blobs in _delivered(plain):
         s = int(forebay.source_rows(plain)[row])
@@ -161,5 +161,5 @@ def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_pa
     """A prime of the primed copy that resizes nothing keeps the dataset's provenance, row by row in its new order:
     every follower still maps back to the first source."""
     once = _prime(source, tmp_path / "once")
-    again = _prime(once.uri, tmp_path / "again", order=list(range(ROWS))[3:] + [0, 1, 2], transcode={}, sources=())
+    again = _prime(once.dataset_dir, tmp_path / "again", order=list(range(ROWS))[3:] + [0, 1, 2], transcode={}, sources=())
     _check_round_trip(again, source)

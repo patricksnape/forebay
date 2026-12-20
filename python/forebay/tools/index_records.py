@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import IO, Any
 
 from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import Indexed, written_to
 
 
 @dataclass(frozen=True)
@@ -165,9 +165,9 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
         f.seek(pos)
 
 
-def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
-                   features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None, out: str | None = None,
-                   endpoint: str | None = None) -> Indexed:
+def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, ...],
+                   features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
+                   files_dir: str | None = None, endpoint: str | None = None) -> Indexed:
     """Index TFRecord files in place, with one row per record.
 
     Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte ranges of its
@@ -175,12 +175,12 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
     file cannot be read by range.
 
     Args:
-        dataset_uri: The dataset to write the manifest for.
-        files: A glob, or a list of TFRecord files, in the same store as `dataset_uri`.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
+        file_paths: A glob, or a list of TFRecord files, in the store of `files_dir`.
         features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or `FloatList` that
             names the column it becomes. `None` indexes whole records, as a `record` blob of serialised
             `tf.Example` bytes, for `Python`.
-        out: Where to write the manifest. `None` writes it into `dataset_uri`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses `manifest_dir`.
         endpoint: The object-store endpoint for `s3://` paths.
 
     Returns:
@@ -188,13 +188,14 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
         `.manifest_path`.
 
     Raises:
-        ValueError: No files match `files`, a file is GZIP-compressed, or a `FloatList` feature is not packed or
+        ValueError: No files match `file_paths`, a file is GZIP-compressed, or a `FloatList` feature is not packed or
             does not have `prod(shape)` values."""
     from forebay.tools.index_files import _paths
 
-    uris = _paths(files, endpoint)
+    dataset_uri, out = written_to(manifest_dir, files_dir)
+    uris = _paths(file_paths, endpoint)
     if not uris:
-        raise ValueError(f"no TFRecord files from {files!r}")
+        raise ValueError(f"no TFRecord files from {file_paths!r}")
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     scalars: dict[str, list[Any]] = {"source": []}
@@ -277,18 +278,18 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
                             "forebay.tools.index_records", out, endpoint, kinds)
 
 
-def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
-                out: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> Indexed:
+def index_lines(manifest_dir: str, file_paths: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
+                files_dir: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> Indexed:
     """Index text or JSONL files in place, with one row per line.
 
     Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in `fields` are parsed
     from each line into scalar columns, which plans can filter and weight on. Blank lines are skipped.
 
     Args:
-        dataset_uri: The dataset to write the manifest for.
-        files: A glob, or a list of text files, in the same store as `dataset_uri`.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
+        file_paths: A glob, or a list of text files, in the store of `files_dir`.
         fields: The JSON keys to store as scalar columns. `None` parses nothing.
-        out: Where to write the manifest. `None` writes it into `dataset_uri`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses `manifest_dir`.
         endpoint: The object-store endpoint for `s3://` paths.
         skip_header: Skip the first line of each file.
 
@@ -297,7 +298,8 @@ def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fiel
         `.manifest_path`."""
     from forebay.tools.index_files import _paths
 
-    uris = _paths(files, endpoint)
+    dataset_uri, out = written_to(manifest_dir, files_dir)
+    uris = _paths(file_paths, endpoint)
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"line": ([], [], [])}
     scalars: dict[str, list[Any]] = {"source": [], **{c: [] for c in (fields or [])}}

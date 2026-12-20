@@ -92,12 +92,12 @@ if not os.path.exists("data/lt_train/_forebay"):
     forebay.index.files(
         "data/lt_train",
         [f for i, f in enumerate(files) if i % 8],
-        path=forebay.index.PARENT,
+        fields_from_path=forebay.index.PARENT,
     )
     forebay.index.files(
         "data/lt_val",
         [f for i, f in enumerate(files) if i % 8 == 0],
-        path=forebay.index.PARENT,
+        fields_from_path=forebay.index.PARENT,
     )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 
@@ -281,7 +281,9 @@ files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if not os.path.exists(
     "data/fa_train/_forebay"
 ):  # (once: fabric.launch() runs this script again per rank)
-    forebay.index.files("data/fa_train", files, path=forebay.index.PARENT)
+    forebay.index.files(
+        "data/fa_train", files, fields_from_path=forebay.index.PARENT
+    )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 ACCUMULATE, STEPS = 2, 10
 
@@ -417,7 +419,9 @@ with (
     accelerator.main_process_first()
 ):  # (indexed once, by the main process, before the others read it)
     if not os.path.exists("data/ac_train/_forebay"):
-        forebay.index.files("data/ac_train", files, path=forebay.index.PARENT)
+        forebay.index.files(
+            "data/ac_train", files, fields_from_path=forebay.index.PARENT
+        )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 STEPS = 10
 
@@ -593,12 +597,12 @@ with targs.main_process_first():
         forebay.index.files(
             "data/hf_train",
             [f for i, f in enumerate(files) if i % 8],
-            path=forebay.index.PARENT,
+            fields_from_path=forebay.index.PARENT,
         )
         forebay.index.files(
             "data/hf_val",
             [f for i, f in enumerate(files) if i % 8 == 0],
-            path=forebay.index.PARENT,
+            fields_from_path=forebay.index.PARENT,
         )
 
 
@@ -1372,12 +1376,12 @@ if not os.path.exists("data/ks_train/_forebay"):
     forebay.index.files(
         "data/ks_train",
         [f for i, f in enumerate(files) if i % 8],
-        path=forebay.index.PARENT,
+        fields_from_path=forebay.index.PARENT,
     )
     forebay.index.files(
         "data/ks_val",
         [f for i, f in enumerate(files) if i % 8 == 0],
-        path=forebay.index.PARENT,
+        fields_from_path=forebay.index.PARENT,
     )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -1550,7 +1554,9 @@ if args.processes > 1:
 
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if jax.process_index() == 0 and not os.path.exists("data/jx_train/_forebay"):
-    forebay.index.files("data/jx_train", files, path=forebay.index.PARENT)
+    forebay.index.files(
+        "data/jx_train", files, fields_from_path=forebay.index.PARENT
+    )
 # (the others wait for process 0's index)
 multihost_utils.sync_global_devices("indexed")
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))

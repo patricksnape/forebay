@@ -40,7 +40,7 @@ def _spans(ds: Dataset | Pack, within: str | None, attrs: Any) -> tuple[dict[str
     """(the span set or None, each span's row, start, end in seconds); whole rows span [0, frames / fps)."""
     if within is None:
         if "frames" not in attrs or "fps" not in attrs:
-            raise ValueError(f"{ds.uri}: whole-row clips need the manifest's frames and fps columns")
+            raise ValueError(f"{ds._root}: whole-row clips need the manifest's frames and fps columns")
         n = np.asarray(attrs["frames"], float)
         return None, np.arange(len(n)), np.zeros(len(n)), n / np.asarray(attrs["fps"], float)
     if within not in attrs.intervals:

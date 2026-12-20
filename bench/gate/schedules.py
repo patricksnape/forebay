@@ -268,7 +268,7 @@ def _window_data(d: Path) -> None:
         Image.new("RGB", (16, 16), (i, i, i)).save(d / f"{i}.png")
         (d / f"{i}.bin").write_bytes(bytes([i]) * (256 * 1024))
         rows.append({"image": str(d / f"{i}.png"), "mask": str(d / f"{i}.bin")})
-    forebay.index.table(str(d / "ds"), rows, files={k: forebay.index.File() for k in ("image", "mask")})
+    forebay.index.table(str(d / "ds"), rows, file_columns={k: forebay.index.File() for k in ("image", "mask")})
 
 
 def _window(joined: bool) -> Build:
@@ -339,7 +339,7 @@ def _audio_data(d: Path) -> None:
             w.writeframes(x.tobytes())
         paths.append(str(path))
     forebay.index.table(str(d / "ds"), {"audio": paths, "duration": AUDIO_SECONDS, "label": list(range(12))},
-                        files={"audio": forebay.index.File()})
+                        file_columns={"audio": forebay.index.File()})
 
 
 def _audio_budget(p: Paths, world: int, rank: int) -> Any:
@@ -371,7 +371,7 @@ def _noise_data(d: Path) -> None:
         Image.fromarray(a).save(d / f"{i:02d}.png")
         paths.append(str(d / f"{i:02d}.png"))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [i % 4 for i in range(32)]},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
 
 
 def _resume_ranks(p: Paths, world: int, rank: int) -> Any:

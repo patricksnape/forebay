@@ -1,6 +1,6 @@
 """Build a forebay video dataset from media files or folders.
 
-    python -m forebay.tools.ingest_video OUT_URI FILE_OR_DIR [...] [--gop S] [--short-side N] [--encoder x264|nvenc]
+    python -m forebay.tools.ingest_video DATASET_DIR FILE_OR_DIR [...] [--gop S] [--short-side N] [--encoder x264|nvenc]
         [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--endpoint URL]
 
 Each row keeps the container bytes verbatim (in the media files, never one object per file) plus forebay's
@@ -8,7 +8,7 @@ compact binary media index and planner metadata columns (duration, size, fps, ke
 `forebay.writer`.
 Directories are walked recursively; a file's first sub-directory is its class (`label`: index in the
 sorted class names, `class`: the name), as for a folder source. Rows are written in a seeded random
-order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The manifest (`OUT_URI/_forebay`)
+order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The manifest (`DATASET_DIR/_forebay`)
 is written with them.
 
 --gop S / --short-side N re-encode the video on the way in (H.264, a keyframe every S seconds, short
@@ -61,9 +61,9 @@ FFMPEG = "ffmpeg"  # set from --ffmpeg
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
-def encode_video(path: str, dst: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
+def encode_video(video_path: str, mp4_path: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
                  preset: "X264Preset | None" = None, encoder: "Encoder | None" = None, ffmpeg: str = "ffmpeg") -> str:
-    """Re-encode the video at `path` as H.264 in the MP4 file `dst`, copying its audio.
+    """Re-encode the video at `video_path` as H.264 in the MP4 file `mp4_path`, copying its audio.
 
     Keyframes are placed every `gop` seconds on a fixed time grid, with no keyframes added at scene cuts, and the
     short side is scaled down to at most `short_side`. The encoder is one of two:
@@ -75,8 +75,8 @@ def encode_video(path: str, dst: str, gop: float | None = None, short_side: int 
       keyframes forced as IDR frames.
 
     Args:
-        path: The source video.
-        dst: The MP4 file to write.
+        video_path: The source video.
+        mp4_path: The MP4 file to write.
         gop: The seconds between keyframes. `None` keeps the encoder's own placement.
         short_side: The largest short side, in pixels. `None` keeps the source size.
         crf: The constant rate factor with x264, or the constant-quality level with NVENC.
@@ -85,14 +85,14 @@ def encode_video(path: str, dst: str, gop: float | None = None, short_side: int 
         ffmpeg: The ffmpeg program that runs x264.
 
     Returns:
-        `dst`."""
+        `mp4_path`."""
     from forebay import _forebay
     from forebay.options import Encoder, X264Preset
 
     encoder = Encoder.of(Encoder.X264 if encoder is None else encoder, "encode_video(encoder=)")
     preset = X264Preset.of(X264Preset.VERYFAST if preset is None else preset, "encode_video(preset=)")
-    _forebay.encode_video(path, dst, gop, short_side, crf, encoder.value, preset.value, ffmpeg)
-    return dst
+    _forebay.encode_video(video_path, mp4_path, gop, short_side, crf, encoder.value, preset.value, ffmpeg)
+    return mp4_path
 
 
 def _reencode(path: str, gop: float | None, short_side: int | None, encoder: "Encoder") -> str:
@@ -183,7 +183,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     from forebay.options import Encoder
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out")
+    ap.add_argument("dataset_dir")
     ap.add_argument("files", nargs="+", help="media files and/or directories (walked; first sub-directory = class)")
     ap.add_argument("--seed", type=int, default=0, help="row order shuffle seed (-1: input order)")
     ap.add_argument("--workers", type=int, default=None)
@@ -192,7 +192,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--encoder", choices=[e.value for e in Encoder], default=Encoder.X264.value,
                     help="re-encode: x264 (in the ffmpeg program) or nvenc (on the GPU, in-process)")
     ap.add_argument("--ffmpeg", default="ffmpeg", help="the ffmpeg program (x264 re-encodes, --transcode-audio)")
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
     ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
                     help="re-encode audio forebay cannot decode (video is copied untouched)")
     a = ap.parse_args(argv)
@@ -214,9 +214,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         import random
 
         random.Random(a.seed).shuffle(paths)
-    rows = writer.write(a.out, schema(), batches(paths, workers=a.workers, labels=labels), endpoint=a.endpoint,
+    rows = writer.write(a.dataset_dir, schema(), batches(paths, workers=a.workers, labels=labels), endpoint=a.endpoint,
                         overwrite=True, builder="forebay.tools.ingest_video")
-    print(f"wrote {rows} rows to {a.out}")
+    print(f"wrote {rows} rows to {a.dataset_dir}")
 
 
 if __name__ == "__main__":

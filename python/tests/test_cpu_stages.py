@@ -363,7 +363,7 @@ def root(tmp_path_factory):
             Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=90)
     out = str(tmp / "ds")
     os.makedirs(out)
-    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), path=fb.index.PARENT)
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), fields_from_path=fb.index.PARENT)
     return out
 
 

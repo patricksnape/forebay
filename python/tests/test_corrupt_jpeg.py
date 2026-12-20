@@ -67,7 +67,7 @@ def jpegs(tmp_path_factory: pytest.TempPathFactory) -> str:
             p.write_bytes(_corrupt(p.read_bytes(), BAD[i]))
         paths.append(str(p))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": list(range(ROWS))},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     return str(d / "ds")
 
 

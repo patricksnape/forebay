@@ -83,7 +83,7 @@ def main(src_dir: str, out: str, n: int = 64) -> None:
     forebay.index.table(ds, {"media": [os.path.join(out, r["video_path"]) for r in rows],
                              "context": [os.path.join(out, "raw_text", f"clip{i:04d}.bin") for i in range(n)],
                              "caption": [r["caption"] for r in rows], "label": [0] * n},
-                        files={"media": forebay.index.File(), "context": forebay.index.File()})
+                        file_columns={"media": forebay.index.File(), "context": forebay.index.File()})
     print(f"{n} clips -> {out} (metadata.csv for TalkVerse, forebay/ for forebay)")
 
 

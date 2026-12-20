@@ -665,7 +665,7 @@ def _derived_of(spec: Spec) -> dict[int, list[int]]:
     return out
 
 
-def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | None) -> _Produced:
+def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str | None) -> _Produced:
     """Read blobs `us` in source order and transcode them.
 
     `us` holds no derived media indexes: a video's rebuilt media index is produced with the video."""
@@ -680,7 +680,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
     probes = PROBES.get(spec.fingerprint, {})
     derived = _derived_of(spec) if spec.derived else {}
     out = _Produced()
-    work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
+    work = tempfile.mkdtemp(prefix="forebay-prime-", dir=temp_dir)
     nw = workers or default_workers(transcode)
     pool = cf.ThreadPoolExecutor(nw) if transcode or spec.b_follow is not None else None
     ua = np.asarray(us, np.int64)
@@ -798,7 +798,7 @@ def shard_of(spec: Spec, blobs: Any) -> I64:
     return np.asarray(np.searchsorted(spec.s_first, spec.b_first[blobs], "right") - 1, np.int64)
 
 
-def run_shard(spec: Spec, i: int, workers: int | None = None, tmpdir: str | None = None) -> int:
+def run_shard(spec: Spec, i: int, workers: int | None = None, temp_dir: str | None = None) -> int:
     """Prime shard `i`: get its blobs, then write its media file, then its done table.
 
     The blobs come from the source, or with two passes from the staging files.
@@ -810,7 +810,7 @@ def run_shard(spec: Spec, i: int, workers: int | None = None, tmpdir: str | None
     if spec.passes == 1 and "://" not in spec.src_uri.replace("file://", ""):
         check_sources(spec, spec.b_obj[own[spec.b_vu[own] < 0]].tolist())  # (local: a stat per object, cheap)
     if spec.passes == 1:
-        got = _produce(spec, own[spec.b_vu[own] < 0].tolist(), workers, tmpdir)
+        got = _produce(spec, own[spec.b_vu[own] < 0].tolist(), workers, temp_dir)
     else:
         got = _read_staged(spec, i, own)
     return _write_shard(spec, i, got)
@@ -909,7 +909,7 @@ def cut_stages(spec: Spec, stage_bytes: int) -> None:
     spec.t_end = np.asarray(ends, np.int64)
 
 
-def run_stage(spec: Spec, j: int, workers: int | None = None, tmpdir: str | None = None) -> int:
+def run_stage(spec: Spec, j: int, workers: int | None = None, temp_dir: str | None = None) -> int:
     """Run staging task `j`: read its source range in order, transcode, and write one staging file.
 
     The file's sections hold each destination shard's blobs.
@@ -925,7 +925,7 @@ def run_stage(spec: Spec, j: int, workers: int | None = None, tmpdir: str | None
     else:
         t0 = 0 if j == 0 else int(spec.t_end[j - 1])
         us = spec.t_order[t0:int(spec.t_end[j])]
-    got = _produce(spec, us.tolist(), workers, tmpdir)
+    got = _produce(spec, us.tolist(), workers, temp_dir)
     ids = np.asarray(sorted(got.values), np.int64)
     dest = shard_of(spec, ids)
     index = np.zeros((spec.shards, 2), np.uint64)
@@ -1036,7 +1036,7 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     from forebay import Dataset
     from forebay import sql as _sql
     from forebay.writer import Video
-    from forebay.kinds import Kind, kinds as kinds_of
+    from forebay.kinds import Kind, _kinds_at
     from forebay.options import DType
     from forebay.priming import PrimeReport
     from forebay.writer import Image
@@ -1116,7 +1116,7 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
                 got = stats[refs[c], j]
                 scalars[dst] = [x if np.isnan(g) else (int(g) if sk in ("width", "height") else float(g))
                                 for g, x in zip(got.tolist(), scalars[dst])]
-    ks = kinds_of(spec.src_uri, spec.endpoint)
+    ks = _kinds_at(spec.src_uri, spec.endpoint)
     out_kinds: dict[str, Kind] = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():
         kd = out_kinds.get(c, Kind())

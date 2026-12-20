@@ -28,7 +28,7 @@ def build(coco_dir, lvis_json, out):
                      "caption": ", ".join(["zoo_style"] + tags),
                      "subset": "focus" if im["id"] % 3 == 0 else "base", "image_id": im["id"]})
     os.makedirs(out, exist_ok=True)
-    forebay.index.table(out, rows, files={"image": forebay.index.File()})
+    forebay.index.table(out, rows, file_columns={"image": forebay.index.File()})
     return len(rows)
 
 

@@ -431,7 +431,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     lead_first = c["lead_in_first"] / fed
     engine_bound = decode_busy > 0.8 and (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) > 0.6 * c["decode_ns"]
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
-    uri = plan.dataset.uri.rstrip("/")
+    uri = plan.dataset._root.rstrip("/")
     ingest = f"python -m forebay.tools.ingest_video {uri}-ds {uri}{flags}"
     # --- CPU decoders next to NVDEC. Per-clip CPU decode cost ~ fed frames x source pixels; the
     # constant is fitted on this machine class (Ryzen, K400 320p: 26.5 clips/s per thread at 34 fed
@@ -517,7 +517,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             "long GOPs cap random access: random starts decode up to a whole GOP of lead-in, keyframe-aligned "
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
-            f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime('{uri}', NEW, order=pipe, "
+            f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime(forebay.Dataset('{uri}'), NEW, order=pipe, "
             "transcode={'media': forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)}) (forebay.gop.choose_gop(pipe): the table only)",
             gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align is Align.RANDOM else 1.0,
             kind=FindingKind.SPEED if loader_bound and vd.align is Align.RANDOM else FindingKind.QUALITY))
@@ -713,7 +713,7 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     per = cur["gets"] / cur["samples"]
     mb = cur["fetched"] / cur["gets"] / 1e6
     rate = st["samples"] / wall * per
-    remote = "://" in pipe.plan.dataset.uri
+    remote = "://" in pipe.plan.dataset._root
     merged = f", merged over {cur['window']} batches" if cur["window"] > 1 else ""
     primed = cur["baked_gets"] / cur["samples"]
     r.summary.append(
@@ -855,7 +855,7 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
         return
     per, mb = s["gets_per_sample"], s["mb_per_get"]
     rate = st["samples"] / wall * per
-    remote = "://" in pipe.plan.dataset.uri
+    remote = "://" in pipe.plan.dataset._root
     bytes_step = np.asarray(view.steps["bytes"], float)
     primed = float(np.maximum(1, np.ceil(bytes_step / (8 << 20))).sum()) / max(s["samples"], 1)
     r.summary.append(f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each) = {rate:.0f} GETs/s at this rate; "
@@ -1068,7 +1068,7 @@ def _explain_tensor(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     h2d = _h2d_gbps()
     view = pipe._view(steps=AUDIO_PLAN_STEPS)
     s = view.summary()
-    remote = "://" in pipe.plan.dataset.uri
+    remote = "://" in pipe.plan.dataset._root
     io = st["lanes"][0].io_stats() if st["lanes"] else ""
     r = Report()
     r.summary += [

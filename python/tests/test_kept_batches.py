@@ -74,7 +74,7 @@ def images(tmp_path_factory: Any) -> str:
         p = d / f"{i}.png"
         Image.fromarray(np.full((8, 12, 3), 10 * i, np.uint8)).save(p)
         paths.append(str(p))
-    fb.index.table(str(d / "ds"), {"image": paths, "label": list(range(16))}, files={"image": fb.index.File()})
+    fb.index.table(str(d / "ds"), {"image": paths, "label": list(range(16))}, file_columns={"image": fb.index.File()})
     return str(d / "ds")
 
 
@@ -95,7 +95,7 @@ def test_tensor_lane(tmp_path: Any, device: str) -> None:
         p = tmp_path / f"{i}.bin"
         p.write_bytes(np.full((3, 5), i, np.float32).tobytes())
         paths.append(str(p))
-    fb.index.table(str(tmp_path / "ds"), {"x": paths, "label": list(range(16))}, files={"x": fb.index.File()})
+    fb.index.table(str(tmp_path / "ds"), {"x": paths, "label": list(range(16))}, file_columns={"x": fb.index.File()})
     _keep(fb.Pipeline(_plan(str(tmp_path / "ds")), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(3, 5))), device)
 
 
@@ -139,7 +139,7 @@ def sounds(tmp_path_factory: Any) -> str:
         p = str(d / f"{i}.flac")
         _ffmpeg("-f", "lavfi", "-i", f"sine=frequency={200 * (i + 1)}:duration=1:sample_rate=16000", p)
         paths.append(p)
-    fb.index.table(str(d / "ds"), {"audio": paths, "label": list(range(4))}, files={"audio": fb.index.File()})
+    fb.index.table(str(d / "ds"), {"audio": paths, "label": list(range(4))}, file_columns={"audio": fb.index.File()})
     return str(d / "ds")
 
 
@@ -162,7 +162,7 @@ def videos(tmp_path_factory: Any) -> str:
                 f"sine=frequency={300 * (i + 1)}:sample_rate=16000:duration=1", "-c:v", "libx264", "-g", "8",
                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", p)
         paths.append(p)
-    fb.index.table(str(d / "ds"), {"media": paths, "label": [0, 1]}, files={"media": fb.index.File()})
+    fb.index.table(str(d / "ds"), {"media": paths, "label": [0, 1]}, file_columns={"media": fb.index.File()})
     return str(d / "ds")
 
 

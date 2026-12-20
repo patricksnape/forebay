@@ -7,7 +7,7 @@ Deltas: image / state (-0.1, 0) s, action (-0.1 .. 1.4) s (16).
 
 forebay, on the dataset in place: `forebay_loader.index(PUSHT, DIR)` indexes LeRobot's frame table, one row per
 frame (`episode`, `frame_index`, `video_time` = the episode's from_timestamp + timestamp, `observation.state`,
-`action`), every row naming the one mp4 (`forebay.index.table(..., files={"media": forebay.index.File()})`: a
+`action`), every row naming the one mp4 (`forebay.index.table(..., file_columns={"media": forebay.index.File()})`: a
 sidecar media index under DIR, the video untouched). `forebay.Plan(units=forebay.Clips(frames=2, offsets=(-0.1, 0),
 at="video_time", clamp="episode"))` anchors one clip per frame, clamped to its episode;
 `forebay.Video(decode=forebay.VideoDecode.CPU)` (AV1 via libdav1d), `forebay.Fields("observation.state",

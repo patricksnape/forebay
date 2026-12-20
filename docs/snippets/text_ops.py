@@ -16,7 +16,7 @@ caption = [
 forebay.index.table(
     "data/txt_ds",
     {"image": paths, "caption": caption},
-    files={"image": forebay.index.File()},
+    file_columns={"image": forebay.index.File()},
 )
 ds = forebay.Dataset("data/txt_ds")
 

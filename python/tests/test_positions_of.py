@@ -17,7 +17,7 @@ def ds(tmp_path_factory):
         paths.append(str(p))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [i % 4 for i in range(40)],
                                         "w": [float(i % 4) for i in range(40)]},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     return str(d / "ds")
 
 
@@ -122,7 +122,7 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
         p = tmp_path / f"{i}.jpg"
         Image.fromarray(np.random.default_rng(i).integers(0, 255, (24, 28, 3), np.uint8)).save(p)
         paths.append(str(p))
-    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [0] * 7}, files={"image": forebay.index.File()})
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [0] * 7}, file_columns={"image": forebay.index.File()})
     os.remove(paths[0])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(16)).to_numpy()
@@ -168,7 +168,7 @@ def wavs(tmp_path_factory):
         paths.append(str(p))
         durs.append(dur)
     forebay.index.table(str(d / "ds"), {"audio": paths, "duration": durs, "label": [0] * 12},
-                        files={"audio": forebay.index.File()})
+                        file_columns={"audio": forebay.index.File()})
     return str(d / "ds")
 
 
@@ -225,7 +225,7 @@ def test_a_steps_start_is_its_own(tmp_path):
     d.mkdir(parents=True)
     for i in range(8):
         Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(d / f"{i}.png")
-    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.png"), path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.png"), fields_from_path=forebay.index.IMAGE_FOLDER)
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan, forebay.Image()).to_numpy()
     it = pipe.steps(start_step=3)

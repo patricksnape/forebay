@@ -20,13 +20,13 @@ def _index(tmp_path, labels):
         paths.append(str(p))
     out = str(tmp_path / "ds")
     os.makedirs(out, exist_ok=True)
-    forebay.index.table(out, {"blob": paths, "label": labels}, files={"blob": forebay.index.File()})
+    forebay.index.table(out, {"blob": paths, "label": labels}, file_columns={"blob": forebay.index.File()})
     return forebay.Dataset(out)
 
 
 def test_reindex_publishes_a_new_version_file(tmp_path):
     ds = _index(tmp_path, [0, 1, 2, 3])
-    man = ds.uri + "/_forebay"
+    man = ds.dataset_dir + "/_forebay"
     assert M.versions(man) == [1]
     assert os.path.normpath(ds.manifest_path()) == os.path.normpath(f"{man}/v00000001.penstock")
     assert {"rows.arrow", "objects.arrow", "meta.arrow", "columns.arrow"} <= set(
@@ -40,18 +40,18 @@ def test_reindex_publishes_a_new_version_file(tmp_path):
 
 def test_a_claimed_number_is_never_reused(tmp_path):
     ds = _index(tmp_path, [0, 1])
-    man = ds.uri + "/_forebay"
+    man = ds.dataset_dir + "/_forebay"
     first = open(ds.manifest_path(), "rb").read()
     # Another writer has claimed 2 and is still uploading: its version is invisible, and the next writer takes 3.
     _table.put(f"{man}/v00000002.claim", b"", create=True)
     assert ds.manifest_path().endswith("v00000001.penstock")
-    out = M.write_manifest(ds.uri, {}, {"label": np.asarray([7, 8])}, [], "test")
+    out = M.write_manifest(ds.dataset_dir, {}, {"label": np.asarray([7, 8])}, [], "test")
     assert out.endswith("v00000003.penstock") and M.versions(man) == [1, 3]
     assert open(f"{man}/v00000001.penstock", "rb").read() == first  # (a published version never changes)
     # A withdrawn version keeps its claim: the number stays used.
     M.withdraw(out)
     assert M.versions(man) == [1]
-    assert M.write_manifest(ds.uri, {}, {"label": np.asarray([9, 9])}, [], "test").endswith("v00000004.penstock")
+    assert M.write_manifest(ds.dataset_dir, {}, {"label": np.asarray([9, 9])}, [], "test").endswith("v00000004.penstock")
 
 
 def test_create_only_put_refuses_a_second_writer(tmp_path):
@@ -64,7 +64,7 @@ def test_create_only_put_refuses_a_second_writer(tmp_path):
 
 def test_amend_publishes_the_next_version_and_rebases(tmp_path, monkeypatch):
     ds = _index(tmp_path, [0, 1, 2])
-    man = ds.uri + "/_forebay"
+    man = ds.dataset_dir + "/_forebay"
     v1 = open(ds.manifest_path(), "rb").read()
     out = M.amend(man, {"extra.arrow": _table.encode({"x": np.arange(3)})})
     assert out.endswith("v00000002.penstock")
@@ -89,8 +89,8 @@ def test_amend_publishes_the_next_version_and_rebases(tmp_path, monkeypatch):
 
 def test_a_staged_version_is_invisible_until_published(tmp_path):
     ds = _index(tmp_path, [0, 1])
-    man = ds.uri + "/_forebay"
-    staged = M.stage_manifest(ds.uri, {}, {"label": np.asarray([3, 4, 5])}, [], "test")
+    man = ds.dataset_dir + "/_forebay"
+    staged = M.stage_manifest(ds.dataset_dir, {}, {"label": np.asarray([3, 4, 5])}, [], "test")
     assert M.read_meta(man)["rows"] == 2 and os.path.exists(staged.path)
     with M.pinned(man, staged.dir):  # (Python readers can check it first)
         assert M.read_meta(man)["rows"] == 3
@@ -111,9 +111,9 @@ def test_a_manifest_published_elsewhere_reads_the_files_where_they_are(tmp_path)
     (tmp_path / "files").mkdir()
     for i in range(4):
         (tmp_path / "files" / f"{i}.txt").write_bytes(bytes([65 + i]) * (5 + i))
-    r = forebay.index.files(str(tmp_path / "files"), str(tmp_path / "files" / "*.txt"),
-                            out=str(tmp_path / "elsewhere" / "_forebay"))
-    assert r.dataset.uri == str(tmp_path / "elsewhere") and not (tmp_path / "files" / "_forebay").exists()
+    r = forebay.index.files(str(tmp_path / "elsewhere"), str(tmp_path / "files" / "*.txt"),
+                            files_dir=str(tmp_path / "files"))
+    assert r.dataset.dataset_dir == str(tmp_path / "elsewhere") and not (tmp_path / "files" / "_forebay").exists()
     col = r.columns[0]
     pipe = forebay.Pipeline(forebay.Plan(r.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE),
                             forebay.Bytes(col))

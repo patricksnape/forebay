@@ -72,7 +72,7 @@ def _per_frame(video: str, tmp_path: Path) -> forebay.Dataset:
     ep, ts, from_ts = _episodes()
     out = str(tmp_path / "frames")
     forebay.index.table(out, {"media": [video] * len(ep), "episode": ep.tolist(), "video_time": (from_ts + ts).tolist()},
-                        files={"media": forebay.index.File()})
+                        file_columns={"media": forebay.index.File()})
     return forebay.Dataset(out)
 
 

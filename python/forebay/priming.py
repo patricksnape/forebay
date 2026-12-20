@@ -4,7 +4,7 @@ The view is any forebay manifest: Lance, indexed files / shards / records, union
 
 ```python
 report = forebay.prime(
-    "sintel-index/",
+    forebay.Dataset("sintel-index/"),
     "sintel-primed/",
     order="scene",
     transcode={
@@ -13,7 +13,7 @@ report = forebay.prime(
     },
 )
 report = forebay.prime(
-    src,
+    source,
     "s3://bucket/imnet-primed",
     order=pipe,
     endpoint=E,
@@ -30,13 +30,14 @@ pipe = forebay.Pipeline(
 )
 ```
 
-Layout: `OUT/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
+Layout: `DATASET_DIR/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
 `forebay.options.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
 epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous range. A
 blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes share) is stored
-once, at its first use; the other uses' slots are null. `OUT/_forebay` is the logical manifest: the dataset's rows
+once, at its first use; the other uses' slots are null. `DATASET_DIR/_forebay` is the logical manifest: the dataset's rows
 (in the new order) pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
-original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it). `OUT` may be local or
+original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it). `DATASET_DIR` may be
+local or
 `s3://` (`endpoint=`).
 
 Transcodes per column, run on a worker pool: `forebay.writer.Image(codec, short_side / max_side, quality)` (JPEG /
@@ -156,7 +157,7 @@ class PrimeKwargs(TypedDict, total=False):
     dry_run: bool
     endpoint: str
     rows: Iterable[int]
-    tmpdir: str
+    temp_dir: str
     workers: int
     passes: int
 
@@ -183,7 +184,7 @@ class PrimeReport:
             videos at their source size.
         estimated_stored_bytes: A dry run's estimate of `stored_bytes`.
         transcoded: How each re-encoded column was encoded.
-        out: The primed dataset's location.
+        dataset_dir: The primed dataset's location.
         gop: For videos, the measurements behind the chosen keyframe interval.
         pipeline: From `prime_for`, the pipeline that reads the primed dataset. `None` after a dry run.
         notes: What was chosen, and why.
@@ -199,7 +200,7 @@ class PrimeReport:
     estimated_out_bytes: int = 0
     estimated_stored_bytes: int = 0
     transcoded: dict[str, str] = field(default_factory=dict)
-    out: str | None = None
+    dataset_dir: str | None = None
     gop: "dict[str, GopReport | PerVideoReport] | None" = None
     pipeline: "Pipeline | None" = None
     notes: list[str] = field(default_factory=list)
@@ -427,11 +428,11 @@ def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict
     return out, {"height": th, "width": tw}
 
 
-def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
+def prime(source: "Dataset | Pack", dataset_dir: str, order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
          columns: Sequence[str] | None = None, transcode: "Mapping[str, writer.Image | Video] | None" = None,
          group_rows: int = 64, file_mb: int | None = None, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
-         tmpdir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
+         temp_dir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
          sources: "Sequence[Source]" = (), _shard_only: bool = False) -> PrimeReport:
     """Write a copy of a dataset in the order that training reads it, optionally re-encoded.
 
@@ -441,7 +442,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     ```python
     fbzc = forebay.writer.Image(forebay.Codec.FBZC)
     report = forebay.prime(
-        "data/sintel",
+        forebay.Dataset("data/sintel"),
         "data/sintel-primed",
         order="scene",
         transcode={"img1": fbzc, "img2": fbzc},
@@ -454,8 +455,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     changed. See [Priming](../concepts/priming.md).
 
     Args:
-        src: The dataset to copy.
-        out: The directory, or `s3://` prefix, to write to.
+        source: The dataset to copy.
+        dataset_dir: The directory, or `s3://` prefix, to write the copy to.
         order: The order of the rows: a pipeline whose first epoch to follow, a column to group by, a list of all row
             numbers, or `PrimeOrder.STORAGE` to keep the order.
         columns: The columns to copy. `None` copies all of them.
@@ -468,7 +469,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         dry_run: Only report what would be written, and estimate its size.
         endpoint: The URL of an S3-compatible service. `None` uses the source's.
         rows: Copy only these rows. `None` copies all of them.
-        tmpdir: A directory for temporary files. `None` uses the system's.
+        temp_dir: A directory for temporary files. `None` uses the system's.
         verify: How many rows to decode from both datasets and compare. Copies and lossless encodings must match
             exactly, and lossy ones must reach a PSNR of 30 dB. If they do not, the new version is not published. 0
             skips this.
@@ -488,17 +489,23 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         RuntimeError: A source file changed during priming.
         TypeError: An option has the wrong type.
         ValueError: `order` is neither a column nor a complete list of rows, a column cannot be re-encoded as asked,
-            or `out` is not writable storage."""
+            or `dataset_dir` is not writable storage."""
+    from forebay import Dataset, Pack
+
+    if not isinstance(source, (Dataset, Pack)):
+        raise TypeError(f"prime(source=): a forebay.Dataset or forebay.Pack, not {type(source).__name__} (open a "
+                        "directory as forebay.Dataset(dataset_dir))")
+    src, out = source, dataset_dir
     if file_mb is None:  # (a file is built in memory before it is written; on a store it is also held while it uploads)
         file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
     out = location(out)
     from forebay import Pipeline
     from forebay.gop import choose_gop, choose_per_video
     from forebay.writer import Video
-    from forebay.kinds import Kind, kinds as kinds_of
+    from forebay.kinds import Kind, _kinds_at
     from forebay.tools.union import _objects_at, _read_manifest
 
-    src_uri = src if isinstance(src, str) else src.uri
+    src_uri = src._root
     endpoint = endpoint or getattr(src, "endpoint", None)
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
@@ -514,7 +521,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         if isinstance(v, Video) and v.fps is not None:
             raise ValueError(f"prime(transcode={{{c!r}: forebay.writer.Video(fps=)}}): fps is the frame rate of arrays "
                              "a Writer encodes; a re-encode keeps the video's own")
-    ks = kinds_of(src_uri, endpoint)
+    ks = _kinds_at(src_uri, endpoint)
     role = {c: Role.IMAGE for c in cols}  # (the declared sources say otherwise: `_follow_plan`)
     for c, v in transcode.items():
         k = ks.get(c)
@@ -545,8 +552,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
                 raise ValueError(f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
-            pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
-            pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], endpoint,
+            pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=temp_dir))
+            pv_report, probes[c] = choose_per_video(pipe, v, src, perm.tolist(), pv_work[-1], endpoint,
                                                      column=c)
             gop_reports[c] = pv_report
             videos[c] = transcode[c] = replace(v, gop=pv_report.gops)
@@ -554,7 +561,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
                 raise ValueError(f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.AUTO) needs pipeline= (or order=pipe)")
-            gop_report = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir,
+            gop_report = choose_gop(pipe, v, source=src, temp_dir=temp_dir,
                                     endpoint=endpoint, rows=perm.tolist() if rows is not None else None, column=c)
             gop_reports[c] = gop_report
             videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
@@ -576,7 +583,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
 
     labels = {c: (v.label() if isinstance(v, writer.Image) else vlabel(v)) for c, v in transcode.items()}
     rep = PrimeReport(rows=n, columns=cols, unique_blobs=len(bt.len), blob_refs=n * len(cols), source_bytes=src_bytes,
-                     unique_bytes=int(bt.len.sum()), out=out, gop=gop_reports or None, transcoded=labels)
+                     unique_bytes=int(bt.len.sum()), dataset_dir=out, gop=gop_reports or None, transcoded=labels)
     if dry_run:
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
@@ -621,10 +628,10 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         staged = _shards.done_stages(spec)
         for j in range(spec.stages):
             if j not in staged and len(done) < spec.shards:
-                _shards.run_stage(spec, j, workers, tmpdir)
+                _shards.run_stage(spec, j, workers, temp_dir)
         for i in range(spec.shards):
             if i not in done:
-                _shards.run_shard(spec, i, workers, tmpdir)
+                _shards.run_shard(spec, i, workers, temp_dir)
     finally:
         _shards.PROBES.pop(spec.fingerprint, None)
         for d in pv_work:
@@ -679,7 +686,7 @@ def _provenance(ds: "str | Dataset", endpoint: str | None = None) -> dict[str, _
 
     from forebay import _forebay
 
-    uri = ds if isinstance(ds, str) else ds.uri
+    uri = ds if isinstance(ds, str) else ds._root
     endpoint = endpoint if isinstance(ds, str) else getattr(ds, "endpoint", None)
     try:
         path = M.manifest_path(uri.rstrip("/") + "/_forebay", endpoint)
@@ -717,7 +724,7 @@ class VerifyFailed(RuntimeError):
     def __init__(self, report: "PrimeReport", columns: Sequence[str], version_dir: str) -> None:
         self.report = report
         self.columns = list(columns)
-        super().__init__(f"prime {report.out}: verify failed for {self.columns}; the version in {version_dir} was "
+        super().__init__(f"prime {report.dataset_dir}: verify failed for {self.columns}; the version in {version_dir} was "
                          f"not published\n{report.text()}")
 
 
@@ -1095,12 +1102,12 @@ def _lossy_columns(pipe: "Pipeline") -> set[str]:
     """The image lanes' columns whose source codec is lossy (JPEG, AVIF, WebP).
 
     Priming those as JPEG makes no lossless source lossy."""
-    from forebay.kinds import kinds
+    from forebay.kinds import _kinds_of
 
     cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
     if not cols:
         return set()
-    ks = kinds(pipe.plan.dataset)
+    ks = _kinds_of(pipe.plan.dataset)
     lossy = (Codec.JPEG, Codec.AVIF, Codec.WEBP)
     known = {c for c in cols if c in ks and ks[c].codec not in (Codec.OPAQUE, Codec.AUTO)}
     out = {c for c in known if ks[c].codec in lossy}
@@ -1132,7 +1139,7 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
             return Codec.JPEG2000
         return None
 
-    uri, endpoint = src.uri, getattr(src, "endpoint", None)
+    uri, endpoint = src._root, getattr(src, "endpoint", None)
     try:
         rows_tbl, objs, meta = _read_manifest(uri, endpoint)
     except Exception:  # noqa: BLE001 (no manifest to read: nothing is known)
@@ -1244,7 +1251,7 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
 
 
 def choose_frames(pipe: "Pipeline", specs: "Mapping[str, writer.Image | Video]", candidates: Sequence[int] = (2, 4, 8, 16),
-                  sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
+                  sample: int = 1600, budget: float = 1.03, temp_dir: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
     """Choose the FBZC frame size for the GPU-decoded image columns, measured.
 
     `sample` rows are primed at each candidate frame size and `pipe` is run on each. nvCOMP
@@ -1258,7 +1265,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, writer.Image | Video]",
         candidates: Frame sizes to try, in KiB.
         sample: Dataset rows primed per candidate.
         budget: Bytes allowed, as a multiple of the smallest candidate's.
-        tmpdir: Scratch directory (default: the system temp directory).
+        temp_dir: Scratch directory (default: the system temp directory).
 
     Returns:
         `(KiB, [(KiB, images/s, bytes)])`: the chosen frame size and the measurements.
@@ -1269,7 +1276,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, writer.Image | Video]",
 
     n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
-    work = tempfile.mkdtemp(prefix="forebay-frames-", dir=tmpdir)
+    work = tempfile.mkdtemp(prefix="forebay-frames-", dir=temp_dir)
     table: list[tuple[int, float, int]] = []
     try:
         for kb in candidates:
@@ -1277,7 +1284,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, writer.Image | Video]",
             # Every column the pipeline reads (pairs, stereo, multi-camera: all FBZC columns at kb).
             tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, writer.Image) and sp.codec is Codec.FBZC else sp)
                   for c, sp in specs.items()}
-            r = prime(pipe.plan.dataset, out, rows=rows, transcode=tr, tmpdir=tmpdir)
+            r = prime(pipe.plan.dataset, out, rows=rows, transcode=tr, temp_dir=temp_dir)
             p = _for_measuring(primed_pipeline(pipe, out, Codec.FBZC))
             steps = max(4, len(rows) // pipe.plan.local_batch_size)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
@@ -1301,15 +1308,15 @@ def _page_cache_bytes() -> int | None:
 
 
 def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC), sample: int = 4096,
-                 batches: int = 30, tmpdir: str | None = None, out: str | None = None,
+                 batches: int = 30, temp_dir: str | None = None, dataset_dir: str | None = None,
                  endpoint: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
     """Choose the image codec for `prime_for`, measured on this machine and, for a remote output, on its store.
 
     `sample` rows are primed in each candidate and `pipe` is run on each. GPU FBZC decompression vs
     CPU / GPU JPEG decode: which is faster depends on the GPU, the cores and the image sizes. On an
     8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from
-    FBZC. When `out` is on a remote store, the samples are written there (under
-    `<out>/_forebay/prime/codec-sample/`, deleted afterwards) and read back from it, so a codec's bytes cost what
+    FBZC. When `dataset_dir` is on a remote store, the samples are written there (under
+    `<dataset_dir>/_forebay/prime/codec-sample/`, deleted afterwards) and read back from it, so a codec's bytes cost what
     the store charges for them: FBZC is several times JPEG's size, and measured on local disk it was chosen for an
     S3 output that it made 2.5 times slower to read. The choice is the fastest; the smaller one within 3%.
 
@@ -1318,9 +1325,9 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
         candidates: Codecs to try.
         sample: Dataset rows primed per candidate.
         batches: Batches measured per candidate.
-        tmpdir: Scratch directory (default: the system temp directory).
-        out: The prime's output. On a remote store (`s3://`, `http(s)://`), the samples are measured there.
-        endpoint: The store's endpoint override, for a remote `out`.
+        temp_dir: Scratch directory (default: the system temp directory).
+        dataset_dir: The prime's output. On a remote store (`s3://`, `http(s)://`), the samples are measured there.
+        endpoint: The store's endpoint override, for a remote `dataset_dir`.
 
     Returns:
         `(codec, [(codec, images/s, bytes per row)])`: the chosen codec and the measurements.
@@ -1333,18 +1340,18 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
 
     n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
-    remote = out is not None and "://" in out and not out.startswith("file://")
+    remote = dataset_dir is not None and "://" in dataset_dir and not dataset_dir.startswith("file://")
     if remote:
-        assert out is not None
-        work = f"{out.rstrip('/')}/_forebay/prime/codec-sample/{uuid.uuid4().hex[:12]}"
+        assert dataset_dir is not None
+        work = f"{dataset_dir.rstrip('/')}/_forebay/prime/codec-sample/{uuid.uuid4().hex[:12]}"
     else:
-        work = tempfile.mkdtemp(prefix="forebay-codec-", dir=tmpdir)
+        work = tempfile.mkdtemp(prefix="forebay-codec-", dir=temp_dir)
     table: list[tuple[Codec, float, float]] = []
     try:
         for codec in candidates:
             specs, _, _ = plan_prime(pipe, codec)
             dest = f"{work}/{codec.value}" if remote else os.path.join(work, codec.value)
-            r = prime(pipe.plan.dataset, dest, rows=rows, transcode=specs, tmpdir=tmpdir,
+            r = prime(pipe.plan.dataset, dest, rows=rows, transcode=specs, temp_dir=temp_dir,
                       endpoint=endpoint if remote else None)
             p = primed_pipeline(pipe, dest, codec, endpoint=endpoint if remote else None)
             p = _for_measuring(p)
@@ -1361,7 +1368,7 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
     return min(ok, key=lambda t: t[2])[0], table
 
 
-def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
+def prime_for(pipe: "Pipeline", dataset_dir: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
              store: PrimeStore = PrimeStore.COMPACT, *, _shard_only: bool = False,
              **kw: Unpack[PrimeKwargs]) -> PrimeReport:
     """Write a copy of the dataset that is laid out and encoded for one pipeline.
@@ -1380,7 +1387,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
 
     Args:
         pipe: The pipeline to prime for.
-        out: The directory, or `s3://` prefix, to write to.
+        dataset_dir: The directory, or `s3://` prefix, to write to.
         codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the faster of JPEG and
             FBZC.
         verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime]. If the pipeline
@@ -1401,7 +1408,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         VerifyFailed: The primed data does not match the source. The output keeps its previous version.
         TypeError: An option has the wrong type.
         ValueError: `store` is `OUTPUT` for a pipeline that does not support it."""
-    out = location(out)
+    dataset_dir = location(dataset_dir)
     from forebay import _nvcomp_path
 
     store = PrimeStore.of(store, "prime_for(store=)")
@@ -1409,10 +1416,10 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         codec = Codec.of_any(codec, "prime_for(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     if frames is not None and not isinstance(frames, int):
         raise TypeError(f"prime_for(frames=): KiB (an int) or None (measured) (got {frames!r})")
-    if kw.get("tmpdir") is None and "://" not in out:
+    if kw.get("temp_dir") is None and "://" not in dataset_dir:
         # Sample primes and manifests next to the output, not the system temp (often RAM: tmpfs).
-        kw["tmpdir"] = os.path.join(os.path.dirname(os.path.abspath(out)), ".forebay-tmp")
-        os.makedirs(kw["tmpdir"], exist_ok=True)
+        kw["temp_dir"] = os.path.join(os.path.dirname(os.path.abspath(dataset_dir)), ".forebay-tmp")
+        os.makedirs(kw["temp_dir"], exist_ok=True)
     pre: list[str] = []
     has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
     # JPEG is a candidate only when every image column already is lossy (JPEG / AVIF / WebP); a
@@ -1423,7 +1430,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         codec = Codec.FBZC
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
     if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None:
-        codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"), out=out, endpoint=kw.get("endpoint"))
+        codec, table = choose_codec(pipe, temp_dir=kw.get("temp_dir"), dataset_dir=dataset_dir, endpoint=kw.get("endpoint"))
         n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
         cache = _page_cache_bytes()
         pre.append("image codec measured: " + ", ".join(
@@ -1435,7 +1442,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     fz = [c for c, sp in specs.items() if isinstance(sp, writer.Image) and sp.codec is Codec.FBZC]
     if fz:
         if frames is None:
-            kb, frame_table = choose_frames(pipe, specs, tmpdir=kw.get("tmpdir"))
+            kb, frame_table = choose_frames(pipe, specs, temp_dir=kw.get("temp_dir"))
             notes.append(f"{', '.join(fz)}: FBZC frames {kb} KiB, measured: " + ", ".join(
                 f"{k} KiB {r:.0f}/s {b / 1e6:.0f} MB" for k, r, b in frame_table))
         else:
@@ -1450,7 +1457,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         if read is not None:
             kw["columns"] = read
     kw.setdefault("group_rows", _group_rows_for(pipe))
-    rep = prime(pipe.plan.dataset, out, order=pipe, transcode=specs, verify=verify, _shard_only=_shard_only, **kw)
+    rep = prime(pipe.plan.dataset, dataset_dir, order=pipe, transcode=specs, verify=verify, _shard_only=_shard_only, **kw)
     if _shard_only:
         rep.notes = pre + notes
         return rep
@@ -1458,9 +1465,9 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         rep.notes = notes
         return rep
     # (the version this call published, taken now: withdrawn if the loader check fails or cannot run)
-    published = M.manifest_path(location(out).rstrip("/") + "/_forebay", kw.get("endpoint"))
+    published = M.manifest_path(location(dataset_dir).rstrip("/") + "/_forebay", kw.get("endpoint"))
     try:
-        rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
+        rep.pipeline = primed_pipeline(pipe, dataset_dir, codec, endpoint=kw.get("endpoint"), store=store)
         failed = _check_loader(pipe, rep, specs, store, verify) if verify else None
     except BaseException:
         if verify:
@@ -1564,7 +1571,7 @@ class Shard:
     Most tasks write one file of the primed dataset. With two passes, earlier tasks prepare the data for them.
 
     Attributes:
-        out: The primed dataset's location.
+        dataset_dir: The primed dataset's location.
         index: The task's number.
         first_row: The first row it writes.
         rows: The number of rows it writes.
@@ -1573,7 +1580,7 @@ class Shard:
         endpoint: The URL of an S3-compatible service.
         stage: Whether the task prepares data for others, in a prime with two passes. It writes no rows itself."""
 
-    out: str
+    dataset_dir: str
     index: int
     first_row: int
     rows: int
@@ -1645,7 +1652,7 @@ def _choose_passes(spec: _shards.Spec) -> int:
     return 2 if t_one > t_two else 1
 
 
-def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> list[Shard]:
+def shard(source: "Pipeline | Dataset | Pack", dataset_dir: str, **kw: Any) -> list[Shard]:
     """Split a prime into tasks that several machines can run.
 
     ```python
@@ -1664,7 +1671,7 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
 
     Args:
         source: A pipeline, to prime as `prime_for` does, or a dataset, to prime as `forebay.prime` does.
-        out: The directory, or `s3://` prefix, to write to. The plan is saved there, so the other steps need only
+        dataset_dir: The directory, or `s3://` prefix, to write to. The plan is saved there, so the other steps need only
             this.
         **kw: Further arguments for `prime_for` or `forebay.prime`, such as `codec`, `columns` or `file_mb`.
 
@@ -1673,27 +1680,27 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
     from forebay import Pipeline
 
     if isinstance(source, Pipeline):
-        prime_for(source, out, verify=0, _shard_only=True, **kw)
+        prime_for(source, dataset_dir, verify=0, _shard_only=True, **kw)
         ds: Any = source.plan.dataset
     else:
-        prime(source, out, _shard_only=True, **kw)
+        prime(source, dataset_dir, _shard_only=True, **kw)
         ds = source
-    return pending(out, kw.get("endpoint") or getattr(ds, "endpoint", None))
+    return pending(dataset_dir, kw.get("endpoint") or getattr(ds, "endpoint", None))
 
 
-def pending(out: str, endpoint: str | None = None) -> list[Shard]:
+def pending(dataset_dir: str, endpoint: str | None = None) -> list[Shard]:
     """Return the tasks that can run now, for a prime started with [`shard`][forebay.priming.shard].
 
     The tasks can run at the same time. With two passes, call this again after the first round. An empty list means
     that [`commit`][forebay.priming.commit] can run.
 
     Args:
-        out: The primed dataset's location.
+        dataset_dir: The primed dataset's location.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
         The tasks."""
-    spec = _shards.load(_out_uri(out), endpoint)
+    spec = _shards.load(_out_uri(dataset_dir), endpoint)
     done = _shards.done_shards(spec)
     if spec.stages and len(done) < spec.shards:
         staged = _shards.done_stages(spec)
@@ -1702,7 +1709,7 @@ def pending(out: str, endpoint: str | None = None) -> list[Shard]:
     return _shard_list(spec, {i for i in range(spec.shards) if i not in done})
 
 
-def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> int:
+def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -> int:
     """Run one task of a prime.
 
     It is safe to run a task again. If it was already done, nothing happens.
@@ -1710,7 +1717,7 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
     Args:
         shard: The task, from [`shard`][forebay.priming.shard] or [`pending`][forebay.priming.pending].
         workers: The number of threads that re-encode.
-        tmpdir: A directory for temporary files.
+        temp_dir: A directory for temporary files.
 
     Returns:
         The number of bytes written, or 0 if the task was already done.
@@ -1718,29 +1725,29 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
     Raises:
         ValueError: The task belongs to an earlier prime of the same output.
         RuntimeError: A task of the second pass ran before the first pass was complete, or a source file changed."""
-    spec = _shards.load_task(shard.out, shard.endpoint, shard.index, shard.stage)  # (its own slice of the plan)
+    spec = _shards.load_task(shard.dataset_dir, shard.endpoint, shard.index, shard.stage)  # (its own slice of the plan)
     if spec.fingerprint != shard.fingerprint:
-        raise ValueError(f"shard {shard.index} is from another prime of {shard.out} (re-shard)")
+        raise ValueError(f"shard {shard.index} is from another prime of {shard.dataset_dir} (re-shard)")
     if shard.stage:
         if _shards.stage_done(spec, shard.index):
             return 0
-        return _shards.run_stage(spec, shard.index, workers, tmpdir)
+        return _shards.run_stage(spec, shard.index, workers, temp_dir)
     if _shards.shard_done(spec, shard.index):  # (its own two objects: a retry costs the same at any shard count)
         return 0
     if spec.stages and len(_shards.done_stages(spec)) < spec.stages:
-        raise RuntimeError(f"shard {shard.index}: the staging tasks of {shard.out} have not all run "
+        raise RuntimeError(f"shard {shard.index}: the staging tasks of {shard.dataset_dir} have not all run "
                            "(forebay.priming.pending lists them)")
-    return _shards.run_shard(spec, shard.index, workers, tmpdir)
+    return _shards.run_shard(spec, shard.index, workers, temp_dir)
 
 
-def commit(out: str, endpoint: str | None = None) -> "Dataset":
+def commit(dataset_dir: str, endpoint: str | None = None) -> "Dataset":
     """Publish a primed dataset, once all of its tasks have run.
 
     It first checks that every file is complete and that the source has not changed. Until it finishes, readers see
     the previous version of the dataset.
 
     Args:
-        out: The primed dataset's location.
+        dataset_dir: The primed dataset's location.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
@@ -1751,7 +1758,7 @@ def commit(out: str, endpoint: str | None = None) -> "Dataset":
             [`pending`][forebay.priming.pending] lists the tasks to run again."""
     from forebay import Dataset
 
-    spec = _shards.load(_out_uri(out), endpoint, cached=False)
+    spec = _shards.load(_out_uri(dataset_dir), endpoint, cached=False)
     _shards.commit_spec(spec)
     return Dataset(spec.out, endpoint=spec.endpoint)
 
@@ -1843,18 +1850,18 @@ def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[st
             "sample still once per epoch)")
 
 
-def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpoint: str | None = None,
+def primed_pipeline(pipe: "Pipeline", dataset_dir: str, codec: Codec | None = None, endpoint: str | None = None,
                    store: PrimeStore | None = None, reads: Reads = Reads.AUTO) -> "Pipeline":
-    """Return `pipe` reading the dataset that `prime_for(pipe, out)` wrote, with its lanes switched to the primed encodings.
+    """Return `pipe` reading the dataset that `prime_for(pipe, dataset_dir)` wrote, with its lanes switched to the primed encodings.
 
     The lanes change as `plan_prime` decided. The choice of read plan is stored in the returned pipeline's
     `_prime_plan`, as `(window or None, its tradeoffs row, {plan: samples/s} when measured)`.
 
     Args:
         pipe: The pipeline the primed dataset was made for.
-        out: The primed dataset.
+        dataset_dir: The primed dataset.
         codec: The primed dataset's image codec. `None` reads it from the primed dataset's kinds.
-        endpoint: The object-store endpoint of `out`.
+        endpoint: The object-store endpoint of `dataset_dir`.
         store: The `forebay.options.PrimeStore` of the primed dataset. `None` reads it from the kinds, where raw image
             columns mean an output prime.
         reads: How to read the primed dataset when `pipe` has no window plan of its own. `forebay.Reads.BLOCKS` reads
@@ -1871,14 +1878,14 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
         TypeError: `reads`, `store` or `codec` is a string.
     """
     import forebay
-    from forebay.kinds import kinds
+    from forebay.kinds import _kinds_at
 
     reads = Reads.of(reads, "primed_pipeline(reads=)")
     if store is not None:
         store = PrimeStore.of(store, "primed_pipeline(store=)")
     if codec is not None:
         codec = Codec.of_any(codec, "primed_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
-    ks = kinds(forebay.Dataset(out, endpoint=endpoint) if endpoint else out)
+    ks = _kinds_at(dataset_dir, endpoint)
     if store is None:  # (images primed to the image engine's output are stored RAW)
         images = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         store = (PrimeStore.OUTPUT if any(c in ks and ks[c].codec is Codec.RAW for c in images)
@@ -1891,7 +1898,7 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
         if len(got) == 1:
             codec = got.pop()
     _, lane, _ = plan_prime(pipe, codec, store)
-    src = forebay.Dataset(out, endpoint=endpoint) if endpoint else forebay.Dataset(out)
+    src = forebay.Dataset(dataset_dir, endpoint=endpoint) if endpoint else forebay.Dataset(dataset_dir)
     p2 = on_rows_of(pipe, src)
     if store is PrimeStore.OUTPUT:
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
@@ -1906,7 +1913,7 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
         bp = block_plan(p2)
         if bp is not None:
             blocked = replace(p2, plan=replace(p2.plan, window=bp[0]))
-            remote = "://" in out and not out.startswith("file://")
+            remote = "://" in dataset_dir and not dataset_dir.startswith("file://")
             if reads is Reads.AUTO and not remote:
                 from forebay.tuning import measure
 

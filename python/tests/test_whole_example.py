@@ -68,7 +68,7 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [i % 3 for i in range(ROWS)],
                                         "uid": [2**53 + i for i in range(ROWS)],
                                         "hist": [_hist(i) for i in range(ROWS)]},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     for i in BAD:
         n = os.path.getsize(paths[i])
         Path(paths[i]).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * (n // 256 + 1))
@@ -399,7 +399,7 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
         paths.append(p)
     forebay.index.table(str(d / "ds"), {"media": paths, "side": list(paths), "label": list(range(6)),
                                         "uid": [2**53 + i for i in range(6)], "hist": [_hist(i) for i in range(6)]},
-                        files={"media": forebay.index.File(), "side": forebay.index.File()})
+                        file_columns={"media": forebay.index.File(), "side": forebay.index.File()})
     return str(d / "ds")
 
 
@@ -477,7 +477,7 @@ def sounds(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
         forebay.index.table(str(d / "ds"), {"audio": paths, "duration": seconds,
                                             "uid": [2**53 + i for i in range(SOUNDS)],
                                             "hist": [_hist(i) for i in range(SOUNDS)]},
-                            files={"audio": forebay.index.File()})
+                            file_columns={"audio": forebay.index.File()})
         if name == "failed":
             for i in BAD_SOUNDS:
                 n = os.path.getsize(paths[i])

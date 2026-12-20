@@ -179,7 +179,7 @@ def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path
     looped = forebay.index.from_loader(str(tmp_path / "l"), [{k: v[i] for k, v in rows.items()} for i in range(n)],
                                        schema).dataset
     for d in (forebay.Dataset(str(tmp_path / "w")), looped):
-        meta = M.read_meta(M.manifest_path(d.uri + "/_forebay"))
+        meta = M.read_meta(M.manifest_path(d.dataset_dir + "/_forebay"))
         assert "speaker" in meta["category_columns"] and "caption" in meta["text_columns"]
         a = forebay.attributes(d)
         assert a.names["speaker"] == [f"s{i}" for i in range(n)] and a["speaker"].tolist() == list(range(n))
@@ -199,12 +199,12 @@ def test_union_keeps_each_columns_written_dtype(tmp_path: Path) -> None:
     from forebay.tools import _manifest as M
     from forebay.tools.union import union
 
-    def part(name: str, mix: type, k: int) -> str:
+    def part(name: str, mix: type, k: int) -> forebay.Dataset:
         schema = {"t": writer.Blob(), "i32": np.int32, "u8": np.uint8, "f32": np.float32, "flag": np.bool_, "mix": mix}
         with writer.Writer(str(tmp_path / name), schema) as w:
             w.write({"t": [b"x"] * 3, "i32": [-(2**31) + k, 7, 2**31 - 1], "u8": [k, 200, 255],
                      "f32": [0.5 + k, 1.25, -2.0], "flag": [True, False, k == 1], "mix": [k, 2, 3]})
-        return str(tmp_path / name)
+        return forebay.Dataset(str(tmp_path / name))
 
     out = str(tmp_path / "u")
     union(out, [part("a", np.int32, 0), part("b", np.int16, 1)], names=["a", "b"])
@@ -323,7 +323,7 @@ def test_nullable_integers_stay_exact_through_writer_and_from_loader(tmp_path: P
         w.write({c: [r[c] for r in rows] for c in _NULLABLE})
     looped = forebay.index.from_loader(str(tmp_path / "l"), rows, _NULLABLE).dataset
     for d in (forebay.Dataset(str(tmp_path / "w")), looped):
-        meta = M.read_meta(M.manifest_path(d.uri + "/_forebay"))
+        meta = M.read_meta(M.manifest_path(d.dataset_dir + "/_forebay"))
         assert meta["dtypes"]["id_"] == "int64" and meta["dtypes"]["small"] == "int32"
         a = forebay.attributes(d)
         assert a.stored["id_"].dtype == np.int64 and a.stored["id_"].tolist() == _IDS  # (masked: None)
@@ -342,7 +342,7 @@ def _indexed(tmp_path: Path, cols: dict) -> forebay.Dataset:
     for i in range(n):
         (tmp_path / f"{i}.bin").write_bytes(b"x")
     forebay.index.table(str(tmp_path / "t"), {"f": [str(tmp_path / f"{i}.bin") for i in range(n)], **cols},
-                        files={"f": forebay.index.File()})
+                        file_columns={"f": forebay.index.File()})
     return forebay.Dataset(str(tmp_path / "t"))
 
 
@@ -363,7 +363,7 @@ def test_index_table_keeps_nullable_integers(tmp_path: Path) -> None:
                           "small": pd.array([7, None, 7], "Int64")})
     (tmp_path / "pd").mkdir()
     frame["f"] = [str(tmp_path / f"{i}.bin") for i in range(3)]
-    forebay.index.table(str(tmp_path / "pd"), frame, files={"f": forebay.index.File()})
+    forebay.index.table(str(tmp_path / "pd"), frame, file_columns={"f": forebay.index.File()})
     keys = ("id_", "id__is_null", "flag", "flag_is_null", "small", "small_is_null")
     got = _deliver(forebay.Dataset(str(tmp_path / "pd")))
     assert {k: got[k].tolist() for k in keys} == {k: b[k].tolist() for k in keys}
@@ -397,7 +397,8 @@ def test_nullable_integers_survive_union_and_priming(tmp_path: Path) -> None:
         return str(tmp_path / name)
 
     out = str(tmp_path / "u")
-    union(out, [part("a", _IDS), part("b", [None, 2**60 + 1], with_small=False)], names=["a", "b"])
+    union(out, [forebay.Dataset(part("a", _IDS)), forebay.Dataset(part("b", [None, 2**60 + 1], with_small=False))],
+          names=["a", "b"])
     ids = [*_IDS, None, 2**60 + 1]
     b = _deliver(forebay.Dataset(out))
     assert b["id_"].tolist() == [0 if v is None else v for v in ids]
@@ -418,8 +419,10 @@ def test_union_refuses_a_lossy_common_type(tmp_path: Path) -> None:
         return str(tmp_path / name)
 
     with pytest.raises(ValueError, match="2\\*\\*53"):
-        union(str(tmp_path / "u"), [part("a", np.int64, 2**53 + 1), part("b", np.float64, 0.5)], names=["a", "b"])
-    union(str(tmp_path / "v"), [part("c", np.int64, -5), part("d", np.uint64, 2**62)], names=["c", "d"])
+        union(str(tmp_path / "u"), [forebay.Dataset(part("a", np.int64, 2**53 + 1)),
+                                    forebay.Dataset(part("b", np.float64, 0.5))], names=["a", "b"])
+    union(str(tmp_path / "v"), [forebay.Dataset(part("c", np.int64, -5)), forebay.Dataset(part("d", np.uint64, 2**62))],
+          names=["c", "d"])
     b = _deliver(forebay.Dataset(str(tmp_path / "v")), ("v",))
     assert b["v"].dtype == np.int64 and b["v"].tolist() == [-5, 2**62]
 
@@ -430,7 +433,7 @@ def test_a_list_column_whose_lists_are_all_empty_is_delivered(tmp_path):
     from forebay.tools.index_files import index_table
 
     cols = {"none": [np.zeros(0, np.int64)] * 3, "some": [np.arange(i, dtype=np.int64) for i in range(3)]}
-    ix = index_table(str(tmp_path / "ds"), cols, files={})
+    ix = index_table(str(tmp_path / "ds"), cols, file_columns={})
     pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=3, seed=0), forebay.Fields("none", "some"))
     b = next(iter(pipe.to_numpy(None).epoch(0)))[1]
     assert b["none"].size == 0 and b[forebay.keys.offsets_of("none")].tolist() == [0, 0, 0, 0]

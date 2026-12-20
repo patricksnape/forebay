@@ -23,7 +23,7 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
                         f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}", "-c:v", "libx264", "-g", "16",
                         "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
     fb.index.table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                files={"front": fb.index.File()})
+                file_columns={"front": fb.index.File()})
     p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=2, seed=0, units=fb.Clips(frames=4, column="front")),
                     fb.Video("front")).transform(fb.Resize((64, 64)))
     specs, _, _ = fb.priming.plan_prime(p)
@@ -46,7 +46,7 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
                         f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}", "-c:v", "libx264", "-g", "32",
                         "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
     fb.index.table("ds", {"video": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                   files={"video": fb.index.File()})
+                   file_columns={"video": fb.index.File()})
     gops = {0: 0.25, 1: 0.5, 2: 1.0}
     r = fb.prime(fb.Dataset("ds"), "primed", transcode={"video": fb.writer.Video(gop=gops)}, verify=3, file_mb=0,
                  group_rows=1)
@@ -80,7 +80,7 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", src, "-c:v", "libx264", "-g", "16",
                         f"videos/{i}.mp4"], check=True)
     fb.index.table("ds", {"media": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                   files={"media": fb.index.File()})
+                   file_columns={"media": fb.index.File()})
     shapes, buckets = [(4, 48, 64), (4, 64, 48)], [0, 1, 0]
     boxes = [(16.0, 12.0, 144.0, 108.0), (0.0, 0.0, 96.0, 128.0), (8.0, 6.0, 120.0, 90.0)]
     vid = (2, 0, 0, 1)

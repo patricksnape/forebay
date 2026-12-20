@@ -69,7 +69,7 @@ for r in range(24):
         rows["height"].append(h)
     rows["caption"].append(r)
 files = {"image": forebay.index.File(), "video": forebay.index.File()}
-indexed = forebay.index.table("data/wan_ds", rows, files=files)
+indexed = forebay.index.table("data/wan_ds", rows, file_columns=files)
 
 SIZES = [(64, 96), (96, 64)]
 # Frames per clip, at 5 fps: a video takes the longest tier it holds.

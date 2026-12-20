@@ -3,7 +3,7 @@
 import forebay
 
 # the toy images in one file, like a shard
-forebay.writer.build_pack("data/images", "data/pack_perf")
+forebay.writer.build_pack("data/pack_perf", "data/images")
 src = forebay.Pack("data/pack_perf")
 
 stores = {

@@ -28,8 +28,8 @@ for pas in ("clean", "final"):
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo"),
                          "pass": pas, "scene": scene})
 flow_kind = fb.kinds.Kind(fb.Codec.RAW, fb.DType.FLOAT32, (436, 1024, 2))
-fb.index.table(root, rows, files={"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12, kind=flow_kind)})
-print(f"{len(rows)} pairs; kinds:", {k: v.codec for k, v in fb.kinds.kinds(root).items()})
+fb.index.table(root, rows, file_columns={"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12, kind=flow_kind)})
+print(f"{len(rows)} pairs; kinds:", {k: v.codec for k, v in fb.kinds.kinds(fb.Dataset(root)).items()})
 
 
 def pipe(aug=True, **plan):

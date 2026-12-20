@@ -6,7 +6,7 @@ metadata. The files stay where they are: on a local disk, on S3 or behind HTTP.
 ```python
 # Images, with one folder per class.
 indexed = forebay.index.files(
-    "data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
+    "data/ds", "data/images/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER
 )
 plan = forebay.Plan(indexed.dataset, global_batch_size=256)
 ```

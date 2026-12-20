@@ -34,7 +34,7 @@ def rows(tmp_path_factory: pytest.TempPathFactory) -> str:
         table["image"].append(str(image))
         table["raw"].append(str(raw))
         table["label"].append(r)
-    forebay.index.table(str(root / "ds"), table, files={"image": forebay.index.File(), "raw": forebay.index.File()})
+    forebay.index.table(str(root / "ds"), table, file_columns={"image": forebay.index.File(), "raw": forebay.index.File()})
     return str(root / "ds")
 
 

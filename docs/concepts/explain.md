@@ -185,7 +185,7 @@ is how you see it.
 
 ## trace and debug
 
-When `explain` is not enough, look at a timeline. [`forebay.trace(path)`][forebay.trace] records what
+When `explain` is not enough, look at a timeline. [`forebay.trace(trace_path)`][forebay.trace] records what
 the sources do inside the block as Chrome trace JSON, which you can open in ui.perfetto.dev. It shows per-item decode spans on the decode threads and the sources'
 waits and uploads. On the consumer's thread it shows `python.wait`, time blocked on the loader, against
 `python.step`, your training step between batches. Every span is named `<part>.<stage>`:

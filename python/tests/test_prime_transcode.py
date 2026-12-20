@@ -50,14 +50,14 @@ def test_a_prime_transcodes_avif_images(tmp_path):
         p.write_bytes(_encoded(_colour(i), "AVIF", quality=90))
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
-    forebay.index.table(str(tmp_path / "ds"), {"image": paths}, files={"image": forebay.index.File()})
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths}, file_columns={"image": forebay.index.File()})
     rep = forebay.prime(forebay.Dataset(str(tmp_path / "ds")), str(tmp_path / "out"), verify=4,
                         transcode={"image": forebay.writer.Image(forebay.Codec.PNG)})
     assert rep.verify["image"]["ok"], rep.verify
     # (the primed pixels are the source's, decoded as the image lanes decode it)
     lane = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4,
                                          shuffle=forebay.Shuffle.NONE), forebay.Image())
-    primed = forebay.Pipeline(forebay.Plan(forebay.Dataset(rep.out), global_batch_size=4,
+    primed = forebay.Pipeline(forebay.Plan(forebay.Dataset(rep.dataset_dir), global_batch_size=4,
                                            shuffle=forebay.Shuffle.NONE), forebay.Image())
     (_, a), (_, b) = next(iter(lane.to_numpy())), next(iter(primed.to_numpy()))
     src = forebay.source_rows(primed)

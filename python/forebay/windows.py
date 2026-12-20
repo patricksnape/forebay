@@ -87,7 +87,7 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
     return np.asarray(names.get(v, v) if isinstance(v, str) else v, dtype.newbyteorder("<")).tobytes()
 
 
-def index_zarr(dataset_uri: str, store: str, array: str) -> Indexed:
+def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
     """Index a Zarr v3 array in place: one dataset row, the array, read window by window under `forebay.Grid`.
 
     The index records the array's chunk grid, data type, codecs and each chunk's byte range beside the manifest,
@@ -101,8 +101,8 @@ def index_zarr(dataset_uri: str, store: str, array: str) -> Indexed:
     ```
 
     Args:
-        dataset_uri: The local directory to write the index into.
-        store: The Zarr store: a local directory.
+        manifest_dir: The local directory to write the index into.
+        store_dir: The Zarr store: a local directory.
         array: The array's path in the store (`""`: the store is the array).
 
     Returns:
@@ -112,15 +112,16 @@ def index_zarr(dataset_uri: str, store: str, array: str) -> Indexed:
         ValueError: The store is not local or not Zarr v3, or its data type, chunk grid or codecs are ones the
             engine does not read (sharding, `transpose`, codecs other than `zstd` and `blosc` with LZ4 or Zstandard
             and byte or no shuffle)."""
+    from forebay import Dataset
     from forebay._paths import location
     from forebay.kinds import Kind, set_kinds
     from forebay.options import Codec, dtype_of
     from forebay.tools import _manifest as M
     from forebay.tools.index_files import index_table
 
-    if "://" in store or "://" in dataset_uri:
+    if "://" in store_dir or "://" in manifest_dir:
         raise ValueError("forebay.index.zarr reads a local store into a local index")
-    path = os.path.abspath(os.path.join(store, array))
+    path = os.path.abspath(os.path.join(store_dir, array))
     meta = _zarr_meta(path)
     dt = meta.get("data_type")
     if dt not in _DTYPES:
@@ -146,12 +147,12 @@ def index_zarr(dataset_uri: str, store: str, array: str) -> Indexed:
             lens[i] = os.path.getsize(os.path.join(path, key) if key else os.path.join(path, "c"))
         except FileNotFoundError:
             pass
-    dest = location(dataset_uri)
+    dest = location(manifest_dir)
     os.makedirs(dest, exist_ok=True)
     name = os.path.basename(path.rstrip("/")) or "array"
-    ix = index_table(dest, {"source": [path]}, files={})
+    ix = index_table(dest, {"source": [path]})
     # (the array is the dataset's chunked column: its kind routes a Tensor of it under a Grid to the box engine)
-    set_kinds(dest, {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))})
+    set_kinds(Dataset(dest), {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))})
     ix = replace(ix, manifest_path=M.current(os.path.join(dest, "_forebay")))
     np.save(os.path.join(dest, CHUNKS), lens)
     side = {"array": path, "name": name, "dims": names, "shape": shape,
@@ -207,7 +208,7 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
     from forebay.options import Codec, dtype_of
     from forebay.tools.index_files import index_table
 
-    uri = dataset.uri
+    uri = dataset._root
     try:
         with open(os.path.join(uri, SIDECAR)) as f:
             side: dict[str, Any] = json.load(f)
@@ -226,8 +227,8 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
         origins = (np.indices(counts).reshape(len(counts), -1) * np.asarray(stride)[:, None] if n
                    else np.zeros((len(counts), 0), np.int64))
         cols = {f"origin_{d}": origins[k].astype(np.int64) for k, d in enumerate(side["dims"])}
-        index_table(tmp, cols, files={})
-        set_kinds(tmp, {side["name"]: Kind(Codec.ZARR, dtype=dtype_of(np.dtype(side["dtype"]), "Grid"),
+        index_table(tmp, cols)
+        set_kinds(forebay.Dataset(tmp), {side["name"]: Kind(Codec.ZARR, dtype=dtype_of(np.dtype(side["dtype"]), "Grid"),
                                            shape=tuple(int(x) for x in side["shape"]))})
         shutil.copyfile(os.path.join(uri, CHUNKS), os.path.join(tmp, CHUNKS))
         with open(os.path.join(tmp, SIDECAR), "w") as f:
@@ -244,7 +245,7 @@ def sidecar(pipe: Pipeline) -> dict[str, Any]:
 
     Raises:
         ValueError: The dataset is not an index of `forebay.index.zarr`."""
-    uri = pipe.plan.dataset.uri
+    uri = pipe.plan.dataset._root
     try:
         with open(os.path.join(uri, SIDECAR)) as f:
             side: dict[str, Any] = json.load(f)
@@ -337,12 +338,12 @@ def window_lane(pipe: Pipeline, lanes: list[_Lane],
                               decoded_pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
                               device=pipe._device)
     kw.update(pipe._spec_kw())
-    lens = np.load(os.path.join(p.dataset.uri, CHUNKS))
+    lens = np.load(os.path.join(p.dataset._root, CHUNKS))
     array = (side["shape"], side["chunks"], np.dtype(side["dtype"]).itemsize, bool(side["big_endian"]),
              list(side["codecs"]), bytes.fromhex(side["fill"]), side["array"], side["key_encoding"],
              side["separator"], [int(x) for x in lens])
     window = (side["size"], [0] * len(side["size"]), side["stride"], side["counts"])
-    lane = _forebay.BoxLane.grid(p.dataset.uri, p.local_batch_size, array, window, fields=_lane_fields(pipe),
+    lane = _forebay.BoxLane.grid(p.dataset._root, p.local_batch_size, array, window, fields=_lane_fields(pipe),
                                  report_failures=feed is not None, feed=feed, **kw)
     lanes.append(lane)
     lib = pipe._lib

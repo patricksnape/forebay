@@ -50,7 +50,7 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
             table["audio"].append(str(snd))
             table["raw"].append(str(raw))
             table["duration"].append(0.2 + 0.05 * (r % 4))
-        forebay.index.table(str(d / "ds"), table, files={c: forebay.index.File() for c in ("image", "audio", "raw")})
+        forebay.index.table(str(d / "ds"), table, file_columns={c: forebay.index.File() for c in ("image", "audio", "raw")})
         if name == "failed":
             for r in BAD:
                 p = Path(table["audio"][r])

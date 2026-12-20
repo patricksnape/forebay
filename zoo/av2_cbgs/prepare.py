@@ -31,7 +31,7 @@ def build(root, out):
             cs = sorted({names.setdefault(x, len(names)) for x, tt in zip(cat, ts) if tt == t})
             cats.append(cs)
     os.makedirs(out, exist_ok=True)
-    forebay.index.table(out, rows, files={"lidar": forebay.index.File()} | {c: forebay.index.File() for c in CAMS})
+    forebay.index.table(out, rows, file_columns={"lidar": forebay.index.File()} | {c: forebay.index.File() for c in CAMS})
     ann = forebay.annotations.annotate(forebay.Dataset(out), "av2")
     ann.from_table({"lidar": [r["lidar"] for r in rows], "cats": [",".join(map(str, c)) for c in cats]},
                    on="lidar", columns={"cats": forebay.annotations.Tags()})

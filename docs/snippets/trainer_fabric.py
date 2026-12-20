@@ -23,7 +23,9 @@ files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 if not os.path.exists(
     "data/fa_train/_forebay"
 ):  # (once: fabric.launch() runs this script again per rank)
-    forebay.index.files("data/fa_train", files, path=forebay.index.PARENT)
+    forebay.index.files(
+        "data/fa_train", files, fields_from_path=forebay.index.PARENT
+    )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 ACCUMULATE, STEPS = 2, 10
 

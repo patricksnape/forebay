@@ -127,7 +127,7 @@ class PlanView:
     Args:
         samples: The columns of the samples table.
         steps: The columns of the steps table.
-        source: The dataset's location.
+        dataset_dir: The directory of the dataset the plan reads.
         batch: The samples per batch on this rank.
         shuffle: The shuffle that was planned.
         epoch_samples: The number of samples in an epoch.
@@ -139,12 +139,12 @@ class PlanView:
         names: For each text column added with `plan_view(columns=)`, the values that its codes stand for."""
 
     def __init__(self, samples: Mapping[str, Sequence[Any] | NDArray], steps: Mapping[str, Sequence[Any] | NDArray], *,
-                 source: str, batch: int, shuffle: ShuffleSpec, epoch_samples: int,
+                 dataset_dir: str, batch: int, shuffle: ShuffleSpec, epoch_samples: int,
                  ceiling: Ceiling | None = None, kind: Lane = Lane.IMAGE, resolved: bool = True) -> None:
         self.samples: dict[str, NDArray] = {k: np.asarray(v) for k, v in samples.items()}
         self.steps: dict[str, NDArray] = {k: np.asarray(v) for k, v in steps.items()}
         self.names: dict[str, Sequence[int | str]] = {}
-        self.source, self.batch, self.shuffle = source, batch, shuffle
+        self.dataset_dir, self.batch, self.shuffle = dataset_dir, batch, shuffle
         self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
         self.epoch_samples = epoch_samples
         self.ceiling = ceiling
@@ -155,7 +155,7 @@ class PlanView:
         s = self.summary()
         reads = (f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET" if "gets_per_sample" in s
                  else "requests: resolve=True")
-        return f"PlanView({self.kind.value}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
+        return f"PlanView({self.kind.value}: {self.dataset_dir}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
     def tables(self, estimate: Estimate | None = None) -> dict[str, dict[str, Any]]:
         """Return the view as a dict of tables, each a dict of columns.
@@ -170,7 +170,7 @@ class PlanView:
 
         Returns:
             The tables, by name."""
-        meta: dict[str, Any] = {"kind": self.kind.value, "source": self.source, "batch": self.batch,
+        meta: dict[str, Any] = {"kind": self.kind.value, "dataset_dir": self.dataset_dir, "batch": self.batch,
                                 "shuffle": self.shuffle.value, "resolved": self.resolved,
                                 "epoch_samples": self.epoch_samples}
         _flatten(meta, "ceiling", dict(self.ceiling) if self.ceiling else {})
@@ -201,29 +201,29 @@ class PlanView:
 
         return sql.query(query, self.tables(), params)
 
-    def save(self, path: str, estimate: Estimate | None = None) -> str:
-        """Write the view's tables, as `tables` returns them, as Parquet files named `<path>/<table>.parquet`.
+    def save(self, parquet_dir: str, estimate: Estimate | None = None) -> str:
+        """Write the view's tables, as `tables` returns them, as Parquet files named `<parquet_dir>/<table>.parquet`.
 
         Any Parquet reader opens them: DuckDB, pandas, Polars, or Forebay's own
-        `forebay.sql.query(..., parquet={"samples": [f"{path}/samples.parquet"]})`.
+        `forebay.sql.query(..., parquet={"samples": [f"{parquet_dir}/samples.parquet"]})`.
 
         Args:
-            path: The directory to write. It is created if it is missing, and its tables are replaced.
+            parquet_dir: The directory to write. It is created if it is missing, and its tables are replaced.
             estimate: A `PlanView.estimate()` result to store as the `estimate` table.
 
         Returns:
-            `path`.
+            `parquet_dir`.
         """
         from forebay import sql
 
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(parquet_dir, exist_ok=True)
         tables = self.tables(estimate)
         for name in tables:
-            target = os.path.join(os.path.abspath(path), f"{name}.parquet")
+            target = os.path.join(os.path.abspath(parquet_dir), f"{name}.parquet")
             if os.path.exists(target):
                 os.unlink(target)
             sql.query_table(f"COPY {name} TO {sql.literal(target)} STORED AS PARQUET", {name: tables[name]})
-        return path
+        return parquet_dir
 
     def to_pandas(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Return `(samples, steps)` as pandas DataFrames (imports pandas)."""
@@ -337,7 +337,7 @@ class PlanView:
 
         Raises:
             ValueError: A video view was planned without `resolve=True`, and `decode_ms_per_sample` is not given."""
-        remote = "://" in self.source
+        remote = "://" in self.dataset_dir
         lat = latency_ms if latency_ms is not None else (25.0 if remote else 0.1)
         bw = (bandwidth_gbps if bandwidth_gbps is not None else (1.0 if remote else 3.0)) * 1e9
         conc = concurrency or (64 if remote else 16)

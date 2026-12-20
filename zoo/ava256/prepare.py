@@ -70,7 +70,7 @@ def build(d, out, cameras=None):
     os.makedirs(out, exist_ok=True)
     from forebay.kinds import Kind
 
-    forebay.index.table(out, rows, files={"image": forebay.index.File(kind=Kind(forebay.Codec.AVIF)), "avgtex": forebay.index.File(kind=Kind(forebay.Codec.AVIF)),
+    forebay.index.table(out, rows, file_columns={"image": forebay.index.File(kind=Kind(forebay.Codec.AVIF)), "avgtex": forebay.index.File(kind=Kind(forebay.Codec.AVIF)),
                                   "verts": forebay.index.File(kind=Kind(forebay.Codec.RAW, forebay.DType.FLOAT32, (nv, 3)))})
     return len(rows), cams
 

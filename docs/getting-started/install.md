@@ -74,7 +74,7 @@ for example `pip install torch`. `ffmpeg` is a program, and the section below co
 | `forebay[lance]` | indexing an existing Lance dataset with pylance and PyArrow |
 | `torch` | [`Pipeline.to_torch`][forebay.Pipeline.to_torch] |
 | `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
-| `pyarrow` | reading `.parquet` tables with `index_table(rows=...)` or `annotate(...).from_table(...)`, and passing pyarrow tables in. Indexing, annotations and attributes do not need it. |
+| `pyarrow` | reading `.parquet` tables with `forebay.index.table(rows_path=...)` or `annotate(...).from_table(...)`, and passing pyarrow tables in. Indexing, annotations and attributes do not need it. |
 | `triton` | compiling your own kernels with [`Pipeline.kernel`][forebay.Pipeline.kernel]. The built-in kernels ship precompiled. |
 | `ffmpeg` (the program) | x264 re-encodes when [priming](../concepts/priming.md) or ingesting, and `--transcode-audio` |
 

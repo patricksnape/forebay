@@ -63,7 +63,7 @@ CONTOUR_HEATMAPS = forebay.Heatmaps(
     stride=4,
     along=0.5,
     contours=CONTOURS,
-    out="contour",
+    key="contour",
 )
 
 

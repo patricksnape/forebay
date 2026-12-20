@@ -19,7 +19,7 @@ def _index(tmp_path, names):
         paths.append(str(p))
     out = str(tmp_path / "ds")
     os.makedirs(out, exist_ok=True)
-    forebay.index.table(out, {"blob": paths, "source": paths}, files={"blob": forebay.index.File()})
+    forebay.index.table(out, {"blob": paths, "source": paths}, file_columns={"blob": forebay.index.File()})
     return forebay.Dataset(out), paths
 
 
@@ -85,7 +85,7 @@ def test_a_prime_carries_the_sources_sets_in_its_own_row_order(tmp_path):
         paths.append(str(p))
     src = str(tmp_path / "src")
     os.makedirs(src)
-    forebay.index.table(src, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
+    forebay.index.table(src, {"image": paths, "source": paths}, file_columns={"image": forebay.index.File()})
     ds = forebay.Dataset(src)
     _annotate(ds, paths, "meta", [float(i) for i in range(6)])
     forebay.kinds.set_kinds(ds, {"image": forebay.kinds.Kind(forebay.Codec.PNG)})

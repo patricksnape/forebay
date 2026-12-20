@@ -33,7 +33,7 @@ def test_lane_label_codes_a_string_column(tmp_path):
         paths.append(str(p))
     out = str(tmp_path / "ds")
     os.makedirs(out)
-    forebay.index.table(out, {"image": paths, "label": names}, files={"image": forebay.index.File()})
+    forebay.index.table(out, {"image": paths, "label": names}, file_columns={"image": forebay.index.File()})
 
     plan = forebay.Plan(forebay.Dataset(out), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE)
     lane = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((32, 32))).to_numpy()

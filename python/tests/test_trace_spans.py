@@ -37,7 +37,7 @@ def test_a_windowed_join_traces_its_plan_its_shared_feed_and_its_join(tmp_path: 
         Image.new("RGB", (16, 16), (i, i, i)).save(tmp_path / f"{i}.png")
         (tmp_path / f"{i}.bin").write_bytes(bytes([i]) * 4096)
         rows.append({"image": str(tmp_path / f"{i}.png"), "mask": str(tmp_path / f"{i}.bin")})
-    forebay.index.table(str(tmp_path / "ds"), rows, files={k: forebay.index.File() for k in ("image", "mask")})
+    forebay.index.table(str(tmp_path / "ds"), rows, file_columns={k: forebay.index.File() for k in ("image", "mask")})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0,
                         window=forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1))
     pipe = forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("mask", dtype=forebay.DType.UINT8, shape=(4096,)))
@@ -78,7 +78,7 @@ def test_a_media_plan_traces_its_steps_and_its_feeds(tmp_path: Path) -> None:
             rows["video"].append(None)
             for k, v in (("frames", 1), ("fps", 0.0), ("width", 64), ("height", 48)):
                 rows[k].append(v)
-    forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File(), "video": forebay.index.File()})
+    forebay.index.table(str(tmp_path / "ds"), rows, file_columns={"image": forebay.index.File(), "video": forebay.index.File()})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=3)
     mp = _bind.media_plan(replace(plan, units=forebay.Clips(frames=(9,), fps=5.0, column="video"),
                                   batching=forebay.Buckets(sizes=((48, 64),), batch={(1, 48, 64): 2, (9, 48, 64): 2})))
@@ -96,7 +96,7 @@ def test_cameras_trace_their_shared_clip_groups(tmp_path: Path) -> None:
             _video(tmp_path / f"{name}{i}.mp4", 10, 60 * i)
             out.append(str(tmp_path / f"{name}{i}.mp4"))
     forebay.index.table(str(tmp_path / "ds"), {"media": media, "side": side},
-                        files={"media": forebay.index.File(), "side": forebay.index.File()})
+                        file_columns={"media": forebay.index.File(), "side": forebay.index.File()})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0,
                         units=forebay.Clips(frames=2))
     got = _spans(tmp_path / "t.json", forebay.Pipeline(plan, forebay.Video("media", name="media"),

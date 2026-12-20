@@ -5,7 +5,9 @@ import forebay
 # A glob, labelled by parent directory. The labels are codes of the sorted
 # directory names.
 indexed = forebay.index.files(
-    "data/ing_glob", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
+    "data/ing_glob",
+    "data/images/**/*.jpg",
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
 # (forebay.Dataset("data/ing_glob"), ready for forebay.Plan)
 ds = indexed.dataset

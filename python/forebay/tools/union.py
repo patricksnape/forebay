@@ -3,7 +3,7 @@
 ```python
 forebay.tools.union.union(
     "s3://bucket/mix",
-    ["s3://bucket/a", "s3://bucket/b"],
+    [forebay.Dataset("s3://bucket/a"), forebay.Dataset("s3://bucket/b")],
     names=["web", "books"],
 )
 plan = forebay.Plan(
@@ -83,24 +83,33 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
     return np.dtype(dt)
 
 
-def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | None = None,
+def union(manifest_dir: str, datasets: Sequence["Dataset"], names: Sequence[str] | None = None,
           endpoint: str | None = None) -> str:
     """Write the union manifest of several datasets.
 
     Args:
-        out: Where to write the manifest, in the same store as the datasets.
-        datasets: The datasets, as URIs or [`forebay.Dataset`][forebay.Dataset].
-        names: One name per dataset, the values of the `dataset` column. `None` uses each URI's last path component.
+        manifest_dir: Where to write the manifest, in the same store as the datasets. Open the union with
+            `forebay.Dataset(manifest_dir)`.
+        datasets: The datasets, as [`forebay.Dataset`][forebay.Dataset].
+        names: One name per dataset, the values of the `dataset` column. `None` uses the last component of each
+            dataset's directory.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
         The manifest's location.
 
     Raises:
-        ValueError: The names are not distinct, or the datasets and `out` are not in one store.
+        TypeError: A dataset is not a `forebay.Dataset`.
+        ValueError: The names are not distinct, or the datasets and `manifest_dir` are not in one store.
     """
-    out = location(out)
-    uris = [d if isinstance(d, str) else d.uri for d in datasets]
+    from forebay import Dataset
+
+    out = location(manifest_dir)
+    for d in datasets:
+        if not isinstance(d, Dataset):
+            raise TypeError(f"union(datasets=): forebay.Dataset values, not {type(d).__name__} (open a directory as "
+                            "forebay.Dataset(dataset_dir))")
+    uris = [d.dataset_dir for d in datasets]
     names = list(names) if names else [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
     if len(set(names)) != len(names):
         raise ValueError(f"dataset names must differ: {names}")

@@ -18,7 +18,7 @@ indexed = forebay.index.tokenize(
 )
 ```
 
-Also a command: `python -m forebay.tools.tokenize_corpus DATASET FILES TOKENIZER [--column text] [--chat] [--eos ID]`.
+Also a command: `python -m forebay.tools.tokenize_corpus DATASET_DIR TEXT_PATHS TOKENIZER [--column text] [--chat] [--eos ID]`.
 """
 
 from __future__ import annotations
@@ -184,7 +184,7 @@ def _tokenize_preference(dest: str, paths: Sequence[str], tokenizer: object, pre
                 cols[f"{side}_loss_mask"].append(mask)
     if not cols["chosen_ids"]:
         raise ValueError("forebay.index.tokenize: no preference pairs")
-    return index_table(dest, cols, files={})
+    return index_table(dest, cols)
 
 
 #: A chat template that marks the assistant's output (`{% generation %}`).
@@ -357,14 +357,14 @@ def _tokenize_chat(dest: str, paths: Sequence[str], tokenizer: object, chat: Cha
     return w.w.close()
 
 
-def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, column: str | Chat | Preference = "text",
-             prompt: str | None = None, eos: int | None = None, shard_mb: int = 1024,
-             threads: int = 0) -> Indexed:
-    """Tokenize text files into Megatron shards under `dataset_uri`, and index them.
+def tokenize(dataset_dir: str, text_paths: str | Sequence[str], tokenizer: object,
+             column: str | Chat | Preference = "text", prompt: str | None = None, eos: int | None = None,
+             shard_mb: int = 1024, threads: int = 0) -> Indexed:
+    """Tokenize text files into Megatron shards under `dataset_dir`, and index them.
 
     Args:
-        dataset_uri: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and manifest into.
-        files: A glob (`**` recursive), or a list of paths in document order.
+        dataset_dir: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and manifest into.
+        text_paths: A glob (`**` recursive), or a list of paths in document order.
         tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or directory,
             or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
         column: The field of each record holding its text (its response, with `prompt`), a
@@ -382,16 +382,17 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
-        ValueError: `dataset_uri` is not local, no files match, a file is of a kind it does not read, a record's
+        ValueError: `dataset_dir` is not local, no files match, a file is of a kind it does not read, a record's
             value is not text (not chat messages, with `Chat`), or `Chat` or `Preference` comes with `prompt` or
             `eos`."""
     from forebay import _forebay
     from forebay.text import _tokenizer_json
     from forebay.tools.index_tokens import index_tokens
 
-    if "://" in dataset_uri:
+    if "://" in dataset_dir:
         raise ValueError("forebay.index.tokenize writes a local directory: copy it to the store afterwards")
-    dest = location(dataset_uri)
+    dest = location(dataset_dir)
+    files = text_paths
     paths = sorted(glob.glob(files, recursive=True)) if isinstance(files, str) else [os.fspath(f) for f in files]
     if not paths:
         raise ValueError(f"forebay.index.tokenize: no files from {files!r}")
@@ -441,10 +442,10 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.tools.tokenize_corpus DATASET FILES TOKENIZER`."""
+    """Command line: `python -m forebay.tools.tokenize_corpus DATASET_DIR TEXT_PATHS TOKENIZER`."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("dataset")
-    ap.add_argument("files")
+    ap.add_argument("dataset_dir")
+    ap.add_argument("text_paths")
     ap.add_argument("tokenizer")
     ap.add_argument("--column", default="text")
     ap.add_argument("--chat", action="store_true", help="the column holds chat messages (forebay.index.Chat)")
@@ -452,9 +453,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--eos", type=int)
     ap.add_argument("--shard-mb", type=int, default=1024)
     a = ap.parse_args(argv)
-    ix = tokenize(a.dataset, a.files, a.tokenizer, Chat(a.column) if a.chat else a.column, a.prompt, a.eos,
+    ix = tokenize(a.dataset_dir, a.text_paths, a.tokenizer, Chat(a.column) if a.chat else a.column, a.prompt, a.eos,
                   a.shard_mb)
-    print(f"{ix.dataset.uri}: {ix.rows} rows, {ix.manifest_path}")
+    print(f"{ix.dataset.dataset_dir}: {ix.rows} rows, {ix.manifest_path}")
 
 
 if __name__ == "__main__":

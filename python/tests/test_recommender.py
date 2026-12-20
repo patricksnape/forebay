@@ -56,7 +56,7 @@ def table(tmp_path_factory: pytest.TempPathFactory) -> forebay.Dataset:
         "history": pa.array([_history(i) for i in rows], pa.list_(pa.int64())),
     })
     pq.write_table(t, str(d / "interactions.parquet"))
-    return forebay.index.table(str(d), str(d / "interactions.parquet"), files={}, key="item_id").dataset
+    return forebay.index.table(str(d), rows_path=str(d / "interactions.parquet"), key="item_id").dataset
 
 
 def _pipe(ds: forebay.Dataset, last: forebay.Last = forebay.Last.PARTIAL, world: int = 1,
@@ -135,7 +135,7 @@ def test_resume_and_two_ranks_deliver_the_straight_rows(table: forebay.Dataset) 
 
 def test_an_empty_int64_list_keeps_the_column_int64(tmp_path: Path) -> None:
     rows = {"x": [1, 2, 3], "ids": [[], [2**60 + 1], None]}
-    ds = forebay.index.table(str(tmp_path), rows, files={}).dataset
+    ds = forebay.index.table(str(tmp_path), rows, file_columns={}).dataset
     b = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0,
                                       shuffle=forebay.Shuffle.NONE), forebay.Fields("ids")).to_numpy().batch_at(0)
     assert b["ids"].dtype == np.int64 and b["ids"].tolist() == [2**60 + 1]

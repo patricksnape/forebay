@@ -14,7 +14,7 @@ def view(gets_per_step, step_ms=None, remote=True):
           "reads": np.full(steps, 4), "bytes": np.full(steps, 4000), "gets": np.full(steps, float(gets_per_step)),
           "fetched": np.full(steps, 4000.0)}
     ceiling = {"step_ms": step_ms} if step_ms else None
-    return PlanView(samples, st, source="s3://b/d" if remote else "/d", batch=4, shuffle=fb.Shuffle.GLOBAL,
+    return PlanView(samples, st, dataset_dir="s3://b/d" if remote else "/d", batch=4, shuffle=fb.Shuffle.GLOBAL,
                     epoch_samples=40, ceiling=ceiling)
 
 

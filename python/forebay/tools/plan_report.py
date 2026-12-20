@@ -7,9 +7,9 @@ Everything comes from the deterministic plan (plan_view: no data is read, no GPU
 the report shows the batches training will actually see.
 
     from forebay.tools.plan_report import compare, DEFAULT_STRATEGIES
-    compare(pipe, DEFAULT_STRATEGIES, epochs=3, out="plan_report.html")
+    compare(pipe, DEFAULT_STRATEGIES, epochs=3, html_path="plan_report.html")
 
-    python -m forebay.tools.plan_report URI [--batch 256] [--epochs 3] [--out plan_report.html]
+    python -m forebay.tools.plan_report DATASET_DIR [--batch 256] [--epochs 3] [--html-path plan_report.html]
         [--endpoint URL] [--latency-ms 25] [--bandwidth-gbps 1] [--concurrency 64]
         [--decode-ms 0.8 --decode-threads 10]
 
@@ -351,7 +351,7 @@ def _apply(pipe: "Pipeline", overrides: Mapping[str, Any]) -> "Pipeline":
 
 
 def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None = None, *, epochs: int = 3,
-            out: str = "plan_report.html", storage: StorageModel | None = None,
+            html_path: str = "plan_report.html", storage: StorageModel | None = None,
             decode_ms_per_sample: float | None = None, decode_threads: int = 1,
             heatmaps: Sequence[str] | None = None, title: str | None = None,
             theme_toggle: bool = True) -> dict[str, dict[str, Any]]:
@@ -362,7 +362,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
         strategies: Each strategy's name mapped to its `Plan` overrides, such as `{"shuffle": forebay.Runs(64)}` or
             `{"window": forebay.StorageWindow(reuse=4), "rule": forebay.Distinct()}`. `None` uses `DEFAULT_STRATEGIES`.
         epochs: The epochs to plan.
-        out: The path of the HTML report.
+        html_path: The path of the HTML report.
         storage: The storage model for `PlanView.estimate`. `None` uses the defaults for the source.
         decode_ms_per_sample: The decode time per sample, for the estimate. `None` leaves decoding unmodelled.
         decode_threads: The decode threads that share the per-sample cost.
@@ -414,7 +414,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
         heat = tuple(h for h in dict.fromkeys(names) if h)
     epoch_steps = [spe] * epochs
     model = rows[0]["model"]
-    src = pipe.plan.dataset.uri
+    src = pipe.plan.dataset._root
     best = max(rows, key=lambda r: r["sps"] if r["div"]["diversity"] >= 0.95 else -1)
     title = title or f"Sampling strategies for {src.rstrip('/').split('/')[-1]}"
     tiles = [("Images", f"{n:,}"), ("Labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
@@ -484,7 +484,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
 <dt>Coverage</dt><dd>The share of images used at least once in each full epoch.</dd>
 </dl>
 <div id="tip" role="tooltip"></div></div><script>{JS}</script></body></html>"""
-    with open(out, "w") as f:
+    with open(html_path, "w") as f:
         f.write(doc)
     summary = {r["name"]: {k: (v if not isinstance(v, np.ndarray) else None) for k, v in r["div"].items()
                            if k not in ("distinct_per_step", "step")} | {"samples_per_s": r["sps"], "binding": r["binding"],
@@ -497,10 +497,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     import forebay
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("uri")
+    ap.add_argument("dataset_dir")
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--epochs", type=int, default=3)
-    ap.add_argument("--out", default="plan_report.html")
+    ap.add_argument("--html-path", default="plan_report.html")
     ap.add_argument("--endpoint", default=None)
     ap.add_argument("--latency-ms", type=float, default=None)
     ap.add_argument("--bandwidth-gbps", type=float, default=None)
@@ -508,14 +508,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-ms", type=float, default=None)
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
-    plan = forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), global_batch_size=a.batch)
+    plan = forebay.Plan(forebay.Dataset(a.dataset_dir, endpoint=a.endpoint), global_batch_size=a.batch)
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
-    res = compare(pipe, epochs=a.epochs, out=a.out, storage=storage, decode_ms_per_sample=a.decode_ms,
+    res = compare(pipe, epochs=a.epochs, html_path=a.html_path, storage=storage, decode_ms_per_sample=a.decode_ms,
                   decode_threads=a.decode_threads)
     print(json.dumps({k: {kk: vv for kk, vv in v.items() if not isinstance(vv, float) or math.isfinite(vv)}
                       for k, v in res.items()}, indent=1, default=str)[:2000])
-    print(f"-> {a.out}")
+    print(f"-> {a.html_path}")
 
 
 if __name__ == "__main__":

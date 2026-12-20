@@ -21,7 +21,7 @@ rows = {
 forebay.index.table(
     "data/sized",
     rows,
-    files={
+    file_columns={
         "image": forebay.index.File(),
         "other": forebay.index.File(),
         "same": forebay.index.File(),

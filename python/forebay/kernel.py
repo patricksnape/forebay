@@ -532,7 +532,7 @@ class Kernel:
         """The kernel function's name."""
         return self.fn.split(":")[1] if isinstance(self.fn, str) else str(getattr(self.fn, "__name__", "kernel"))
 
-    def compile(self, dtypes: Mapping[str, str], arch: int, into: str | None = None, ptx_only: bool = False) -> Compiled:
+    def compile(self, dtypes: Mapping[str, str], arch: int, bundle_dir: str | None = None, ptx_only: bool = False) -> Compiled:
         """Compile (or load) the variant for these column dtypes.
 
         The variant comes from the kernel cache, else it is compiled by Triton
@@ -541,7 +541,7 @@ class Kernel:
         Args:
             dtypes: `{column: dtype name}`.
             arch: The GPU architecture, 10 x compute capability (`86` for 8.6).
-            into: A bundle directory to write the variant into.
+            bundle_dir: A bundle directory to write the variant into.
             ptx_only: Produce PTX only, no cubin.
 
         Returns:
@@ -562,7 +562,7 @@ class Kernel:
                     raise ValueError(f"kernel {self.fn_name()}: bind every parameter by name "
                                      f"(missing {missing}, unknown {extra})")
         return compile_fn(self.function, self.fn_name(), sig, dict(self.constexprs), self.num_warps, int(arch),
-                          self.source_sha256(), self.variant(dtypes), into, ptx_only)
+                          self.source_sha256(), self.variant(dtypes), bundle_dir, ptx_only)
 
 
 def _out_dtype(o: Out, dtypes: Mapping[str, str]) -> str:

@@ -17,7 +17,7 @@ def _ds(tmp_path, labels, name="ds"):
         paths.append(str(p))
     out = str(tmp_path / name)
     os.makedirs(out, exist_ok=True)
-    forebay.index.table(out, {"blob": paths, "label": labels}, files={"blob": forebay.index.File()})
+    forebay.index.table(out, {"blob": paths, "label": labels}, file_columns={"blob": forebay.index.File()})
     return forebay.Dataset(out)
 
 
@@ -63,7 +63,7 @@ def test_working_set_is_cached_and_invalidated(tmp_path, monkeypatch):
     # Re-index with other labels: the manifest changed, so the plan compiles again.
     time.sleep(0.01)
     ds2 = _ds(tmp_path, [(i + 1) % 4 for i in range(64)])
-    assert ds2.uri == ds.uri
+    assert ds2.dataset_dir == ds.dataset_dir
     second = _rows(forebay.Plan(ds2, global_batch_size=8, seed=0, where="label == 1", weights=forebay.Balance("label")))
     assert calls and second == [i for i in range(64) if (i + 1) % 4 == 1] != first
     assert len(os.listdir(_working.CACHE_DIR)) == 2

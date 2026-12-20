@@ -23,7 +23,9 @@ Image.fromarray(np.zeros((8, 8, 3), np.uint8)).save(
 layout = forebay.index.Template(
     "{class}/{session}/{frame:d}.jpg", label="class"
 )
-forebay.index.files("data/tpl-train", "data/tpl/train/**/*.jpg", path=layout)
+forebay.index.files(
+    "data/tpl-train", "data/tpl/train/**/*.jpg", fields_from_path=layout
+)
 train = forebay.Dataset("data/tpl-train")
 for r in (0, 1):
     print({k: train[r][k] for k in ("class", "session", "frame", "label")})
@@ -32,7 +34,9 @@ for r in (0, 1):
 val_layout = forebay.index.Template(
     "{class}/{session}/{frame:d}.jpg", label="class", classes=train.classes
 )
-forebay.index.files("data/tpl-val", "data/tpl/val/**/*.jpg", path=val_layout)
+forebay.index.files(
+    "data/tpl-val", "data/tpl/val/**/*.jpg", fields_from_path=val_layout
+)
 print(
     "classes:",
     train.classes,

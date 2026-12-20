@@ -30,4 +30,6 @@ for i in range(120):
         check=True,
     )
     rows.append({"audio": path, "duration": seconds})
-forebay.index.table("data/asr", rows, files={"audio": forebay.index.File()})
+forebay.index.table(
+    "data/asr", rows, file_columns={"audio": forebay.index.File()}
+)

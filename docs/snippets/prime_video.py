@@ -4,7 +4,7 @@ forebay.index.files(
     "data/vid-src",
     "data/videos/*/*.mp4",
     column="video",
-    path=forebay.index.PARENT,
+    fields_from_path=forebay.index.PARENT,
 )
 src = forebay.Dataset("data/vid-src")
 clips = forebay.Clips(frames=8, column="video")

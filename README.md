@@ -94,7 +94,7 @@ Index a folder of images in place, plan an epoch and read a batch:
 ```python
 import forebay
 
-forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
+forebay.index.files("data/ds", "data/images/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)
 dataset = forebay.Dataset("data/ds")
 plan = forebay.Plan(dataset, global_batch_size=64, seed=0)
 pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()).to_numpy()

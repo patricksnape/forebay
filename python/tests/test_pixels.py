@@ -59,7 +59,7 @@ def _dataset(tmp_path, images, ext, write):
     for i, a in enumerate(images):
         write(d / f"{i:02d}.{ext}", a)
     root = str(tmp_path / "ds")
-    forebay.index.files(root, str(tmp_path / "img" / "**" / f"*.{ext}"), path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(root, str(tmp_path / "img" / "**" / f"*.{ext}"), fields_from_path=forebay.index.IMAGE_FOLDER)
     return root
 
 

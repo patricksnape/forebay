@@ -52,12 +52,12 @@ with targs.main_process_first():
         forebay.index.files(
             "data/hf_train",
             [f for i, f in enumerate(files) if i % 8],
-            path=forebay.index.PARENT,
+            fields_from_path=forebay.index.PARENT,
         )
         forebay.index.files(
             "data/hf_val",
             [f for i, f in enumerate(files) if i % 8 == 0],
-            path=forebay.index.PARENT,
+            fields_from_path=forebay.index.PARENT,
         )
 
 

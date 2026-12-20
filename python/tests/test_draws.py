@@ -24,7 +24,7 @@ def vds(tmp_path_factory):
         paths.append(p)
     out = str(d / "ds")
     forebay.index.table(out, {"media": paths, "label": [0] * 6, "w": [4.0, 1.0, 1.0, 1.0, 1.0, 1.0]},
-                        files={"media": forebay.index.File()})
+                        file_columns={"media": forebay.index.File()})
     return out
 
 

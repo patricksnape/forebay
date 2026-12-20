@@ -96,7 +96,7 @@ def _image_ds(root: Path) -> forebay.Dataset:
         h, w = 24 + 2 * (i % 4), 32 + 4 * (i % 3)
         Image.fromarray(rng.integers(0, 256, (h, w, 3), dtype=np.uint8)).save(d / f"{i:02d}.png")
     return forebay.index.files(str(root / "ds"), str(root / "img/**/*.png"),
-                               path=forebay.index.IMAGE_FOLDER).dataset
+                               fields_from_path=forebay.index.IMAGE_FOLDER).dataset
 
 
 # ----------------------------------------------------------------------------------------------- digests

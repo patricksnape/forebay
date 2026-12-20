@@ -93,8 +93,8 @@ print("deflated zip: == Lance copy (members inflated on read)")
 # Remote shards: indexed with ranged header reads, read with ranged GETs.
 srv3, url3 = serve(root)
 os.makedirs(os.path.join(scratch, "httpman"), exist_ok=True)
-fb.index.shards(url3 + "/", shards=[f"{url3}/shard-{k:03d}.tar" for k in range(4)],
-      out=os.path.join(scratch, "httpman", "_forebay"))
+fb.index.shards(url3 + "/", shard_paths=[f"{url3}/shard-{k:03d}.tar" for k in range(4)],
+                manifest_dir=os.path.join(scratch, "httpman"))
 srv4, url4 = serve(os.path.join(scratch, "httpman"))  # the remote-built manifest, served apart
 import filecmp  # noqa: E402
 

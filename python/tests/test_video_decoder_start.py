@@ -18,7 +18,7 @@ def test_a_session_without_device_memory_reports_why(tmp_path):
     v = tmp_path / "0.mp4"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=64x48:rate=10",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(v)], check=True)
-    fb.index.table(str(tmp_path / "ds"), {"media": [str(v)], "label": [0]}, files={"media": fb.index.File()})
+    fb.index.table(str(tmp_path / "ds"), {"media": [str(v)], "label": [0]}, file_columns={"media": fb.index.File()})
     # (a clip of 600 frames at 4096^2: each session's zero clip alone is 28 GiB)
     pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=1, seed=0, units=fb.Clips(frames=600, fps=10)),
                        fb.Video(decode=fb.VideoDecode.NVDEC)).transform(fb.Resize((4096, 4096)))

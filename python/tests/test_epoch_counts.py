@@ -33,7 +33,7 @@ def audio(tmp_path_factory: pytest.TempPathFactory) -> str:
             w.writeframes(x.tobytes())
         paths.append(str(d / f"{i:02d}.wav"))
     forebay.index.table(str(d / "ds"), {"audio": paths, "duration": SECONDS, "label": list(range(12))},
-                        files={"audio": forebay.index.File()})
+                        file_columns={"audio": forebay.index.File()})
     return str(d / "ds")
 
 
@@ -45,7 +45,7 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
         Image.new("RGB", (8, 8), (i, i, i)).save(d / f"{i}.png")
         paths.append(str(d / f"{i}.png"))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [i % 3 for i in range(30)]},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     return str(d / "ds")
 
 

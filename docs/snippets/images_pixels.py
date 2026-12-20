@@ -13,7 +13,9 @@ for i in range(16):
         f"data/scans/a/{i:02d}.png"
     )
 forebay.index.files(
-    "data/scans_ds", "data/scans/**/*.png", path=forebay.index.IMAGE_FOLDER
+    "data/scans_ds",
+    "data/scans/**/*.png",
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
 
 plan = forebay.Plan(

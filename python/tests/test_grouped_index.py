@@ -77,5 +77,5 @@ def test_blob_bytes_counts_every_row(tmp_path, monkeypatch):
         p = tmp_path / f"f{i}.bin"
         p.write_bytes(b"x" * (100 * i + 3))
         paths.append(str(p))
-    forebay.index.table(str(tmp_path / "t"), {"x": paths, "label": list(range(5))}, files={"x": forebay.index.File()})
+    forebay.index.table(str(tmp_path / "t"), {"x": paths, "label": list(range(5))}, file_columns={"x": forebay.index.File()})
     assert M.blob_bytes(str(tmp_path / "t" / "_forebay")) == sum(100 * i + 3 for i in range(5))

@@ -205,7 +205,7 @@ def make_data(data: Path, images: Path) -> None:
             seconds.append(k / 16000)
         forebay.index.table(str(data / "audio" / "ds"), {"audio": paths, "duration": seconds,
                                                           "label": [i % 10 for i in range(2000)]},
-                            files={"audio": forebay.index.File()})
+                            file_columns={"audio": forebay.index.File()})
     if not (data / "audio-replace" / "ds" / "_forebay").exists():
         # (the audio clips in place, every 50th replaced by a file of the same size that does not decode)
         import wave
@@ -223,7 +223,7 @@ def make_data(data: Path, images: Path) -> None:
             paths.append(str(p))
         forebay.index.table(str(data / "audio-replace" / "ds"), {"audio": paths, "duration": seconds,
                                                                   "label": [i % 10 for i in range(2000)]},
-                            files={"audio": forebay.index.File()})
+                            file_columns={"audio": forebay.index.File()})
     if not (data / "volumes" / "_forebay").exists():
         # (32 int16 volumes of 128^3, smooth values and a labelled sphere, in chunks of 32^3; about 130 MB raw)
         from forebay.tools.ingest_volumes import ingest
@@ -238,7 +238,7 @@ def make_data(data: Path, images: Path) -> None:
 
         ingest(str(data / "volumes"), volumes(), chunk=32, verbose=False)
     if not (data / "image" / "_forebay").exists():
-        forebay.index.files(str(data / "image"), str(images / "**" / "*.JPEG"), path=forebay.index.IMAGE_FOLDER)
+        forebay.index.files(str(data / "image"), str(images / "**" / "*.JPEG"), fields_from_path=forebay.index.IMAGE_FOLDER)
     if not (data / "image-tensor" / "ds" / "_forebay").exists():
         # (the image folder's files in place, each with a float32 (16,) tensor in a file of its own)
         jpegs = sorted(str(p) for p in images.glob("**/*.JPEG"))
@@ -249,7 +249,7 @@ def make_data(data: Path, images: Path) -> None:
             t.write_bytes(np.full(16, i, np.float32).tobytes())
             ts.append(str(t))
         forebay.index.table(str(data / "image-tensor" / "ds"), {"image": jpegs, "t": ts},
-                            files={"image": forebay.index.File(), "t": forebay.index.File()})
+                            file_columns={"image": forebay.index.File(), "t": forebay.index.File()})
     _make_decoded(data)
     _make_video(data)
     _make_images(data, images)
@@ -337,11 +337,11 @@ def _make_images(data: Path, images: Path) -> None:
         # (the image folder's files in place, each labelled by its class directory: 10 classes)
         forebay.index.table(str(data / "image-labelled"), {"image": [str(p) for p in jpegs],
                                                            "label": [classes.index(p.parent.name) for p in jpegs]},
-                            files={"image": forebay.index.File()})
+                            file_columns={"image": forebay.index.File()})
     if not (data / "pack" / "images.idx").exists():
         # (the image folder's JPEGs back to back in images.pack, in a random order fixed by the seed; the pack's
         # root is the directory of the class directories)
-        writer.build_pack(str(jpegs[0].parent.parent), str(data / "pack"), 0)
+        writer.build_pack(str(data / "pack"), str(jpegs[0].parent.parent), 0)
 
 
 def _make_failing(data: Path, images: Path) -> None:
@@ -369,7 +369,7 @@ def _make_failing(data: Path, images: Path) -> None:
             paths.append(str(p))
         labels = [classes.index(p.parent.name) for p in jpegs]
         forebay.index.table(str(data / "image-replace" / "ds"), {"image": paths, "label": labels},
-                            files={"image": forebay.index.File()})
+                            file_columns={"image": forebay.index.File()})
     if not (data / "tensor-replace" / "ds" / "_forebay").exists():
         # (a float32 (16,) tensor per file, one file per image of the folder, every 100th file 4 bytes short)
         (data / "tensor-replace" / "t").mkdir(parents=True, exist_ok=True)
@@ -379,7 +379,7 @@ def _make_failing(data: Path, images: Path) -> None:
             v = np.full(16, i, np.float32).tobytes()
             t.write_bytes(v[:-4] if i % 100 == 37 else v)
             ts.append(str(t))
-        forebay.index.table(str(data / "tensor-replace" / "ds"), {"t": ts}, files={"t": forebay.index.File()})
+        forebay.index.table(str(data / "tensor-replace" / "ds"), {"t": ts}, file_columns={"t": forebay.index.File()})
     if not (data / "npy-rows-replace" / "_forebay").exists():
         # (16384 rows of npy's arrays, every 100th blob cut by 4 bytes: not whole rows)
         from forebay.kinds import Kind

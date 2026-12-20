@@ -23,13 +23,13 @@ BLOCK = 1024
 SCALE = {DType.UINT8: 1.0 / 255.0, DType.UINT16: 1.0 / 65535.0, DType.FLOAT32: 1.0}
 
 
-def kernels(column: str, scale: float, out: str = "y") -> list[K.Kernel]:
+def kernels(column: str, scale: float, key: str = "y") -> list[K.Kernel]:
     """Build the normalisation of `column` as a `forebay.Kernel` declaration, prebuilt into the wheel.
 
     Args:
         column: The image column, `[B, C, H, W]` uint8 / uint16 / float32.
         scale: The factor that takes the column's samples to `[0, 1]`.
-        out: The output column, float32 of the same shape.
+        key: The output column, float32 of the same shape.
 
     Returns:
         The one kernel, reading the per-channel tables `_mean` and `_istd` (float32 `[C]`).
@@ -40,7 +40,7 @@ def kernels(column: str, scale: float, out: str = "y") -> list[K.Kernel]:
     hw = K.dim(column, 2) * K.dim(column, 3)
     return [K.Kernel(
         "forebay.kernels.image:pixel_normalize",
-        args={"x": K.In(column), "out": K.Out(out, DType.FLOAT32, K.like(column)),
+        args={"x": K.In(column), "out": K.Out(key, DType.FLOAT32, K.like(column)),
               "mean": K.In("_mean", DType.FLOAT32), "istd": K.In("_istd", DType.FLOAT32),
               "C": C, "HW": hw, "SCALE": float(scale)},
         grid=(B * C, K.cdiv(hw, BLOCK)), constexprs={"BLOCK": BLOCK}, name=K.Name("pixel_normalize", column),

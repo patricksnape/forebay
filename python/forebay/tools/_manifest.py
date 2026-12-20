@@ -666,7 +666,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None, tmpdir: str | None = None,
+                   group_rows: int | None = None, temp_dir: str | None = None,
                    carry: "str | None | bool" = True, carry_endpoint: str | None = None,
                    categories: Sequence[str] = (), texts: Sequence[str] = (),
                    extra: Mapping[str, bytes] | None = None) -> "Staged":
@@ -676,7 +676,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     {column: list} (ints, floats, strings); objects: store-relative names. Published to `out`, else
     <dataset>/_forebay (s3: written to the bucket; http datasets need `out`, then serve it there).
     The penstock is staged on local disk: `_forebay/staging/<random>.penstock` for a local dataset, else in
-    `tmpdir` (default: the system temp directory). Readers see the old version until `publish`.
+    `temp_dir` (default: the system temp directory). Readers see the old version until `publish`.
 
     `carry`: the version whose kind corrections and annotation sets the new version keeps (see
     `forebay.annotations.carried`): `True` (the default) carries those of the output's current version, if any; a
@@ -737,7 +737,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         work = os.path.join(split(base)[2], "staging")
         os.makedirs(work, exist_ok=True)
     else:
-        work = tempfile.mkdtemp(prefix="forebay-staged-", dir=tmpdir)
+        work = tempfile.mkdtemp(prefix="forebay-staged-", dir=temp_dir)
     path = _slashes_local(os.path.join(work, f"{os.urandom(8).hex()}.penstock"))
     with open(path, "wb") as f:
         f.write(_forebay.penstock_encode(list(members.items())))

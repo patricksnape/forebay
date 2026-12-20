@@ -14,7 +14,7 @@ def ds(tmp_path):
         p = tmp_path / f"{i:03d}.bin"
         p.write_bytes(bytes([i % 256]) * 8)
         rows.append({"blob": str(p), "label": i % 4, "group": i % 20})
-    fb.index.table(str(tmp_path / "ds"), rows, files={"blob": fb.index.File()})
+    fb.index.table(str(tmp_path / "ds"), rows, file_columns={"blob": fb.index.File()})
     return str(tmp_path / "ds")
 
 

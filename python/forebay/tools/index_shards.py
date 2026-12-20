@@ -3,21 +3,21 @@
 Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard list);
 indexing reads only headers, with ranged reads.
 
-    python -m forebay.tools.index_shards ROOT [--pattern '*.tar'] [--image-ext jpg,jpeg,png,webp]
-    forebay.index.shards(ROOT, pattern="*.tar")
+    python -m forebay.tools.index_shards SHARDS_DIR [--pattern '*.tar'] [--image-ext jpg,jpeg,png,webp]
+    forebay.index.shards(SHARDS_DIR, pattern="*.tar")
 
-Every shard under ROOT matching `pattern` (recursive) is scanned once for its members' byte ranges;
+Every shard under SHARDS_DIR matching `pattern` (recursive) is scanned once for its members' byte ranges;
 members group into samples by key within their shard (the member path up to the first '.' of its file
-name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same key in two shards is two samples. The manifest (ROOT/_forebay) points straight
-into the shards, so any lane reads them with ranged reads (local, s3:// or http(s):// once ROOT is
-uploaded or served as is; the object paths are rebased onto the dataset URI):
-- image members (--image-ext) -> blob column `image` (the image lane's), other binary members ->
+name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same key in two shards is two samples. The manifest (SHARDS_DIR/_forebay, or
+MANIFEST_DIR/_forebay) points straight into the shards, so any source reads them with ranged reads (local, s3:// or
+http(s):// once SHARDS_DIR is uploaded or served as is; the object paths are rebased onto the dataset's directory):
+- image members (--image-ext) -> blob column `image` (`forebay.Image`'s), other binary members ->
   a blob column per extension (e.g. `npy`, `seg.png`), readable by forebay.Bytes / forebay.Python / forebay.Tensor;
 - `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members
   (--text-ext) -> string scalar columns named by extension; `key` = the sample key, `shard` = its shard and
   `source` = `<shard>#<key>`, unique across the dataset.
 Zip members stored uncompressed are byte ranges (zero copy). Deflated members (zip's default) get a
-virtual object (`<zip>#deflate@<offset>+<length>`): lanes inflate them on read (forebay_io
+virtual object (`<zip>#deflate@<offset>+<length>`): sources inflate them on read (forebay_io
 InflateTransport), so they cost one inflate per read instead of none; `zip -0` avoids it. Other
 compression methods (bzip2, lzma) are refused.
 """
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import Indexed, written_to
 from forebay.tools._template import Template
 from forebay._paths import location
 
@@ -100,27 +100,30 @@ def _shards(root: str, pattern: str, shards: Sequence[str] | None, endpoint: str
         r = M.split(root)[2]
         return sorted(str(p) for p in Path(r).rglob(pattern) if p.is_file() and "_forebay" not in p.parts)
     if scheme in ("http", "https"):
-        raise ValueError("http(s) roots cannot be listed: pass shards=[...] (paths or URLs)")
+        raise ValueError("an http(s) shards_dir cannot be listed: pass shard_paths=[...] (paths or URLs)")
     return [u for u, _ in M.list_files(root.rstrip("/") + "/**/" + pattern, endpoint) if "/_forebay/" not in u]
 
 
-def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT, text_ext: Collection[str] = TEXT_EXT,
-          out: str | None = None, shards: Sequence[str] | None = None, endpoint: str | None = None,
-          key: Template | None = None) -> Indexed:
-    """Scan ROOT's shards with ranged reads and write the manifest (ROOT/_forebay, or `out`).
+def index(shards_dir: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT,
+          text_ext: Collection[str] = TEXT_EXT, manifest_dir: str | None = None, shard_paths: Sequence[str] | None = None,
+          endpoint: str | None = None, key: Template | None = None) -> Indexed:
+    """Scan the shards in `shards_dir` with ranged reads and write the manifest (to `manifest_dir`).
 
-    `key`: fields to read from each sample key (`forebay.index.Template`, matched against the whole key, e.g.
-    `"{split}/{id}"`), added as columns.
+    `shards_dir`: the directory, `s3://` or `http(s)://` prefix the shards are in. `manifest_dir`: where the manifest
+    goes, `None` for `shards_dir`. `shard_paths`: the shards, as paths or URLs (relative ones start from
+    `shards_dir`), in place of listing `shards_dir` by `pattern`. `key`: fields to read from each sample key
+    (`forebay.index.Template`, matched against the whole key, e.g. `"{split}/{id}"`), added as columns.
 
-    Shards: local, s3://; http(s):// with an explicit `shards` list.
+    Shards: local, s3://; http(s):// with an explicit `shard_paths` list.
     Reads headers only, read ahead.
     `image_ext` lists the extensions read as the `image` column, whichever a sample has (some samples JPEG, others
     PNG); a sample holding two of them (an image and a PNG mask) is an error naming it: pass the image's alone, and
     the others become columns of their own.
     Returns an `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written
     as `.manifest_path`."""
-    root = location(root)
-    uris = _shards(root, pattern, shards, endpoint)
+    root = location(shards_dir)
+    out = written_to(manifest_dir or shards_dir, shards_dir)[1]
+    uris = _shards(root, pattern, shard_paths, endpoint)
     if not uris:
         raise ValueError(f"no shards matching {pattern!r} under {root}")
     M.check_same_store(root, uris)
@@ -203,17 +206,18 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
 
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("root")
+    ap.add_argument("shards_dir")
     ap.add_argument("--pattern", default="*.tar")
     ap.add_argument("--image-ext", default=",".join(IMAGE_EXT))
     ap.add_argument("--text-ext", default=",".join(TEXT_EXT))
-    ap.add_argument("--shards", default=None, help="text file of shard paths / URLs (http roots)")
-    ap.add_argument("--out", default=None)
+    ap.add_argument("--shard-paths", default=None, help="text file of shard paths / URLs (an http shards_dir)")
+    ap.add_argument("--manifest-dir", default=None)
     ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)
-    shards = [x.strip() for x in pathlib.Path(a.shards).read_text().splitlines() if x.strip()] if a.shards else None
-    out = index(a.root, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")), a.out, shards,
-                a.endpoint)
+    shards = ([x.strip() for x in pathlib.Path(a.shard_paths).read_text().splitlines() if x.strip()]
+              if a.shard_paths else None)
+    out = index(a.shards_dir, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")),
+                a.manifest_dir, shards, a.endpoint)
     print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 
 

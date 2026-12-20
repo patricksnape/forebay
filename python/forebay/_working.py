@@ -56,7 +56,7 @@ def _dataset_stamp(ds: Any) -> str | None:
     from forebay.annotations import list_annotations
     from forebay.tools import _manifest as M
 
-    root = ds.uri.rstrip("/") + "/_forebay"
+    root = ds._root.rstrip("/") + "/_forebay"
     ep = getattr(ds, "endpoint", None)
     try:
         meta = M.read_meta(root, ep)
@@ -64,7 +64,7 @@ def _dataset_stamp(ds: Any) -> str | None:
         return None
     files: list[tuple[str, int, int]] = []
     current = M.manifest_path(root, ep)  # (the version's penstock: a new commit is a new name)
-    if "://" not in ds.uri or ds.uri.startswith("file://"):
+    if "://" not in ds._root or ds._root.startswith("file://"):
         for d, names in ((root, (os.path.basename(current),)),):
             for f in names:
                 try:
@@ -79,7 +79,7 @@ def _dataset_stamp(ds: Any) -> str | None:
         except (FileNotFoundError, OSError):
             return None
     anns = sorted((k, tuple(v)) for k, v in list_annotations(ds).items())
-    return repr((ds.uri, current, sorted((k, repr(v)) for k, v in meta.items()), files, anns))
+    return repr((ds._root, current, sorted((k, repr(v)) for k, v in meta.items()), files, anns))
 
 
 def key(plan: Any, units: Any = None) -> str | None:

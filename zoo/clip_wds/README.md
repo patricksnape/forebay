@@ -29,11 +29,11 @@ Gaps found:
   the GPU and CPU resize paths; median PSNR 34.5 -> 35.8 dB). The rest is DCT-scaled decoding.
 
 ## Text in a column instead of tar members
-- Files + a table (csv / parquet / jsonl of path, caption): `index_table(root, "meta.parquet",
-  files={"image": File()})`, then `forebay.Text("caption")`.
+- Files + a table (csv / parquet / jsonl of path, caption): `forebay.index.table(manifest_dir,
+  rows_path="meta.parquet", file_columns={"image": forebay.index.File()})`, then `forebay.Text("caption")`.
 - Lance with an image blob column and a caption column: `forebay.Text("caption")` reads the column from
   the Lance table.
 - Parquet with embedded image bytes (Hugging Face datasets, LAION / DataComp-style tables): not
-  readable as byte ranges, so ingest once: `python -m forebay.tools.ingest_parquet OUT
-  'train-*.parquet' --blob image` (bytes verbatim into a Lance blob column, other columns kept;
+  readable as byte ranges, so ingest once: `python -m forebay.tools.ingest_parquet DATASET_DIR
+  'train-*.parquet' --blob image` (bytes verbatim into a blob column, other columns kept;
   test: tests/test_ingest_parquet.py). All three checked on COCO captions: captions match per row.

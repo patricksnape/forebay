@@ -15,7 +15,7 @@ _FLOAT = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 class Template:
     """How to read a file's fields from its path, such as its class and session.
 
-    The pattern is matched against each file's path below `root`. Each named field becomes a column of the row,
+    The pattern is matched against each file's path below `relative_to_dir`. Each named field becomes a column of the row,
     so the plan can filter, weight and group by it (`Plan(where="session = 's1'")`, `Balance("session")`).
 
     | in the pattern | matches |
@@ -36,13 +36,13 @@ class Template:
             `ImageFolder` gives them. Codes follow `classes`, else the sorted names.
         classes: The class names in code order, for example another split's (`forebay.Dataset(train).classes`), so
             a validation split's codes match training's. A name outside them raises an error.
-        root: What paths are relative to. `None` uses the glob's fixed prefix, or the common directory of a list of
-            paths. `""`: the whole path.
+        relative_to_dir: The directory paths are matched relative to. `None` uses the glob's fixed prefix, or the
+            common directory of a list of paths. `""`: the whole path.
     """
     pattern: str
     label: str | None = None
     classes: Sequence[str] | None = None
-    root: str | None = None
+    relative_to_dir: str | None = None
     _regex: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _kinds: dict[str, str] = field(init=False, repr=False, compare=False)
 
@@ -91,17 +91,18 @@ class Template:
         return (["class"] if self.label is not None else []) + [
             k for k, kind in self._kinds.items() if kind == "str" and k != self.label]
 
-    def columns(self, paths: Sequence[str], root: str, keys: bool = False) -> dict[str, list[Any]]:
-        """Return the fields of `paths` (relative to `root`, or this template's own root) as columns.
+    def columns(self, paths: Sequence[str], relative_to_dir: str, keys: bool = False) -> dict[str, list[Any]]:
+        """Return the fields of `paths` (relative to `relative_to_dir`, or this template's own) as columns.
 
         Args:
             paths: The files' paths or URLs (local paths are taken absolute, as `canonical` gives them).
-            root: The default root (the glob's prefix, or the paths' common directory).
-            keys: The paths are keys inside shards, not files: the root is taken as written, not made absolute.
+            relative_to_dir: The default directory (the glob's prefix, or the paths' common directory).
+            keys: The paths are keys inside shards, not files: the directory is taken as written, not made
+                absolute.
 
         Raises:
             ValueError: A path does not match, or a label is outside `classes`."""
-        base = root if self.root is None else self.root
+        base = relative_to_dir if self.relative_to_dir is None else self.relative_to_dir
         # (a directory: "" matches whole paths; a root matches the paths in it, by whole components)
         base = (base if keys else canonical(base)).rstrip("/") + "/" if base else ""
         values: dict[str, list[Any]] = {k: [] for k in self._kinds}
@@ -120,12 +121,13 @@ class Template:
                 v = m.group(k)
                 values[k].append(int(v) if kind == "int" else float(v) if kind == "float" else v)
         if outside:
-            raise ValueError(f"Template({self.pattern!r}): {len(outside)} of {len(paths)} paths are not in the root "
-                             f"{base!r}, for example {outside[:3]}; pass the directory they are in as root=")
+            raise ValueError(f"Template({self.pattern!r}): {len(outside)} of {len(paths)} paths are not in "
+                             f"{base!r}, for example {outside[:3]}; pass the directory they are in as "
+                             "relative_to_dir=")
         if bad:
             where = f"below {base!r}" if base else "(whole paths)"
             raise ValueError(f"Template({self.pattern!r}): {len(bad)} of {len(paths)} paths {where} do not match, "
-                             f"for example {bad[:3]}; pass root= if the paths are relative to another directory")
+                             f"for example {bad[:3]}; pass relative_to_dir= if the paths are relative to another directory")
         if self.label is None:
             return values
         names = values.pop(self.label)
@@ -165,5 +167,5 @@ def glob_root(pattern: str) -> str:
 IMAGE_FOLDER = Template("{class}/**", label="class")
 """torchvision's `ImageFolder` layout: the class is the first directory below the root, at any depth below it."""
 
-PARENT = Template("**/{class}/{_}", label="class", root="")
+PARENT = Template("**/{class}/{_}", label="class", relative_to_dir="")
 """Each file's class is the directory it sits in, wherever that is."""

@@ -35,7 +35,7 @@ def root(tmp_path_factory):
             Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=90)
     out = str(tmp / "ds")
     os.makedirs(out)
-    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), path=fb.index.PARENT)
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), fields_from_path=fb.index.PARENT)
     return out
 
 
@@ -232,7 +232,7 @@ def test_cpu_normalize_map(tmp_path):
         import numpy as np
         import forebay as fb
         os.chdir({str(tmp_path)!r})
-        fb.index.files("data/ds", "data/images/**/*.jpg", path=fb.index.PARENT)
+        fb.index.files("data/ds", "data/images/**/*.jpg", fields_from_path=fb.index.PARENT)
         plan = fb.Plan(fb.Dataset("data/ds"), global_batch_size=64, seed=0)
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255
@@ -298,7 +298,7 @@ def sized(tmp_path_factory):
         hs.append(h)
     out = str(tmp / "ds")
     fb.index.table(out, {"image": paths, "label": [i % 3 for i in range(48)], "width": ws, "height": hs},
-                files={"image": fb.index.File()})
+                file_columns={"image": fb.index.File()})
     return out
 
 
@@ -332,7 +332,7 @@ def clipds(tmp_path_factory):
     track = [e for e in range(3) for _ in range(20)]
     box = {c: [float(boxes[e][i]) for e in track] for i, c in enumerate(fb.units.box_columns("box"))}
     fb.index.table(out, {"image": frames, "flow": raw, "flowz": fbzc, "track": track, **box},
-                   files={"image": fb.index.File(), "flow": fb.index.File(kind=flow), "flowz": fb.index.File(kind=flowz)})
+                   file_columns={"image": fb.index.File(), "flow": fb.index.File(kind=flow), "flowz": fb.index.File(kind=flowz)})
     return out
 
 

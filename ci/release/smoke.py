@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as d:
         with open(p, "wb") as f:
             f.write(bytes([i]) * 16)
         rows.append({"blob": p, "label": i % 4})
-    forebay.index.table(os.path.join(d, "ds"), rows, files={"blob": forebay.index.File()})
+    forebay.index.table(os.path.join(d, "ds"), rows, file_columns={"blob": forebay.index.File()})
     base = forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8, seed=0, shuffle=forebay.Runs(4)),
                             forebay.Python(lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, columns=["blob"])
                             ).tuned(forebay.Tuning(python=forebay.tuning.Python(threads=2)))

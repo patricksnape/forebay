@@ -85,7 +85,7 @@ def prepare(case, data, store=None):
         return
     rows = range(200) if case == "video" else None
     t = time.monotonic()
-    rep = fb.priming.prime_for(pipe, out, rows=rows, tmpdir=BAKED, verify=8, store=store)
+    rep = fb.priming.prime_for(pipe, out, rows=rows, temp_dir=BAKED, verify=8, store=store)
     bake_s = time.monotonic() - t
     print(rep.text(), flush=True)
     tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)

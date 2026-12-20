@@ -351,7 +351,7 @@ class PipelineStats(TypedDict, total=False):
 class _ViewCommon(TypedDict):
     """The PlanView arguments every lane's plan view shares."""
 
-    source: str
+    dataset_dir: str
     batch: int
     ceiling: Ceiling | None
 
@@ -626,7 +626,7 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
         from forebay.tools import _manifest as M
 
         ep = getattr(source, "endpoint", None)
-        t = _table.read(M.manifest_path(source.uri.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep)
+        t = _table.read(M.manifest_path(source._root.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep)
     except FileNotFoundError:
         return 64
     return int(t["frame_kb"][0]) if "frame_kb" in t else 64
@@ -642,12 +642,12 @@ def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
 
     if source is None:
         raise ValueError("Pixels(channels=None): the pipeline has no dataset to read the first image from")
-    rows, objs, meta = _read_manifest(source.uri, getattr(source, "endpoint", None))
+    rows, objs, meta = _read_manifest(source._root, getattr(source, "endpoint", None))
     if f"{column}.object" not in rows or rows.num_rows == 0:
         raise ValueError(f"Pixels(channels=None): no images in column {column!r} to read the channels from")
-    objs = _objects_at(objs, meta["dataset_uri"], source.uri)
+    objs = _objects_at(objs, meta["dataset_uri"], source._root)
     obj, off, ln = (int(np.asarray(rows[f"{column}.{k}"])[0]) for k in ("object", "offset", "len"))
-    data = _read(_obj_uri(source.uri, objs[obj]), off, ln, getattr(source, "endpoint", None))
+    data = _read(_obj_uri(source._root, objs[obj]), off, ln, getattr(source, "endpoint", None))
     return int(_forebay.image_info(data)[2])
 
 
@@ -689,7 +689,7 @@ class Dataset:
     `forebay.writer`.
 
     Args:
-        uri: A local directory, or `s3://bucket/prefix`.
+        dataset_dir: The dataset's directory: a local directory, or an `s3://bucket/prefix` or `http(s)://` prefix.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
         region: The S3 region.
         kind: `SourceKind.MANIFEST` opens a dataset with a manifest. `SourceKind.FOLDER` opens a plain directory
@@ -698,18 +698,23 @@ class Dataset:
 
     Raises:
         TypeError: `kind` is not a `SourceKind`.
-        ValueError: `uri` is not a local path, `s3://` or `http(s)://`, or `kind` is not supported here.
+        ValueError: `dataset_dir` is not a local path, `s3://` or `http(s)://`, or `kind` is not supported here.
         FileNotFoundError: The local directory does not exist."""
 
-    uri: str
+    dataset_dir: str
     endpoint: str | None = None
     region: str = "us-east-1"
     kind: SourceKind = SourceKind.MANIFEST
 
     def __post_init__(self) -> None:
         SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.MANIFEST, SourceKind.FOLDER))
-        object.__setattr__(self, "uri", location(self.uri))
-        _check_local(self.uri, "Dataset")
+        object.__setattr__(self, "dataset_dir", location(self.dataset_dir))
+        _check_local(self.dataset_dir, "Dataset")
+
+    @property
+    def _root(self) -> str:
+        # (the directory, as `Pack._root`: code that takes either reads this)
+        return self.dataset_dir
 
     def __bool__(self) -> bool:
         """A dataset is always true, even with no rows (`len` reads the manifest)."""
@@ -717,7 +722,7 @@ class Dataset:
 
     def _manifest(self, what: str) -> None:
         if self.kind is SourceKind.FOLDER:
-            raise TypeError(f"Dataset({self.uri!r}, kind=SourceKind.FOLDER).{what}: a folder of videos has no "
+            raise TypeError(f"Dataset({self.dataset_dir!r}, kind=SourceKind.FOLDER).{what}: a folder of videos has no "
                             "manifest until it is indexed; index it with forebay.index.files to count or read its rows")
 
     def __len__(self) -> int:
@@ -766,7 +771,7 @@ class Dataset:
         t = _manifest_scalars(self)
         n = t.num_rows
         if not -n <= row < n:
-            raise IndexError(f"{self.uri}: row {row} out of range for {n} rows")
+            raise IndexError(f"{self.dataset_dir}: row {row} out of range for {n} rows")
         r = row % n
         return {c: (v[r].item() if hasattr(v[r], "item") else v[r]) for c, v in t.items()}
 
@@ -774,7 +779,7 @@ class Dataset:
     def classes(self) -> list[str]:
         """Return the class names in label order: `classes[label]` is the name of label `label`.
 
-        A path template with a label (`forebay.index.files(path=forebay.index.IMAGE_FOLDER)`) records each row's `label` (a code) and `class` (its directory
+        A path template with a label (`forebay.index.files(fields_from_path=forebay.index.IMAGE_FOLDER)`) records each row's `label` (a code) and `class` (its directory
         name), as torchvision's `ImageFolder.classes`.
 
         Raises:
@@ -785,8 +790,8 @@ class Dataset:
         self._manifest("classes")
         t = _manifest_scalars(self)
         if "label" not in t or "class" not in t:
-            raise ValueError(f"{self.uri}: the manifest has no label and class columns (a path template with a label "
-                             "records them: forebay.index.files(..., path=forebay.index.IMAGE_FOLDER))")
+            raise ValueError(f"{self.dataset_dir}: the manifest has no label and class columns (a path template with a label "
+                             "records them: forebay.index.files(..., fields_from_path=forebay.index.IMAGE_FOLDER))")
         names: dict[int, str] = {}
         for code, name in zip(np.asarray(t["label"], np.int64).tolist(), t["class"]):
             names.setdefault(code, str(name))
@@ -800,7 +805,7 @@ class Dataset:
         ZIP compression, so Python's `zipfile` lists and reads them and any Arrow reader opens the tables."""
         from forebay.tools import _manifest as M
 
-        return M.manifest_path(self.uri.rstrip("/") + "/_forebay", self.endpoint)
+        return M.manifest_path(self.dataset_dir.rstrip("/") + "/_forebay", self.endpoint)
 
     def prune(self, keep: int = 1, min_age: datetime.timedelta = datetime.timedelta(days=1),
               dry_run: bool = False) -> list[tuple[str, int]]:
@@ -822,7 +827,7 @@ class Dataset:
             `(uri, bytes)` of each object deleted (or, with `dry_run`, that would be)."""
         from forebay.tools import _manifest as M
 
-        return M.prune(self.uri, keep, min_age.total_seconds(), dry_run, self.endpoint)
+        return M.prune(self.dataset_dir, keep, min_age.total_seconds(), dry_run, self.endpoint)
 
     def sql(self, query: str, *params: str | int | float | bool | None) -> list[dict[str, Any]]:
         """Run a SQL query over the dataset's `labels` table and return the rows as dicts.
@@ -852,23 +857,28 @@ class Pack:
     [`Dataset`][forebay.Dataset].
 
     Args:
-        uri: A local directory, or `s3://bucket/prefix`, that holds `images.pack` and `images.idx`.
+        pack_dir: A local directory, or an `s3://bucket/prefix` or `http(s)://` prefix, that holds `images.pack` and `images.idx`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
         region: The S3 region.
         kind: Always `SourceKind.PACK`.
 
     Raises:
-        ValueError: `uri` is not a local path, `s3://` or `http(s)://`.
+        ValueError: `pack_dir` is not a local path, `s3://` or `http(s)://`.
         FileNotFoundError: The local path does not exist."""
 
-    uri: str
+    pack_dir: str
     endpoint: str | None = None
     region: str = "us-east-1"
     kind: SourceKind = SourceKind.PACK
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "uri", location(self.uri))
-        _check_local(self.uri, "Pack")
+        object.__setattr__(self, "pack_dir", location(self.pack_dir))
+        _check_local(self.pack_dir, "Pack")
+
+    @property
+    def _root(self) -> str:
+        # (the directory, as `Dataset._root`: code that takes either reads this)
+        return self.pack_dir
 
 
 @dataclass(frozen=True)
@@ -918,9 +928,9 @@ class _UnitTable:
 
         if frames < 1:
             raise ValueError(f"UnitTable.chunks(frames={frames}): must be positive")
-        rows, _, _ = _read_manifest(ds.uri, getattr(ds, "endpoint", None))
+        rows, _, _ = _read_manifest(ds._root, getattr(ds, "endpoint", None))
         if "frames" not in rows or "fps" not in rows:
-            raise ValueError(f"{ds.uri}: the manifest has no frames / fps columns (index the videos with "
+            raise ValueError(f"{ds._root}: the manifest has no frames / fps columns (index the videos with "
                              "forebay.index.files to record them)")
         n_frames = np.asarray(rows["frames"], np.int64)
         fps = np.asarray(rows["fps"], float)
@@ -1002,10 +1012,11 @@ def _check_source(source: object) -> None:
     root = getattr(source, "root", None)
     if isinstance(root, (str, os.PathLike)):
         raise TypeError(f"Plan(dataset=): {type(source).__name__} is not a forebay dataset. Index its files once with "
-                        f"forebay.index.files(out, \"{root}/**/*.jpg\", path=forebay.index.IMAGE_FOLDER) and pass "
-                        "forebay.Dataset(out)")
+                        f"forebay.index.files(manifest_dir, \"{root}/**/*.jpg\", fields_from_path=forebay.index.IMAGE_FOLDER) "
+                        "and pass forebay.Dataset(manifest_dir)")
     raise TypeError(f"Plan(dataset=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
-                    "Index the data once with forebay.index (files, shards or records) and pass forebay.Dataset(out)")
+                    "Index the data once with forebay.index (files, shards or records) and pass "
+                    "forebay.Dataset(manifest_dir)")
 
 
 #: Keyword arguments of torch's DataLoader that `Plan` spells differently, and what to pass instead.
@@ -1438,7 +1449,7 @@ class StorageWindow:
             return None
         from forebay.tools.union import _read_manifest
 
-        _, _, meta = _read_manifest(dataset.uri, getattr(dataset, "endpoint", None))
+        _, _, meta = _read_manifest(dataset._root, getattr(dataset, "endpoint", None))
         blobs = [c for c in meta["blob_columns"] if not c.endswith("_index")]
         if self.columns is None:
             return tuple(blobs) or None
@@ -2361,7 +2372,7 @@ class Pipeline:
         kw.update(self._spec_kw())
         if self._tuning is not None:
             kw.update(self._tuning.lane_kw("patches"))
-        return (p.dataset.uri, p.local_batch_size, pa.size), kw
+        return (p.dataset._root, p.local_batch_size, pa.size), kw
 
     def _iter_patches(self, lanes: list[_Lane]) -> _Gen:
         lane, batch_of = self._patch_lane(lanes)
@@ -4695,7 +4706,7 @@ class Pipeline:
             if all(k in v.steps for _, v in views):
                 steps_t[k] = np.sum([np.asarray(v.steps[k], np.int64) for _, v in views], axis=0)
         return PlanView(samples, steps_t, kind=first.kind, shuffle=first.shuffle, epoch_samples=first.epoch_samples,
-                        source=first.source, batch=first.batch, ceiling=first.ceiling)
+                        dataset_dir=first.dataset_dir, batch=first.batch, ceiling=first.ceiling)
 
     def _iter_joined(self, lanes: list[_Lane]) -> _Gen:
         """The engines of a joined route over one plan, as one native join.
@@ -4935,12 +4946,12 @@ class Pipeline:
     def _token_args(self, sources: tuple[NDArray, list[float]] | None = None
                     ) -> tuple[tuple[str, int, int, NDArray, list[float]], _LaneKw]:
         """TokenLane / TokenPlanner arguments of this pipeline."""
-        from forebay.kinds import kinds as kinds_of
+        from forebay.kinds import _kinds_of
 
         tk, p = self._tokens, self.plan
         assert tk is not None
         codes, weights = self._token_sources() if sources is None else sources
-        kinds = kinds_of(p.dataset)
+        kinds = _kinds_of(p.dataset)
         kind = kinds.get(tk.column)
         if kind is None or kind.dtype not in (DType.UINT16, DType.UINT32, DType.INT32):
             raise ValueError(f"forebay: Tokens: column {tk.column!r} is not token ids (index the corpus with "
@@ -4982,7 +4993,7 @@ class Pipeline:
         if fim is not None:
             kw["fim"] = (float(fim.rate), float(fim.spm_rate), int(fim.prefix_id), int(fim.middle_id),
                          int(fim.suffix_id))
-        return (p.dataset.uri, p.local_batch_size, tk.seq_len, codes, weights), kw
+        return (p.dataset._root, p.local_batch_size, tk.seq_len, codes, weights), kw
 
     def _iter_tokens(self, lanes: list[_Lane]) -> _Gen:
         lib = self._lib
@@ -5103,9 +5114,9 @@ class Pipeline:
 
     def _tensor_codecs(self, columns: Iterable[str]) -> dict[str, Codec]:
         """How the dataset stores each column: `Codec.FBZC` for a compressed tensor, else `Codec.RAW`."""
-        from forebay.kinds import kinds as kinds_of
+        from forebay.kinds import _kinds_of
 
-        ks = kinds_of(self.plan.dataset)
+        ks = _kinds_of(self.plan.dataset)
         return {c: Codec.FBZC if c in ks and ks[c].codec is Codec.FBZC else Codec.RAW for c in columns}
 
     def _tensor_args(self) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool, str, bool]]], _LaneKw]:
@@ -5119,7 +5130,7 @@ class Pipeline:
         gpu = {n: self._gpu_decompress(dec, "Tensor(decompress=)") for n, _, _, _, dec in self._tensors
                if codecs[n] is Codec.FBZC}
         kw.update(threads=self._worker_threads(), nvcomp_lib=_nvcomp_path() if any(gpu.values()) else None)
-        return (p.dataset.uri, p.local_batch_size,
+        return (p.dataset._root, p.local_batch_size,
                 [(n, d.value, s, r, codecs[n].value, gpu.get(n, False)) for n, d, s, r, _ in self._tensors]), kw
 
     def _gpu_decompress(self, decompress: Decompress, what: str) -> bool:
@@ -5158,7 +5169,7 @@ class Pipeline:
         kw.update(self._spec_kw())
         if self._tuning is not None:
             kw.update(self._tuning.lane_kw("audio"))
-        return (p.dataset.uri, p.local_batch_size), kw
+        return (p.dataset._root, p.local_batch_size), kw
 
     def _video_args(self) -> tuple[tuple[str, int, int], _LaneKw]:
         """VideoLane / VideoPlanner arguments of this pipeline."""
@@ -5196,7 +5207,7 @@ class Pipeline:
         kw.update(spec)
         if self._tuning is not None:
             kw.update(self._tuning.lane_kw("video"))
-        return (p.dataset.uri, p.local_batch_size, vd.frames), kw
+        return (p.dataset._root, p.local_batch_size, vd.frames), kw
 
     def _feats_arg(self, vd: _Video) -> list[tuple[str, float | None, int, str, list[int]]]:
         """The video lane's tensor columns: (column, rate or None, rows per clip, dtype, row shape)."""
@@ -5391,7 +5402,7 @@ class Pipeline:
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
         kw.update(spec)
-        return (p.dataset.uri, p.local_batch_size), kw
+        return (p.dataset._root, p.local_batch_size), kw
 
     def _resize(self, im: _Image) -> ResizeOn:
         """Where this pipeline's image lane resizes: `im.resize`, AUTO resolved for the pipeline's device."""
@@ -5872,7 +5883,7 @@ class Pipeline:
         samples = {k: a[mine] for k, a in v.items()}
         st = np.unique(samples["step"]) if len(samples["step"]) else np.zeros(0, np.int64)
         per = {"step": st, "samples": np.asarray([int((samples["step"] == t).sum()) for t in st], np.int64)}
-        view = PlanView(samples, per, source=self.plan.dataset.uri, batch=self.plan.local_batch_size,
+        view = PlanView(samples, per, dataset_dir=self.plan.dataset._root, batch=self.plan.local_batch_size,
                         shuffle=self.plan.shuffle, epoch_samples=mp.samples(0), kind=_options.Lane.MEDIA)
         if columns:
             a = self._attributes()
@@ -5923,7 +5934,7 @@ class Pipeline:
         self._shared_window_plan()  # (the preview composes the batches the lanes will: one window plan)
         wire = None if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)").value
         shuf = self.plan.shuffle if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)")
-        common = _ViewCommon(source=self.plan.dataset.uri, batch=self.plan.local_batch_size,
+        common = _ViewCommon(dataset_dir=self.plan.dataset._root, batch=self.plan.local_batch_size,
                              ceiling=self._state.get("ceiling"))
         E = _routing.Engine
         route = self._route()
@@ -6318,11 +6329,11 @@ def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
     from forebay.tools.union import _read_manifest
 
     src = x.plan.dataset if isinstance(x, Pipeline) else x
-    rows, _, _ = _read_manifest(src.uri, getattr(src, "endpoint", None))
+    rows, _, _ = _read_manifest(src._root, getattr(src, "endpoint", None))
     for c in ("source", "id"):
         if c in rows:
             return [str(k) for k in rows[c]]
-    raise ValueError(f"{src.uri}: the manifest has no source or id column (have {list(rows)})")
+    raise ValueError(f"{src._root}: the manifest has no source or id column (have {list(rows)})")
 
 
 def source_rows(x: Pipeline | Dataset | Pack) -> I64:
@@ -6370,7 +6381,7 @@ def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | N
 
 
 @contextlib.contextmanager
-def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generator[None]:
+def trace(trace_path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generator[None]:
     """Record a timeline of the pipelines that run inside the `with` block.
 
     ```python
@@ -6385,7 +6396,7 @@ def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generato
     shows the engine's events without this call.
 
     Args:
-        path: The file to write, in Chrome's trace format.
+        trace_path: The file to write, in Chrome's trace format.
         max_events: The most events to record. Later ones are dropped, with a warning."""
     _forebay.trace_start(max_events)
     _trace.RECORDING[0] = True
@@ -6393,7 +6404,7 @@ def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generato
         yield
     finally:
         _trace.RECORDING[0] = False
-        _, dropped = _forebay.trace_dump(str(path))
+        _, dropped = _forebay.trace_dump(str(trace_path))
         if dropped:
             import warnings
 

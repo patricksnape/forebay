@@ -24,17 +24,17 @@ import numpy as np
 
 from forebay._paths import location
 from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import Indexed, written_to
 
 #: Lance blob v2 descriptor kinds (lance-core `BlobKind`).
 _INLINE, _PACKED, _DEDICATED, _EXTERNAL = 0, 1, 2, 3
 
 
-def storage_options(uri: str, endpoint: str | None = None) -> dict[str, str] | None:
-    """Return the storage options pylance needs for `uri`.
+def storage_options(lance_dir: str, endpoint: str | None = None) -> dict[str, str] | None:
+    """Return the storage options pylance needs for the Lance dataset at `lance_dir`.
 
     They are an S3 `endpoint`, and the process's AWS credentials as forebay's other S3 reads use them."""
-    if not uri.startswith("s3://"):
+    if not lance_dir.startswith("s3://"):
         return None
     opts: dict[str, str] = {}
     if endpoint:
@@ -54,16 +54,17 @@ def _pylance() -> Any:
     return lance
 
 
-def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] | None = None, out: str | None = None,
-          version: int | None = None, endpoint: str | None = None, batch_rows: int = 65536) -> Indexed:
+def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[str] | None = None,
+          manifest_dir: str | None = None, version: int | None = None, endpoint: str | None = None,
+          batch_rows: int = 65536) -> Indexed:
     """Write a forebay manifest for a Lance dataset, which stays where it is.
 
     Args:
-        uri: The Lance dataset (local path or `s3://`).
+        lance_dir: The Lance dataset's directory (a local path or `s3://` prefix).
         blobs: The media columns (default: every blob column and plain binary column).
         columns: The other columns to copy into the manifest (default: every column of numbers, booleans or
             strings, or lists of numbers or strings).
-        out: Where to write the manifest (default: `<uri>/_forebay`).
+        manifest_dir: Where to write the manifest. `None` writes it into `lance_dir`.
         version: The Lance version to index (default: the latest).
         endpoint: The S3 endpoint for an S3-compatible store.
         batch_rows: Rows per scan batch.
@@ -78,7 +79,8 @@ def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] |
     import pyarrow as pa
 
     lance = _pylance()
-    uri = location(uri)
+    uri = location(lance_dir)
+    out = written_to(manifest_dir or lance_dir, lance_dir)[1]
     if "://" not in uri:
         uri = os.path.abspath(uri)
     so = storage_options(uri, endpoint)
@@ -257,7 +259,7 @@ def _metadata(msg: bytes) -> tuple[list[int], int]:
     return offsets, page_table
 
 
-def legacy_binary_ranges(path: str, field_id: int, fields: Sequence[int], endpoint: str | None = None
+def legacy_binary_ranges(data_file_path: str, field_id: int, fields: Sequence[int], endpoint: str | None = None
                          ) -> list[tuple[int, int]]:
     """Every row's `(start, length)` in a legacy (0.x) Lance data file for the plain binary field `field_id`.
 
@@ -267,6 +269,7 @@ def legacy_binary_ranges(path: str, field_id: int, fields: Sequence[int], endpoi
 
     Raises:
         ValueError: The file is not a legacy Lance file, or a range is invalid."""
+    path = data_file_path
     with M.open_ranged(path, endpoint) as f:
         f.seek(0, os.SEEK_END)
         size = f.tell()

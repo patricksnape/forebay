@@ -123,7 +123,7 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
         ValueError: The column is neither."""
     from forebay import _table
     from forebay.annotations import _manifest_scalars
-    from forebay.kinds import kinds
+    from forebay.kinds import _kinds_of
     from forebay.tools import _manifest as M
 
     table = _manifest_scalars(ds, text=False)
@@ -132,11 +132,11 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
         if v.dtype == object:
             return np.asarray([len(x) for x in v], np.int64)
         raise ValueError(f"companions: {column!r} holds one value per row, not one per element")
-    k = kinds(ds).get(column)
+    k = _kinds_of(ds).get(column)
     if k is None or k.dtype is None or not k.shape:
         raise ValueError(f"companions: {column!r} is neither a list column nor a tensor column with a recorded kind")
     endpoint = getattr(ds, "endpoint", None)
-    version = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", endpoint)
+    version = M.manifest_path(ds._root.rstrip("/") + "/_forebay", endpoint)
     rows = M.grouped_locations(version, [column], endpoint) or _table.read(version + "/rows.arrow", endpoint)
     per = np.dtype(k.dtype.value).itemsize * int(np.prod([d for d in k.shape[1:] if d is not None], dtype=np.int64))
     return np.asarray(rows[f"{column}.len"], np.int64) // max(per, 1)

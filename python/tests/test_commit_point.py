@@ -33,10 +33,10 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
         Image.new("RGB", (16, 16), (i, i, i)).save(f)
         images.append(str(f))
     forebay.index.table(str(root / "images"), {"image": images, "label": list(range(12))},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     bad = Path(images[5])
     bad.write_bytes(b"!" * bad.stat().st_size)
-    return text.dataset.uri, str(root / "images")
+    return text.dataset.dataset_dir, str(root / "images")
 
 
 def _tokens(uri: str) -> forebay.Pipeline:

@@ -1,6 +1,6 @@
 """Build a forebay image dataset from an ImageFolder tree (one directory per class).
 
-    python -m forebay.tools.ingest_images OUT_URI ROOT [--seed 0] [--endpoint URL]
+    python -m forebay.tools.ingest_images DATASET_DIR IMAGES_DIR [--seed 0] [--endpoint URL]
 
 Each row keeps the original JPEG bytes verbatim in the media files (`image`; never one object per image) plus
 `label` (class index, sorted directory names), `width`, `height` and `source`; the manifest is written with
@@ -66,20 +66,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     from forebay import writer
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out")
-    ap.add_argument("root")
+    ap.add_argument("dataset_dir")
+    ap.add_argument("images_dir")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
     a = ap.parse_args(argv)
-    classes = sorted(d for d in os.listdir(a.root) if os.path.isdir(os.path.join(a.root, d)))
-    files = [(os.path.join(a.root, c, f), y) for y, c in enumerate(classes)
-             for f in sorted(os.listdir(os.path.join(a.root, c)))]
+    classes = sorted(d for d in os.listdir(a.images_dir) if os.path.isdir(os.path.join(a.images_dir, d)))
+    files = [(os.path.join(a.images_dir, c, f), y) for y, c in enumerate(classes)
+             for f in sorted(os.listdir(os.path.join(a.images_dir, c)))]
     if a.seed >= 0:
         random.Random(a.seed).shuffle(files)
     items = [(i, p, y) for i, (p, y) in enumerate(files)]
-    writer.write(a.out, schema(), batches(items), endpoint=a.endpoint, overwrite=True,
+    writer.write(a.dataset_dir, schema(), batches(items), endpoint=a.endpoint, overwrite=True,
                  builder="forebay.tools.ingest_images")
-    print(f"{len(items)} images, {len(classes)} classes -> {a.out}")
+    print(f"{len(items)} images, {len(classes)} classes -> {a.dataset_dir}")
 
 
 if __name__ == "__main__":

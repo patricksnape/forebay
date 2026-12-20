@@ -49,7 +49,7 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
     (root / "x.bin").write_bytes(b"x")
     rows = _rows()
     rows["media"] = [str(root / "x.bin")] * len(rows["width"])
-    forebay.index.table(str(root / "ds"), rows, files={"media": forebay.index.File()})
+    forebay.index.table(str(root / "ds"), rows, file_columns={"media": forebay.index.File()})
     return str(root / "ds")
 
 
@@ -295,7 +295,7 @@ def test_a_key_without_a_batch_size_raises(ds: str) -> None:
 def test_without_sizes_the_plan_raises(tmp_path: Path) -> None:
     (tmp_path / "x.bin").write_bytes(b"x")
     forebay.index.table(str(tmp_path / "ds"), {"media": [str(tmp_path / "x.bin")]},
-                        files={"media": forebay.index.File()})
+                        file_columns={"media": forebay.index.File()})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2)
     with pytest.raises(ValueError, match="records no sizes"):
         replace(plan, units=forebay.Clips(frames=TIERS), batching=forebay.Buckets(sizes=SIZES, batch=BATCH)).steps()

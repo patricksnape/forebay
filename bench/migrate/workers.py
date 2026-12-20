@@ -541,7 +541,7 @@ def run_prepare(w: Workload) -> dict:
             import shutil
 
             shutil.rmtree(os.path.join(out_dir, "_forebay"))
-        ix = forebay.index.files(out_dir, os.path.join(w.folder, "*/*.jpg"), path=forebay.index.PARENT)
+        ix = forebay.index.files(out_dir, os.path.join(w.folder, "*/*.jpg"), fields_from_path=forebay.index.PARENT)
     else:
         sys.path.insert(0, os.path.join(ZOO, "mnist_from_loader"))
         import forebay_loader

@@ -114,7 +114,7 @@ def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
     """
     from forebay.tools import _manifest as M
 
-    return _version_scalars(M.manifest_path(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds)), _endpoint(ds), text)
+    return _version_scalars(M.manifest_path(ds._root.rstrip("/") + "/_forebay", _endpoint(ds)), _endpoint(ds), text)
 
 
 def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _table.Table:
@@ -135,7 +135,7 @@ def _manifest_version(ds: _Ds) -> int:
     from forebay.tools import _manifest as M
 
     try:
-        return int(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["dataset_version"])
+        return int(M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["dataset_version"])
     except (FileNotFoundError, ValueError):
         return 0
 
@@ -218,8 +218,8 @@ class Annotator:
     interval_kinds: dict[str, AttrKind] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.ds.uri.startswith(("http://", "https://")):
-            raise ValueError(f"{self.ds.uri}: read-only (http): annotate a local or s3:// copy of the manifest")
+        if self.ds._root.startswith(("http://", "https://")):
+            raise ValueError(f"{self.ds._root}: read-only (http): annotate a local or s3:// copy of the manifest")
         self.key, self.keys = row_keys(self.ds, self.key)
         self.index = {k: i for i, k in enumerate(self.keys)}
         if len(self.index) != len(self.keys):
@@ -377,20 +377,20 @@ class Annotator:
             self._set(c, kind, v)
         return self
 
-    def from_coco(self, path: str, prefix: str = "") -> Self:
+    def from_coco(self, json_path: str, prefix: str = "") -> Self:
         """Add columns from a COCO instances JSON.
 
         Per image: `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`). Images are
         matched to rows by file name (`prefix` + file_name, else basename).
 
         Args:
-            path: The COCO instances JSON file.
+            json_path: The COCO instances JSON file.
             prefix: Prepended to each image's `file_name` before matching.
 
         Returns:
             This annotator.
         """
-        with open(path) as f:
+        with open(json_path) as f:
             coco = json.load(f)
         cats = {c["id"]: c["name"] for c in coco.get("categories", [])}
         per: dict[int, list[str]] = {}
@@ -407,19 +407,19 @@ class Annotator:
         return self.from_table({"file": files, "objects": objs, "n_objects": counts}, on="file",
                                columns={"objects": Tags(), "n_objects": Numeric()}, match=Match.BASENAME)
 
-    def from_label_studio(self, path: str, data_key: str | None = None) -> Self:
+    def from_label_studio(self, json_path: str, data_key: str | None = None) -> Self:
         """Add columns from a Label Studio JSON export.
 
         Choices become a `Category`, or `Tags` if several can be chosen. Labels of rectangles and polygons become
         `Tags`. Labels on a timeline become spans.
 
         Args:
-            path: The export file.
+            json_path: The export file.
             data_key: The entry of each task's `data` that holds the file name. `None` uses the first.
 
         Returns:
             This annotator."""
-        with open(path) as f:
+        with open(json_path) as f:
             tasks = json.load(f)
         cols: dict[str, dict[int, list[str]]] = {}
         files: list[str] = []
@@ -460,14 +460,14 @@ class Annotator:
                             match=Match.BASENAME)
         return self
 
-    def from_cvat_video(self, path: str, file: str, fps: float) -> Self:
+    def from_cvat_video(self, xml_path: str, file: str, fps: float) -> Self:
         """Add intervals from a "CVAT for video 1.1" XML for one video.
 
         Each track becomes intervals of its label while visible (`outside=0`), and frame `<tag>`s become
         intervals over runs of consecutive frames.
 
         Args:
-            path: The XML file.
+            xml_path: The XML file.
             file: The video's file name, matched to rows by basename.
             fps: The video's frame rate, to convert frames to seconds.
 
@@ -476,7 +476,7 @@ class Annotator:
         """
         import xml.etree.ElementTree as ET
 
-        root = ET.parse(path).getroot()
+        root = ET.parse(xml_path).getroot()
         ints: dict[str, list[Any]] = {"file": [], "start": [], "end": [], "label": []}
 
         def add(label: str | None, f0: int, f1: int) -> None:
@@ -580,12 +580,12 @@ class Annotator:
             members[prefix + "intervals.arrow"] = _table.encode(it)
         meta: JSON = {
             "format": 1, "name": self.name, "version": version, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "dataset": self.ds.uri, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
+            "dataset": self.ds._root, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
             "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
             "names": names, "interval_columns": {c: k.value for c, k in self.interval_kinds.items()}, "interval_names": inames, "intervals": len(self.intervals),
         }
         members.update({prefix + n: b for n, b in _set_meta_tables(meta).items()})
-        out = M.amend(self.ds.uri.rstrip("/") + "/_forebay", members, ep, remove=[f"{SETS}{self.name}/"])
+        out = M.amend(self.ds._root.rstrip("/") + "/_forebay", members, ep, remove=[f"{SETS}{self.name}/"])
         return f"{out}/{prefix.rstrip('/')}"
 
 
@@ -722,7 +722,7 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
     from forebay import _forebay
     from forebay.tools import _manifest as M
 
-    base = ds.uri.rstrip("/") + "/_forebay"
+    base = ds._root.rstrip("/") + "/_forebay"
     ep = _endpoint(ds)
     out: dict[str, dict[int, str]] = {}
     for v in M.versions(base, ep):
@@ -743,7 +743,7 @@ def set_sizes(ds: _Ds, column: str) -> tuple[NDArray, NDArray] | None:
     from forebay import _forebay
 
     ep = _endpoint(ds)
-    held = {} if ds.uri.startswith(("http://", "https://")) else _set_versions(ds)
+    held = {} if ds._root.startswith(("http://", "https://")) else _set_versions(ds)
     for name, versions in held.items():
         v = max(versions)
         if _forebay.size_columns(column, list(_read_set_meta(f"{versions[v]}/{SETS}{name}/v{v}", ep)["columns"])):
@@ -827,7 +827,7 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
 
     Returns:
         The versions of each set, as `{name: [versions]}`. Always empty for a dataset read over HTTP."""
-    if ds.uri.startswith(("http://", "https://")):
+    if ds._root.startswith(("http://", "https://")):
         return {}  # read-only HTTP datasets: no annotation listing
     return {k: sorted(v) for k, v in sorted(_set_versions(ds).items())}
 
@@ -890,11 +890,11 @@ def _manifest_stamp(ds: _Ds) -> tuple[int, int] | None:
     cache."""
     from forebay.tools import _manifest as M
 
-    if "://" in ds.uri and not ds.uri.startswith("file://"):
+    if "://" in ds._root and not ds._root.startswith("file://"):
         return None
     try:
         # (the current version's penstock: a new commit is a new file)
-        st = os.stat(M.manifest_path(os.path.join(ds.uri.removeprefix("file://"), "_forebay")))
+        st = os.stat(M.manifest_path(os.path.join(ds._root.removeprefix("file://"), "_forebay")))
     except FileNotFoundError:
         return None
     return st.st_size, st.st_mtime_ns
@@ -917,7 +917,7 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
         `(values, kinds, names, stored)`: `stored` holds the number and bool attributes in the dtypes they were
         written with (see `Attributes.stored`).
     """
-    ck = (ds.uri, "__builtin__", _manifest_stamp(ds))
+    ck = (ds._root, "__builtin__", _manifest_stamp(ds))
     if ck in _CACHE:
         cached: _Builtin = _CACHE[ck]
         return cached
@@ -929,7 +929,7 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
     from forebay.tools import _manifest as M
 
     mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
-    declared = set(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"])
+    declared = set(M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"])
     cols = {c: v for c, v in mt.items() if c != "source"}
     for c, col in cols.items():
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf" and c != "id":
@@ -987,9 +987,9 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
     """
     from forebay.tools import _manifest as M
 
-    avail = {} if ds.uri.startswith(("http://", "https://")) else _set_versions(ds)
+    avail = {} if ds._root.startswith(("http://", "https://")) else _set_versions(ds)
     ep = _endpoint(ds)
-    current = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", ep) if avail else ""
+    current = M.manifest_path(ds._root.rstrip("/") + "/_forebay", ep) if avail else ""
     bv, bk, bn, bs = builtin_attributes(ds)
     vals, kinds, names = dict(bv), dict(bk), dict(bn)
     ivals: dict[str, dict[str, Any]] = {}
@@ -1001,7 +1001,7 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
         if v not in held:
             raise ValueError(f"annotation set {name!r} has no version {v} (kept: {sorted(held)})")
         d = f"{held[v]}/{SETS}{name}/v{v}"
-        ck = (ds.uri, current, name, v)
+        ck = (ds._root, current, name, v)
         part: dict[str, Any]
         if ck in _CACHE:
             part = _CACHE[ck]
@@ -1026,7 +1026,7 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
                 pos = {k: i for i, k in enumerate(stored)}
                 missing = [k for k in keys_cache if k not in pos]
                 if missing:
-                    raise ValueError(f"annotation set {name!r} v{v} was built for another version of {ds.uri}: "
+                    raise ValueError(f"annotation set {name!r} v{v} was built for another version of {ds._root}: "
                                      f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate")
                 order = np.array([pos[k] for k in keys_cache])
             part = {"meta": meta, "cols": cols, "order": order}
@@ -1080,7 +1080,7 @@ def dataset_rows(ds: _Ds) -> int:
     from forebay.tools import _manifest as M
 
     try:
-        return int(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["rows"])
+        return int(M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["rows"])
     except FileNotFoundError:
         pass
     return int(_manifest_scalars(ds, text=False).num_rows)

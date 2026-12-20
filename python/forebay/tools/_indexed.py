@@ -29,6 +29,19 @@ class Indexed:
     columns: tuple[str, ...]
 
 
+def written_to(manifest_dir: str, files_dir: str | None) -> tuple[str, str | None]:
+    """The indexers' `(dataset_uri, out)` for a manifest written to `manifest_dir` of files under `files_dir`.
+
+    `dataset_uri` is what relative paths start from and `out` the `_forebay` directory the manifest is published
+    to, `None` when that is the dataset's own (`files_dir` `None` or `manifest_dir`)."""
+    from forebay._paths import location
+
+    if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip("/\\"):
+        return manifest_dir, None
+    sep = "/" if "://" in manifest_dir else os.sep
+    return files_dir, manifest_dir.rstrip("/\\") + sep + "_forebay"
+
+
 def indexed(dataset_uri: str, manifest_path: str, rows: int, columns: tuple[str, ...], out: str | None,
             endpoint: str | None) -> Indexed:
     """The `Indexed` of a manifest published for `dataset_uri` (to `out`, a `_forebay` directory, when given)."""

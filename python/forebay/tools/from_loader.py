@@ -166,7 +166,7 @@ def _samples(loader: Any, mapped: bool, workers: int) -> Iterator[Any]:
         yield from loader
 
 
-def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names: Sequence[str] | None = None,
+def from_loader(dataset_dir: str, loader: Any, schema: Mapping[str, Any], names: Sequence[str] | None = None,
                 key: str | None = None, workers: int = 0, check: int = 8, deterministic: bool = False,
                 overwrite: bool = False) -> Indexed:
     """Write every sample of an existing loader to a forebay dataset, and index it.
@@ -178,7 +178,7 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
     not in the data). Rows are written in the loader's order; a row's key (`id`) is its index, or its `key` value.
 
     Args:
-        dataset_uri: Where to write the dataset (a directory or `s3://` prefix).
+        dataset_dir: Where to write the dataset (a directory or `s3://` prefix).
         loader: The samples.
         schema: Each column's type ([`forebay.writer`](data.md#forebay.writer)): `writer.Tensor(dtype, shape)`,
             `writer.Image()`, `writer.Video(fps=)`, `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`,
@@ -195,7 +195,7 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
             the iterable must split its samples between workers itself.
         check: How many samples the randomness check reads twice. 0: none.
         deterministic: Skip the check (for an iterable that cannot be read twice).
-        overwrite: Replace a dataset already at `dataset_uri`.
+        overwrite: Replace a dataset already at `dataset_dir`.
 
     Returns:
         An `Indexed`: the written dataset as `.dataset`, ready for `forebay.Plan`.
@@ -203,7 +203,7 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
     Raises:
         ValueError: A sample's values differ between two reads, do not match the schema, or the schema has an `id`
             column without `key="id"`."""
-    dataset_uri = location(dataset_uri)
+    dataset_uri = location(dataset_dir)
     if "id" in schema and key != "id":
         raise ValueError("from_loader: the schema's 'id' column would be the rows' keys: pass key='id', or rename it")
     mapped = hasattr(loader, "__len__") and hasattr(loader, "__getitem__")

@@ -38,7 +38,7 @@ for step, batch in itertools.islice(pipe, 2):
 forebay.index.files(
     "data/vds_demo",
     "data/videos/**/*.mp4",
-    path=forebay.index.PARENT,
+    fields_from_path=forebay.index.PARENT,
     column="media",
 )
 indexed = forebay.Dataset("data/vds_demo")

@@ -25,7 +25,7 @@ def test_audio_lane_decodes(tmp_path, ext, codec):
                         "-ar", "48000", "-c:a", codec, p], check=True)
         paths.append(p)
     fb.index.table(str(tmp_path / "ds"), {"audio": paths, "label": [0, 1, 2, 3], "duration": [1, 1, 1, 1]},
-                files={"audio": fb.index.File()})
+                file_columns={"audio": fb.index.File()})
     pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0, units=fb.Spans(seconds=0.5)),
                        fb.Audio(rate=16000))
     it = iter(pipe.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))) if fb.gpu_available() else pipe)
@@ -64,7 +64,7 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
     assert {"1023", "1025"} <= set(durs)  # (the jitter is in the file)
     with av.open(dst) as c:
         ref = np.concatenate([f.to_ndarray() for f in c.decode(audio=0)], axis=1).mean(axis=0)
-    fb.index.table(str(tmp_path / "ds"), {"media": [dst], "label": [0]}, files={"media": fb.index.File()})
+    fb.index.table(str(tmp_path / "ds"), {"media": [dst], "label": [0]}, file_columns={"media": fb.index.File()})
     ds = fb.Dataset(str(tmp_path / "ds"))
     _, keys = fb.annotations.row_keys(ds)
     for f0 in range(20, 40):

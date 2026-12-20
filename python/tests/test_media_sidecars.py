@@ -27,9 +27,9 @@ def test_a_second_index_build_keeps_the_first_manifest_s_indexes(tmp_path):
     _video(a, 2)
     _video(b, 5)
     ds = str(tmp_path / "ds")
-    forebay.index.table(ds, {"media": [str(a), str(b)], "label": [0, 1]}, files={"media": forebay.index.File()})
+    forebay.index.table(ds, {"media": [str(a), str(b)], "label": [0, 1]}, file_columns={"media": forebay.index.File()})
     first = _sidecars(ds)
     assert len(first) == 2
-    forebay.index.table(ds, {"media": [str(b), str(a)], "label": [1, 0]}, files={"media": forebay.index.File()})
+    forebay.index.table(ds, {"media": [str(b), str(a)], "label": [1, 0]}, file_columns={"media": forebay.index.File()})
     # (the first version's files, unchanged; the reordered build found the same indexes under the same names)
     assert _sidecars(ds) == first

@@ -1,6 +1,6 @@
 """Measure this machine's decode and transfer costs for forebay.explain().
 
-    python -m forebay.tools.calibrate [--video FILE ...] [--out ~/.cache/forebay/calibration.json]
+    python -m forebay.tools.calibrate [--video FILE ...] [--json-path ~/.cache/forebay/calibration.json]
 
 explain() estimates gains from per-machine constants. Without a calibration they are the defaults
 fitted on an RTX 2060 SUPER + Ryzen 5 3600; with one (for the same GPU and CPU) they are this
@@ -57,10 +57,10 @@ def machine() -> JSON:
     return {"gpu": gpu, "cpu": cpu, "cores": cores()}
 
 
-def load(path: str = DEFAULT_PATH) -> JSON | None:
+def load(json_path: str = DEFAULT_PATH) -> JSON | None:
     """This machine's calibration, or None (missing, or made on another GPU / CPU)."""
     try:
-        c: JSON = json.loads(pathlib.Path(path).read_text())
+        c: JSON = json.loads(pathlib.Path(json_path).read_text())
     except (OSError, ValueError):
         return None
     m = machine()
@@ -261,7 +261,7 @@ def calibrate(videos: Sequence[str] = ()) -> JSON:
 
 def main() -> None:
     args = sys.argv[1:]
-    out = args[args.index("--out") + 1] if "--out" in args else DEFAULT_PATH
+    out = args[args.index("--json-path") + 1] if "--json-path" in args else DEFAULT_PATH
     videos: list[str] = []
     if "--video" in args:
         i = args.index("--video") + 1

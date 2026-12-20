@@ -27,7 +27,7 @@ def build(coco_dir, lvis_json, out):
                      "orient": "landscape" if w > h else "portrait", "image_id": im["id"]})
         cats.append(sorted(set(by_img[im["id"]])))
     os.makedirs(out, exist_ok=True)
-    forebay.index.table(out, rows, files={"image": forebay.index.File()})
+    forebay.index.table(out, rows, file_columns={"image": forebay.index.File()})
     ann = forebay.annotations.annotate(forebay.Dataset(out), "lvis")
     ann.from_table({"image": [r["image"] for r in rows], "cats": [",".join(map(str, c)) for c in cats]},
                    on="image", columns={"cats": forebay.annotations.Tags()})

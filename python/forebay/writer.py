@@ -194,7 +194,7 @@ class Video:
     # or gop=0.5 (seconds), short_side=320
     spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)
     # re-encodes media, rebuilds its media index
-    forebay.prime(src, out, transcode={"media": spec})
+    forebay.prime(source, dataset_dir, transcode={"media": spec})
     ```
 
     Args:
@@ -520,7 +520,7 @@ class Writer:
     column.
 
     Args:
-        out: The dataset's directory, or an `s3://` prefix.
+        dataset_dir: The dataset's directory, or an `s3://` prefix.
         schema: The type of each column: a NumPy type, `str`, or a type from this module such as
             [`Image`][forebay.writer.Image], [`Tensor`][forebay.writer.Tensor] or
             [`Category`][forebay.writer.Category]. Missing values, given as `None`, are allowed in number and bool
@@ -528,31 +528,31 @@ class Writer:
         endpoint: The URL of an S3-compatible service.
         group_rows: How many rows to store together. Rows of one group can be read in one request.
         file_mb: The target size of each media file, in MiB.
-        overwrite: Replace a dataset that already exists at `out`. Otherwise that is an error.
+        overwrite: Replace a dataset that already exists at `dataset_dir`. Otherwise that is an error.
         builder: A name for the tool that wrote the dataset, kept in the manifest.
         kinds: How to decode each `Blob` column, as `{column: forebay.kinds.Kind}`.
 
     Raises:
-        FileExistsError: `out` already holds a dataset, and `overwrite` is false."""
+        FileExistsError: `dataset_dir` already holds a dataset, and `overwrite` is false."""
 
-    def __init__(self, out: str, schema: Mapping[str, ColumnType], endpoint: str | None = None,
+    def __init__(self, dataset_dir: str, schema: Mapping[str, ColumnType], endpoint: str | None = None,
                  group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
                  builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> None:
         own = [c for c, t in schema.items() if isinstance(t, _LAYOUT_TYPES)]
         if own:
             raise ValueError(f"Writer: {own} are volume or token columns, written in layouts of their own: use "
                              "forebay.index.from_loader")
-        out = location(out)
-        self.out = out if "://" in out else os.path.abspath(out)
+        out = location(dataset_dir)
+        self.dataset_dir = out if "://" in out else os.path.abspath(out)
         self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
         self._schema_blobs = [c for c, t in schema.items() if isinstance(t, _BLOB_TYPES)]
         derived = {c: k for c, t in schema.items() if (k := _kind_of(c, t)) is not None}
         self.kinds = {**derived, **dict(kinds or {})}
         self.schema = dict(schema)
-        if not overwrite and _exists(self.out, endpoint):
-            raise FileExistsError(f"{self.out} already holds a dataset (overwrite=True replaces it)")
-        if "://" not in self.out:
-            os.makedirs(os.path.join(self.out, "data"), exist_ok=True)
+        if not overwrite and _exists(self.dataset_dir, endpoint):
+            raise FileExistsError(f"{self.dataset_dir} already holds a dataset (overwrite=True replaces it)")
+        if "://" not in self.dataset_dir:
+            os.makedirs(os.path.join(self.dataset_dir, "data"), exist_ok=True)
         self._pending: list[list[bytes]] = []  # per row: its blob values
         self._groups: list[list[tuple[list[bytes], bytes, bytes]]] = []  # (per column: the rows' values, offsets, valid)
         self._group_rows: list[int] = []
@@ -666,7 +666,7 @@ class Writer:
         if not self._groups:
             return
         if self.blobs:
-            path = f"{self.out.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
+            path = f"{self.dataset_dir.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
             _, ranges = _forebay.media_write(self.blobs, self._groups, path, self.endpoint)  # (written in Rust)
             for ci, c in enumerate(self.blobs):
                 offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64).tolist()
@@ -686,14 +686,14 @@ class Writer:
         Raises:
             ValueError: No rows were written."""
         if not self.rows:
-            raise ValueError(f"{self.out}: no rows written")
+            raise ValueError(f"{self.dataset_dir}: no rows written")
         self._group()
         self._flush()
         blobs = {c: (v[0], v[1], v[2]) for c, v in self._loc.items()}
         types = {**self.schema, **self._derived}
         scalars = {c: (v if isinstance(types[c], (List, *_STRING_TYPES)) or types[c] is str else _numbers(v, types[c]))
                    for c, v in self._scalars.items()}
-        M.write_manifest(self.out, blobs, scalars, self._objects, self.builder, None, self.endpoint,
+        M.write_manifest(self.dataset_dir, blobs, scalars, self._objects, self.builder, None, self.endpoint,
                          self.kinds or None, group_rows=self.group_rows if self.blobs else None,
                          categories=[c for c, t in types.items() if isinstance(t, Category)],
                          texts=[c for c, t in types.items() if isinstance(t, Text)])
@@ -707,7 +707,7 @@ class Writer:
             self.finish()
 
 
-def write(out: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[str, Any]],
+def write(dataset_dir: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[str, Any]],
           endpoint: str | None = None, group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
           builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> int:
     """Write a new dataset from an iterable of batches.
@@ -725,15 +725,15 @@ def write(out: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[
 
     Returns:
         The number of rows written."""
-    w = Writer(out, schema, endpoint, group_rows, file_mb, overwrite, builder, kinds)
+    w = Writer(dataset_dir, schema, endpoint, group_rows, file_mb, overwrite, builder, kinds)
     for b in batches:
         w.write(b)
     return w.finish()
 
 
-def _exists(out: str, endpoint: str | None) -> bool:
+def _exists(dataset_dir: str, endpoint: str | None) -> bool:
     try:
-        M.read_meta(f"{out.rstrip('/')}/_forebay", endpoint)
+        M.read_meta(f"{dataset_dir.rstrip('/')}/_forebay", endpoint)
     except (FileNotFoundError, ValueError):
         return False
     return True
@@ -765,19 +765,19 @@ __all__ = ["Audio", "Blob", "Category", "ColumnType", "Image", "List", "LossMask
            "Volume", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
 
 
-def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
+def build_pack(pack_dir: str, images_dir: str, shuffle_seed: int | None = 0) -> int:
     """Copy a folder of images, with one subfolder per class, into a single file with an index.
 
     Open the result with [`forebay.Pack`][forebay.Pack].
 
     Args:
-        root: The folder of images.
-        out: The directory to write `images.pack` and `images.idx` to.
+        pack_dir: The directory to write `images.pack` and `images.idx` to.
+        images_dir: The folder of images.
         shuffle_seed: The seed of the random order in which images are stored. `None` keeps them sorted by class.
 
     Returns:
         The number of images."""
-    return _forebay.build_pack(root, out, shuffle_seed)
+    return _forebay.build_pack(images_dir, pack_dir, shuffle_seed)
 
 
 def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:

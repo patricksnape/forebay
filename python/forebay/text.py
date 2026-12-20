@@ -188,15 +188,15 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
     from forebay.tools import _manifest as M
 
     endpoint = getattr(ds, "endpoint", None)
-    src = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None)) + "/" + M.TEXT_FILE
+    src = M.manifest_path(ds._root.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None)) + "/" + M.TEXT_FILE
     size = None
-    if not ds.uri.startswith(("http://", "https://")):
+    if not ds._root.startswith(("http://", "https://")):
         try:
             size = _table.size(src, endpoint)
         except FileNotFoundError:
             size = None
     if size is not None:
-        stamp = f"{ds.uri}|{size}|{_table.stat(src, endpoint)[1]}"
+        stamp = f"{ds._root}|{size}|{_table.stat(src, endpoint)[1]}"
         prefix = os.path.join(cache_dir or CACHE_DIR, hashlib.sha1(stamp.encode()).hexdigest())
         done = prefix + ".done"
         if not os.path.exists(done):

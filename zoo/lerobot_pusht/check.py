@@ -73,7 +73,7 @@ if not os.path.exists(os.path.join(two, "_forebay")):
     a = forebay.attributes(forebay.Dataset(index_uri))
     forebay.index.table(two, {"cam_a": [mp4] * n, "cam_b": [mp4] * n,
                               **{c: np.asarray(a[c]).tolist() for c in ("episode", "frame_index", "video_time")}},
-                        files={"cam_a": forebay.index.File(), "cam_b": forebay.index.File()})
+                        file_columns={"cam_a": forebay.index.File(), "cam_b": forebay.index.File()})
 img = R.DELTAS["observation.image"]
 plan2 = forebay.Plan(forebay.Dataset(two), global_batch_size=16, seed=0,
                      units=forebay.Clips(frames=len(img), offsets=img, at="video_time", clamp="episode", column="cam_a"))

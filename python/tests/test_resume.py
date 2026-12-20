@@ -17,7 +17,7 @@ def ds(tmp_path):
         p = tmp_path / f"{i:03d}.bin"
         p.write_bytes(bytes([i]) * 8)
         rows.append({"blob": str(p), "label": i % 4})
-    fb.index.table(str(tmp_path), rows, files={"blob": fb.index.File()})
+    fb.index.table(str(tmp_path), rows, file_columns={"blob": fb.index.File()})
     return str(tmp_path)
 
 
@@ -161,7 +161,7 @@ def clips(tmp_path):
             w.writeframes((np.sin(np.arange(2000) / (9 + i)) * 8000).astype(np.int16).tobytes())
         paths.append(str(p))
     fb.index.table(str(tmp_path / "ds"), {"audio": paths, "duration": [0.25] * 12, "label": [0] * 12},
-                   files={"audio": fb.index.File()})
+                   file_columns={"audio": fb.index.File()})
     return str(tmp_path / "ds")
 
 

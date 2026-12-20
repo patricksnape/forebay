@@ -17,7 +17,7 @@ for corpus, files in (("web", 6), ("code", 3)):
 indexed = forebay.index.tokens(
     "data/corpus",
     "data/corpus/**/*.npy",
-    path=forebay.index.Template("{corpus}/**"),
+    fields_from_path=forebay.index.Template("{corpus}/**"),
 )
 plan = forebay.Plan(
     indexed.dataset,

@@ -39,7 +39,9 @@ forebay.index.tokenize(
     eos=1,
 )
 indexed = forebay.index.tokens(
-    "data/mix", "data/mix/**/*.bin", path=forebay.index.Template("{corpus}/**")
+    "data/mix",
+    "data/mix/**/*.bin",
+    fields_from_path=forebay.index.Template("{corpus}/**"),
 )
 
 plan = forebay.Plan(

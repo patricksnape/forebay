@@ -1,7 +1,9 @@
 import forebay
 
 forebay.index.files(
-    "data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
+    "data/ds",
+    "data/images/**/*.jpg",
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
 dataset = forebay.Dataset("data/ds")
 plan = forebay.Plan(dataset, global_batch_size=64, seed=0)

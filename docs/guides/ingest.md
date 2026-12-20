@@ -68,7 +68,7 @@ Indexing reads no pixels. For video files, it reads each file's packet table onc
 libraries the wheel bundles (no external program), and stores forebay's media index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,
 `fps`, `frames`, `width`, `height` and `video_codec`.
 
-From the command line, run `python -m forebay.tools.index_files DATASET 'images/**/*.jpg' --path image-folder`, or
+From the command line, run `python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
 `--path '{class}/{session}/{_}' --label class` for a template of your own.
 
 ### Fields from paths
@@ -90,7 +90,7 @@ classes: ['ant', 'zebra'] | val codes follow train's: [1]
 ```
 
 The pattern is matched against each path below the glob's fixed part, or below the common directory of a list
-of paths (`root=` sets another). Every path must match: one that does not raises an error naming it, rather than
+of paths (`relative_to_dir=` sets another). Every path must match: one that does not raises an error naming it, rather than
 a row quietly losing its fields. A string field is a category attribute however many files share each value.
 `classes=` fixes the codes, such as a validation split's to the training split's.
 Two layouts are ready-made:
@@ -131,7 +131,7 @@ file.
 
 ## WebDataset shards
 
-[`forebay.index.shards(root)`][forebay.index.shards] scans every `.tar` (or stored `.zip`) under `root`
+[`forebay.index.shards(shards_dir)`][forebay.index.shards] scans every `.tar` (or stored `.zip`) under `shards_dir`
 once, reading headers with ranged reads. It groups members into samples by key within each shard, so
 `dir/abc.jpg` and `dir/abc.cls` both belong to sample `dir/abc`; the same key in two shards is two samples, as
 WebDataset reads them. Each row's `key` column holds its key, `shard` its shard, and `source`, which is unique,
@@ -151,7 +151,7 @@ manifest points into the shards, so nothing is extracted or copied.
 
 Shards may be local, on `s3://` (listed by a pattern), or on `http(s)://` (given as an explicit list).
 Zip members stored uncompressed are read as byte ranges. Deflated members cost one inflate per read, which
-`zip -0` avoids. From the command line, run `python -m forebay.tools.index_shards ROOT --pattern '*.tar'`.
+`zip -0` avoids. From the command line, run `python -m forebay.tools.index_shards SHARDS_DIR --pattern '*.tar'`.
 [`zoo/clip_wds`](../examples/clip_wds.md) trains from shards this way.
 
 ## TFRecord and lines
@@ -199,7 +199,7 @@ The files are given as a glob (`dir/*.jsonl`), a list, or a `.txt` list of paths
 
 ## Parquet
 
-`python -m forebay.tools.ingest_parquet OUT_URI 'data/train-*.parquet' --blob image [--blob audio]` is for
+`python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image [--blob audio]` is for
 Hugging Face image and audio datasets and for LAION and DataComp style tables. Parquet stores binary values
 inside compressed pages, so they cannot be read as byte ranges. The ingest therefore copies the bytes of
 each `--blob` column verbatim, without re-encoding, into packed media files. It keeps every other
@@ -318,8 +318,8 @@ goes into the manifest.
 
 `forebay.tools.ingest_volumes` writes a dataset for patch training on 3D images with label maps, such
 as the Medical Segmentation Decathlon. From the command line, run
-`python -m forebay.tools.ingest_volumes OUT --msd Task09_Spleen --chunk 32`. From Python, call
-`ingest(out, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through `nibabel`) or numpy
+`python -m forebay.tools.ingest_volumes DATASET_DIR --msd Task09_Spleen --chunk 32`. From Python, call
+`ingest(dataset_dir, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through `nibabel`) or numpy
 arrays.
 
 Each volume is stored as a grid of independently compressed FBZC chunks, so a
@@ -384,7 +384,7 @@ See [Video](video.md) for reading clips.
 
 ## Image packs
 
-[`forebay.writer.build_pack(root, out)`][forebay.writer.build_pack] packs an ImageFolder tree, in a random order, into
+[`forebay.writer.build_pack(pack_dir, images_dir)`][forebay.writer.build_pack] packs an ImageFolder tree, in a random order, into
 `images.pack` and `images.idx`. [`forebay.Pack`][forebay.Pack] is the matching source. A pack is the
 simplest single-file layout, and [Shuffling and IO cost](../concepts/shuffle.md) uses it to show what each
 shuffle reads.
@@ -416,7 +416,7 @@ import forebay
 forebay.index.files(
     "s3://bucket/ds",
     "s3://bucket/ds/train/**/*.jpg",
-    path=forebay.index.IMAGE_FOLDER,
+    fields_from_path=forebay.index.IMAGE_FOLDER,
     endpoint="http://minio:9000",
 )
 ds = forebay.Dataset(

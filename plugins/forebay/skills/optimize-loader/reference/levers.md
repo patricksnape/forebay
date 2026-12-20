@@ -5,7 +5,7 @@ Extracted from "Choosing settings" (https://forebay.readthedocs.io/en/latest/con
 ## What is slow
 
 Start from what you see. A GPU idle between steps is a loader problem only if the loop waits for batches.
-`explain()` reports that wait, and `forebay.trace(path)` shows it on the timeline as `python.wait` (blocked
+`explain()` reports that wait, and `forebay.trace(trace_path)` shows it on the timeline as `python.wait` (blocked
 on the loader) against `python.step` (your step).
 
 | symptom | what it usually is | what to do |
@@ -42,7 +42,7 @@ reads. Then work through the levers in order:
    machine, an image pipeline reading a primed dataset ran at 11.1k, 22.2k and 25.2k images/s with 6, 12 and
    16 threads. On the desktop's LVIS run, 6 threads beat 9 or 12, because SMT added nothing at 800 x 1333. The best value
    depends on the machine, which is why it is a runtime knob.
-2. **Prime at the training size.** [`forebay.priming.prime_for(pipe, out)`](https://forebay.readthedocs.io/en/latest/concepts/priming/) rewrites the dataset in the
+2. **Prime at the training size.** [`forebay.priming.prime_for(pipe, dataset_dir)`](https://forebay.readthedocs.io/en/latest/concepts/priming/) rewrites the dataset in the
    order the pipeline reads it, at the resolution it needs (a short side about 1.43x the output for random
    crops), so decode touches fewer pixels. `image_cls_timm` went from 15,102 images/s as it is to 29,179
    primed and tuned, and `metric_learning` from 28,986 to 33,014. `prime_for` prints the primed size: check

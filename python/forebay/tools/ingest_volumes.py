@@ -1,10 +1,10 @@
-"""Build a forebay volume dataset (Lance) for patch training (.patches).
+"""Build a forebay volume dataset for patch training (`forebay.Boxes`).
 
 3D images with label maps,
 e.g. CT / MRI segmentation (NIfTI via nibabel, or numpy arrays).
 
-    python -m forebay.tools.ingest_volumes OUT_URI --msd Task09_Spleen [--chunk 32]
-    forebay.tools.ingest_volumes.ingest(out, [(image, label), ...], preprocess=fn)
+    python -m forebay.tools.ingest_volumes DATASET_DIR --msd Task09_Spleen [--chunk 32]
+    forebay.tools.ingest_volumes.ingest(dataset_dir, [(image, label), ...], preprocess=fn)
 
 One row per case. Blob columns:
 - `image`: the volume ([C,] D, H, W) as a grid of chunk^3 chunks (edge chunks their real size), chunk
@@ -147,16 +147,18 @@ def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str
                os.path.basename(c["image"]).split(".")[0])
 
 
-def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
+def ingest(dataset_dir: str, cases: Iterable[_Case], chunk: int = 32,
            preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None, level: int = 3,
            endpoint: str | None = None, rows_per_batch: int = 4,
            frame_kb: int = 16, image_threshold: float | None = None, verbose: bool = True) -> str:
-    """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as the dataset `out` (`forebay.writer`); `verbose` prints each case."""
+    """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as the dataset `dataset_dir`.
+
+    The dataset is written with `forebay.writer`; `verbose` prints each case."""
     from forebay import writer as fl
     from forebay.kinds import Kind
     from forebay.options import Codec
 
-    out = location(out)
+    out = location(dataset_dir)
     sch = {"id": np.int64, "source": str, "shape": fl.List(np.int32), "label_max": np.int32, "image": fl.Blob(),
            "label": fl.Blob(), "patch_index": fl.Blob()}
     def batches() -> Iterator[dict[str, Any]]:
@@ -204,19 +206,19 @@ def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None)
 
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out")
+    ap.add_argument("dataset_dir")
     ap.add_argument("--msd", required=True, help="Medical Segmentation Decathlon task folder (dataset.json)")
     ap.add_argument("--chunk", type=int, default=32)
     ap.add_argument("--level", type=int, default=3)
     ap.add_argument("--frame-kb", type=int, default=16, help="FBZC frame size (KiB) of chunk blobs")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
     a = ap.parse_args(argv)
     cases = list(msd_cases(a.msd))
     if a.limit:
         cases = cases[:a.limit]
-    ingest(a.out, cases, chunk=a.chunk, level=a.level, endpoint=a.endpoint, frame_kb=a.frame_kb)
-    print(f"{len(cases)} cases -> {a.out}")
+    ingest(a.dataset_dir, cases, chunk=a.chunk, level=a.level, endpoint=a.endpoint, frame_kb=a.frame_kb)
+    print(f"{len(cases)} cases -> {a.dataset_dir}")
 
 
 if __name__ == "__main__":

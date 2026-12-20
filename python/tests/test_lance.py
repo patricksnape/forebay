@@ -100,8 +100,8 @@ def test_a_manifest_written_elsewhere_reads_the_dataset_in_place(tmp_path):
     uri = str(tmp_path / "data.lance")
     lance.write_dataset(pa.table([lance.blob_array(vals), pa.array(range(4))], schema=sch), uri,
                         data_storage_version="2.2")
-    r = forebay.lance.index(uri, out=str(tmp_path / "manifests" / "_forebay"))
-    assert r.dataset.uri == str(tmp_path / "manifests") and not os.path.exists(f"{uri}/_forebay")
+    r = forebay.lance.index(uri, manifest_dir=str(tmp_path / "manifests"))
+    assert r.dataset.dataset_dir == str(tmp_path / "manifests") and not os.path.exists(f"{uri}/_forebay")
     pipe = forebay.Pipeline(forebay.Plan(r.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE),
                             forebay.Bytes("image"), forebay.Fields("label"))
     _, batch = next(iter(pipe.epoch(0)))

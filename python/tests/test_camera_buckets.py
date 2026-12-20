@@ -34,7 +34,7 @@ def cameras(tmp_path_factory: pytest.TempPathFactory) -> str:
                             f"testsrc2=duration=1:size={w}x{h}:rate=16,hue=h={40 * i}", "-c:v", "libx264", "-g", "8",
                             "-pix_fmt", "yuv420p", p], check=True)
             cols[name].append(p)
-    forebay.index.table(str(d / "ds"), cols, files={c: forebay.index.File() for c in cols})
+    forebay.index.table(str(d / "ds"), cols, file_columns={c: forebay.index.File() for c in cols})
     return str(d / "ds")
 
 

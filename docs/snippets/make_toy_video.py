@@ -115,7 +115,7 @@ A = os.path.abspath
 forebay.index.files(
     "data/vds",
     "data/videos/**/*.mp4",
-    path=forebay.index.PARENT,
+    fields_from_path=forebay.index.PARENT,
     column="media",
 )
 forebay.index.files("data/mixed_ds", "data/mixed/*.mp4", column="media")
@@ -125,7 +125,7 @@ forebay.index.table(
         c: [A(f"data/episodes/{c}/{i}.mp4") for i in range(4)]
         for c in ("front", "side")
     },
-    files={"front": forebay.index.File(), "side": forebay.index.File()},
+    file_columns={"front": forebay.index.File(), "side": forebay.index.File()},
 )
 frames = sorted(glob.glob("data/frames/*/*.jpg"))
 flows = sorted(glob.glob("data/flow/*/*.bin"))
@@ -147,7 +147,7 @@ forebay.index.table(
             for a, v in zip(("x0", "y0", "x1", "y1"), (32, 32, 96, 96))
         },
     },
-    files={"image": forebay.index.File(), "flow": forebay.index.File()},
+    file_columns={"image": forebay.index.File(), "flow": forebay.index.File()},
 )
 clips = sorted(glob.glob("data/audio/*.flac"))
 forebay.index.table(
@@ -156,7 +156,7 @@ forebay.index.table(
         "audio": [A(p) for p in clips],
         "duration": [1 + i % 6 for i in range(len(clips))],
     },
-    files={"audio": forebay.index.File()},
+    file_columns={"audio": forebay.index.File()},
 )
 
 print(

@@ -19,7 +19,7 @@ def ds(tmp_path_factory):
         Image.fromarray(np.random.default_rng(i).integers(0, 255, (40, 48, 3), np.uint8)).save(p, quality=90)
         paths.append(str(p))
     forebay.index.table(str(d / "ds"), {"image": paths, "label": [i % 3 for i in range(48)]},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     return str(d / "ds")
 
 
@@ -100,7 +100,7 @@ def test_a_token_lane_reports_its_allocations_and_takes_the_lookahead(tmp_path):
 def test_each_image_column_reports_its_own_arena_and_staging(ds, tmp_path):
     paths = sorted(str(p) for p in Path(ds).parent.glob("*.jpg"))
     forebay.index.table(str(tmp_path / "two"), {"image": paths, "second": paths, "label": [0] * len(paths)},
-                        files={"image": forebay.index.File(), "second": forebay.index.File()})
+                        file_columns={"image": forebay.index.File(), "second": forebay.index.File()})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "two")), global_batch_size=8, seed=0)
     one = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((12, 12))).to_numpy().resources()
     two = forebay.Pipeline(plan, forebay.Image(), forebay.Image("second")).transform(

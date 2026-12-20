@@ -7,12 +7,12 @@ MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 forebay.index.files(
     "data/imagenet-train",
     "data/imagenet/train/*/*.JPEG",
-    path=forebay.index.IMAGE_FOLDER,
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
 forebay.index.files(
     "data/imagenet-val",
     "data/imagenet/val/*/*.JPEG",
-    path=forebay.index.IMAGE_FOLDER,
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
 
 # Training: the same transforms as torchvision's, in the same order.

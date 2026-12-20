@@ -3,7 +3,7 @@
 E.g. cached VAE latents and text
 embeddings, one file per sample, as musubi-tuner / finetrainers write them).
 
-    python -m forebay.tools.ingest_tensors OUT_URI FILE_OR_DIR... [--keys latent,text] [--seed 0]
+    python -m forebay.tools.ingest_tensors DATASET_DIR FILE_OR_DIR... [--keys latent,text] [--seed 0]
 
 Each tensor key becomes a blob column of its raw bytes (little endian, row-major), stored in the media files
 (`forebay.writer`); its dtype and shape are the column's kind (`forebay.kinds.Kind(forebay.Codec.RAW, dtype=,
@@ -49,12 +49,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     from forebay.options import Codec, DType
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out")
+    ap.add_argument("dataset_dir")
     ap.add_argument("inputs", nargs="+")
     ap.add_argument("--keys", default=None, help="comma-separated tensor keys (default: all in the first file)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rows", type=int, default=64, help="rows per write batch")
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
     a = ap.parse_args(argv)
     files: list[str] = []
     for p in a.inputs:
@@ -78,9 +78,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             yield {"id": list(range(s, s + len(chunk))), "source": chunk, **{k: [d[k][2] for d in data] for k in keys}}
 
     kinds = {k: Kind(Codec.RAW, dtype=DType(spec[k][0]), shape=tuple(int(x) for x in spec[k][1])) for k in keys}
-    writer.write(a.out, sch, batches(), endpoint=a.endpoint, overwrite=True, builder="forebay.tools.ingest_tensors",
+    writer.write(a.dataset_dir, sch, batches(), endpoint=a.endpoint, overwrite=True, builder="forebay.tools.ingest_tensors",
                  kinds=kinds)
-    print(f"{len(files)} samples, tensors {spec} -> {a.out}")
+    print(f"{len(files)} samples, tensors {spec} -> {a.dataset_dir}")
 
 
 if __name__ == "__main__":

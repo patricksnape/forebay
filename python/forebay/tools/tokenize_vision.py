@@ -155,8 +155,8 @@ def _container(tile: int, images: Sequence[tuple[bytes, tuple[int, int], tuple[t
     return b"".join(head + [b for b, _, _ in images])
 
 
-def tokenize_vision(dest: str, paths: Sequence[str], tokenizer: object, chat: Chat) -> Indexed:
-    """Write the conversations with images of `paths` as a table of ids, masks and images, and index it."""
+def tokenize_vision(dataset_dir: str, chat_paths: Sequence[str], tokenizer: object, chat: Chat) -> Indexed:
+    """Write the conversations with images of `chat_paths` as a table of ids, masks and images, and index it."""
     from PIL import Image
 
     from forebay.tools.index_files import File, index_table
@@ -172,11 +172,11 @@ def tokenize_vision(dest: str, paths: Sequence[str], tokenizer: object, chat: Ch
                            else getattr(proc, "chat_template", None))
     cols: dict[str, list[Any]] = {c: [] for c in chat.COLUMNS}
     cols[chat.IMAGES] = []
-    blob = os.path.join(dest, "images.bin")
-    os.makedirs(dest, exist_ok=True)
+    blob = os.path.join(dataset_dir, "images.bin")
+    os.makedirs(dataset_dir, exist_ok=True)
     at = 0
     with open(blob, "wb") as out:
-        for path in paths:
+        for path in chat_paths:
             if path.endswith((".txt", ".txt.gz", ".md")):
                 raise ValueError(f"{path}: a text file holds no chat messages")
             for msgs, imgs in _rows(path, [chat.column, chat.images]):
@@ -219,4 +219,4 @@ def tokenize_vision(dest: str, paths: Sequence[str], tokenizer: object, chat: Ch
                 cols["image_index"].append(np.asarray(kept, np.int64))
     if not cols["input_ids"]:
         raise ValueError("forebay.index.tokenize: no conversations")
-    return index_table(dest, cols, files={chat.IMAGES: File()})
+    return index_table(dataset_dir, cols, file_columns={chat.IMAGES: File()})

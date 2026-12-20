@@ -159,7 +159,7 @@ def _npy_file(path: Path, a: np.ndarray, version: tuple[int, int] = (1, 0)) -> s
 def test_indexed_npy_files_decode_ragged_and_a_missing_file_is_null(tmp_path: Path) -> None:
     arrays = [np.arange(r * 2, dtype=np.int64).reshape(r, 2) + 2**53 for r in range(5)]
     paths: list[str | None] = [None if r == 3 else _npy_file(tmp_path / f"{r}.npy", a) for r, a in enumerate(arrays)]
-    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, files={"emb": forebay.index.File()})
+    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, file_columns={"emb": forebay.index.File()})
     plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan, forebay.Tensor("emb")).to_numpy()
     b = pipe.batch_at(0)
@@ -216,7 +216,7 @@ def test_npy_headers_of_every_version_parse_and_bad_ones_are_refused() -> None:
 def test_indexed_npy_files_hold_exactly_their_data_as_ragged_rows(tmp_path: Path) -> None:
     arrays = [np.full((r, 4), r, np.float32) for r in range(1, 6)]
     paths = [_npy_file(tmp_path / f"{r}.npy", a, (1, 0) if r % 2 else (2, 0)) for r, a in enumerate(arrays)]
-    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, files={"emb": forebay.index.File()})
+    ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, file_columns={"emb": forebay.index.File()})
     assert forebay.kinds.kinds(ix.dataset)["emb"] == forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32,
                                                                        shape=(None, 4))
     plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
@@ -349,7 +349,7 @@ def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: 
         plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=3)
         src = forebay.Tensor(col) if dec.name == "npy" else forebay.Tensor(col, decoder=dec)
         cpu = [_host(b) for _, b in forebay.Pipeline(plan, src).to_numpy().epoch(0)]
-        keys = [key for o in dec.outputs(forebay.kinds.kinds(ds).get(col))
+        keys = [key for o in dec.outputs(forebay.kinds.kinds(forebay.Dataset(ds)).get(col))
                 for key in (o.name, offsets_of(o.name), length_of(o.name), is_null_of(o.name))]
         got = []
         for _, b in forebay.Pipeline(plan, src).to_torch("cuda:0", tuning=tuning).epoch(0):

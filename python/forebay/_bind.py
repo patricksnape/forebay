@@ -196,7 +196,7 @@ def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[A
     crop: Any = VideoCrop.UNITS if getattr(units, "box", None) is not None else None
     align = Align.RANDOM if clips.align is Align.EVEN else clips.align
     p = p._add_video(frames=clips.tiers[0], stride=clips.stride, fps=clips.fps, align=align, short=clips.short,
-                     buckets=buckets, bucket_of=bucket_of, manifest=src.manifest, decode=src.decode, crop=crop,
+                     buckets=buckets, bucket_of=bucket_of, manifest=src.manifest_path, decode=src.decode, crop=crop,
                      crop_jitter=clips.jitter, offsets=clips.offsets, spread=clips.spread,
                      whole=clips.whole or clips.cover, column=src.column)
     if src.audio is not None:
@@ -546,9 +546,9 @@ def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
         return ("tokens",)
     if isinstance(s, Tensor):
         if s.decoder is not None:
-            from forebay.kinds import kinds
+            from forebay.kinds import _kinds_of
 
-            outs = replace(s.decoder, column=s.column).outputs(kinds(p.plan.dataset).get(s.column))
+            outs = replace(s.decoder, column=s.column).outputs(_kinds_of(p.plan.dataset).get(s.column))
             return (outs[0].name,)
         return (s.column,)
     if isinstance(s, Fields):

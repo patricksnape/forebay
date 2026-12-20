@@ -25,8 +25,8 @@ def test_core_workflow_without_pyarrow(tmp_path):
             os.makedirs(f"{{root}}/img/{{c}}", exist_ok=True)
             for i in range(6):
                 Image.fromarray(np.full((8, 8, 3), i * 9, np.uint8)).save(f"{{root}}/img/{{c}}/{{i}}.jpg")
-        fb.index.files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", path=fb.index.PARENT)
-        fb.index.files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", path=fb.index.PARENT)
+        fb.index.files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", fields_from_path=fb.index.PARENT)
+        fb.index.files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", fields_from_path=fb.index.PARENT)
         ds = fb.Dataset(f"{{root}}/a")
         keys = fb.row_keys(ds)
         ann = fb.annotations.annotate(ds, "q")
@@ -38,11 +38,11 @@ def test_core_workflow_without_pyarrow(tmp_path):
         pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=2, where="split == 'va'", shuffle=fb.Shuffle.NONE), fb.Image()).transform(fb.RandomResizedCrop(8), fb.HFlip())
         v = pipe.view(steps=1, columns=["quality"])
         assert sorted(v.samples["row"].tolist()) == [4, 5]
-        u = union(f"{{root}}/u", [f"{{root}}/a", f"{{root}}/b"], names=["a", "b"])
+        u = union(f"{{root}}/u", [fb.Dataset(f"{{root}}/a"), fb.Dataset(f"{{root}}/b")], names=["a", "b"])
         ua = fb.attributes(fb.Dataset(f"{{root}}/u"))
         assert ua.rows == 12 and ua.names["dataset"] == ["a", "b"]
         fb.index.table(f"{{root}}/t", {{"img": [f"{{root}}/img/cat/{{i}}.jpg" for i in range(6)],
-                                    "caption": [f"a photo {{i}}" for i in range(6)]}}, files={{"img": fb.index.File()}})
+                                    "caption": [f"a photo {{i}}" for i in range(6)]}}, file_columns={{"img": fb.index.File()}})
         import forebay.text
         forebay.text.CACHE_DIR = f"{{root}}/cache"
         assert column_strings(fb.Dataset(f"{{root}}/t"), "caption") == [f"a photo {{i}}" for i in range(6)]

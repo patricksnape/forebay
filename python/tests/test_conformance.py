@@ -156,7 +156,7 @@ class Data:
     def _tokens(d: Path) -> str:
         from test_semantic_fixtures import _tokens_ds
 
-        return _tokens_ds(d).uri
+        return _tokens_ds(d).dataset_dir
 
     @staticmethod
     def _sounds(d: Path) -> str:
@@ -167,7 +167,7 @@ class Data:
                             f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=0.5", p], check=True)
             paths.append(p)
         forebay.index.table(str(d / "ds"), {"audio": paths, "label": list(range(4))},
-                            files={"audio": forebay.index.File()})
+                            file_columns={"audio": forebay.index.File()})
         return str(d / "ds")
 
     @staticmethod
@@ -180,7 +180,7 @@ class Data:
                             f"sine=frequency={300 * (i + 1)}:sample_rate=16000:duration=1", "-c:v", "libx264", "-g",
                             "8", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", p], check=True)
             paths.append(p)
-        forebay.index.table(str(d / "ds"), {"media": paths, "label": [0, 1, 2]}, files={"media": forebay.index.File()})
+        forebay.index.table(str(d / "ds"), {"media": paths, "label": [0, 1, 2]}, file_columns={"media": forebay.index.File()})
         return str(d / "ds")
 
     @staticmethod

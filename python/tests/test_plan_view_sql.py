@@ -13,7 +13,7 @@ def test_python_lane_plan_view_sql(tmp_path):
         p = tmp_path / f"{i}.bin"
         p.write_bytes(bytes([i]) * 4)
         rows.append({"blob": str(p), "label": i % 2})
-    fb.index.table(str(tmp_path / "ds"), rows, files={"blob": fb.index.File()})
+    fb.index.table(str(tmp_path / "ds"), rows, file_columns={"blob": fb.index.File()})
     view = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0), fb.Python(lambda s: s)).view(steps=4)
     got = view.sql("SELECT draw FROM samples")
     draws = np.asarray(view.samples["draw"], np.int64)

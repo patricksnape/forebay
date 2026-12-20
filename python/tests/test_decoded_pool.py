@@ -22,7 +22,7 @@ def _dataset(tmp_path, n=24):
                         "-ar", "16000", "-ac", "1", p], check=True)
         paths.append(p)
     fb.index.table(str(tmp_path / "ds"), {"audio": paths, "label": list(range(n)), "duration": [1.0] * n},
-                   files={"audio": fb.index.File()})
+                   file_columns={"audio": fb.index.File()})
     return fb.Dataset(str(tmp_path / "ds"))
 
 

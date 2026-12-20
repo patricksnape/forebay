@@ -39,7 +39,7 @@ def ds(tmp_path_factory):
                           ("box", ".box")):
             cols[k].append(str(d / f"{i}{suffix}"))
     out = str(d / "ds")
-    fb.index.table(out, {**cols, "label": list(range(32))}, files={k: fb.index.File() for k in cols})
+    fb.index.table(out, {**cols, "label": list(range(32))}, file_columns={k: fb.index.File() for k in cols})
     return fb.Dataset(out)
 
 
@@ -102,7 +102,7 @@ def test_a_mask_stored_at_another_size_is_refused(tmp_path):
         paths.append(str(tmp_path / f"{i}.png"))
         masks.append(str(tmp_path / f"{i}_m.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "m": masks}, files={"image": fb.index.File(), "m": fb.index.File()})
+    fb.index.table(root, {"image": paths, "m": masks}, file_columns={"image": fb.index.File(), "m": fb.index.File()})
     p = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0), fb.Image(),
                     fb.Image("m", role=fb.Role.MASK, belongs_to="image")).transform(fb.RandomResizedCrop(8))
     with pytest.raises(ValueError, match="stored at the same size"):

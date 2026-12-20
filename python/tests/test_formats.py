@@ -31,7 +31,7 @@ def _dataset(tmp_path, ext, images, save=None):
     for i, a in enumerate(images):
         PIL.fromarray(a).save(d / f"{i:02d}.{ext}", **kw)
     root = str(tmp_path / f"{ext}_ds")
-    forebay.index.files(root, str(tmp_path / ext / "**" / f"*.{ext}"), path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(root, str(tmp_path / ext / "**" / f"*.{ext}"), fields_from_path=forebay.index.IMAGE_FOLDER)
     return root
 
 
@@ -80,7 +80,7 @@ def test_sixteen_bit_and_grey_tiffs_decode_as_8_bit_rgb(tmp_path):
     PIL.fromarray(grey16).save(d / "00.tif")
     PIL.fromarray((grey16 >> 8).astype(np.uint8)).save(d / "01.tif")
     root = str(tmp_path / "g_ds")
-    forebay.index.files(root, str(tmp_path / "g" / "**" / "*.tif"), path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(root, str(tmp_path / "g" / "**" / "*.tif"), fields_from_path=forebay.index.IMAGE_FOLDER)
     got = _decode(root, "cpu", 2)
     want = np.repeat((grey16 >> 8).astype(np.uint8)[..., None], 3, -1)
     assert np.array_equal(got[0], want) and np.array_equal(got[1], want)
@@ -94,7 +94,7 @@ def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
     for i in range(8):  # (noise: ~0.8 MB each, incompressible)
         PIL.fromarray(rng.integers(0, 256, (512, 512, 3), dtype=np.uint8)).save(d / f"{i}.png")
     root = str(tmp_path / "big_ds")
-    forebay.index.files(root, str(tmp_path / "big" / "**" / "*.png"), path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(root, str(tmp_path / "big" / "**" / "*.png"), fields_from_path=forebay.index.IMAGE_FOLDER)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=8, seed=0)
     tuning = forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=1))
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(32)).to_numpy(tuning=tuning)

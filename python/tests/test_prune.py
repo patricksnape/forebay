@@ -19,15 +19,15 @@ def _source(tmp_path, n=6):
         paths.append(str(p))
     src = str(tmp_path / "src")
     os.makedirs(src, exist_ok=True)
-    forebay.index.table(src, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
+    forebay.index.table(src, {"image": paths, "source": paths}, file_columns={"image": forebay.index.File()})
     return forebay.Dataset(src), paths
 
 
 def test_prune_keeps_the_newest_and_recent_versions(tmp_path):
     ds, paths = _source(tmp_path)
     for _ in range(2):
-        forebay.index.table(ds.uri, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
-    man = ds.uri + "/_forebay"
+        forebay.index.table(ds.dataset_dir, {"image": paths, "source": paths}, file_columns={"image": forebay.index.File()})
+    man = ds.dataset_dir + "/_forebay"
     assert M.versions(man) == [1, 2, 3]
     assert ds.prune() == []  # (their successors were published moments ago: a job may still read them)
     listed = ds.prune(min_age=NOW, dry_run=True)

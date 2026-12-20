@@ -88,7 +88,7 @@ for (h, w) in ((61, 97), (48, 64), (5, 3), (2, 2), (33, 1)):
     Image.fromarray(img).convert("CMYK").save(pth, quality=90)
     rows.append({"image": pth, "label": len(rows)})
     kinds.append("cmyk")
-fb.index.table(syn, rows, files={"image": fb.index.File()})
+fb.index.table(syn, rows, file_columns={"image": fb.index.File()})
 
 
 def synp(jpeg):
@@ -126,7 +126,7 @@ for i, im in enumerate(raw[0]["image"].permute(0, 2, 3, 1).cpu().numpy()):
     pth = os.path.join(d, f"{i:03d}." + ("png" if i % 2 else "jpg"))
     Image.fromarray(im).save(pth, **({} if i % 2 else {"quality": 95}))
     rows.append({"image": pth, "label": i})
-fb.index.table(d, rows, files={"image": fb.index.File()})
+fb.index.table(d, rows, file_columns={"image": fb.index.File()})
 c, _ = take(pipe(d, fb.Jpeg.CPU, size=(128, 128), crop=fb.Crop.NONE), 1)
 g, cnt = take(pipe(d, fb.Jpeg.GPU, size=(128, 128), crop=fb.Crop.NONE), 1)
 order = list(c[0]["row"])

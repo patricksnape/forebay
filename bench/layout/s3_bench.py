@@ -43,7 +43,7 @@ def write(endpoint: str, prefix: str, c: int, g: int) -> None:
     _table.put(obj, data, endpoint)
     cols = {f"c{j}": [(obj, int(off[r, j]), size) for r in range(N)] for j in range(c)}
     cols["label"] = [r % 10 for r in range(N)]
-    forebay.index.table(uri, cols, files={f"c{j}": forebay.index.File() for j in range(c)}, endpoint=endpoint)
+    forebay.index.table(uri, cols, file_columns={f"c{j}": forebay.index.File() for j in range(c)}, endpoint=endpoint)
 
 
 def stats(src) -> dict[str, float]:

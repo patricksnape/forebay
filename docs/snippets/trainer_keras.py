@@ -17,12 +17,12 @@ if not os.path.exists("data/ks_train/_forebay"):
     forebay.index.files(
         "data/ks_train",
         [f for i, f in enumerate(files) if i % 8],
-        path=forebay.index.PARENT,
+        fields_from_path=forebay.index.PARENT,
     )
     forebay.index.files(
         "data/ks_val",
         [f for i, f in enumerate(files) if i % 8 == 0],
-        path=forebay.index.PARENT,
+        fields_from_path=forebay.index.PARENT,
     )
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 device = "cuda:0" if torch.cuda.is_available() else "cpu"

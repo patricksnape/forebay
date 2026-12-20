@@ -31,7 +31,7 @@ forebay.index.files(
     "data/vid_idx",
     "data/videos/*/*.mp4",
     column="video",
-    path=forebay.index.PARENT,
+    fields_from_path=forebay.index.PARENT,
 )
 ds = forebay.Dataset("data/vid_idx")
 print(

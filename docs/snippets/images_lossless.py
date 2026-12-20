@@ -28,7 +28,7 @@ rows = {
 forebay.index.table(
     root,
     rows,
-    files={"fbzc": forebay.index.File(), "png": forebay.index.File()},
+    file_columns={"fbzc": forebay.index.File(), "png": forebay.index.File()},
 )
 ds = forebay.Dataset(root)
 # inferred from the extensions

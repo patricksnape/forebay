@@ -35,7 +35,7 @@ def ds(tmp_path_factory):
     out = str(d / "ds")
     os.makedirs(out)
     fb.index.table(out, {"media": media, "feat": feats, "text": texts, "label": [0, 1]},
-                   files={"media": fb.index.File(), "feat": fb.index.File(), "text": fb.index.File()})
+                   file_columns={"media": fb.index.File(), "feat": fb.index.File(), "text": fb.index.File()})
     return fb.Dataset(out)
 
 

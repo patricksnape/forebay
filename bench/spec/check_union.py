@@ -14,7 +14,7 @@ a, b, scratch = sys.argv[1:4]
 out = os.path.join(scratch, "mix")
 shutil.rmtree(out, ignore_errors=True)
 os.makedirs(out)
-union(out, [a, b], names=["in", "nette"])
+union(out, [fb.Dataset(a), fb.Dataset(b)], names=["in", "nette"])
 attrs = fb.attributes(fb.Dataset(out))
 print("union rows", attrs.rows, "dataset names", attrs.names.get("dataset"))
 

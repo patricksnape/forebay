@@ -60,7 +60,7 @@ def test_prime_reencode_verifies(tmp_path, encoder):
         _clip(str(tmp_path / "videos" / f"{i}.mp4"), hue=40 * i)
     ds = str(tmp_path / "ds.lance")
     ingest_video.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
-    rep = fb.prime(ds, str(tmp_path / "primed"),
+    rep = fb.prime(fb.Dataset(ds), str(tmp_path / "primed"),
                   transcode={"media": fb.writer.Video(gop=0.5, encoder=encoder)}, verify=3)
     v = rep.verify["media"]
     assert v["ok"] and v["mode"] == "psnr" and v["rows"] == 3, v

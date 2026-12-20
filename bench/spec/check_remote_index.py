@@ -37,10 +37,10 @@ for name, n, size in (("big", 20, 3 << 20), ("small", 2000, 3000)):
     out = os.path.join(scratch, f"remote-{name}-manifest")
     shutil.rmtree(out, ignore_errors=True)
     M.RANGED_STATS.update(requests=0, bytes=0)
-    fb.index.shards(url, shards=[f"{url}/a.tar"], out=out)
+    fb.index.shards(url, shard_paths=[f"{url}/a.tar"], manifest_dir=out)
     req, got = M.RANGED_STATS["requests"], M.RANGED_STATS["bytes"]
     srv.shutdown()
-    rows = _read_rows(out).to_pydict()
+    rows = _read_rows(os.path.join(out, "_forebay")).to_pydict()
     with open(os.path.join(d, "a.tar"), "rb") as f:
         for k, off, ln in zip(rows["source"], rows["image.offset"], rows["image.len"]):
             f.seek(off)

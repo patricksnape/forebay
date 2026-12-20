@@ -391,11 +391,11 @@ class Tuning:
                   cache_prefetch=io.cache_prefetch)
         return {k: v for k, v in kw.items() if v is not None}
 
-    def save(self, path: str, note: str | None = None) -> str:
+    def save(self, json_path: str, note: str | None = None) -> str:
         """Write the settings to a JSON file. Settings left at their defaults are not written.
 
         Args:
-            path: The file. `~` is expanded, and missing directories are created.
+            json_path: The file. `~` is expanded, and missing directories are created.
             note: A note to store with them, such as the machine they were measured on.
 
         Returns:
@@ -407,36 +407,36 @@ class Tuning:
             for k in keys:
                 d = d.setdefault(k, {})
             d[last] = v.value if isinstance(v, Option) else v
-        path = os.path.expanduser(path)
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "w") as f:
+        json_path = os.path.expanduser(json_path)
+        os.makedirs(os.path.dirname(os.path.abspath(json_path)), exist_ok=True)
+        with open(json_path, "w") as f:
             json.dump({"tuning": nested, "note": note}, f, indent=1)
-        return path
+        return json_path
 
     @staticmethod
-    def load(path: str) -> Tuning:
+    def load(json_path: str) -> Tuning:
         """Read settings written by [`save`][forebay.Tuning.save].
 
         Args:
-            path: The file. `~` is expanded.
+            json_path: The file. `~` is expanded.
 
         Returns:
             The settings.
 
         Raises:
             ValueError: The file contains a setting that forebay does not have."""
-        with open(os.path.expanduser(path)) as f:
+        with open(os.path.expanduser(json_path)) as f:
             d = json.load(f)
         d = d.get("tuning", d)
         unknown = set(d) - set(SECTIONS) - {"text"}
         if unknown:
-            raise ValueError(f"{path}: unknown tuning sections {sorted(unknown)}")
+            raise ValueError(f"{json_path}: unknown tuning sections {sorted(unknown)}")
         kw: dict[str, Any] = {}
         for name, cls in SECTIONS.items():
             if name in d:
                 bad = set(d[name]) - {f.name for f in fields(cast(Any, cls))}
                 if bad:
-                    raise ValueError(f"{path}: unknown keys {sorted(bad)} in section {name!r}")
+                    raise ValueError(f"{json_path}: unknown keys {sorted(bad)} in section {name!r}")
                 kw[name] = cls(**{k: _ENUMS[name, k](v) if (name, k) in _ENUMS else v for k, v in d[name].items()})
         if "text" in d:
             kw["text"] = {k: Text(**v) for k, v in d["text"].items()}
@@ -534,7 +534,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         Dotted knob name (`"loader.threads"`) to the ascending values to try. Remote sources get remote knobs
         (`tensor.remote_staged_mb`, `tensor.remote_window`, `io.io_limit`), local ones local knobs."""
     lanes = _lanes(pipe)
-    uri = pipe.plan.dataset.uri
+    uri = pipe.plan.dataset._root
     remote = "://" in uri and not uri.startswith("file://")
     g: dict[str, list[int]] = {}
     c = cores()

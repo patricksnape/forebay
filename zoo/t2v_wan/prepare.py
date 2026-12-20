@@ -77,11 +77,11 @@ def main(tar: str, pd12m: str, out: str, n_videos: int = 120, n_images: int = 60
             for k, v in (("image", os.path.join(pd12m, "images", f"{m.id}.jpeg")), ("video", None), ("frames", 1),
                          ("fps", 0.0), ("width", int(m.width)), ("height", int(m.height)), ("caption", m.caption)):
                 rows[k].append(v)
-        forebay.index.table(raw, rows, files={"image": forebay.index.File(), "video": forebay.index.File()})
+        forebay.index.table(raw, rows, file_columns={"image": forebay.index.File(), "video": forebay.index.File()})
         with open(os.path.join(out, "captions.json"), "w") as f:
             json.dump(rows["caption"], f)
     if not os.path.exists(os.path.join(primed, "_forebay")):
-        forebay.prime(raw, primed, transcode={
+        forebay.prime(forebay.Dataset(raw), primed, transcode={
             "video": writer.Video(gop=1.0, short_side=SHORT_SIDE, workers=6),
             "image": writer.Image(forebay.Codec.JPEG, quality=92, short_side=SHORT_SIDE)})
     with open(os.path.join(out, "captions.json")) as f:

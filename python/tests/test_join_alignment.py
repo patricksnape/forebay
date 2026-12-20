@@ -36,7 +36,7 @@ def rows(tmp_path_factory: pytest.TempPathFactory) -> str:
         table["image"].append(str(image))
         table["raw"].append(str(raw))
         table["label"].append(r)
-    forebay.index.table(str(root / "ds"), table, files={"image": forebay.index.File(), "raw": forebay.index.File()})
+    forebay.index.table(str(root / "ds"), table, file_columns={"image": forebay.index.File(), "raw": forebay.index.File()})
     return str(root / "ds")
 
 
@@ -184,7 +184,7 @@ def cameras(tmp_path_factory: pytest.TempPathFactory) -> str:
                             "-pix_fmt", "yuv420p", p], check=True)
             out.append(p)
     forebay.index.table(str(d / "ds"), {"media": media, "side": side, "label": list(range(6))},
-                        files={"media": forebay.index.File(), "side": forebay.index.File()})
+                        file_columns={"media": forebay.index.File(), "side": forebay.index.File()})
     os.remove(side[1])
     return str(d / "ds")
 
@@ -237,7 +237,7 @@ def windowed(tmp_path_factory: pytest.TempPathFactory) -> str:
         mask.write_bytes(bytes([r]) * MASK)
         table["image"].append(str(image))
         table["mask"].append(str(mask))
-    forebay.index.table(str(root / "ds"), table, files={"image": forebay.index.File(), "mask": forebay.index.File()})
+    forebay.index.table(str(root / "ds"), table, file_columns={"image": forebay.index.File(), "mask": forebay.index.File()})
     return str(root / "ds")
 
 

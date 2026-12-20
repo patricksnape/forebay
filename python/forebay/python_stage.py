@@ -211,9 +211,9 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
               io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region)
     kw.update(pipe._spec_kw())
     if spec is None:  # (raw byte columns: their decode lanes' rows)
-        return _forebay.RowSource(p.dataset.uri, p.local_batch_size, list(pipe._bytes), **kw)
+        return _forebay.RowSource(p.dataset._root, p.local_batch_size, list(pipe._bytes), **kw)
     # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
-    return _forebay.RowSource(p.dataset.uri, p.local_batch_size,
+    return _forebay.RowSource(p.dataset._root, p.local_batch_size,
                               None if spec.columns is None else list(spec.columns),
                               read_blobs=not isinstance(spec.fn, FieldsOf), **kw)
 
@@ -467,5 +467,5 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
     columns: dict[str, Sequence[Any] | NDArray] = {**sm, "draw": np.asarray(sm["draw"], dtype=np.int64)}
-    return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.dataset.uri, batch=pipe.plan.local_batch_size,
+    return PlanView(columns, st, kind=Lane.ROWS, dataset_dir=pipe.plan.dataset._root, batch=pipe.plan.local_batch_size,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

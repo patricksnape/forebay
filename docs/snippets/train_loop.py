@@ -18,12 +18,12 @@ files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
 forebay.index.files(
     "data/train_ds",
     [f for i, f in enumerate(files) if i % 8],
-    path=forebay.index.PARENT,
+    fields_from_path=forebay.index.PARENT,
 )
 forebay.index.files(
     "data/val_ds",
     [f for i, f in enumerate(files) if i % 8 == 0],
-    path=forebay.index.PARENT,
+    fields_from_path=forebay.index.PARENT,
 )
 
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))

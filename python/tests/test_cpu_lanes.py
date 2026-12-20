@@ -73,7 +73,7 @@ def vds(tmp_path_factory):
     boxes = {f"{name}_{a}": [v] * n for name, box in (("pad", (-20, -10, 60, 50)), ("box", (4, 2, 90, 70)))
              for a, v in zip(("x0", "y0", "x1", "y1"), box)}
     fb.index.table(out, {"media": front, "side": side, "label": labels, **boxes},
-                   files={"media": fb.index.File(), "side": fb.index.File()})
+                   file_columns={"media": fb.index.File(), "side": fb.index.File()})
     return out
 
 
@@ -217,7 +217,7 @@ def ads(tmp_path_factory):
         paths.append(p)
         durs.append(dur)
     out = str(d / "ds")
-    fb.index.table(out, {"audio": paths, "duration": durs, "label": [i % 3 for i in range(12)]}, files={"audio": fb.index.File()})
+    fb.index.table(out, {"audio": paths, "duration": durs, "label": [i % 3 for i in range(12)]}, file_columns={"audio": fb.index.File()})
     return out
 
 
@@ -304,7 +304,7 @@ def tds(tmp_path_factory):
             cols[k].append(str(p))
     out = str(d / "ds")
     fb.index.table(out, {**cols, "label": list(range(40)), "state": [10.0 * i for i in range(40)],
-                         "episode": [i // 10 for i in range(40)]}, files={k: fb.index.File() for k in cols})
+                         "episode": [i // 10 for i in range(40)]}, file_columns={k: fb.index.File() for k in cols})
     return out
 
 
@@ -346,7 +346,7 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
         p = tmp_path / f"t{i:02d}.bin"
         np.full((256, 1024), i + 1, np.float32).tofile(p)
         paths.append(str(p))
-    fb.index.table(str(tmp_path / "ds"), {"t": paths, "label": list(range(16))}, files={"t": fb.index.File()})
+    fb.index.table(str(tmp_path / "ds"), {"t": paths, "label": list(range(16))}, file_columns={"t": fb.index.File()})
     os.truncate(paths[3], (1 << 20) // 2 + 100)  # (1 MiB items read as four 256 KiB parts: two land, two fail)
     os.remove(paths[5])
     tuning = fb.Tuning(io=fb.tuning.IO(part_mb=0.25))

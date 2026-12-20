@@ -215,9 +215,9 @@ def compile_kernel(name: str, arch: int | None = None, into: str | None = None, 
                       source_sha256(name), name, into, ptx_only)
 
 
-def bundle(out: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[int] | None = None, builtins: bool = False,
+def bundle(bundle_dir: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[int] | None = None, builtins: bool = False,
            ptx: bool = False) -> list[tuple[str, int]]:
-    """Build a kernel directory offline for forebay.kernels.cache(out, compile=False).
+    """Build a kernel directory offline for forebay.kernels.cache(bundle_dir, compile=False).
 
     `kernels`
     (forebay.Kernel declarations with `variants`) and, with builtins=True, forebay's own (they
@@ -225,7 +225,7 @@ def bundle(out: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[in
     only, by default for the oldest architecture (sm_75): one portable bundle the driver compiles
     for any newer GPU (slower code than native cubins); else cubins for `archs` (default: this
     GPU), a cubin for sm_80 also serving sm_86 / sm_89. Needs Triton, not a GPU of those
-    architectures. Returns [(name, arch)]; writes out/bundle.json listing them."""
+    architectures. Returns [(name, arch)]; writes bundle_dir/bundle.json listing them."""
     import triton
 
     from forebay.kernel import Kernel
@@ -241,13 +241,13 @@ def bundle(out: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[in
     for a in archs:
         if builtins:
             for name in KERNELS:
-                compile_kernel(name, int(a), into=out, ptx_only=ptx)
+                compile_kernel(name, int(a), into=bundle_dir, ptx_only=ptx)
                 done.append((name, int(a)))
         for k in ks:
             for d in k.variant_dtypes():
-                k.compile(d, int(a), into=out, ptx_only=ptx)
+                k.compile(d, int(a), bundle_dir=bundle_dir, ptx_only=ptx)
                 done.append((k.variant(d), int(a)))
-    pathlib.Path(out, "bundle.json").write_text(json.dumps(
+    pathlib.Path(bundle_dir, "bundle.json").write_text(json.dumps(
         {"triton": triton.__version__, "format": "ptx" if ptx else "cubin",
          "kernels": [{"name": n, "arch": a} for n, a in done]}, indent=1))
     return done
@@ -258,7 +258,7 @@ def _bundle_cli(argv: Sequence[str]) -> None:
     import importlib
 
     ap = argparse.ArgumentParser(prog="python -m forebay.kernels.aot bundle", description=bundle.__doc__)
-    ap.add_argument("out")
+    ap.add_argument("bundle_dir")
     ap.add_argument("--arch", type=int, action="append", help="10 x compute capability (repeatable); default: this GPU")
     ap.add_argument("--kernels", action="append", default=[], metavar="MODULE:ATTR",
                     help="a forebay.Kernel or a list of them (repeatable)")
@@ -270,8 +270,8 @@ def _bundle_cli(argv: Sequence[str]) -> None:
         mod, attr = ref.split(":")
         v = getattr(importlib.import_module(mod), attr)
         ks.extend(v if isinstance(v, (list, tuple)) else [v])
-    done = bundle(a.out, ks, a.arch, builtins=a.builtins, ptx=a.ptx)
-    print(f"{len(done)} kernels -> {a.out}")
+    done = bundle(a.bundle_dir, ks, a.arch, builtins=a.builtins, ptx=a.ptx)
+    print(f"{len(done)} kernels -> {a.bundle_dir}")
 
 
 def main(out: str, arch: int | None = None, baseline: bool = False) -> None:

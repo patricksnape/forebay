@@ -223,7 +223,7 @@ def data_identity(plan: Plan) -> str | None:
         return None
     ep = src.endpoint
     try:
-        version = M.manifest_path(src.uri.rstrip("/") + "/_forebay", ep)
+        version = M.manifest_path(src._root.rstrip("/") + "/_forebay", ep)
     except (FileNotFoundError, OSError, ValueError):
         return None
     members = sorted(f"{n}:{size}:{crc:08x}" for n, _, size, crc in _forebay.penstock_index(version, ep)

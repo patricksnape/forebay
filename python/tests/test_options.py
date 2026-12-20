@@ -101,7 +101,7 @@ def test_structured_specs_not_strings_or_tuples():
     from forebay.plan_view import PlanView
 
     _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "forebay.options.AttrKind.NUMERIC")
-    _rejects(lambda: PlanView({}, {}, source="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
+    _rejects(lambda: PlanView({}, {}, dataset_dir="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
              "forebay.options.Lane.VIDEO")
     _rejects(lambda: fb.writer.Video(preset="slow"), "forebay.options.X264Preset.SLOW")
     _rejects(lambda: fb.writer.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
@@ -146,5 +146,5 @@ def test_plan_source_must_be_a_forebay_dataset(tmp_path):
     class ImageFolder:
         root = str(tmp_path)
 
-    _rejects(lambda: fb.Plan(ImageFolder()), f'forebay.index.files(out, "{tmp_path}/**/*.jpg", path=forebay.index.IMAGE_FOLDER)')
+    _rejects(lambda: fb.Plan(ImageFolder()), f'forebay.index.files(manifest_dir, "{tmp_path}/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)')
     _rejects(lambda: fb.Plan(object()), "expected a forebay.Dataset or forebay.Pack, got object")

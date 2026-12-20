@@ -69,4 +69,4 @@ rows = {
     ],
 }
 files = {c: forebay.index.File() for c in ("image", "mask", "points")}
-forebay.index.table("data/shapes/ds", rows, files=files)
+forebay.index.table("data/shapes/ds", rows, file_columns=files)

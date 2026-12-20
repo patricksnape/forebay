@@ -13,7 +13,7 @@ def _images(tmp_path, n=12):
         d.mkdir(parents=True, exist_ok=True)
         Image.fromarray(np.full((16, 16, 3), i * 20, np.uint8)).save(d / f"{i:02d}.png")
     out = forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.png"),
-                              path=forebay.index.IMAGE_FOLDER)
+                              fields_from_path=forebay.index.IMAGE_FOLDER)
     return out
 
 

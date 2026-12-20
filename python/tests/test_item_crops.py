@@ -29,7 +29,7 @@ def ds(tmp_path_factory):
         PIL.fromarray(im).save(p)  # (lossless: the square stays sharp)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
         centres.append((cx + 0.5, cy + 0.5))  # (continuous coordinates: the square's centre)
-    fb.index.table(str(d), rows, files={"image": fb.index.File()})
+    fb.index.table(str(d), rows, file_columns={"image": fb.index.File()})
     return str(d), np.asarray(centres)
 
 
@@ -96,7 +96,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
         p = tmp_path / f"{i:03d}.jpg"
         PIL.fromarray(im.astype(np.uint8)).save(p, quality=100)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
-    fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
+    fb.index.table(str(tmp_path), rows, file_columns={"image": fb.index.File()})
     errs = {}
     for interp in (fb.Interpolation.BICUBIC, fb.Interpolation.BILINEAR):
         p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2), fb.Image(dct_scaling=False, resize_on=resize)).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
@@ -157,7 +157,7 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
         p = tmp_path / f"{i:03d}.png"
         PIL.fromarray(im).save(p)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
-    fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
+    fb.index.table(str(tmp_path), rows, file_columns={"image": fb.index.File()})
     area = fb.Interpolation.AREA
     ops = ([fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=area), fb.HFlip()]
            if crop is fb.Crop.RANDOM_RESIZED else [fb.Resize((96, 96), fit=fb.Fit.CONTAIN, interpolation=area)])

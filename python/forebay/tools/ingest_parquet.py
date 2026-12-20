@@ -3,7 +3,7 @@
 For Hugging Face image / audio datasets, LAION / DataComp-style
 tables with image bytes.
 
-    python -m forebay.tools.ingest_parquet OUT_URI 'data/train-*.parquet' --blob image [--blob audio]
+    python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image [--blob audio]
 
 Parquet stores binary values inside encoded (usually compressed) pages, so they cannot be read as
 byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into forebay's media files
@@ -65,15 +65,16 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[byt
     raise ValueError(f"blob column of type {t}: binary or struct {{bytes, path}} expected")
 
 
-def ingest(out: str, files: str | Sequence[str], blobs: Sequence[str], key: str | None = None,
+def ingest(dataset_dir: str, parquet_paths: str | Sequence[str], blobs: Sequence[str], key: str | None = None,
            rows_per_batch: int = 1024, endpoint: str | None = None) -> str:
-    """Write the dataset OUT from parquet `files` (paths or a glob), replacing one already there.
+    """Write the dataset `dataset_dir` from the files `parquet_paths` (paths or a glob), replacing one already there.
 
     `blobs`: the media columns. The rows' key column is `key` (default: an `id` column if present, else a new
     row index)."""
     from forebay import writer as fl
 
-    out = location(out)
+    out = location(dataset_dir)
+    files = parquet_paths
     paths = sorted(glob.glob(files)) if isinstance(files, str) else list(files)
     if not paths:
         raise ValueError(f"no parquet files match {files!r}")
@@ -122,13 +123,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     Args:
         argv: Arguments; `None`: the process's."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out")
-    ap.add_argument("files", help="parquet path or glob")
+    ap.add_argument("dataset_dir")
+    ap.add_argument("parquet_paths", help="parquet path or glob")
     ap.add_argument("--blob", action="append", required=True, help="media column (repeatable)")
     ap.add_argument("--key", default=None)
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
     a = ap.parse_args(argv)
-    print(ingest(a.out, a.files, a.blob, a.key, endpoint=a.endpoint))
+    print(ingest(a.dataset_dir, a.parquet_paths, a.blob, a.key, endpoint=a.endpoint))
 
 
 if __name__ == "__main__":

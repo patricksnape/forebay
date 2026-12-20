@@ -67,7 +67,7 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
             rows["fps"].append(0.0)
             rows["width"].append(w)
             rows["height"].append(h)
-    forebay.index.table(str(d / "ds"), rows, files={"image": forebay.index.File(), "video": forebay.index.File()})
+    forebay.index.table(str(d / "ds"), rows, file_columns={"image": forebay.index.File(), "video": forebay.index.File()})
     return str(d / "ds")
 
 

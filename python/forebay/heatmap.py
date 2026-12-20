@@ -46,7 +46,7 @@ class Heatmaps:
 
     The stage reads the points that follow `image` (the one follower of `Role.POINTS` or `Role.POINTS_INDEX`),
     float32 `[B, K, 2]` after the geometric ops, in the coordinates their role says, and writes float32 heatmaps of
-    shape `[B, K, H / stride, W / stride]` to `out`, where `(H, W)` is the size of the `image` column.
+    shape `[B, K, H / stride, W / stride]` to `key`, where `(H, W)` is the size of the `image` column.
 
     Args:
         sigma: The Gaussian's standard deviation, in input pixels.
@@ -61,7 +61,7 @@ class Heatmaps:
             and the sub-pixel position dropped. With `False`, each Gaussian is centred on its point. Points on a
             contour with `along > 0` are never snapped.
         image: The image whose points are drawn, and whose last two dimensions give the image's `(H, W)`.
-        out: The batch column the heatmaps are written to.
+        key: The batch key the heatmaps are written to.
     """
     sigma: float = 1.5
     stride: int = 4
@@ -70,7 +70,7 @@ class Heatmaps:
     contours: tuple[tuple[bool, tuple[int, ...]], ...] = ()
     snap: bool = False
     image: str = "image"
-    out: str = "heatmap"
+    key: str = "heatmap"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours))
@@ -97,7 +97,7 @@ def _neighbours(hm: Heatmaps, k: int) -> I32:
 BLOCK = 256
 
 
-def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap",
+def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", key: str = "heatmap",
            coords: Coords = Coords.INDEX) -> K.Kernel:
     """Build the heatmaps of `column` as a `forebay.Kernel` declaration.
 
@@ -109,7 +109,7 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
         h: Image height in pixels.
         w: Image width in pixels.
         column: Name of the float32 `[..., k, 2]` points column.
-        out: Name of the heatmap column.
+        key: Name of the heatmap column.
         coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
             with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
 
@@ -126,7 +126,7 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
     return K.Kernel(
         "forebay.kernels.heatmap:heatmap_gaussian",
         args={"pts": K.In(column), "nbr": _neighbours(hm, k),
-              "out": K.Out(out, DType.FLOAT32, (K.dims(column, 0, -1), oh, ow)),
+              "out": K.Out(key, DType.FLOAT32, (K.dims(column, 0, -1), oh, ow)),
               "K": k, "H": h, "W": w, "OH": oh, "OW": ow, "sigma": float(hm.sigma), "radius": float(hm.radius),
               "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if coords is Coords.INDEX else 0.5},
         grid=(K.numel(column) // 2, -(-(oh * ow) // BLOCK)), constexprs={"BLOCK": BLOCK}, num_warps=4,
@@ -265,7 +265,7 @@ class HeatmapStage:
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the heatmaps."""
-        return (self.hm.out,)
+        return (self.hm.key,)
 
     def __call__(self, batch: Batch) -> Batch:
         """Add the heatmaps to the batch.
@@ -278,5 +278,5 @@ class HeatmapStage:
         """
         out = dict(batch)
         img = batch[self.hm.image]
-        out[self.hm.out] = apply(batch[self.column], self.hm, img.shape[-2], img.shape[-1], self.coords)
+        out[self.hm.key] = apply(batch[self.column], self.hm, img.shape[-2], img.shape[-1], self.coords)
         return out

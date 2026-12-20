@@ -102,7 +102,7 @@ def test_mixture_blends_sources_by_proportion(tmp_path: Path) -> None:
         for k, part in enumerate(np.array_split(ids, 3)):
             np.save(tmp_path / corpus / f"{k}.npy", part)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.npy"),
-                              path=forebay.index.Template("{corpus}/**"))
+                              fields_from_path=forebay.index.Template("{corpus}/**"))
     plan = forebay.Plan(ix.dataset, global_batch_size=64, seed=1,
                         weights=forebay.Mixture("corpus", proportion={"code": 0.25}),
                         shuffle=forebay.Blocks(8, 4))
@@ -528,7 +528,7 @@ def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
         (tmp_path / corpus).mkdir()
         for k in range(3):
             np.save(tmp_path / corpus / f"{k}.npy", (base + 10_000 * k + np.arange(3000)).astype(np.uint32))
-    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.npy"), path=forebay.index.Template("{corpus}/**"))
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.npy"), fields_from_path=forebay.index.Template("{corpus}/**"))
     mix = forebay.Mixture("corpus", proportion={"code": 0.5})
     # Rows 0 and 3: the first file of each corpus (rows in path order: code/0 .. code/2, web/0 .. web/2).
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, weights=mix, rows=[0, 3])
@@ -622,7 +622,7 @@ def test_shuffled_documents_cut_windows_from_whole_documents(tmp_path: Path, shu
 def test_shuffled_documents_with_a_mixture_rows_and_ranks(tmp_path: Path) -> None:
     _documents(tmp_path, "web", 80, seed=2)
     _documents(tmp_path, "code", 40, seed=3, base=30_000)
-    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.bin"), path=forebay.index.Template("{corpus}/**"))
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.bin"), fields_from_path=forebay.index.Template("{corpus}/**"))
     rows = [r for r in range(4) if r != 1]  # (a file of one source left out)
     mix = forebay.Mixture("corpus", proportion={"code": 0.25})
 
@@ -664,7 +664,7 @@ def _sft_mixture(tmp_path: Path) -> tuple[Any, dict[str, np.ndarray]]:
     """Two sources: web, with loss masks (every other id counts), and chat, without (every id counts)."""
     _, _, web = _documents(tmp_path, "web", 60, seed=5, mask=True)
     _, _, chat = _documents(tmp_path, "chat", 30, seed=6, base=30_000)
-    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.bin"), path=forebay.index.Template("{corpus}/**"))
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "**/*.bin"), fields_from_path=forebay.index.Template("{corpus}/**"))
     return ix, {"web": web, "chat": chat}
 
 

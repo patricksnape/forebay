@@ -4,8 +4,8 @@ A table's columns are files / byte ranges.
 
 From the command line:
 
-    python -m forebay.tools.index_files DATASET 'images/**/*.jpg' [--path image-folder | '{class}/{_}' --label class]
-    python -m forebay.tools.index_files DATASET paths.txt            # one path / URL per line
+    python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' [--fields-from-path image-folder | '{class}/{_}' --label class]
+    python -m forebay.tools.index_files MANIFEST_DIR paths.txt            # one path / URL per line
 
 From Python:
 
@@ -15,12 +15,12 @@ import forebay
 forebay.index.files(
     "s3://bucket/ds",
     "s3://bucket/ds/train/**/*.jpg",
-    path=forebay.index.IMAGE_FOLDER,
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
 forebay.index.table(
     "sintel/",
     rows,
-    files={
+    file_columns={
         "img1": forebay.index.File(),
         "img2": forebay.index.File(),
         "flow": forebay.index.File(offset=12),
@@ -28,10 +28,11 @@ forebay.index.table(
 )
 ```
 
-The manifest (`DATASET/_forebay`; uploaded for `s3://`, written to `out=` for `http(s)://`) points
-at the files themselves: every lane reads them with ranged reads, nothing is copied. Files live in
-the dataset's store (one filesystem / bucket / host). Rows of a table may share files or ranges
-(Sintel's clean / final pairs share one flow file, neighbouring pairs share frames).
+The manifest (`MANIFEST_DIR/_forebay`) points at the files themselves: every source reads them with ranged reads,
+nothing is copied. Files live in one store (one filesystem / bucket / host), relative paths starting from
+`files_dir` (default `manifest_dir`); an `http(s)://` `files_dir` takes a local or `s3://` `manifest_dir`. Rows of
+a table may share files or ranges (Sintel's clean / final pairs share one flow file, neighbouring pairs share
+frames).
 """
 from __future__ import annotations
 
@@ -46,7 +47,7 @@ from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
 from forebay.tools import _npy
-from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import Indexed, written_to
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location
 
@@ -63,17 +64,17 @@ class File:
     Args:
         offset: The bytes to skip at the start of every file, such as 12 for the header of a `.flo` file.
         length: The bytes to read. `None` reads to the end.
-        root: The directory or URI that relative paths start from. `None` uses the dataset's.
+        files_dir: The directory that relative paths start from. `None` uses the table's `files_dir`.
         kind: What the files hold. `None` infers it from the extension. A column of whole `.npy` files is read as
             their arrays' data: each header is read once, when the column is indexed, and the kind is rows of the
             arrays' dtype, the first axis ragged (`Kind(forebay.Codec.RAW, dtype, (None, *row))`).
-        path: A [`Template`][forebay.index.Template] that reads more columns from each path."""
+        fields_from_path: A [`Template`][forebay.index.Template] that reads more columns from each path."""
 
     offset: int = 0
     length: int | None = None
-    root: str | None = None
+    files_dir: str | None = None
     kind: "Kind | None" = None
-    path: "Template | None" = None
+    fields_from_path: "Template | None" = None
 
 
 def _resolve(v: str, root: str) -> str:
@@ -82,9 +83,10 @@ def _resolve(v: str, root: str) -> str:
     return root.rstrip("/") + "/" + v
 
 
-def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]", files: Mapping[str, File],
-                scalars: Sequence[str] | None = None, out: str | None = None, endpoint: str | None = None,
-                key: str | None = None) -> Indexed:
+def index_table(manifest_dir: str, rows: "list[dict[str, Any]] | Mapping[str, Sequence[Any]] | None" = None,
+                file_columns: Mapping[str, File] | None = None, scalars: Sequence[str] | None = None,
+                files_dir: str | None = None, endpoint: str | None = None, key: str | None = None,
+                rows_path: str | None = None) -> Indexed:
     """Index a table in which each row refers to one or more files.
 
     ```python
@@ -93,12 +95,12 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         "img2": ["a/1.png", "a/2.png"],
         "flow": ["a/0.flo", "a/1.flo"],
     }
-    files = {
+    file_columns = {
         "img1": forebay.index.File(),
         "img2": forebay.index.File(),
         "flow": forebay.index.File(offset=12),  # skip the header
     }
-    indexed = forebay.index.table("data/sintel", rows, files=files)
+    indexed = forebay.index.table("data/sintel", rows, file_columns=file_columns)
     plan = forebay.Plan(indexed.dataset, global_batch_size=8)
     ```
 
@@ -107,24 +109,33 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     forebay also stores an index of the frames.
 
     Args:
-        dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL. Relative paths in
-            `rows` start from here, and all files must be in the same store.
-        rows: A list of dicts, a dict of lists, or a `.csv`, `.parquet` or `.jsonl` file.
-        files: The columns that hold files. Leave it empty for a table of values only.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the result with
+            `forebay.Dataset(manifest_dir)`.
+        rows: The table, as a list of dicts or a dict of lists. Give `rows` or `rows_path`, not both.
+        file_columns: The columns that hold files. `None` or empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
-        out: Where to write the manifest, if the dataset is read over HTTP. `None` writes it to the dataset.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in the table start from. All
+            files must be in its store. `None` uses `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
         key: The column that identifies rows. `None` uses the paths of the first file column, or row numbers if
             there are no files.
+        rows_path: The table as a `.csv`, `.parquet` or `.jsonl` file, in place of `rows`.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
-        ValueError: A column in `files` is missing from `rows`, an offset is past the end of its file, a file is in
-            another store, or a `.npy` file is not a little-endian, C-order array of the column's first file's dtype
-            and row shape (the message names the file)."""
-    return _index_table(dataset_uri, rows, files, scalars, out, endpoint, key)
+        ValueError: Both or neither of `rows` and `rows_path` are given, a column in `file_columns` is missing from
+            the table, an offset is past the end of its file, a file is in another store, or a `.npy` file is not a
+            little-endian, C-order array of the column's first file's dtype and row shape (the message names the
+            file)."""
+    if (rows is None) == (rows_path is None):
+        raise ValueError("forebay.index.table: pass the table as rows= or as rows_path=, exactly one of them")
+    dataset_uri, out = written_to(manifest_dir, files_dir)
+    table = rows_path if rows is None else rows
+    assert table is not None
+    return _index_table(dataset_uri, table, file_columns or {}, scalars, out,
+                        endpoint, key)
 
 
 def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]",
@@ -146,15 +157,15 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
     n = len(next(iter(cols.values())))
     for c in files:
         if c not in cols:
-            raise ValueError(f"files: no column {c!r} (have {sorted(cols)})")
+            raise ValueError(f"file_columns: no column {c!r} (have {sorted(cols)})")
     # Path templates: each file column's fields from its paths (as resolved), as columns.
     for c, spec in files.items():
-        if spec.path is not None:
-            canon = [canonical(_resolve(v if isinstance(v, str) else v[0], spec.root or dataset_uri))
+        if spec.fields_from_path is not None:
+            canon = [canonical(_resolve(v if isinstance(v, str) else v[0], spec.files_dir or dataset_uri))
                      for v in cols[c]]
-            for k, v in spec.path.columns(canon, common_dir(canon)).items():
+            for k, v in spec.fields_from_path.columns(canon, common_dir(canon)).items():
                 if k in cols:
-                    raise ValueError(f"files[{c!r}].path: its field {k!r} is already a column of the table")
+                    raise ValueError(f"file_columns[{c!r}].fields_from_path: its field {k!r} is already a column of the table")
                 cols[k] = v
     # Video file columns (local): forebay's media index per file as a sidecar `<column>_index`
     # (under the dataset directory), the first video column's planner columns (duration, fps, ...). A row without
@@ -165,7 +176,7 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
         for c in list(files):
             vals = [v for v in cols[c] if isinstance(v, str)]
             if vals and all(v.lower().endswith(VIDEO_EXT) for v in vals) and f"{c}_index" not in cols:
-                root = files[c].root or dataset_uri
+                root = files[c].files_dir or dataset_uri
                 at = [i for i, v in enumerate(cols[c]) if isinstance(v, str)]
                 got = _media_indexes(dataset_uri, [_resolve(cols[c][i], root) for i in at], c)
                 idx: dict[str, list[Any]] = {k: [None] * n for k in got}
@@ -186,14 +197,14 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
             vals = [v for v in cols[c] if isinstance(v, str)]
             if vals and len(vals) == len(cols[c]) and all(v.lower().endswith(IMAGE_EXT) for v in vals) \
                     and files[c].offset == 0 and files[c].length is None:
-                sizes = _image_sizes([_resolve(v, files[c].root or dataset_uri) for v in vals])
+                sizes = _image_sizes([_resolve(v, files[c].files_dir or dataset_uri) for v in vals])
                 if sizes is not None:
                     cols["width"], cols["height"] = [w for w, _ in sizes], [h for _, h in sizes]
                 break
     # Resolve every file value to (uri, offset, length or None).
     refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
-        root = spec.root or dataset_uri
+        root = spec.files_dir or dataset_uri
         out_c: list[tuple[str, int, int | None] | None] = []
         for v in cols[c]:
             if v is None:
@@ -237,7 +248,7 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
         blobs[c] = (o, off, ln)
     sc: dict[str, list[Any]] = {}
     keep = [c for c in cols if c not in files] if scalars is None else list(scalars) + [
-        k for c, spec in files.items() if spec.path is not None for k in spec.path.columns_named() if k not in scalars]
+        k for c, spec in files.items() if spec.fields_from_path is not None for k in spec.fields_from_path.columns_named() if k not in scalars]
     first = next(iter(files), None)
     if key is not None:
         sc["source"] = [str(x) for x in cols[key]]
@@ -257,7 +268,7 @@ def _index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[s
         maybe_kinds[c] = spec.kind if spec.kind is not None else npy_kinds.get(c) or (
             infer(first_ref[0], first_ref[1]) if first_ref else None)
     kinds = {c: k for c, k in maybe_kinds.items() if k is not None}
-    cats = [*categories, *(k for spec in files.values() if spec.path is not None for k in spec.path.categories())]
+    cats = [*categories, *(k for spec in files.values() if spec.fields_from_path is not None for k in spec.fields_from_path.categories())]
     return M.write_indexed(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds,
                            categories=cats)
 
@@ -271,17 +282,18 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
         with M.open_ranged(files, endpoint) as f:
             listing = f.read().decode()
         return [line.strip() for line in listing.splitlines() if line.strip() and not line.startswith("#")]
-    raise ValueError("files: a glob, a .txt / .lst list of paths, or a Python list")
+    raise ValueError("file_paths: a glob, a .txt / .lst list of paths, or a Python list")
 
 
-def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], column: str = "image",
-                path: Template | None = None, out: str | None = None, endpoint: str | None = None) -> Indexed:
+def index_files(manifest_dir: str, file_paths: str | list[str] | tuple[str, ...], column: str = "image",
+                fields_from_path: Template | None = None, files_dir: str | None = None,
+                endpoint: str | None = None) -> Indexed:
     """Index a collection of files, with one row per file.
 
     ```python
     # One subfolder per class, as for torchvision's ImageFolder.
     indexed = forebay.index.files(
-        "data/train", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
+        "data/train", "data/images/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER
     )
     plan = forebay.Plan(indexed.dataset, global_batch_size=256)
     ```
@@ -293,36 +305,40 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
         table.
 
     Args:
-        dataset_uri: The dataset's location: a directory, or an `s3://` or `http(s)://` URL.
-        files: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or `.list` file with one path
-            per line. Relative paths in a list start from `dataset_uri`.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the result with
+            `forebay.Dataset(manifest_dir)`.
+        file_paths: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or `.list` file with one
+            path per line. Relative paths in a list start from `files_dir`.
         column: The name of the column that holds the files.
-        path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses the first folder as the
-            class, and `PARENT` the folder that each file is in. Write a [`Template`][forebay.index.Template] for
-            other layouts.
-        out: Where to write the manifest, if the dataset is read over HTTP. `None` writes it to the dataset.
+        fields_from_path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses the first folder
+            as the class, and `PARENT` the folder that each file is in. Write a
+            [`Template`][forebay.index.Template] for other layouts.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths start from. All files must be
+            in its store. `None` uses `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
-        ValueError: No files match, `files` is not a pattern or a list, a path does not match `path`, or a `.npy`
-            file is not a little-endian, C-order array of the first file's dtype and row shape."""
-    paths = _paths(files, endpoint)
+        ValueError: No files match, `file_paths` is not a pattern or a list, a path does not match
+            `fields_from_path`, or a `.npy` file is not a little-endian, C-order array of the first file's dtype and
+            row shape."""
+    paths = _paths(file_paths, endpoint)
     if not paths:
-        raise ValueError(f"no files from {files!r}")
+        raise ValueError(f"no files from {file_paths!r}")
     rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
-    if path is not None:
+    if fields_from_path is not None:
         canon = [canonical(p) for p in paths]
-        glob = isinstance(files, str) and any(c in files for c in "*?[")
+        glob = isinstance(file_paths, str) and any(c in file_paths for c in "*?[")
         # (a local glob in `/` form first: its fixed part ends at a separator, whatever the platform's)
-        root = (canonical(glob_root(files if "://" in files else files.replace(os.sep, "/"))) + "/"
-                if glob and isinstance(files, str) else common_dir(canon))
-        rows.update(path.columns(canon, root.rstrip("/") + "/" if root else ""))
+        root = (canonical(glob_root(file_paths if "://" in file_paths else file_paths.replace(os.sep, "/"))) + "/"
+                if glob and isinstance(file_paths, str) else common_dir(canon))
+        rows.update(fields_from_path.columns(canon, root.rstrip("/") + "/" if root else ""))
+    dataset_uri, out = written_to(manifest_dir, files_dir)
     return _index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint,
-                        categories=path.categories() if path is not None else ())
+                        categories=fields_from_path.categories() if fields_from_path is not None else ())
 
 
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
@@ -401,21 +417,25 @@ def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media"
 
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("dataset")
-    ap.add_argument("files", help="glob, .txt list of paths / URLs, or a .csv / .parquet / .jsonl table with --file-col")
+    ap.add_argument("manifest_dir")
+    ap.add_argument("file_paths", help="glob, .txt list of paths / URLs, or a .csv / .parquet / .jsonl table with "
+                    "--file-column")
     ap.add_argument("--column", default="image")
-    ap.add_argument("--path", default=None, help="a path template ('{class}/**'), or image-folder / parent")
+    ap.add_argument("--fields-from-path", default=None,
+                    help="a path template ('{class}/**'), or image-folder / parent")
     ap.add_argument("--label", default=None, help="the template field to label by")
-    ap.add_argument("--file-col", action="append", default=[], help="table mode: columns holding paths")
-    ap.add_argument("--out", default=None)
+    ap.add_argument("--file-column", action="append", default=[], help="table mode: columns holding paths")
+    ap.add_argument("--files-dir", default=None, help="what relative paths start from (default: MANIFEST_DIR)")
     ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)
-    if a.file_col:
-        out = index_table(a.dataset, a.files, {c: File() for c in a.file_col}, out=a.out, endpoint=a.endpoint)
+    if a.file_column:
+        out = index_table(a.manifest_dir, file_columns={c: File() for c in a.file_column}, files_dir=a.files_dir,
+                          endpoint=a.endpoint, rows_path=a.file_paths)
     else:
         presets = {"image-folder": IMAGE_FOLDER, "parent": PARENT}
-        tpl = presets.get(a.path) if a.path in presets else (Template(a.path, label=a.label) if a.path else None)
-        out = index_files(a.dataset, a.files, a.column, tpl, a.out, a.endpoint)
+        fp = a.fields_from_path
+        tpl = presets.get(fp) if fp in presets else (Template(fp, label=a.label) if fp else None)
+        out = index_files(a.manifest_dir, a.file_paths, a.column, tpl, a.files_dir, a.endpoint)
     print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 
 

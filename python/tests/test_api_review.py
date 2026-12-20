@@ -41,7 +41,7 @@ def ds(tmp_path_factory):
         cols["mask"].append(str(m))
         cols["audio"].append(str(a))
     out = str(d / "ds")
-    fb.index.table(out, {**cols, "label": list(range(16))}, files={k: fb.index.File() for k in cols})
+    fb.index.table(out, {**cols, "label": list(range(16))}, file_columns={k: fb.index.File() for k in cols})
     return fb.Dataset(out)
 
 
@@ -129,7 +129,7 @@ def test_a_mask_declared_on_its_source_follows_decoder_sizing(tmp_path):
         paths.append(str(tmp_path / f"{i}.png"))
         masks.append(str(tmp_path / f"{i}.mask"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "mask": masks}, files={"image": fb.index.File(), "mask": fb.index.File()})
+    fb.index.table(root, {"image": paths, "mask": masks}, file_columns={"image": fb.index.File(), "mask": fb.index.File()})
     # The mask's source says MASK: read as a raw tensor, it follows the decoder-side resize.
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0), fb.Image(),
                      fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"))
@@ -147,7 +147,7 @@ def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(tmp_path / f"{i}.png")
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "label": list(range(8))}, files={"image": fb.index.File()})
+    fb.index.table(root, {"image": paths, "label": list(range(8))}, file_columns={"image": fb.index.File()})
     import os
 
     os.remove(paths[5])  # (an unreadable item: the stream skips it, so positions run ahead of step x batch)
@@ -205,7 +205,7 @@ def test_consecutive_epochs_carry_the_stream_position(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(tmp_path / f"{i}.png")
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "label": list(range(8))}, files={"image": fb.index.File()})
+    fb.index.table(root, {"image": paths, "label": list(range(8))}, file_columns={"image": fb.index.File()})
     import os
 
     os.remove(paths[2])  # (a skip shifts every later position by one)
@@ -240,7 +240,7 @@ def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
 
     def dataset(name, labels):
         root = str(tmp_path / name)
-        fb.index.table(root, {"image": paths, "label": labels}, files={"image": fb.index.File()})
+        fb.index.table(root, {"image": paths, "label": labels}, file_columns={"image": fb.index.File()})
         return fb.Dataset(root)
 
     def pipe(ds):
@@ -269,7 +269,7 @@ def test_the_plan_view_reads_every_lane(tmp_path):
         paths.append(str(tmp_path / f"{i}.png"))
         extra.append(str(tmp_path / f"{i}.t"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "t": extra}, files={"image": fb.index.File(), "t": fb.index.File()})
+    fb.index.table(root, {"image": paths, "t": extra}, file_columns={"image": fb.index.File(), "t": fb.index.File()})
     plan = fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE)
     images = plan.view(steps=1)
     # (the pipeline's own view: the plan's view reads the column its units address alone)
@@ -302,7 +302,7 @@ def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i, np.uint8)).save(tmp_path / f"{i}.png")
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)]}, files={"image": fb.index.File()})
+    fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)]}, file_columns={"image": fb.index.File()})
     pipe = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE), fb.Image())
     view = pipe.plan.view(steps=8)  # (storage order: classes 0 and 1 only)
     window = diversity(view)
@@ -316,7 +316,7 @@ def test_the_row_key_digest_is_recorded_when_the_manifest_is_written(ds):
     from forebay.annotations import _fingerprint
     from forebay.tools import _manifest as M
 
-    meta = M.read_meta(M.manifest_path(ds.uri + "/_forebay"))
+    meta = M.read_meta(M.manifest_path(ds.dataset_dir + "/_forebay"))
     keys = fb.row_keys(ds)
     assert meta["row_keys"] == f"{len(keys)} rows, keys {_fingerprint(keys)}"
 
@@ -346,7 +346,7 @@ def sorted_ds(tmp_path_factory):
         paths.append(str(d / f"{i}.png"))
     root = str(d / "ds")
     fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)], "camera": [i % 4 for i in range(64)]},
-                   files={"image": fb.index.File()})
+                   file_columns={"image": fb.index.File()})
     return fb.Dataset(root)
 
 

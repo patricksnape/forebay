@@ -238,12 +238,12 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
                          f"(policy {rule.policy!r})",
                          "smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; or a coarser "
                          f"attribute; or {type(rule).__name__}(..., min_share=...) to accept the plan"))
-    remote = "://" in pipe.plan.dataset.uri
+    remote = "://" in pipe.plan.dataset._root
     s = view.summary()
     gps = s.get("gets_per_sample")
     if remote and gps is not None and gps > GETS_PER_SAMPLE_MAX:
         out.append(Issue(Severity.WARNING, "many requests per sample",
-                         f"{gps:.2f} GETs per sample on {pipe.plan.dataset.uri} (each ~20-50 ms on object storage)",
+                         f"{gps:.2f} GETs per sample on {pipe.plan.dataset._root} (each ~20-50 ms on object storage)",
                          "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; pipe.tradeoffs() compares them"))
     over = s.get("over_read")
     if over is not None and over > 1.0:

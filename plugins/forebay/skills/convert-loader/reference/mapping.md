@@ -44,7 +44,7 @@ replaces `__getitem__` depends on what it did:
 | `__getitem__` does | in forebay |
 |---|---|
 | opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then a `forebay.Image()` source (it decodes, on native threads) |
-| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, files=...)`: columns of the manifest, usable in `where=`, weights, `forebay.Fields(...)` ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)) |
+| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, file_columns=...)`: columns of the manifest, usable in `where=`, weights, `forebay.Fields(...)` ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)) |
 | reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one source per column |
 | builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | `forebay.index.from_loader` writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader)) |
 | reads video clips, audio, tensors, 3D patches | the plan's units and the matching source ([Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), `forebay.Tensor`, `forebay.Boxes`) |

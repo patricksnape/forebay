@@ -70,10 +70,10 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     sets = {}
     for name, ps in paths.items():
         sets[name] = str(d / f"ds_{name}")
-        forebay.index.table(sets[name], {"media": ps}, files={"media": forebay.index.File()})
+        forebay.index.table(sets[name], {"media": ps}, file_columns={"media": forebay.index.File()})
     mixed = [h264] + [ps[0] for ps in paths.values()]
     sets["mixed"] = str(d / "ds_mixed")
-    forebay.index.table(sets["mixed"], {"media": mixed}, files={"media": forebay.index.File()})
+    forebay.index.table(sets["mixed"], {"media": mixed}, file_columns={"media": forebay.index.File()})
     paths["mixed"] = mixed
     return {"sets": sets, "paths": paths, "refs": {p: _reference(p) for ps in paths.values() for p in ps}}
 
@@ -139,7 +139,7 @@ def test_a_codec_forebay_does_not_decode_raises(tmp_path: Path) -> None:
     p = str(tmp_path / "mjpeg.mkv")
     _ffmpeg("-f", "lavfi", "-i", f"testsrc2=duration=1:size={W}x{H}:rate={FPS}", "-c:v", "mjpeg", p)
     ds = str(tmp_path / "ds")
-    forebay.index.table(ds, {"media": [p]}, files={"media": forebay.index.File()})
+    forebay.index.table(ds, {"media": [p]}, file_columns={"media": forebay.index.File()})
     assert _forebay.ingest(p)[1]["video_codec"] == "other"
     with pytest.raises(RuntimeError, match="row 0 is in a video codec forebay does not decode.*libx264"):
         for _ in _pipe(ds, 1).epoch(0):

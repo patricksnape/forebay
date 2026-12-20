@@ -146,7 +146,7 @@ def _label_files(ds: Any) -> list[str] | None:
     """Return the Parquet files of a dataset's label table (local paths or `s3://` URIs), if it has one.
 
     Primed datasets have one; `None` over HTTP, which DataFusion does not list."""
-    root = ds.uri.rstrip("/")
+    root = ds._root.rstrip("/")
     if root.startswith(("http://", "https://")):
         return None
     try:
@@ -173,7 +173,7 @@ def write_labels(ds: Any) -> list[str]:
     import tempfile
 
     cols = labels(ds)
-    root = ds.uri.rstrip("/")
+    root = ds._root.rstrip("/")
     man = M.manifest_path(f"{root}/_forebay", ds.endpoint)  # (the version being committed: its label table)
     name = re.split(r"[\\/]", man)[-1].removesuffix(".penstock")
     rel = f"labels/{name if name != '_forebay' else 'v00000000'}-part-00000.parquet"

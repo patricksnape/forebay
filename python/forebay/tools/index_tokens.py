@@ -3,7 +3,7 @@
 Each file is a stream of token ids; the files of a dataset, in path order, are one stream (a file's end is a
 document's end). Indexing reads only headers and sizes, and writes a manifest whose rows are pieces of the files
 (at most `piece_mb` each), with a `tokens` blob column of the ids, its kind (`Codec.RAW`, the ids' dtype), and the
-fields of `path=`. Files with a document index get blob columns that point into it: `doc_lengths` and `doc_index`
+fields of `fields_from_path=`. Files with a document index get blob columns that point into it: `doc_lengths` and `doc_index`
 (a Megatron `.idx`'s sequence lengths and document indices) or `doc_ends` (a datatrove `.ds.index`); files with a
 loss mask beside them (one byte per id: datatrove's `<file>.loss`, or `<stem>.loss` beside a `.bin`) get
 `loss_mask`.
@@ -17,13 +17,13 @@ forebay.index.tokens(
     "data/mix",
     "data/mix/**/*.npy",
     # a `corpus` field per file
-    path=forebay.index.Template("{corpus}/**"),
+    fields_from_path=forebay.index.Template("{corpus}/**"),
 )
 # datatrove
 forebay.index.tokens("data/fw", "data/fw/*.ds", dtype=forebay.DType.UINT16)
 ```
 
-Also a command: `python -m forebay.tools.index_tokens DATASET PATTERN [--dtype uint16]`.
+Also a command: `python -m forebay.tools.index_tokens MANIFEST_DIR PATTERN [--dtype uint16]`.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ import numpy as np
 from forebay.options import DType
 from forebay.tools import _manifest as M
 from forebay.tools import _npy
-from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import Indexed, written_to
 from forebay.tools._template import Template, canonical, common_dir, glob_root
 from forebay._paths import location
 
@@ -130,22 +130,22 @@ def _npy_header(uri: str, endpoint: str | None) -> tuple[DType, int]:
     return h.dtype, h.data_offset
 
 
-def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenFormat | None = None,
-                 dtype: DType | None = None, path: Template | None = None, piece_mb: int = 1024,
-                 out: str | None = None, endpoint: str | None = None) -> Indexed:
+def index_tokens(manifest_dir: str, file_paths: str | Sequence[str], format: TokenFormat | None = None,
+                 dtype: DType | None = None, fields_from_path: Template | None = None, piece_mb: int = 1024,
+                 files_dir: str | None = None, endpoint: str | None = None) -> Indexed:
     """Index token files in place, one stream in path order, and write the dataset's manifest.
 
     Args:
-        dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
-        files: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
+        file_paths: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
         format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy` NumPy, `.ds`
             datatrove).
         dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files and for
             datatrove files without a `.metadata`, checked against the header otherwise.
-        path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,
+        fields_from_path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,
             for `forebay.Mixture` and `where`.
         piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
-        out: Where to write the manifest for `http(s)://` datasets. `None` writes it to the dataset.
+        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses `manifest_dir`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
@@ -155,7 +155,10 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
     Raises:
         ValueError: No files match, a header is not one `format` reads, the dtype is missing or differs between
             files, or a file is not a whole number of ids."""
+    dataset_uri, out = written_to(manifest_dir, files_dir)
     dataset_uri = location(dataset_uri)
+    files = file_paths
+    path = fields_from_path
     if not 1 <= piece_mb < 4096:
         raise ValueError("index.tokens(piece_mb=): between 1 and 4095")
     if dtype is not None and dtype not in _TOKEN_DTYPES:
@@ -279,18 +282,18 @@ def index_tokens(dataset_uri: str, files: str | Sequence[str], format: TokenForm
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.tools.index_tokens DATASET PATTERN`."""
+    """Command line: `python -m forebay.tools.index_tokens MANIFEST_DIR PATTERN`."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("dataset")
-    ap.add_argument("files")
+    ap.add_argument("manifest_dir")
+    ap.add_argument("file_paths")
     ap.add_argument("--format", choices=[f.value for f in TokenFormat])
     ap.add_argument("--dtype", choices=[d.value for d in _TOKEN_DTYPES])
     ap.add_argument("--piece-mb", type=int, default=1024)
     ap.add_argument("--endpoint")
     a = ap.parse_args(argv)
-    ix = index_tokens(a.dataset, a.files, TokenFormat(a.format) if a.format else None,
+    ix = index_tokens(a.manifest_dir, a.file_paths, TokenFormat(a.format) if a.format else None,
                       DType(a.dtype) if a.dtype else None, piece_mb=a.piece_mb, endpoint=a.endpoint)
-    print(f"{ix.dataset.uri}: {ix.manifest_path}")
+    print(f"{ix.dataset.dataset_dir}: {ix.manifest_path}")
 
 
 if __name__ == "__main__":

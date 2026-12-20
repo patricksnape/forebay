@@ -167,12 +167,12 @@ def dim_of(column: str, axis: int) -> str:
     return f"{column}_dim{axis}"
 
 
-def is_pad_of(out: str) -> str:
-    """The key of an offsets stage's padding mask: `<out>_is_pad`.
+def is_pad_of(key: str) -> str:
+    """The key of an offsets stage's padding mask: `<key>_is_pad`.
 
     Args:
-        out: The stage's output key."""
-    return f"{out}_is_pad"
+        key: The stage's output key."""
+    return f"{key}_is_pad"
 
 
 def is_null_of(column: str) -> str:

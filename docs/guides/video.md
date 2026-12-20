@@ -270,11 +270,11 @@ keyframe-aligned pipelines, `forebay.writer.Video(min_starts_per_s=)` (default 1
 from choosing a GOP that makes starts too coarse. The bytes column is for tiny 128 x 128 toy clips, and
 real numbers depend on the content. `explain` quotes +33% bytes for a 0.5 s GOP on K400 at 320p, CRF 20.
 
-`forebay.prime(src, out, transcode={"media": forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)})` runs the
+`forebay.prime(source, dataset_dir, transcode={"media": forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)})` runs the
 choice and the re-encode in one go. `forebay.options.Gop.PER_VIDEO` chooses one GOP per video under the same byte
 budget. [Priming](../concepts/priming.md) covers the rest of `prime`: ordering, resume and verification. To
 re-encode on the way into a packed dataset instead, run
-`python -m forebay.tools.ingest_video OUT DIR --gop 0.5` ([Getting data in](ingest.md)).
+`python -m forebay.tools.ingest_video DATASET_DIR DIR --gop 0.5` ([Getting data in](ingest.md)).
 
 ## Folders of videos with no ingest
 
@@ -420,7 +420,7 @@ cameras names them with `columns=`. Each column has its own size, frame
 count and crop. With `Plan(batching=forebay.Buckets(...))`, every camera of a clip takes that clip's bucket: the one
 nearest the first camera's aspect ratio (or `Buckets(of=)`), so each step holds one bucket in every camera. The
 dataset is built by
-`index_table(..., files={"front": File(), "side": File()})` (see `make_toy_video.py` above), which indexes
+`index_table(..., file_columns={"front": File(), "side": File()})` (see `make_toy_video.py` above), which indexes
 every video file column in place. In the zoo, `lerobot_pusht` and `av2_cbgs` use several video columns.
 
 ## Offsets: deltas around an anchor

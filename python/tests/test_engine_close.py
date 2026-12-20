@@ -35,14 +35,14 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
         t.write_bytes((np.arange(12, dtype=np.float32) + 100 * i).tobytes())
         tensors.append(str(t))
     forebay.index.table(str(root / "images"), {"image": images, "label": list(range(16))},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     forebay.index.table(str(root / "tensors"), {"t": tensors, "label": list(range(16))},
-                        files={"t": forebay.index.File()})
+                        file_columns={"t": forebay.index.File()})
     forebay.index.table(str(root / "both"), {"image": images, "t": tensors, "label": list(range(16))},
-                        files={"image": forebay.index.File(), "t": forebay.index.File()})
+                        file_columns={"image": forebay.index.File(), "t": forebay.index.File()})
     writer.write(str(root / "npy"), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 3)), "label": np.int64},
                  [{"emb": [np.full((i, 3), i, np.float32) for i in range(16)], "label": list(range(16))}])
-    return {"tokens": text.dataset.uri, "images": str(root / "images"), "tensors": str(root / "tensors"),
+    return {"tokens": text.dataset.dataset_dir, "images": str(root / "images"), "tensors": str(root / "tensors"),
             "both": str(root / "both"), "decoder": str(root / "npy")}
 
 

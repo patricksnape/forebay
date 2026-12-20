@@ -2,7 +2,7 @@
 
     spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
     report = forebay.gop.choose_gop(pipe, spec)                    # the table, without priming
-    forebay.prime(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
+    forebay.prime(source, dataset_dir, transcode={"media": spec})          # re-encodes media, rebuilds media_index
 
 Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
 several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from forebay._table import Table
 
-    from forebay import Pipeline, _Segments, _UnitTable, _Video
+    from forebay import Dataset, Pack, Pipeline, _Segments, _UnitTable, _Video
 
 
 def _need_ffmpeg(spec: Video, what: str) -> None:
@@ -228,7 +228,7 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
 
 
-def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = None, tmpdir: str | None = None,
+def choose_gop(pipe: "Pipeline", spec: Video | None = None, source: "Dataset | Pack | None" = None, temp_dir: str | None = None,
                endpoint: str | None = None,
                rows: Iterable[int] | None = None, column: str | None = None) -> GopReport:
     """Find the best interval between keyframes for re-encoding a pipeline's videos, by measuring it.
@@ -251,8 +251,8 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     Args:
         pipe: A pipeline that reads videos.
         spec: The encoding settings, including the candidate intervals. `None` uses `forebay.writer.Video()`.
-        src: The dataset to take videos from. `None` uses the pipeline's.
-        tmpdir: A directory for temporary files. `None` uses the system's.
+        source: The dataset to take videos from. `None` uses the pipeline's.
+        temp_dir: A directory for temporary files. `None` uses the system's.
         endpoint: The URL of an S3-compatible service. `None` uses the dataset's.
         rows: The rows to choose videos from. `None` uses all of them.
         column: The video column. `None` uses the pipeline's first.
@@ -273,13 +273,14 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     if pipe._video is None:
         raise ValueError("choose_gop: a video pipeline (forebay.Video)")
     _need_ffmpeg(spec, "choose_gop")
-    src_uri = src or pipe.plan.dataset.uri
-    endpoint = endpoint or getattr(pipe.plan.dataset, "endpoint", None)
+    src = source or pipe.plan.dataset
+    src_uri = src._root
+    endpoint = endpoint or getattr(src, "endpoint", None)
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     col = _video_spec(pipe, column).column
     picked = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
-    tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=tmpdir)
+    tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=temp_dir)
     try:
         srcs = _extract(src_uri, objs, rows_tbl, col, picked, endpoint, tmp)
         out: list[GopRow] = []
@@ -392,14 +393,14 @@ def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float,
     return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan), cnt
 
 
-def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence[int], work: str,
+def choose_per_video(pipe: "Pipeline", spec: Video, source: "Dataset | Pack", rows: Sequence[int], work_dir: str,
                      endpoint: str | None = None,
                      clips_per_video: int = 6, column: str | None = None
                      ) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
     """Choose a keyframe interval for each video, minimising decode work within a byte budget.
 
     Every video is encoded twice, at the shortest and at the longest candidate interval. These probe encodes
-    stay in `work`, so the prime can reuse them. The pipeline's planner measures each probe's decode work per
+    stay in `work_dir`, so the prime can reuse them. The pipeline's planner measures each probe's decode work per
     clip exactly. Each video is then modelled from its two probes: its bytes as `a + k / g` for interval `g`,
     and its decode work as linear in `g`. On Kinetics-400 both models hold to about 1%.
 
@@ -411,9 +412,9 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     Args:
         pipe: A pipeline with a video lane.
         spec: The transcode, which gives the candidates, budget, encoder and workers.
-        src_uri: The source dataset.
+        source: The source dataset.
         rows: The source rows to choose intervals for.
-        work: The scratch directory, where the probe encodes stay.
+        work_dir: The scratch directory, where the probe encodes stay.
         endpoint: The object-store endpoint.
         clips_per_video: The clips planned per video to measure its decode work.
         column: The video column to measure, one of the pipeline's `forebay.Video` columns. `None` means the first.
@@ -434,6 +435,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     _need_ffmpeg(spec, "per-video GOPs")
     assert pipe._video is not None, "choose_per_video: a video pipeline (forebay.Video)"
     rows = [int(r) for r in rows]
+    src_uri, work = source._root, work_dir
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     col = _video_spec(pipe, column).column

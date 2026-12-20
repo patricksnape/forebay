@@ -33,7 +33,7 @@ fixed-rate video, set `seconds` explicitly.
 ## An audio dataset
 
 The dataset here has a blob column `audio` with one audio file per row. It holds the toy FLAC files,
-indexed with `index_table(..., files={"audio": File()})` plus an integer `duration` column; see
+indexed with `index_table(..., file_columns={"audio": File()})` plus an integer `duration` column; see
 `make_toy_video.py` in [Video](video.md).
 
 ```python

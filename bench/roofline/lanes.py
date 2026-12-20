@@ -94,7 +94,7 @@ def sintel_view(train, scratch, flow_only):
     files = {"flow": fb.index.File(offset=12)} if flow_only else {"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12)}
     if not os.path.exists(os.path.join(root, "_forebay", "rows.arrow")):
         os.makedirs(root, exist_ok=True)
-        fb.index.table(root, rows, files=files)
+        fb.index.table(root, rows, file_columns=files)
     paths = sorted({r[c] for r in rows for c in files})
     return root, paths
 
@@ -232,7 +232,7 @@ def main():
             primed = os.path.join(a.scratch, "roofline-sintel-fbzc" + ("" if a.chunk_kb == 8 else f"-{a.chunk_kb}k"))
             if not os.path.isdir(os.path.join(primed, "_forebay")):
                 spec = fb.writer.Image(fb.Codec.FBZC, chunk_kb=a.chunk_kb)
-                print(fb.prime(root, primed, transcode={"img1": spec, "img2": spec}).text())
+                print(fb.prime(fb.Dataset(root), primed, transcode={"img1": spec, "img2": spec}).text())
             root, paths = primed, files_of(os.path.join(primed, "data"))   # (the primed media: data/*.arrow)
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)

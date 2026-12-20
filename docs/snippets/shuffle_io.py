@@ -1,7 +1,7 @@
 import forebay
 
 # the images in one file, in a random order
-forebay.writer.build_pack("data/images", "data/pack")
+forebay.writer.build_pack("data/pack", "data/images")
 src = forebay.Pack("data/pack")
 
 orders = {

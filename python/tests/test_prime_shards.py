@@ -20,7 +20,7 @@ def _ds(tmp_path, n=96, repeat=False):
         paths = paths + paths
     os.makedirs(tmp_path / "ds")
     forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [i % 3 for i in range(n)]},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     return forebay.Dataset(str(tmp_path / "ds"))
 
 
@@ -94,7 +94,7 @@ def test_two_passes_stage_then_write_the_same_dataset(tmp_path):
     assert not [f for f in os.listdir(f"{out}/_forebay/prime/stage")]
     # One call does both passes too.
     rep = forebay.prime(ds, str(tmp_path / "three"), passes=2, **kw)
-    assert np.array_equal(_pixels(p, 12), _pixels(forebay.Dataset(rep.out), 12))
+    assert np.array_equal(_pixels(p, 12), _pixels(forebay.Dataset(rep.dataset_dir), 12))
 
 
 def test_a_worker_checks_its_own_shard_without_listing(tmp_path, monkeypatch):
@@ -109,7 +109,7 @@ def test_a_worker_checks_its_own_shard_without_listing(tmp_path, monkeypatch):
     monkeypatch.setattr(_table, "listing", lambda *a, **k: listings.append(a) or real(*a, **k))
     assert priming.run(shards[0]) == 0  # (a retry of a finished shard: two lookups, no listing)
     assert listings == []
-    os.remove(shards[0].out + "/data/" + priming._shards.load(shards[0].out).data_path(0).rsplit("/", 1)[-1])
+    os.remove(shards[0].dataset_dir + "/data/" + priming._shards.load(shards[0].dataset_dir).data_path(0).rsplit("/", 1)[-1])
     assert priming.run(shards[0]) > 0  # (its media file is gone: the retry writes it again)
 
 

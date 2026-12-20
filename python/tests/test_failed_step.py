@@ -151,7 +151,7 @@ class Data:
                 _ffmpeg("-f", "lavfi", "-i", f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=0.5", str(p))
             paths.append(str(p))
         forebay.index.table(str(d / "ds"), {"audio": paths, "label": list(range(ROWS))},
-                            files={"audio": forebay.index.File()})
+                            file_columns={"audio": forebay.index.File()})
         return str(d / "ds")
 
     @staticmethod
@@ -170,7 +170,7 @@ class Data:
             feats.append(str(f))
         forebay.index.table(str(d / "ds"), {"media": media, "side": list(media), "feat": feats,
                                             "label": list(range(ROWS)), "uid": [2**53 + i for i in range(ROWS)]},
-                            files={"media": forebay.index.File(), "side": forebay.index.File(),
+                            file_columns={"media": forebay.index.File(), "side": forebay.index.File(),
                                    "feat": forebay.index.File()})
         return str(d / "ds")
 

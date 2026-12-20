@@ -22,7 +22,7 @@ def ds(tmp_path):
         p = tmp_path / f"{i:03d}.jpg"
         PIL.fromarray(rng.integers(0, 256, (96 + i, 128, 3), dtype=np.uint8)).save(p, quality=90)
         rows.append({"image": str(p), "label": i % 10})
-    fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
+    fb.index.table(str(tmp_path), rows, file_columns={"image": fb.index.File()})
     return str(tmp_path)
 
 

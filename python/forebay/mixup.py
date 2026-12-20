@@ -49,7 +49,7 @@ class Mixup:
 
     Image `i` is mixed with image `B - 1 - i`. The stage reads `column`, float `[B, C, H, W]` or `[B, T, C, H, W]`
     after `Normalize`, and the integer `label` column, `[B]`. It writes the mixed images back to `column` and the
-    float32 soft targets, `[B, num_classes]`, to `out`. The local batch size must be even.
+    float32 soft targets, `[B, num_classes]`, to `key`. The local batch size must be even.
 
     Args:
         mixup_alpha: The Beta parameter of Mixup's mixing weight, drawn from `Beta(a, a)`. 0 turns Mixup off.
@@ -67,7 +67,7 @@ class Mixup:
         num_classes: The number of classes, `C`, in the soft targets.
         column: The image column to mix.
         label: The integer class label column.
-        out: The column the soft targets are written to.
+        key: The batch key the soft targets are written to.
 
     Raises:
         TypeError: `mode` is a string rather than a `forebay.MixupMode`.
@@ -83,7 +83,7 @@ class Mixup:
     num_classes: int = 1000
     column: str = "image"
     label: str = "label"
-    out: str = "target"
+    key: str = "target"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mode", MixupMode.of(self.mode, "Mixup(mode=)"))
@@ -234,7 +234,7 @@ MIX_BLOCK, TARGET_BLOCK = 512, 256
 def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
     """Build Mixup / CutMix as `forebay.Kernel` declarations (the user kernel interface; prebuilt into the wheel).
 
-    The mix of column `x` into `mx.column` and the soft targets of `labels` into `mx.out`, from
+    The mix of column `x` into `mx.column` and the soft targets of `labels` into `mx.key`, from
     the per-batch draw tables `_lam` (float32 `[B]`), `_cut` (int32 `[B]`) and `_box` (int64
     `[B, 4]`) that `forebay_plan::augment::mixup_params` makes.
 
@@ -262,7 +262,7 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
         variants=tuple({x: d} for d in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)))
     targets = K.Kernel(
         "forebay.kernels.mixup:mixup_targets",
-        args={"labels": K.In(labels), "lam": K.In("_lam", DType.FLOAT32), "out": K.Out(mx.out, DType.FLOAT32, (B, int(mx.num_classes))),
+        args={"labels": K.In(labels), "lam": K.In("_lam", DType.FLOAT32), "out": K.Out(mx.key, DType.FLOAT32, (B, int(mx.num_classes))),
               "B": B, "C": int(mx.num_classes), "OFF": float(s / c), "ON": float(1.0 - s + s / c)},
         grid=(B, -(-int(mx.num_classes) // TARGET_BLOCK)), constexprs={"BLOCK": TARGET_BLOCK},
         name=K.Name("mixup_targets", labels), variants=tuple({labels: d} for d in (DType.INT64, DType.INT32)))
@@ -342,7 +342,7 @@ def apply(x: Array, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
     st = once(_STAGES, mx, lambda: KernelStage(kernels(mx)))
     out = st({"x": x, "labels": labels, "_lam": d["lam"].astype(np.float32), "_cut": d["cutmix"].astype(np.int32),
               "_box": np.ascontiguousarray(d["box"], np.int64)})
-    return out[mx.column], out[mx.out]
+    return out[mx.column], out[mx.key]
 
 
 def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
@@ -388,7 +388,7 @@ class MixupStage:
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the mixed targets."""
-        return (self.mx.out,)
+        return (self.mx.key,)
 
     def __call__(self, batch: Batch) -> Batch:
         """Mix the batch's image column and write the soft targets.
@@ -401,5 +401,5 @@ class MixupStage:
         """
         out = dict(batch)
         x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, batch_draws(batch))
-        out[self.mx.column], out[self.mx.out] = x, t
+        out[self.mx.column], out[self.mx.key] = x, t
         return out

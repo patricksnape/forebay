@@ -38,7 +38,7 @@ for c, (name, n) in enumerate(counts.items()):
 forebay.index.table(
     "data/imb",
     rows,
-    files={"image": forebay.index.File()},
+    file_columns={"image": forebay.index.File()},
     scalars=["label", "kind", "origin", "group", "quality"],
 )
 forebay.annotations.annotate(forebay.Dataset("data/imb"), "tags").from_table(

@@ -47,7 +47,7 @@ ref = ImageFolder(ROOT)  # (classes: sorted folder names)
 
 # --- the forebay version. index.files labels by parent folder, as ImageFolder does, and records each local
 # image's width and height from its header, so batches report the crop box and flip each sample drew.
-forebay.index.files(os.path.join(SCRATCH, "ds"), [os.path.abspath(p) for p, _ in ref.samples], path=forebay.index.PARENT)
+forebay.index.files(os.path.join(SCRATCH, "ds"), [os.path.abspath(p) for p, _ in ref.samples], fields_from_path=forebay.index.PARENT)
 ds = forebay.Dataset(os.path.join(SCRATCH, "ds"))
 assert "width" in forebay.attributes(ds), "no image sizes: index with index.table and sizes"
 

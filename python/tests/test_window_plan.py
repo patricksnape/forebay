@@ -32,7 +32,7 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
         mask.write_bytes(bytes([r]) * MASK)
         table["image"].append(str(image))
         table["mask"].append(str(mask))
-    forebay.index.table(str(root / "ds"), table, files={"image": forebay.index.File(), "mask": forebay.index.File()})
+    forebay.index.table(str(root / "ds"), table, file_columns={"image": forebay.index.File(), "mask": forebay.index.File()})
     return str(root / "ds")
 
 
@@ -158,7 +158,7 @@ def test_the_sizing_columns_default_to_every_stored_column(ds: str, tmp_path: Pa
         _pipe(ds, False, _window(columns=("depth",))).plan.epoch_bounds(0)
     Image.new("RGB", (16, 16)).save(tmp_path / "0.png")
     forebay.index.table(str(tmp_path / "one"), {"image": [str(tmp_path / "0.png")] * 8},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     one = _pipe(str(tmp_path / "one"), False, _window())
     assert one.plan.window is not None and one.plan.window._columns_of(one.plan.dataset) == ("image",)
     assert sorted(r for _, b in one.epoch(0) for r in _host(b["row"]).tolist()) == list(range(8))

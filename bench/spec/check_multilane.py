@@ -21,7 +21,7 @@ vec = np.random.default_rng(0).standard_normal((n, 16)).astype(np.float32)
 vec.tofile(os.path.join(root, "vec.bin"))
 rows = [{"img1": files[i], "img2": files[i + 1], "vec": (os.path.join(root, "vec.bin"), i * 64, 64),
          "label": int(files[i].rsplit("/", 2)[-2])} for i in range(n)]
-fb.index.table(root, rows, files={"img1": fb.index.File(), "img2": fb.index.File(), "vec": fb.index.File()})
+fb.index.table(root, rows, file_columns={"img1": fb.index.File(), "img2": fb.index.File(), "vec": fb.index.File()})
 
 
 def take(p, k):

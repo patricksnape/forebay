@@ -110,22 +110,41 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     return k
 
 
-def kinds(ds: "str | Dataset | Pack", endpoint: str | None = None) -> dict[str, Kind]:
+def kinds(ds: "Dataset") -> dict[str, Kind]:
     """Return the kind of each column of a dataset.
 
     forebay works them out from file extensions when it indexes a dataset. Those you record with
     [`set_kinds`][forebay.kinds.set_kinds] take precedence.
 
     Args:
-        ds: The dataset, or its location.
-        endpoint: The URL of an S3-compatible service, if `ds` is a location on one.
+        ds: The dataset.
 
     Returns:
-        `{column: Kind}`."""
+        `{column: Kind}`.
+
+    Raises:
+        TypeError: `ds` is not a `forebay.Dataset`."""
+    return _kinds_at(_dataset(ds, "kinds").dataset_dir, ds.endpoint)
+
+
+def _dataset(ds: object, what: str) -> "Dataset":
+    from forebay import Dataset
+
+    if not isinstance(ds, Dataset):
+        raise TypeError(f"forebay.kinds.{what}: pass a forebay.Dataset, not {type(ds).__name__} (open a directory "
+                        "as forebay.Dataset(dataset_dir))")
+    return ds
+
+
+def _kinds_of(src: "Dataset | Pack") -> dict[str, Kind]:
+    """`kinds` of a plan's dataset (a `Pack` has none)."""
+    return _kinds_at(src._root, src.endpoint)
+
+
+def _kinds_at(uri: str, endpoint: str | None) -> dict[str, Kind]:
+    """`kinds` of the dataset at `uri`: the indexed kinds, then those `set_kinds` recorded."""
     from forebay.tools import _manifest as M
 
-    uri = ds if isinstance(ds, str) else ds.uri
-    endpoint = endpoint if isinstance(ds, str) else getattr(ds, "endpoint", None)
     dest = uri.rstrip("/") + "/_forebay"
     try:
         meta = M.read_meta(dest, endpoint)
@@ -149,27 +168,26 @@ def _overrides(dest: str, endpoint: str | None) -> JSON:
         return {}
 
 
-def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
+def set_kinds(ds: "Dataset", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
     """Record the kinds of some columns with the dataset.
 
     Other columns keep theirs. The kinds are kept when the dataset is indexed again or primed.
 
     Args:
-        ds: The dataset, or its location. It must be writable, so not `http(s)://`.
+        ds: The dataset. It must be writable, so not `http(s)://`.
         mapping: `{column: Kind}`.
 
     Returns:
         The kinds of all columns.
 
     Raises:
-        TypeError: A value is not a `forebay.kinds.Kind`.
+        TypeError: `ds` is not a `forebay.Dataset`, or a value is not a `forebay.kinds.Kind`.
         ValueError: The dataset is read-only."""
     from forebay.tools import _manifest as M
 
     from forebay import _table
 
-    uri = ds if isinstance(ds, str) else ds.uri
-    endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
+    uri, endpoint = _dataset(ds, "set_kinds").dataset_dir, ds.endpoint
     dest = uri.rstrip("/") + "/_forebay"
     for c, k in mapping.items():
         if not isinstance(k, Kind):

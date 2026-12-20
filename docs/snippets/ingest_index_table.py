@@ -29,7 +29,10 @@ rows = [
 forebay.index.table(
     root,
     rows,
-    files={"img": forebay.index.File(), "flow": forebay.index.File(offset=12)},
+    file_columns={
+        "img": forebay.index.File(),
+        "flow": forebay.index.File(offset=12),
+    },
 )
 
 ds = forebay.Dataset(root)

@@ -42,7 +42,11 @@ print(forebay.gop.choose_gop(pipe, spec).text())
 
 # Prime with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded
 # and its index rebuilt.
-forebay.prime(src, primed, transcode={"media": forebay.writer.Video(gop=0.5)})
+forebay.prime(
+    forebay.Dataset(src),
+    primed,
+    transcode={"media": forebay.writer.Video(gop=0.5)},
+)
 for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
     print(
         f"primed,  GOP 0.5 s, {align.name:8}: {decoded_per_shown(primed, align)} frames decoded per frame shown"

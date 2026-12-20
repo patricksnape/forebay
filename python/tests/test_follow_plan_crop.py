@@ -34,7 +34,7 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
         Image.fromarray(rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)).save(p)
         paths.append(str(p))
     out = str(d / "ds")
-    forebay.index.table(out, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
+    forebay.index.table(out, {"image": paths, "source": paths}, file_columns={"image": forebay.index.File()})
     ann = forebay.annotations.annotate(forebay.Dataset(out), "faces")
     cols = forebay.units.box_columns("box")
     ann.from_table({"path": [paths[r] for r, _ in FACES], **{c: [bx[k] for _, bx in FACES] for k, c in enumerate(cols)}},

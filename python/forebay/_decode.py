@@ -196,7 +196,7 @@ def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[A
                               device=None if raw else pipe._device, pinned_bytes=pinned_bytes(pipe),
                               report_failures=feed is not None, feed=feed)
     kw.update(pipe._spec_kw())
-    lane = _forebay.DecodeLane(name, column, p.dataset.uri, p.local_batch_size, options, **kw)
+    lane = _forebay.DecodeLane(name, column, p.dataset._root, p.local_batch_size, options, **kw)
     lanes.append(lane)
     fields = _resolve_fields(pipe) if pipe._fields else None
     lib = pipe._lib

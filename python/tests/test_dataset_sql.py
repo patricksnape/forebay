@@ -20,7 +20,7 @@ def _dataset(tmp_path):
     out = str(tmp_path / "ds")
     os.makedirs(out)
     forebay.index.table(out, {"image": paths, "label": ["cat", "dog", "dog", "eel"] * 8,
-                              "score": np.linspace(0, 1, 32)}, files={"image": forebay.index.File()})
+                              "score": np.linspace(0, 1, 32)}, file_columns={"image": forebay.index.File()})
     return forebay.Dataset(out)
 
 

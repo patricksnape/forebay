@@ -248,12 +248,12 @@ def _chunked(pipe: Pipeline, unit: Unit, fn: object) -> dict[str, Content]:
 
     Raises:
         ValueError: A chunked column on a grid is not the array the grid cuts."""
-    from forebay.kinds import kinds
+    from forebay.kinds import _kinds_of
     from forebay.windows import Windowed
 
     if unit not in (Unit.BOXES, Unit.GRID):
         return {}
-    ks = kinds(pipe.plan.dataset)
+    ks = _kinds_of(pipe.plan.dataset)
     out = {t[0]: CHUNKED[k.codec] for t in pipe._tensors if (k := ks.get(t[0])) is not None and k.codec in CHUNKED}
     if unit is Unit.GRID and isinstance(fn, Windowed):
         other = [c for c in out if c != fn.name]

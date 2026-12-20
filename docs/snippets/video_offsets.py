@@ -23,7 +23,7 @@ for e, (lo, hi) in enumerate(spans):
             }
         )
 forebay.index.table(
-    "data/offsets_ds", rows, files={"front": forebay.index.File()}
+    "data/offsets_ds", rows, file_columns={"front": forebay.index.File()}
 )
 ds = forebay.Dataset("data/offsets_ds")
 

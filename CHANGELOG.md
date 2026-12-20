@@ -73,7 +73,7 @@ All notable changes to forebay are recorded here. The format follows
   (`forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)`) makes the processor's resized and tiled pixels
   on the engine's threads, for Idefics3-family processors (SmolVLM, Idefics3); a corrupt image replaces its whole
   conversation. The language-models guide checks a batch against TRL's `DataCollatorForVisionLanguageModeling`.
-- `forebay.index.zarr(dataset, store, array, forebay.Window(dims=, stride=))` indexes a local Zarr v3 array in place
+- `forebay.index.zarr(manifest_dir, store_dir, array, forebay.Window(dims=, stride=))` indexes a local Zarr v3 array in place
   as windows over named dimensions, one dataset row per window with its origin as fields, and records the chunk
   grid, codecs and each chunk's size. `Pipeline.windows()` reads them on the engine's threads: each step reads a
   chunk once however many of its windows overlap it, decodes Zstandard and Blosc (LZ4, LZ4HC, Zstandard; byte or no
@@ -81,7 +81,7 @@ All notable changes to forebay are recorded here. The format follows
   steps. Other codecs and sharded arrays are refused at index time. A corrupt chunk replaces its windows whole.
   `pipe.explain()` reports chunks overlapped, read and reused per window. The guide "Chunked arrays" compares it with
   xarray and dask (`bench/zarr/windows.py`). Unstable until 0.1.
-- `forebay.index.table(..., files={})` indexes a table of values alone, such as a recommender's interactions in a
+- `forebay.index.table(..., file_columns={})` indexes a table of values alone, such as a recommender's interactions in a
   Parquet file, for `.fields()`.
 - The "Coming from torch DataLoader" guide helps decide whether to switch: what a planned loader knows before each
   step (a traced batch with its byte ranges and merged requests), a first step and a stopping point for each kind of
@@ -218,7 +218,8 @@ All notable changes to forebay are recorded here. The format follows
   Lightning and Transformers examples use it.
 - `forebay.index.Template`: fields read from file paths (`"{class}/{session}/{frame:d}.jpg"`) as columns the plan can
   filter, weight and group by, one of them optionally the label (with `classes=` to share codes between splits).
-  `index.files(path=)`, `index.table(files={c: File(path=)})` and `index.shards(key=)` take one.
+  `index.files(fields_from_path=)`, `index.table(file_columns={c: File(fields_from_path=)})` and `index.shards(key=)`
+  take one.
   `forebay.index.IMAGE_FOLDER` labels as torchvision's `ImageFolder` (the first directory below the root);
   `forebay.index.PARENT` by the directory each file sits in.
 - `Plan(draws=forebay.Draws.PER_USE | PER_EPOCH | PER_ROW)` says which uses of a row draw the same crop, flip and
@@ -280,7 +281,7 @@ All notable changes to forebay are recorded here. The format follows
   at its own shape and records its lengths on the varying axes in columns `forebay.keys.dim_of(column, axis)`, and
   `forebay.Tensor(column)` under a plan that batches one shape per step (`Clips(frames=(...))` with
   `Buckets(batch=)`) reads each step's values at its key's shape, sized by those columns.
-- The windows of a Zarr array are the plan's: `forebay.index.zarr(dataset, store, array)` indexes the array alone
+- The windows of a Zarr array are the plan's: `forebay.index.zarr(manifest_dir, store_dir, array)` indexes the array alone
   (one row, a column of kind `Kind(Codec.ZARR, dtype, shape)`), and `Plan(units=forebay.Grid(array, size=(...),
   stride=(...)))` cuts it into windows, sizes per axis in the order of the array's shape (`None`: the whole axis).
   Each window's origin is a column `origin_<axis>` (`forebay.Fields("origin_time")`, `where=`, `plan.view()`).
@@ -291,7 +292,7 @@ All notable changes to forebay are recorded here. The format follows
   decodes the piece the plan names. Upgrading:
   - Sources replace the builder methods: `.image()` -> `forebay.Image(column, ...)` (same decoder options,
     `select=forebay.Tiles(side)` for a vision-language model's tiles), `.video()` -> `forebay.Video(column,
-    decode=, audio=forebay.ClipAudio(rate=, mono=, seconds=), manifest=)`, `.audio()` -> `forebay.Audio(column,
+    decode=, audio=forebay.ClipAudio(rate=, mono=, seconds=), manifest_path=)`, `.audio()` -> `forebay.Audio(column,
     rate=, mono=)`, `.tokens()` -> `forebay.Tokens(dtype=, documents=, fim=, loss_mask=)`, `.tensor()` and
     `.lane(forebay.Decoder(...))` -> `forebay.Tensor(column)` (its dtype and shape from the column's `Kind`; a column of
     rows of different lengths arrives as values plus offsets, `pad=n` pads it; `decoder=forebay.Decoder(name,
@@ -350,6 +351,30 @@ All notable changes to forebay are recorded here. The format follows
   - Frame rows: `Clips(group=, tile=forebay.Tile(frames=n, stride=k))` cuts each run into windows of `n` rows every
     `k` rows (every consecutive pair with `Tile(frames=2, stride=1)`), and `forebay.Tensor(column,
     rows=forebay.RowAt(other))` reads a clip's tensor at the row `other` names.
+  - Arguments that take a path or URI say so: `_dir` for a directory or `s3://` / `http(s)://` prefix, `_path` for
+    one file, `_paths` for a glob or list of files. `forebay.Dataset(dataset_dir)` and `forebay.Pack(pack_dir)` (the
+    `uri` attributes are `dataset_dir` and `pack_dir`). The indexers write a manifest to `manifest_dir`, relative
+    paths starting from `files_dir` (default `manifest_dir`; it replaces `out=`, which was the manifest's place when
+    the dataset was served over HTTP): `index.files(manifest_dir, file_paths, column=, fields_from_path=,
+    files_dir=)`, `index.table(manifest_dir, rows= | rows_path=, file_columns=, scalars=, files_dir=)` (a table file
+    is `rows_path=`), `index.tokens`, `index.lines` and `index.tfrecord(manifest_dir, file_paths, ..., files_dir=)`,
+    `index.shards(shards_dir, pattern=, manifest_dir=, shard_paths=)`, `index.zarr(manifest_dir, store_dir, array)`,
+    `index.File(files_dir=, fields_from_path=)`, `index.Template(relative_to_dir=)` and
+    `forebay.lance.index(lance_dir, ..., manifest_dir=)`. What writes data takes `dataset_dir`:
+    `index.tokenize(dataset_dir, text_paths, tokenizer)`, `index.from_loader(dataset_dir, ...)`,
+    `writer.write(dataset_dir, ...)` and `writer.Writer(dataset_dir, ...)` (`Writer.out` is `dataset_dir`),
+    `forebay.prime(source, dataset_dir, temp_dir=)`, `prime_for`, `primed_pipeline`, `priming.shard`, `pending`
+    and `commit(dataset_dir)` (`PrimeReport.out` and `Shard.out` are `dataset_dir`), and
+    `tools.ingest_volumes.ingest(dataset_dir, cases)`. `writer.build_pack(pack_dir, images_dir)` takes the pack first.
+    `forebay.Video(manifest_path=)`, `forebay.trace(trace_path)`, `Tuning.save(json_path)` and
+    `Tuning.load(json_path)`, `PlanView.save(parquet_dir)` (`PlanView.source` is `dataset_dir`),
+    `forebay.kernels.cache(cache_dir)` and `bundle(bundle_dir)`, `Annotator.from_coco(json_path)`,
+    `from_label_studio(json_path)` and `from_cvat_video(xml_path, ...)`. A dataset is named one way, as a
+    `forebay.Dataset`: `forebay.kinds.kinds(ds)`, `set_kinds(ds, ...)`, `forebay.prime(source, ...)`,
+    `forebay.gop.choose_gop(source=)` and `tools.union.union(manifest_dir, datasets)` take no strings. `out=` that
+    named a batch key is `key=`: `forebay.Mixup(key=)`, `forebay.Heatmaps(key=)`. The command-line tools follow:
+    `index_files MANIFEST_DIR FILE_PATHS --fields-from-path --files-dir --file-column`, `index_shards --manifest-dir
+    --shard-paths`, `index_lance --manifest-dir`, `calibrate --json-path`, `plan_report --html-path`.
 
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it
@@ -720,12 +745,12 @@ All notable changes to forebay are recorded here. The format follows
 - `SampleKey.SEED` and `SampleKey.RNG` of `forebay.keys`: a `.python` sample has no `seed` or `rng` key (it has `draw`).
 - `len(pipe)`: the step loop has no end; `pipe.steps_per_epoch(e)` counts an epoch's steps, and
   `len(forebay.Epochs(pipe))` is a trainer's length.
-- `index.files(label="parent")`: pass `path=forebay.index.PARENT` (the same labels), or
-  `path=forebay.index.IMAGE_FOLDER` for torchvision's `ImageFolder` labels.
+- `index.files(label="parent")`: pass `fields_from_path=forebay.index.PARENT` (the same labels), or
+  `fields_from_path=forebay.index.IMAGE_FOLDER` for torchvision's `ImageFolder` labels.
 
 ### Fixed
 
-- A manifest an indexer publishes elsewhere (`forebay.lance.index(out=)`, `forebay.index.files(out=)`, ...) reads the
+- A manifest an indexer publishes elsewhere (`forebay.lance.index(manifest_dir=)`, `forebay.index.files(files_dir=)`, ...) reads the
   data where it is: its objects were taken as a moved dataset's and looked for under the manifest's directory.
   `forebay.lance.index` also indexes a nullable bool column, its nulls masked.
 - `forebay.UnitTable(clamp=)` with `.video(offsets=)`: a unit that starts before the video's first frame, or

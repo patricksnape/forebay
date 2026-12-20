@@ -334,16 +334,16 @@ def box_candidates(b1: F64, b2: F64, wh_thr: float = 2, ar_thr: float = 100, are
 BLOCK = 256
 
 
-def kernels(m: Mosaic, x: str = "x", out: str = "image") -> list[K.Kernel]:
+def kernels(m: Mosaic, x: str = "x", key: str = "image") -> list[K.Kernel]:
     """Build the Mosaic composition as a `forebay.Kernel` declaration (the user kernel interface; prebuilt into the wheel).
 
-    Composes the `uint8 [B, 3, s, s]` column `x` into `out`, from the per-batch tables `_prm`,
+    Composes the `uint8 [B, 3, s, s]` column `x` into `key`, from the per-batch tables `_prm`,
     `_rect`, `_lut`, `_tabs`, `_flip` that `forebay_plan::augment::mosaic_tables` makes.
 
     Args:
         m: The Mosaic spec.
         x: Name of the input image column.
-        out: Name of the output image column.
+        key: Name of the output image column.
 
     Returns:
         The compose kernel.
@@ -353,7 +353,7 @@ def kernels(m: Mosaic, x: str = "x", out: str = "image") -> list[K.Kernel]:
     B, S = K.dim(x, 0), K.dim(x, -1)
     return [K.Kernel(
         "forebay.kernels.mosaic:mosaic_compose",
-        args={"img": K.In(x, DType.UINT8), "out": K.Out(out, DType.UINT8, K.like(x)), "prm": K.In("_prm", DType.FLOAT64),
+        args={"img": K.In(x, DType.UINT8), "out": K.Out(key, DType.UINT8, K.like(x)), "prm": K.In("_prm", DType.FLOAT64),
               "rect": K.In("_rect", DType.INT32), "lut": K.In("_lut", DType.UINT8), "tabs": K.In("_tabs", DType.INT32),
               "flip": K.In("_flip", DType.INT32), "S": S, "CW": 2 * S, "fill": float(m.fill),
               "HSV": int(m.hsv is not None)},

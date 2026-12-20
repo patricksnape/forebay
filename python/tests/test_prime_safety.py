@@ -24,7 +24,7 @@ def _ds(tmp_path, n=16, size=(80, 100)):
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
     forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": list(range(n))},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     return forebay.Dataset(str(tmp_path / "ds")), paths
 
 
@@ -209,7 +209,7 @@ def test_an_unrecorded_codec_is_read_from_the_bytes(tmp_path, fmt, lossy):
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
     forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": list(range(6))},
-                        files={"image": forebay.index.File()})
+                        file_columns={"image": forebay.index.File()})
     ds = forebay.Dataset(str(tmp_path / "ds"))
     pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=2), forebay.Image()).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     assert priming._sniff_codecs(ds, ["image"]) == {"image": forebay.Codec[fmt]}

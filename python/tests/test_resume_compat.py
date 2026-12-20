@@ -32,7 +32,7 @@ def _table(root: Path, n: int, base: int = 0) -> str:
         p = root / f"{i:03d}.bin"
         p.write_bytes(bytes([base + i]) * 8)
         rows.append({"blob": str(p), "label": i % 4})
-    forebay.index.table(str(root), rows, files={"blob": forebay.index.File()})
+    forebay.index.table(str(root), rows, file_columns={"blob": forebay.index.File()})
     return str(root)
 
 
@@ -59,7 +59,7 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> str:
         paths.append(str(p))
         durations.append(frames / 8000)
     forebay.index.table(str(d / "ds"), {"audio": paths, "duration": durations, "label": [0] * 12},
-                        files={"audio": forebay.index.File()})
+                        file_columns={"audio": forebay.index.File()})
     return str(d / "ds")
 
 

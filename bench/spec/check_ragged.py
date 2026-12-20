@@ -24,7 +24,7 @@ with open(os.path.join(root, "boxes.bin"), "wb") as f:
     for b in boxes:
         f.write(b.tobytes())
 fb.index.table(root, {"boxes": [(os.path.join(root, "boxes.bin"), int(offs[i]), int(boxes[i].nbytes)) for i in range(n)],
-                   "id": list(range(n))}, files={"boxes": fb.index.File()})
+                   "id": list(range(n))}, file_columns={"boxes": fb.index.File()})
 for name, plan in (("classic", {}), ("window", {"window": fb.StorageWindow(reuse=1, pool_mb=4, block_mb=1)})):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=20, shuffle=fb.Shuffle.NONE if not plan else fb.Shuffle.GLOBAL, **plan),
                      fb.Tensor("boxes", dtype=fb.DType.FLOAT32, shape=(None, 4), pad=10)).to_torch("cuda:0"))

@@ -14,7 +14,7 @@ measurement invented is worse than none: it gets kept.
   A first run measured 125/s and the next 1,100/s, the same configuration. Read the data once first
   (`find DIR -type f -print0 | xargs -0 cat > /dev/null`), wait about 20 s for the kernel to settle, then measure.
   A dataset indexed in place is only a manifest: its files are wherever they were indexed from, and
-  `forebay.row_keys(forebay.Dataset(uri))` lists them (warm those paths).
+  `forebay.row_keys(forebay.Dataset(dataset_dir))` lists them (warm those paths).
   Measure cold only when training will read cold data, and then drop or bypass the cache deliberately. Without
   root: drop the dataset's files from the cache (`posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` on each, or
   `vmtouch -e DIR`), and run under a memory cap, `systemd-run --user --wait -p MemoryMax=<process peak + cache

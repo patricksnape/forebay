@@ -3,5 +3,7 @@
 import forebay
 
 forebay.index.files(
-    "data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER
+    "data/ds",
+    "data/images/**/*.jpg",
+    fields_from_path=forebay.index.IMAGE_FOLDER,
 )
