@@ -144,7 +144,7 @@ def test_an_ambiguous_resize_raises(source: str, tmp_path: Path) -> None:
         _prime(source, tmp_path / "c", _sources=SOURCES[1:])
     with pytest.raises(ValueError, match="needs belongs_to"):
         _declare.Source("mask", forebay.Role.MASK)
-    with pytest.raises(ValueError, match="only a following role"):
+    with pytest.raises(ValueError, match="an image belongs to nothing"):
         _declare.Source("image", forebay.Role.IMAGE, belongs_to="mask")
 
 

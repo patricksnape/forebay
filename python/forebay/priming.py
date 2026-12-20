@@ -364,8 +364,9 @@ def _follow_plan(sources: "Sequence[_declare.Source]", transcode: "Mapping[str, 
                                  "it follows (_declare.follower), or leave it out of columns=")
     follow = np.full(n_blobs, -1, np.int64)
     follows: dict[str, str] = {}
-    for c, d in decl.items():
-        if d.belongs_to is None or not _resizes(transcode.get(d.belongs_to, writer.Image())):
+    for c, d in decl.items():  # (a companion's values do not change with a resize: it is copied as it is)
+        if d.role not in _declare.FOLLOWING or d.belongs_to is None or not _resizes(
+                transcode.get(d.belongs_to, writer.Image())):
             continue
         image = d.belongs_to
         if c in transcode:

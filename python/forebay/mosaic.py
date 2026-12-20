@@ -542,14 +542,19 @@ class MosaicStage:
 
     Args:
         m: The Mosaic spec.
+        companions: More columns with one element per box (per image, like the classes), moved with the boxes.
+        kept: The batch key of where each kept box comes from (`None`: not written): per image, int64 `[n, 2]`, the
+            slot of the batch whose boxes it was (a mosaic takes boxes from four images) and its index in them.
     """
 
-    def __init__(self, m: Mosaic) -> None:
-        self.m = m
+    def __init__(self, m: Mosaic, companions: tuple[str, ...] = (), kept: str | None = None) -> None:
+        self.m, self.companions, self.kept = m, tuple(companions), kept
 
     def writes(self) -> tuple[str, ...]:
-        """The keys the stage adds to the batch: none (it replaces the image, boxes and class columns)."""
-        return ()
+        """The keys the stage adds to the batch: the kept boxes' sources, when asked for.
+
+        It replaces the image, boxes, class and companion columns."""
+        return () if self.kept is None else (self.kept,)
 
     def __call__(self, batch: Batch) -> Batch:
         """Build the batch's mosaics.
@@ -562,7 +567,37 @@ class MosaicStage:
             A new batch with the image, boxes and class columns replaced.
         """
         out = dict(batch)
-        img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
-                            batch[self.m.cls], self.m, batch_draws(batch))
-        out["image"], out[self.m.boxes], out[self.m.cls] = img, bx, cl
+        if not self.companions and self.kept is None:
+            img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
+                                batch[self.m.cls], self.m, batch_draws(batch))
+            out["image"], out[self.m.boxes], out[self.m.cls] = img, bx, cl
+            return out
+        # (one selection for every companion: the boxes carry their batch-wide index through the mosaic in place of
+        # the classes, and each companion is gathered at the indices kept)
+        counts = [len(b) for b in batch[self.m.boxes]]
+        first = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+        ids = [np.arange(first[i], first[i + 1], dtype=np.int64) for i in range(len(counts))]
+        img, bx, kept = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes], ids, self.m,
+                              batch_draws(batch))
+        out["image"], out[self.m.boxes] = img, bx
+        at = [np.asarray(k, np.int64) for k in kept]
+        for c in (self.m.cls, *self.companions):
+            col = batch[c]
+            if len(col) != len(counts) or any(len(v) != n for v, n in zip(col, counts)):
+                raise ValueError(f"Mosaic: companion {c!r} does not have one element per box of {self.m.boxes!r} "
+                                 "in every image")
+            flat = np.concatenate([np.asarray(v) for v in col]) if counts else np.zeros(0)
+            out[c] = [_like(flat[k], col[0] if len(col) else None) for k in at]
+        if self.kept is not None:
+            owner = np.repeat(np.arange(len(counts)), counts)
+            out[self.kept] = [np.stack([owner[k], k - first[owner[k]]], 1).astype(np.int64) for k in at]
         return out
+
+
+def _like(a: np.ndarray, like: object) -> Any:
+    """Host array `a` in `like`'s array library (a CPU torch tensor for one, else NumPy)."""
+    if like is not None and type(like).__module__.startswith("torch"):
+        import torch
+
+        return torch.from_numpy(np.ascontiguousarray(a))
+    return a
