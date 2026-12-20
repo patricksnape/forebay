@@ -99,5 +99,6 @@ def test_cameras_trace_their_shared_clip_groups(tmp_path: Path) -> None:
                         files={"media": forebay.index.File(), "side": forebay.index.File()})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0,
                         units=forebay.Clips(frames=2))
-    got = _spans(tmp_path / "t.json", forebay.Pipeline(plan, forebay.Video(), forebay.Video("side")).to_numpy(), 3)
+    got = _spans(tmp_path / "t.json", forebay.Pipeline(plan, forebay.Video("media", name="media"),
+                                                     forebay.Video("side", name="side")).to_numpy(), 3)
     assert {"video.clip_groups", "feed.tap.plan", "join.wait", "python.join.merge"} <= got, got

@@ -399,7 +399,8 @@ uses VRAM.
 ## Several video columns: cameras
 
 A dataset can have several video columns, with one file per camera per row. One pipeline then has one
-`forebay.Video` source per column: `forebay.Pipeline(plan, forebay.Video("front"), forebay.Video("side"))`. The
+`forebay.Video` source per column, each with a `name=` of its own:
+`forebay.Pipeline(plan, forebay.Video("front", name="front"), forebay.Video("side", name="side"))`. The
 sources share the plan, so they get the same samples, the same clip starts and the same draws, and the cameras
 stay synchronised.
 
@@ -412,8 +413,10 @@ stay synchronised.
 rows [3, 1] start [1.69, 1.31]
 ```
 
-With two or more columns, the batch keys are the column names (`front`, `front.frame`, `front.crop`).
-With one column, the key is `video` whatever the column is called. Each column has its own size, frame
+Each camera's keys come from its name: the clip is `batch[name]` and its frames, crops and audio are
+`batch[forebay.keys.camera_key(name, key)]` (`front`, `front.frame`, `front.crop`). A `Video` without a `name=`
+delivers `video`, whatever the column is called, so two cameras without names raise. A transform of several
+cameras names them with `columns=`. Each column has its own size, frame
 count and crop. With `Plan(batching=forebay.Buckets(...))`, every camera of a clip takes that clip's bucket: the one
 nearest the first camera's aspect ratio (or `Buckets(of=)`), so each step holds one bucket in every camera. The
 dataset is built by

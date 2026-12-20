@@ -11,7 +11,7 @@ working example, and then covers the variations and the limits.
 - [Chunked arrays](arrays.md): windows of a Zarr v3 array (climate, imaging), indexed in place, each chunk read once
   per step and kept decoded for later steps.
 - [Audio](audio.md): how `forebay.Audio` resamples and forms fixed or budgeted batches.
-- [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
+- [Text](text.md): how `forebay.Text` tokenizes captions and tags and augments them.
 - [Bring your own loader](custom-loaders.md): data no source reads, or a loader you already have: convert it once with
   `forebay.index.from_loader`, run it per sample with `forebay.Python`, or decode whole batches of `forebay.Bytes` in a `.map`.
 - [Custom formats](extension-lanes.md): a decoder in Rust, registered in forebay's build, that

@@ -5,18 +5,18 @@ tokenizer. A column of lists of strings (several captions per image) arrives as 
 newlines, the separator `Choice` and `Longest` split alternatives on.
 
 ```python
-pipe = (
-    forebay.Pipeline(plan, forebay.Image())
-    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-    .text(
+pipe = forebay.Pipeline(
+    plan,
+    forebay.Image(),
+    forebay.Text(
         "txt",
         forebay.text.Choice("\n"),
         forebay.text.TagShuffle(keep=1),
         forebay.text.CaptionDropout(0.05),
         tokenizer=open_clip.get_tokenizer("ViT-B-32"),
-    )
-)
-# b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's output
+    ),
+).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+# b["txt"]: list[str]; b["txt_tokens"] (forebay.keys.tokens_of("txt")): the tokenizer's output
 for step, b in pipe:
     ...
 ```
@@ -333,7 +333,7 @@ def _tokenizer_json(source: object) -> str:
 
 
 class Tokenizer:
-    """Tokenize text in Rust, with any Hugging Face tokenizer. Pass it to [`Pipeline.text`][forebay.Pipeline.text].
+    """Tokenize text in Rust, with any Hugging Face tokenizer. Pass it to [`forebay.Text`][forebay.Text].
 
     ```python
     tokenizer = forebay.text.Tokenizer("bert-base-cased", max_length=77)
@@ -418,11 +418,11 @@ def _worker_tokenize(texts: Sequence[str]) -> tuple[str, NDArray]:
 
 
 class Text:
-    """A pipeline map stage (`Pipeline.text`).
+    """The pipeline stage of a `forebay.Text` source.
 
-    `batch[column]` is the rows' texts after `ops`; with a tokenizer, `batch[out]` is `tokenizer(texts)`, in
-    `workers` processes when > 0 (the batch split into chunks; the tokenizer must pickle and return a tensor or
-    array per text).
+    `batch[key]` is the rows' texts after `ops`; with a tokenizer, `batch[out]` (`forebay.keys.tokens_of(key)`) is
+    `tokenizer(texts)`, in `workers` processes when > 0 (the batch split into chunks; the tokenizer must pickle and
+    return a tensor or array per text).
 
     Args:
         column: The string column.
@@ -430,7 +430,7 @@ class Text:
         source: The dataset or pack the column is read from.
         tokenizer: A callable from a list of texts to an array or tensor, or an `forebay.text.Tokenizer`. `None`: no
             tokens.
-        out: The batch key of the tokens. `None`: `<column>_tokens`.
+        key: The batch key of the texts. `None`: the column's name.
         workers: Tokenizer processes. 0: tokenize in the calling process.
 
     Raises:
@@ -438,13 +438,16 @@ class Text:
     """
 
     def __init__(self, column: str, ops: Iterable[TextOp], source: Dataset | Pack,
-                 tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None,
+                 tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, key: str | None = None,
                  workers: int = 0) -> None:
+        from forebay.keys import tokens_of
+
         for o in ops:
             if not isinstance(o, _OPS):
                 raise TypeError(f"text: unknown op {o!r}")
         self.column, self.ops, self.source = column, tuple(ops), source
-        self.tokenizer, self.out = tokenizer, out or f"{column}_tokens"
+        self.key = key or column
+        self.tokenizer, self.out = tokenizer, tokens_of(self.key)
         #: GIL-free host work (forebay.text.Tokenizer runs in Rust): the pipeline maps it a batch ahead.
         self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
@@ -502,8 +505,8 @@ class Text:
         return arr
 
     def writes(self) -> tuple[str, ...]:
-        """The keys the stage adds to the batch: the tokens, with a tokenizer."""
-        return (self.out,) if self.tokenizer is not None else ()
+        """The keys the stage adds to the batch: the texts, and the tokens with a tokenizer."""
+        return (self.key, self.out) if self.tokenizer is not None else (self.key,)
 
     def __call__(self, batch: Batch) -> Batch:
         """Apply the ops (and tokenizer) to a batch.
@@ -512,7 +515,7 @@ class Text:
             batch: A batch with `row` and `draw` (the plan's columns).
 
         Returns:
-            A copy of the batch with `batch[column]` the list of texts and, with a tokenizer, `batch[out]` the
+            A copy of the batch with `batch[key]` the list of texts and, with a tokenizer, `batch[out]` the
             tokens.
         """
         if self._strings is None:
@@ -523,7 +526,7 @@ class Text:
             self._native = _ops(self.ops)
         texts = self._strings.take_ops(rows, pos, self._native)
         out = dict(batch)
-        out[self.column] = texts
+        out[self.key] = texts
         if self.tokenizer is not None:
             toks = self._tokenize(texts)
             like = next((v for v in batch.values() if hasattr(v, "__dlpack__") and not isinstance(v, np.ndarray)), None)

@@ -1,6 +1,6 @@
 # Text
 
-Pass these to [`Pipeline.text`][forebay.Pipeline.text]. The [Text guide](../guides/text.md) has examples.
+Pass these to [`forebay.Text`][forebay.Text]. The [Text guide](../guides/text.md) has examples.
 
 ## Tokenizer
 

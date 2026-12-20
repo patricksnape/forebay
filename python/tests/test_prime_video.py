@@ -25,7 +25,7 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
     fb.index.table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
                 files={"front": fb.index.File()})
     p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=2, seed=0, units=fb.Clips(frames=4, column="front")),
-                    fb.Video("front")).transform(fb.Resize((64, 64)), columns=['front'])
+                    fb.Video("front")).transform(fb.Resize((64, 64)))
     specs, _, _ = fb.priming.plan_prime(p)
     assert list(specs) == ["front"]
     r = fb.priming.prime_for(p, "primed", verify=0)  # (testsrc patterns fall under the PSNR floor)

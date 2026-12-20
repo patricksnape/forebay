@@ -5,7 +5,7 @@
 - The image lane uses kohya's resolutions as aspect buckets. It resizes each
   image to cover its bucket, trims it at the centre and flips it with
   probability 0.5.
-- `.text` applies kohya's caption ops in kohya's order: caption dropout, tag
+- The `forebay.Text` source applies kohya's caption ops in kohya's order: caption dropout, tag
   shuffle and tag dropout. The tag ops leave the first tag in place (kohya's
   keep_tokens).
 """
@@ -56,13 +56,13 @@ def pipeline(
             of=None if native_buckets else kohya_buckets(a.values).tolist(),
         ),
     )
-    return (
-        forebay.Pipeline(plan, forebay.Image())
-        .transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())
-        .text(
+    return forebay.Pipeline(
+        plan,
+        forebay.Image(),
+        forebay.Text(
             "caption",
             forebay.text.CaptionDropout(0.05),
             forebay.text.TagShuffle(keep=1),
             forebay.text.TagDropout(0.1, keep=1),
-        )
-    )
+        ),
+    ).transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())

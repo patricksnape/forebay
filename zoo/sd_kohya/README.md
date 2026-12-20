@@ -11,8 +11,8 @@ Data: `prepare.py`: COCO val2017 (4,752 images with LVIS labels) indexed in plac
 per image ("zoo_style, " + its LVIS categories), subsets focus (num_repeats 3) / base (1).
 
 forebay: integer `weights` (repeats), `Plan(batching=forebay.Buckets(sizes=kohya's resolutions, of=kohya's assignment))`, `forebay.Image()`,
-`.transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())`, `.text("caption", CaptionDropout(0.05),
-TagShuffle(keep=1), TagDropout(0.1, keep=1))`.
+`forebay.Text("caption", CaptionDropout(0.05), TagShuffle(keep=1), TagDropout(0.1, keep=1))`,
+`.transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())`.
 
 Check (`python zoo/sd_kohya/check.py DATA`):
 | | kohya | forebay |

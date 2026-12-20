@@ -49,6 +49,10 @@ source reads one column of them. Then add transforms and choose an output librar
     options:
       heading_level: 3
 
+::: forebay.Text
+    options:
+      heading_level: 3
+
 ::: forebay.Tensor
     options:
       heading_level: 3
@@ -106,10 +110,6 @@ source reads one column of them. Then add transforms and choose an output librar
       heading_level: 3
 
 ::: forebay.Pipeline.mixup
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.text
     options:
       heading_level: 3
 

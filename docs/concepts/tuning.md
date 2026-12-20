@@ -38,7 +38,7 @@ which keeps the default value. `str(tuning)` prints only the fields that are set
 t = forebay.Tuning(
     loader=forebay.tuning.Loader(threads=12, lookahead=8),
     image=forebay.tuning.Image(staging_buffers=8),
-    text={"caption_tokens": forebay.tuning.Text(workers=4)},
+    text={forebay.keys.tokens_of("caption"): forebay.tuning.Text(workers=4)},
 )
 # Tuning(loader.threads=12, loader.lookahead=8, image.staging_buffers=8,
 # text.caption_tokens.workers=4)
@@ -55,7 +55,7 @@ print(t)
 | [`pools`][forebay.tuning.Pools] | `decoded_pool_mb` | the host pool of decoded samples for audio and boxes (off by default) |
 | [`stages`][forebay.tuning.Stages] | `threads` | worker threads of the built-in stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; each pipeline has its own pool, which defaults to all cores |
 | [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight`, `pinned_mb` | `forebay.Python(fn)`, decoders and windows of arrays: threads calling `fn` (or decoding), steps planned ahead, and steps whose reads run at once; the pinned memory a decoder on a GPU decodes into |
-| `text` | `{out: `[`Text`][forebay.tuning.Text]`(workers)}` | tokenizer processes for each `.text` stage, keyed by its output name (`out=`, default `f"{column}_tokens"`) |
+| `text` | `{key: `[`Text`][forebay.tuning.Text]`(workers)}` | tokenizer processes for each tokenizing [`forebay.Text`][forebay.Text] source, keyed by the key of its tokens (`forebay.keys.tokens_of(name)`, `<name>_tokens`) |
 
 `io.coalesce_kb` applies to every source. Two reads of one file or object merge into one request when at most
 this many KiB lie between them, and the request also reads those bytes. The default comes from where the
@@ -63,8 +63,9 @@ data is: 16 KiB for local files, where a read costs a system call and every byte
 256 KiB for remote stores, where each request costs a round trip. Raise it for hard disks and network
 filesystems, where a seek or a request costs more than reading the gap.
 
-A pipeline can have several text stages, each with its own knob, so `text` is keyed by the name each stage
-already has: its output key. A `text` entry that names no stage of the pipeline raises an error.
+A pipeline can have several `forebay.Text` sources, each with its own knob, so `text` is keyed by the name each
+source already gives its tokens: their batch key. A `text` entry that names no tokens of the pipeline raises an
+error.
 
 One saved `Tuning` is a whole machine profile. A pipeline's loader knobs always come from its tuning, so a
 new tuning replaces the old one entirely; it is not merged. Each section class's docstring gives each
@@ -122,7 +123,7 @@ on the pipeline's sources and where the dataset is stored:
 - the video source: `video.sessions` with NVDEC or hybrid decode on a GPU; `video.cpu_decoders` and
   `loader.lookahead` (16 to 128 batches) with CPU or hybrid decode; and `video.hybrid_extra_mb` with hybrid
   decode on a GPU;
-- each tokenizing `.text` stage: `text.<out>.workers`;
+- each tokenizing `forebay.Text` source: `text.<key>.workers`, by the key of its tokens;
 - always `loader.lookahead`, `io.io_threads` and `io.part_mb`, with `io.io_limit` added for remote sources.
 
 A knob is named by its section and field, in the grid as in `report.trials` and `Tuning.set()`.

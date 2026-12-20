@@ -51,7 +51,7 @@ pipe = (
             "state", rows=forebay.RowOffsets([-2, 0], group="episode")
         ),
     )
-    .transform(forebay.Resize((32, 32)), columns=["front"])
+    .transform(forebay.Resize((32, 32)))
     .to_torch("cuda:0")
 )
 for step, b in itertools.islice(pipe, 7):

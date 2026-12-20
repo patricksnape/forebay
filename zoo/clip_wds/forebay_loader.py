@@ -4,8 +4,8 @@ webdataset shards.
 `forebay.index.shards` indexes the tars in place, so each sample is a byte range
 into a shard. The image lane makes OpenCLIP's crop (a random resized crop for
 training, a short-side resize and centre crop for evaluation), `.transform`
-applies CLIP's normalisation, and `.text` tokenizes the captions with
-open_clip's tokenizer.
+applies CLIP's normalisation, and the `forebay.Text` source tokenizes the
+captions with open_clip's tokenizer.
 """
 
 from collections.abc import Callable, Sequence
@@ -37,6 +37,7 @@ def pipeline(
             shuffle=shuffle,
         ),
         forebay.Image(),
+        forebay.Text(column, *ops, tokenizer=tokenizer),
     )
     if train:
         p = p.transform(
@@ -52,9 +53,7 @@ def pipeline(
             forebay.Resize(224, interpolation=forebay.Interpolation.BICUBIC),
             forebay.CenterCrop(224),
         )
-    p = p.transform(forebay.Normalize(MEAN, STD)).text(
-        column, *ops, tokenizer=tokenizer
-    )
+    p = p.transform(forebay.Normalize(MEAN, STD))
     if tokenizer is None:  # (the captions as text, not tokenized)
         return p
     # The tokenizer runs in worker processes. On the consumer's thread its 20 ms
@@ -62,7 +61,7 @@ def pipeline(
     return p.tuned(
         forebay.Tuning(
             text={
-                f"{column}_tokens": forebay.tuning.Text(
+                forebay.keys.tokens_of(column): forebay.tuning.Text(
                     workers=tokenize_workers
                 )
             }

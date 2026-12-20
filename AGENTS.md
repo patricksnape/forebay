@@ -45,8 +45,10 @@ The plan says what one sample is and which samples each step gets, from the data
 `Plan(units=forebay.Rows() | Clips(...) | Spans(...) | Boxes(...) | TokenWindows(n))` (rows, clips of video,
 spans of audio, boxes of volumes, token windows) and `Plan(batching=forebay.Buckets(...) | forebay.Budget(...))`.
 `plan.steps(e)`, `plan.samples(e)` and `plan.view(steps=)` need no sources. Each source reads one column at the
-plan's addresses: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Tensor`, `Fields`, `Bytes`, `Python`; a source
-that cannot read the plan's units raises naming the `units=` it needs.
+plan's addresses: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Text`, `Tensor`, `Fields`, `Bytes`, `Python`; a
+source that cannot read the plan's units raises naming the `units=` it needs. A source's `name=` is its batch key
+(an image's or tensor's column, `"video"`, `"audio"`, `"tokens"` by default); two sources of one key raise, so
+several cameras each take a `name=`.
 
 ### Rules that prevent most mistakes
 

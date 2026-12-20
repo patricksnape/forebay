@@ -245,8 +245,8 @@ to 640 to get letterboxed 640 images for its mosaic.
 
 A second `forebay.Image` source with another column, `forebay.Pipeline(plan, forebay.Image(), forebay.Image("other"))`,
 reads it over the same plan. Each source decodes its own column, and the batch holds both. Use this for frame pairs in optical flow, stereo, multi-camera rigs,
-or an image and its mask. A second image's keys are its column name (`other`) and its crop box
-(`other.crop`). A mask is an image with a role: `forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`
+or an image and its mask. A second image's keys are its name, by default its column (`other`), and its crop box
+(`other.crop`); `forebay.Image("other", name="b")` delivers `b` and `b.crop`. A mask is an image with a role: `forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`
 follows the image's crops and flips, resized by nearest neighbour.
 
 ```python

@@ -29,7 +29,7 @@ pipe = forebay.Pipeline(
     plan, forebay.Tensor("cloud", decoder=decoder), forebay.Fields("label")
 ).to_numpy()
 step, batch = next(iter(pipe))
-offsets = batch[forebay.keys.offsets_of("points")]
-print(batch["points"].shape, offsets.tolist(), batch["label"].tolist())
-first = batch["points"][offsets[0] : offsets[1]]  # the first sample's points
+offsets = batch[forebay.keys.offsets_of("cloud")]
+print(batch["cloud"].shape, offsets.tolist(), batch["label"].tolist())
+first = batch["cloud"][offsets[0] : offsets[1]]  # the first sample's points
 assert len(first) == len(clouds[batch["label"][0]])

@@ -38,7 +38,7 @@ for i, (_, b) in enumerate(it):
         key = os.path.basename(source[int(row)])
         seen.append(key)
         img, txt = ref[key]
-        tok_eq += int(torch.equal(b["txt_tokens"][j], txt))
+        tok_eq += int(torch.equal(b[forebay.keys.tokens_of("txt")][j], txt))
         x = b["image"][j].float().cpu()
         ps.append(float(10 * np.log10((4.0 ** 2) / max(((x - img) ** 2).mean().item(), 1e-12))))
     if len(seen) >= n:

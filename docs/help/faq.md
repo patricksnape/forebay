@@ -94,7 +94,7 @@ falls back silently. The same message covers GPU and hardware JPEG decode, `fore
 and hybrid video decode, and `gpu_pool_mb`. Drop the option, use its `AUTO` or `CPU` value, or pick a GPU.
 On a machine with a GPU, the cause is a missing `to_torch("cuda")`.
 
-### `RuntimeError: forebay: the KernelStage stage runs on a CUDA device only so far; the CPU path ... runs .map / .text stages`
+### `RuntimeError: forebay: the KernelStage stage runs on a CUDA device only so far; the CPU path ... runs .map stages and forebay.Text sources`
 
 [`Pipeline.kernel`][forebay.Pipeline.kernel] runs Triton kernels, which need a GPU. On the CPU, use
 `.map` with NumPy or torch CPU ops instead ([Custom kernels and .map](../guides/kernels.md)).

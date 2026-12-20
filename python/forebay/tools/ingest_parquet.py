@@ -11,7 +11,7 @@ byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) in
 blob column may be plain binary or a Hugging Face struct {bytes, path} (the bytes are taken; a
 struct without bytes reads the file at `path`). Numbers, booleans, strings and lists of numbers keep their
 type; other column types (timestamps, structs, lists of strings) are stored as their text. All of them go into
-the manifest, where plans and `Pipeline.text` read them. Needs pyarrow (to read the parquet).
+the manifest, where plans and `forebay.Text` read them. Needs pyarrow (to read the parquet).
 """
 from __future__ import annotations
 

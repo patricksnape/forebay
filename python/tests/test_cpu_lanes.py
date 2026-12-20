@@ -124,7 +124,8 @@ def test_video_on_cpu_every_codec(vds):
 def test_video_features_on_cpu(vds):
     # Two video columns, segments units, offsets, crops with padding, fit=CONTAIN, aspect buckets, the clip's audio.
     plan = fb.Plan(fb.Dataset(vds), global_batch_size=4, seed=1, units=fb.Clips(frames=4))
-    two = (fb.Pipeline(plan, fb.Video(), fb.Video("side")).transform(fb.Resize((48, 64)), columns=["media"])
+    two = (fb.Pipeline(plan, fb.Video(name="media"), fb.Video("side", name="side"))
+           .transform(fb.Resize((48, 64)), columns=["media"])
            .transform(fb.Resize((32, 32)), columns=["side"]))
     b = _take(two, 1)[0]
     assert b["media"].shape == (4, 4, 3, 48, 64) and b["side"].shape == (4, 4, 3, 32, 32)

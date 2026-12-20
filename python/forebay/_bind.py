@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay.options import Align, Codec, Last, Role, VideoCrop
-from forebay.sources import SOURCES, Audio, Bytes, Fields, Image, Python, Tensor, Tokens, Video
+from forebay.sources import SOURCES, Audio, Bytes, Fields, Image, Python, Tensor, Text, Tokens, Video, keys
 from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, Boxes, Clips, Foreground, Grid, Rows,
                            Spans, TokenWindows)
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 #: The units each source reads, for the bind check's message.
 READS: dict[type, tuple[type, ...]] = {
     Image: (Rows, Clips), Video: (Clips,), Audio: (Rows, Spans), Tokens: (TokenWindows,),
+    Text: (Rows, Clips, Spans, Boxes, Grid),
     Tensor: (Rows, Clips, Spans, Boxes, Grid), Fields: (Rows, Clips, Spans, Boxes, Grid, TokenWindows),
     Bytes: (Rows, Spans, Boxes), Python: (Rows,),
 }
@@ -45,6 +46,8 @@ def _unit_repr(u: Any) -> str:
 
 def _name(s: Any) -> str:
     col = getattr(s, "column", None)
+    if isinstance(s, (Fields, Bytes)):
+        col = s.names[0] if isinstance(s, Fields) else s.columns[0]
     return f"forebay.{type(s).__name__}({col!r})" if isinstance(col, str) else f"forebay.{type(s).__name__}()"
 
 
@@ -53,13 +56,15 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
 
     Raises:
         TypeError: A source is not a forebay source.
-        ValueError: A source does not read the plan's unit, or two sources read one column."""
+        ValueError: A source does not read the plan's unit, two sources read one column, or two deliver one batch
+            key."""
     u = plan.units
     seen: dict[str, str] = {}
+    named: dict[str, str] = {}
     for s in sources:
         if not isinstance(s, SOURCES):
             raise TypeError(f"forebay.Pipeline(plan, *sources): {type(s).__name__} is not a source (forebay.Image, "
-                            "Video, Audio, Tokens, Tensor, Fields, Bytes or Python)")
+                            "Video, Audio, Tokens, Text, Tensor, Fields, Bytes or Python)")
         reads = READS[type(s)]
         if not isinstance(u, reads):
             want = _SUGGEST[reads[0]]
@@ -68,12 +73,20 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                                  "forebay.Video(audio=forebay.ClipAudio())")
             raise ValueError(f"Pipeline: {_name(s)} reads {' or '.join(t.__name__ for t in reads)}, but the plan's "
                              f"units are {_unit_repr(u)}: use Plan(units={want})")
+        if isinstance(s, Text) and isinstance(u, Clips) and u.group is not None:
+            raise ValueError(f"Pipeline: {_name(s)} reads one text per sample: clips of frames stored as rows have a "
+                             "row per frame (read the text of a clip's video row with Clips over a video column)")
+        for k in keys(s):
+            if k in named:
+                raise ValueError(f"Pipeline: {named[k]} and {_name(s)} both deliver batch key {k!r}: give one of them "
+                                 "a name= of its own")
+            named[k] = _name(s)
         cols: tuple[str, ...]
         if isinstance(s, Fields):
             cols = s.names
         elif isinstance(s, Bytes):
             cols = s.columns
-        elif isinstance(s, Python):
+        elif isinstance(s, (Python, Text)):
             cols = ()
         elif isinstance(s, Tokens):
             cols = (u.column,) if isinstance(u, TokenWindows) else ()
@@ -83,10 +96,9 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             if c in seen:
                 raise ValueError(f"Pipeline: {seen[c]} and {_name(s)} both read column {c!r}")
             seen[c] = _name(s)
-    images = {s.column for s in sources if isinstance(s, (Image, Video)) or (isinstance(s, Tensor) and
-                                                                            s.role is Role.IMAGE)}
-    followers = {s.column for s in sources if isinstance(s, (Image, Tensor)) and s.role not in (Role.IMAGE,
-                                                                                                Role.NONE)}
+    images = {s.key for s in sources if isinstance(s, (Image, Video)) or (isinstance(s, Tensor) and
+                                                                         s.role is Role.IMAGE)}
+    followers = {s.key for s in sources if isinstance(s, (Image, Tensor)) and s.role not in (Role.IMAGE, Role.NONE)}
     for s in sources:
         if isinstance(s, (Image, Tensor)) and s.belongs_to is not None:
             ok = images if s.role is not Role.NONE else followers
@@ -375,11 +387,15 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     for s in sources:
         if not isinstance(s, (Image, Video, Tensor, Fields)):
             raise ValueError(f"Pipeline: {_name(s)} does not read a media plan's samples (Image, Video, Tensor)")
+        if isinstance(s, Image) and s.name is not None:
+            raise ValueError(f"Pipeline: {_name(s)} under a media plan: an image row is a one-frame clip, delivered "
+                             "under the Video's name (forebay.Video(name=)), not a name of its own")
     out = _media.pipeline(mp, image=image, video=video, tensors=tensors)
     fields = [n for s in sources if isinstance(s, Fields) for n in s.names]
     if fields:
         raise ValueError("Pipeline: a media plan's batches carry no Fields yet; read them by batch['row'] in a .map")
-    return replace(out, _sources=tuple(sources), _start_step=pipe._start_step)
+    out = replace(out, _sources=tuple(sources), _start_step=pipe._start_step)
+    return replace(out, _names=names(out, sources))
 
 
 def _media_tensor(plan: Plan, t: Tensor) -> Any:
@@ -483,14 +499,67 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             else:
                 from forebay.offsets import Offsets
 
-                stages: list[Offsets] = [_units.row_offsets(plan.dataset, n, s.rows, key="row", out=n)
-                                         for n in s.names]
+                stages: list[Offsets] = [_units.row_offsets(plan.dataset, n, s.rows, key="row", out=k)
+                                         for n, k in zip(s.names, s.keys)]
                 p = replace(p, _maps=p._maps + tuple(stages))
+        elif isinstance(s, Text):
+            from forebay.text import Text as TextStage
+
+            p = replace(p, _maps=p._maps + (TextStage(s.column, s.ops, plan.dataset, s.tokenizer, key=s.key),))
+            if not p._has_lane() and p._python is None:  # (text alone: the plan's rows, read by the rows engine)
+                from forebay.python_stage import FieldsOf, _Python
+
+                p = replace(p, _python=_Python(FieldsOf(), ()))
     if isinstance(plan.batching, Buckets) and not (videos or images) and plan.batching.seconds is None:
         raise ValueError("Plan(batching=forebay.Buckets(sizes=)) batches images or clips by shape: read an "
                          "forebay.Image or forebay.Video")
+    p = replace(p, _names=names(p, sources))
     p._check_lanes()  # (the engines of the sources, and whether they combine: raised when the pipeline is made)
     return p
+
+
+def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
+    """The keys the engine of source `s` writes its output under, in the order of `forebay.sources.keys(s)`.
+
+    A source's engine writes its column's key (an image, a tensor, a field), or a fixed one (`"video"` for the one
+    camera, `"audio"`, `"tokens"`); several cameras write each camera's column, and a decoder its first output.
+    `Text` and the neighbour rows of `Fields(rows=)` are stages that write the source's own keys."""
+    from forebay.keys import VideoKey
+
+    if isinstance(s, Image):
+        return (VideoKey.VIDEO.value,) if p._media is not None else (s.column,)
+    if isinstance(s, Video):
+        return (s.column,) if p._more_videos else (VideoKey.VIDEO.value,)
+    if isinstance(s, Audio):
+        return ("audio",)
+    if isinstance(s, Tokens):
+        return ("tokens",)
+    if isinstance(s, Tensor):
+        if s.decoder is not None:
+            from forebay.kinds import kinds
+
+            outs = replace(s.decoder, column=s.column).outputs(kinds(p.plan.dataset).get(s.column))
+            return (outs[0].name,)
+        return (s.column,)
+    if isinstance(s, Fields):
+        return s.names if s.rows is None else s.keys
+    if isinstance(s, Bytes):
+        return s.columns
+    return keys(s)
+
+
+def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
+    """The renames of a pipeline's batches.
+
+    `(engine key, batch key)` of each source whose name is not the key its engine writes (`engine_keys`). An image under a media plan is delivered in the clips' key, the Video's."""
+    out: list[tuple[str, str]] = []
+    for s in sources:
+        if isinstance(s, Image) and p._media is not None:
+            continue
+        for e, k in zip(engine_keys(p, s), keys(s)):
+            if e != k:
+                out.append((e, k))
+    return tuple(out)
 
 
 def addressed(plan: Plan) -> tuple[Any, ...]:

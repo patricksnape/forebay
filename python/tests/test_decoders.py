@@ -70,11 +70,11 @@ def _pipe(ds: str, batch: int = 4, last: forebay.Last = forebay.Last.PARTIAL, wo
 
 
 def _check_clouds(b: dict[str, Any]) -> None:
-    rows, off = np.asarray(b["row"]), np.asarray(b[offsets_of("points")])
+    rows, off = np.asarray(b["row"]), np.asarray(b[offsets_of("cloud")])
     assert off[0] == 0 and len(off) == len(rows) + 1
-    np.testing.assert_array_equal(np.asarray(b[length_of("points")]), np.diff(off))
+    np.testing.assert_array_equal(np.asarray(b[length_of("cloud")]), np.diff(off))
     for i, r in enumerate(rows):
-        np.testing.assert_array_equal(b["points"][off[i]:off[i + 1]], cloud(int(r)))
+        np.testing.assert_array_equal(b["cloud"][off[i]:off[i + 1]], cloud(int(r)))
         if "intensity" in b:
             np.testing.assert_array_equal(b["intensity"][off[i]:off[i + 1]], np.full(r % 4, r / 10, np.float32))
     np.testing.assert_array_equal(np.asarray(b["label"]), rows)
@@ -99,7 +99,7 @@ def test_clouds_arrive_ragged_by_row_and_match_their_declarations(clouds: str) -
     seen = []
     for _, b in pipe.epoch(0):
         assert validate(pipe._outputs(), b) == []
-        assert b["points"].dtype == np.float32 and b["points"].shape[1:] == (3,)
+        assert b["cloud"].dtype == np.float32 and b["cloud"].shape[1:] == (3,)
         _check_clouds(b)
         seen += np.asarray(b["row"]).tolist()
     assert sorted(seen) == list(range(ROWS))
@@ -112,9 +112,9 @@ def test_item_at_cuts_a_sample_by_its_offsets(clouds: str) -> None:
     for slot, pos in enumerate(np.asarray(b["position"]).tolist()):
         item = pipe.item_at(pos)
         r = int(item["row"])
-        np.testing.assert_array_equal(item["points"], cloud(r))
-        np.testing.assert_array_equal(item[offsets_of("points")], [0, r % 4])
-        assert int(item[length_of("points")]) == r % 4
+        np.testing.assert_array_equal(item["cloud"], cloud(r))
+        np.testing.assert_array_equal(item[offsets_of("cloud")], [0, r % 4])
+        assert int(item[length_of("cloud")]) == r % 4
 
 
 def test_a_corrupt_cloud_is_replaced_whole_and_counted(corrupt: str) -> None:
@@ -286,7 +286,7 @@ def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
     np.testing.assert_array_equal(both["row"], alone["row"])
     assert both["raw"] == alone["raw"] and all(len(x) > 0 for x in both["raw"])
     with pytest.raises(ValueError, match="both read column 'cloud'"):
-        forebay.Pipeline(plan, clouds_, forebay.Bytes("cloud"))
+        forebay.Pipeline(plan, clouds_, forebay.Bytes("cloud", name="stored"))
     with pytest.raises(TypeError, match=r"Tensor\(decoder=\)"):
         forebay.Tensor("cloud", decoder="pointcloud")  # type: ignore[arg-type]
     # (fields first: the decode lane takes over the rows lane that fields alone run on)
@@ -321,7 +321,7 @@ def test_clouds_arrive_on_the_gpu(clouds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=5)
     pipe = forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))).to_torch("cuda:0")
     b = pipe.batch_at(0)
-    assert b["points"].is_cuda and b[offsets_of("points")].is_cuda
+    assert b["cloud"].is_cuda and b[offsets_of("cloud")].is_cuda
     host = {k: (v.cpu().numpy() if hasattr(v, "cpu") else v) for k, v in b.items()}
     host["label"] = host["row"]
     _check_clouds(host)

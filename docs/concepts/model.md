@@ -337,13 +337,15 @@ output library or add a stage without touching how data is read.
 
 | part | what it does | API |
 |---|---|---|
-| **sources** | read and decode the piece of each row the plan names into the batch's arrays, on native threads | `forebay.Pipeline(plan, *sources)`: [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio], [`Tokens`][forebay.Tokens], [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes], [`Python`][forebay.Python] |
-| **stages** | transform the whole batch, in the order you call them | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.map`][forebay.Pipeline.map] |
+| **sources** | read and decode the piece of each row the plan names into the batch's arrays, on native threads | `forebay.Pipeline(plan, *sources)`: [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio], [`Tokens`][forebay.Tokens], [`Text`][forebay.Text], [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes], [`Python`][forebay.Python] |
+| **stages** | transform the whole batch, in the order you call them | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.map`][forebay.Pipeline.map] |
 | **output** | hands the batch to a library and sets the loader knobs | [`.to_torch`][forebay.Pipeline.to_torch], [`.to_jax`][forebay.Pipeline.to_jax], [`.to_dlpack`][forebay.Pipeline.to_dlpack], [`.to_numpy`][forebay.Pipeline.to_numpy] |
 
 A *source* is the part that touches the dataset. It says what a column is (an image, a video, audio, tokens, an
 array) and decodes the piece of each row the plan names. A second `forebay.Image` of another column reads a second
-image of the same samples, for a frame pair; a second `forebay.Video` reads another camera's clips at the same times.
+image of the same samples, for a frame pair; a second `forebay.Video` reads another camera's clips at the same times. Each source delivers its
+output under its `name=`, by default its column (`"video"`, `"audio"` and `"tokens"` for those sources); two sources
+of one key raise, so a second camera takes a `name=` of its own.
 A column that follows an image's geometry, such as a mask or keypoints, says so on its source:
 `forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`. The sources' batches are merged.
 

@@ -44,7 +44,7 @@ def forebay_run(pipe):
         try:
             for _, b in it:
                 _bench._check(b)
-                yield b["image"], b["txt_tokens"].cuda(non_blocking=True)
+                yield b["image"], b[forebay.keys.tokens_of("txt")].cuda(non_blocking=True)
         finally:
             it.close()
     return gen

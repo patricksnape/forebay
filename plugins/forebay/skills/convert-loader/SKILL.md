@@ -106,11 +106,12 @@ for step, batch in pipe.epoch(0):
 What one sample is belongs to the plan: `Plan(units=forebay.Rows())` (the default), `forebay.Clips(...)` (video
 clips), `forebay.Spans(...)` (audio), `forebay.Boxes(...)` (boxes of 3D volumes) or `forebay.TokenWindows(n)`, and
 `Plan(batching=forebay.Buckets(...) | forebay.Budget(...))` groups samples by shape or duration. Sources, given to
-`forebay.Pipeline(plan, *sources)`: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Tensor`, `Fields("col", ...)`
-(extra dataset columns), `Bytes`, and `forebay.Python(fn)` for any per-sample Python. A mask, depth map, flow,
+`forebay.Pipeline(plan, *sources)`: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Text` (captions, ops and a
+tokenizer), `Tensor`, `Fields("col", ...)` (extra dataset columns), `Bytes`, and `forebay.Python(fn)` for any
+per-sample Python. Each source's `name=` is its batch key. A mask, depth map, flow,
 points or boxes follow the image when their source says so: `forebay.Tensor("mask", role=forebay.Role.MASK,
 belongs_to="image")`. Stages after the sources: `.transform(...)` (sizing, geometric and photometric ops in one
-chain), `.text`, `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch), `.kernel(...)` (your
+chain), `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch), `.kernel(...)` (your
 own Triton). Outputs: `.to_torch(device)`, `.to_numpy()`, `.to_jax(...)`, `.to_dlpack(...)`.
 
 [reference/mapping.md](reference/mapping.md) maps torchvision, timm and albumentations ops, `DataLoader`

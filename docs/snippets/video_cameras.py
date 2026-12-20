@@ -12,8 +12,8 @@ pipe = (
             seed=0,
             units=forebay.Clips(frames=4, column="front"),
         ),
-        forebay.Video("front"),
-        forebay.Video("side"),
+        forebay.Video("front", name="front"),
+        forebay.Video("side", name="side"),
     )
     .transform(forebay.Resize((32, 32)), columns=["front"])
     .transform(forebay.Resize((48, 48)), columns=["side"])

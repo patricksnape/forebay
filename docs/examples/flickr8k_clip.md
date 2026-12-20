@@ -20,7 +20,7 @@ shuffling.
   ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)).
 - [`forebay.Image`][forebay.Image] decodes each image at full size and resizes it on its CPU
   threads, whose filter is torchvision's antialiased bilinear, so the pixels match the recipe's.
-- [`Pipeline.text`][forebay.Pipeline.text] reads the list of captions, [`forebay.text.Longest`][forebay.text.Longest]
+- [`forebay.Text`][forebay.Text] reads the list of captions, [`forebay.text.Longest`][forebay.text.Longest]
   takes the longest, and [`forebay.text.Tokenizer`][forebay.text.Tokenizer] tokenises it in Rust with the same
   bert-base-cased vocabulary. A map stage adds the attention mask and token types that BERT takes.
 

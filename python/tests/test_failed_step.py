@@ -242,9 +242,10 @@ def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
     return forebay.Pipeline(p, forebay.Image(), *more).transform(forebay.Resize((8, 8)))
 
 
-def _video(p: forebay.Plan, *more: Any, audio: bool = False) -> forebay.Pipeline:
-    video = forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25) if audio else None)
-    return forebay.Pipeline(p, video, *more).transform(forebay.Resize((16, 16)))
+def _video(p: forebay.Plan, *more: Any, audio: bool = False, name: str | None = None) -> forebay.Pipeline:
+    video = forebay.Video(name=name, audio=forebay.ClipAudio(rate=8000, seconds=0.25) if audio else None)
+    cameras = [s.key for s in (video, *more) if isinstance(s, forebay.Video)]
+    return forebay.Pipeline(p, video, *more).transform(forebay.Resize((16, 16)), columns=cameras)
 
 
 _FEAT = forebay.Tensor("feat", dtype=DType.FLOAT32, shape=(2,), rate=8, seconds=0.25)
@@ -263,17 +264,18 @@ CASES: dict[str, Case] = {
     "pointcloud": Case("clouds", lambda p: forebay.Pipeline(p, forebay.Tensor("cloud",
                                                                               decoder=forebay.Decoder("pointcloud")),
                                                             forebay.Fields("uid")),
-                       [_empty("points")], [], [_uid]),
+                       [_empty("cloud")], [], [_uid]),
     "audio": Case("sounds", lambda p: forebay.Pipeline(p, forebay.Audio(rate=8000)),
                   [_zero("audio", "length")], units=forebay.Spans(seconds=0.25)),
     "video": Case("videos", lambda p: _video(p, forebay.Fields("uid"), audio=True),
                   [_zero("video", "audio")], [], [_label, _uid], inject=BAD, units=_CLIPS),
     "video+features": Case("videos", lambda p: _video(p, _FEAT),
                            [_zero("video", "feat", "feat_len")], [], [_label], inject=BAD, units=_CLIPS),
-    "cameras": Case("videos", lambda p: _video(p, forebay.Video("side"), forebay.Fields("uid")),
+    "cameras": Case("videos", lambda p: _video(p, forebay.Video("side", name="side"), forebay.Fields("uid"),
+                                                     name="media"),
                     [_zero("media", "side")], [], [_label, _uid], inject=BAD, units=_CLIPS),
-    "cameras+companions": Case("videos", lambda p: _video(p, _FEAT, forebay.Video("side"), forebay.Fields("uid"),
-                                                          audio=True),
+    "cameras+companions": Case("videos", lambda p: _video(p, _FEAT, forebay.Video("side", name="side"),
+                                                          forebay.Fields("uid"), audio=True, name="media"),
                                [_zero("media", "side", "media.audio", "feat", "feat_len")], [], [_label, _uid],
                                inject=BAD, units=_CLIPS),
     "patches": Case("volumes", lambda p: forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE),

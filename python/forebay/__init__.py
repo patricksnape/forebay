@@ -51,7 +51,7 @@ from forebay.clips import FrameClips
 from forebay import units as _units_mod
 from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, CentreCrop, Clips, Boxes, Foreground, Grid,
                            RowOffsets, Rows, Spans, ThreeCrop, Tile, TokenWindows)
-from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Tensor, Tiles, Tokens, Video
+from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Tensor, Text, Tiles, Tokens, Video
 from forebay._decode import Decoder
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
@@ -150,7 +150,7 @@ _AugmentOp: TypeAlias = (RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAu
                          | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude)
 #: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
 _TransformOp: TypeAlias = Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | _AugmentOp
-from forebay import text as _text
+from forebay import text as _text  # noqa: F401 (forebay.text, loaded with forebay)
 from forebay.spec import (Balance, Distinct, Homogeneous, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight)
 from forebay.spec import Intervals as _Intervals, TimeWindows as _TimeWindows
 
@@ -175,7 +175,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop",
            "CentreCrop", "RowOffsets", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Image",
-           "Video", "ClipAudio", "Audio", "Tokens", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
+           "Video", "ClipAudio", "Audio", "Tokens", "Text", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
@@ -1287,6 +1287,27 @@ class Plan:
 _NARROWABLE = tuple(getattr(_forebay, c) for c in ("GpuTensor", "HostTensor") if hasattr(_forebay, c))
 
 
+def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
+    """`key` after renaming each `(old, new)` of `pairs`.
+
+    Renamed are the key itself, the keys derived from it (`forebay.keys.length_of`, `offsets_of`, `is_null_of`, `is_pad_of`, `tokens_of`, `dim_of`) and its per-camera
+    copies (`forebay.keys.camera_key`)."""
+    from forebay.keys import _derived
+
+    for old, new in pairs:
+        if key == old:
+            return new
+        if key.startswith(old + "."):
+            return new + key[len(old):]
+        for d_old, d_new in zip(_derived(old), _derived(new)):
+            if key == d_old:
+                return d_new
+        rest = key[len(old):]
+        if key.startswith(old) and rest.startswith("_dim") and rest[4:].isdigit():
+            return new + rest
+    return key
+
+
 def _derived(key: str, declared: set[str]) -> bool:
     """Whether a key is one lane's copy of a declared key, `<column>.<key>` (several cameras or image lanes)."""
     column, dot, rest = key.rpartition(".")
@@ -1641,13 +1662,15 @@ class Pipeline:
     Args:
         plan: The samples of each step, and this rank's share of them.
         *sources: What to read: [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio],
-            [`Tokens`][forebay.Tokens], [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields],
-            [`Bytes`][forebay.Bytes] or [`Python`][forebay.Python].
+            [`Tokens`][forebay.Tokens], [`Text`][forebay.Text], [`Tensor`][forebay.Tensor],
+            [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes] or [`Python`][forebay.Python]. Each delivers its
+            output under its `name=` (a batch key; by default its column's name, or `"video"`, `"audio"`,
+            `"tokens"`).
 
     Raises:
         TypeError: A source is not one of these.
-        ValueError: A source cannot read the plan's unit, two sources name one column, or the sources cannot be
-            combined."""
+        ValueError: A source cannot read the plan's unit, two sources name one column or one batch key, or the
+            sources cannot be combined."""
 
     plan: Plan
     _image: _Image | None = None
@@ -1728,6 +1751,9 @@ class Pipeline:
     #: The plan's units of videos as the video engine reads them (a unit table, segments, annotated spans or time
     #: windows; `forebay._bind`), or None: one unit per row.
     _units: Any = None
+    #: The renames of the engines' batches (`forebay._bind.names`): `(engine key, batch key)` of each source named
+    #: otherwise than the key its engine writes (`name=`), applied to every batch before the stages.
+    _names: tuple[tuple[str, str], ...] = ()
 
     def __init__(self, plan: Plan, *sources: Any, **fields: Any) -> None:
         for f in dataclasses.fields(self):
@@ -1767,6 +1793,14 @@ class Pipeline:
         return (f"forebay.Pipeline({type(src).__name__}({getattr(src, 'uri', src)!r}), "
                 f"global_batch_size={self.plan.global_batch_size}, units={self.plan.units!r}, "
                 f"sources=[{', '.join(srcs)}], stages={stages}, output={out})")
+
+    def _key_of(self, engine_key: str) -> str:
+        """The batch key of a key an engine writes, after the sources' names (`_names`)."""
+        return _renamed(self._names, engine_key)
+
+    def _engine_key(self, key: str) -> str:
+        """The key an engine writes for batch key `key` (the inverse of `_key_of`)."""
+        return _renamed(tuple((n, e) for e, n in self._names), key)
 
     def _add_image(self, column: str = "image", format: ImageFormat = ImageFormat.AUTO,
               decompress: Decompress = Decompress.AUTO, jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25,
@@ -1934,7 +1968,7 @@ class Pipeline:
 
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         sized = [m for m in specs if m.sized]
-        spatial = {c: r for c, r in targets.items() if r not in (Role.IMAGE, Role.NONE)}
+        spatial = {self._engine_key(c): r for c, r in targets.items() if r not in (Role.IMAGE, Role.NONE)}
         if not sized or not spatial:
             return self
         by_col = {m.column: m for m in specs}
@@ -1943,15 +1977,16 @@ class Pipeline:
         self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", bad,
                                  "the decoder sized them as photos; name them in the targets of the chain that sizes "
                                  "the images")
-        follow = {c: r for c, r in spatial.items() if c not in by_col}
+        follow = {self._key_of(c): r for c, r in spatial.items() if c not in by_col}
         if not follow:
             return self
         maps = list(self._maps)
         at = next((i for i, f in enumerate(maps) if isinstance(f, FollowCrops)), None)
         if at is None:
             image = next(m.column for m in sized if m.interpolation is not Interpolation.NEAREST)
-            key = "crop" if specs[0].column == image else f"{image}.crop"
-            maps.insert(0, FollowCrops(follow, image, key))  # (first: before any stage changes the batch)
+            crop = ImageKey.CROP.value if specs[0].column == image else camera_key(image, ImageKey.CROP.value)
+            # (first: before any stage changes the batch)
+            maps.insert(0, FollowCrops(follow, self._key_of(image), self._key_of(crop)))
         else:
             maps[at] = cast("FollowCrops", maps[at]).with_targets(follow)
         return replace(self, _maps=tuple(maps))
@@ -1976,12 +2011,12 @@ class Pipeline:
         for m in self._maps:
             t = getattr(m, "targets", None)
             if isinstance(t, Mapping) and not isinstance(m, FollowCrops):
-                stage_targets.update({k: v for k, v in t.items() if k in read})
+                stage_targets.update({e: v for k, v in t.items() if (e := self._engine_key(k)) in read})
         left = self._left_behind([m.column for m in sized], stage_targets or None)
         followed: set[str] = set()
         for f in self._maps:
             if isinstance(f, FollowCrops):
-                followed |= set(f.targets) | set(f.masks)
+                followed |= {self._engine_key(k) for k in (*f.targets, *f.masks)}
         by_col = {m.column: m for m in specs}
         missed = {c: r for c, r in left.items() if c not in followed and not (
             c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST)}
@@ -2127,6 +2162,7 @@ class Pipeline:
         out.extend((K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)") for f in self._fields)
         if self._python is None:
             out.extend((c, "Bytes column") for c in self._bytes)
+        out = [(self._key_of(k), what) for k, what in out]  # (the sources' names)
         for f in self._maps:
             writes = getattr(f, "writes", None)
             if callable(writes):
@@ -2148,8 +2184,7 @@ class Pipeline:
                 continue
             if key in owned:
                 raise ValueError(f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's batches "
-                                 f"({owned[key]}): give it another name (an index's or .fields' column, a stage's "
-                                 "out=)")
+                                 f"({owned[key]}): give it another name (its source's name=, or a stage's out=)")
 
     def _route(self) -> _routing.Route:
         """The engines of this pipeline's sources, from the routing table (`forebay._routing`).
@@ -2889,11 +2924,14 @@ class Pipeline:
         if declared:  # (the followers declared on the sources move with their images)
             targets = {**declared, **(targets or {})}
         cols = tuple(columns) if columns is not None else self._default_columns()
+        ecols = tuple(self._engine_key(c) for c in cols)  # (the keys the engines write: their specs' columns)
         fused, rest = fuse(ops)
         p = self
         from forebay.offsets import Offsets
+        from forebay.text import Text as _TextStage
 
-        if fused is not None and any(not isinstance(m, Offsets) for m in self._maps):  # (row gathers: any order)
+        # (row gathers and texts: any order, they read no pixels)
+        if fused is not None and any(not isinstance(m, (Offsets, _TextStage)) for m in self._maps):
             raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, before "
                              f"every stage, so they cannot follow the {type(self._maps[-1]).__name__} stage added "
                              f"before them: put the transform chain that sizes the images before .map() and the "
@@ -2904,24 +2942,28 @@ class Pipeline:
             what = ", ".join(type(o).__name__ for o in fused.ops)
             specs = ([self._image] if self._image is not None else []) + list(self._more_images)
             videos = ([self._video] if self._video is not None else []) + list(self._more_videos)
-            # (a video column's batch key: "video" for the default media column, which several cameras call "media")
-            vcols = [m for m in videos if m.column in cols or m.column == "media" and "video" in cols]
-            if not any(m.column in cols for m in specs) and not vcols:
+            # (a video's engine key: "video" for the one camera, each camera's column for several)
+            vcols = [m for m in videos if (m.column if self._more_videos else VideoKey.VIDEO.value) in ecols]
+            if not any(m.column in ecols for m in specs) and not vcols:
                 raise ValueError(f"transform: {what} size image and video columns, and none of {list(cols)} is one")
-            left = self._left_behind(cols, targets)
-            follow, masks = self._followers(what, specs, cols, left, bool(vcols))
+            etargets = None if targets is None else {self._engine_key(k): r for k, r in targets.items()}
+            left = self._left_behind(ecols, etargets)
+            follow, masks = self._followers(what, specs, ecols, left, bool(vcols))
             if specs:
                 nearest = replace(fused, interpolation=Interpolation.NEAREST)
                 sized = [self._sized(m, nearest if m.column in masks else fused)
-                         if m.column in cols or m.column in masks else m for m in specs]
+                         if m.column in ecols or m.column in masks else m for m in specs]
                 p = replace(p, _image=sized[0], _more_images=tuple(sized[1:]))
             if videos:
                 vs = [self._sized_video(m, fused) if m in vcols else m for m in videos]
                 p = replace(p, _video=vs[0], _more_videos=tuple(vs[1:]))
             if follow or masks:
-                image = next(m.column for m in specs if m.column in cols and m.column not in masks)
-                key = "crop" if specs[0].column == image else f"{image}.crop"
-                p = replace(p, _maps=p._maps + (FollowCrops(follow, image, key, tuple(masks)),))
+                image = next(m.column for m in specs if m.column in ecols and m.column not in masks)
+                crop = ImageKey.CROP.value if specs[0].column == image else camera_key(image, ImageKey.CROP.value)
+                key_of = self._key_of
+                stage = FollowCrops({key_of(c): r for c, r in follow.items()}, key_of(image), key_of(crop),
+                                    tuple(key_of(c) for c in masks))
+                p = replace(p, _maps=p._maps + (stage,))
         elif targets is not None:
             from forebay.geometric import _targets_of
 
@@ -2929,7 +2971,7 @@ class Pipeline:
             p = p._following(_targets_of(targets))
 
         native = [m for m in ([p._image] if p._image is not None else []) + list(p._more_images)
-                  if m.column in cols and not m.pixels.rgb8]
+                  if m.column in ecols and not m.pixels.rgb8]
         if native:
             return p._pixel_stages(native, rest, dtype)
         if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
@@ -2946,11 +2988,15 @@ class Pipeline:
 
         Raises:
             ValueError: The pipeline reads several images."""
-        from forebay.sources import Image as _ImageSrc
+        from forebay.sources import Image as _ImageSrc, Video as _VideoSrc
 
+        videos = [s.key for s in self._sources if isinstance(s, _VideoSrc)]
+        if self._video is not None and len(videos) > 1:
+            raise ValueError(f"transform: the pipeline reads several videos ({', '.join(map(repr, videos))}): name the "
+                             "ones to transform with columns=")
         if self._video is not None:
-            return ("video",)
-        images = [s.column for s in self._sources if isinstance(s, _ImageSrc) and s.role is Role.IMAGE]
+            return (videos[0],) if videos else (VideoKey.VIDEO.value,)
+        images = [s.key for s in self._sources if isinstance(s, _ImageSrc) and s.role is Role.IMAGE]
         if len(images) > 1:
             raise ValueError(f"transform: the pipeline reads several images ({', '.join(map(repr, images))}): name the "
                              "ones to transform with columns=")
@@ -3058,48 +3104,14 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (MixupStage(mx),))
 
-    def text(self, column: str, *ops: _text.Choice | _text.Longest | _text.TagShuffle | _text.TagDropout | _text.CaptionDropout,
-             tokenizer: Callable[[Sequence[str]], Array] | _text.Tokenizer | None = None, out: str | None = None) -> Pipeline:
-        """Add a column of text, optionally augmented and tokenized.
-
-        ```python
-        tokenizer = forebay.text.Tokenizer("bert-base-cased", max_length=77)
-        pipe = (
-            forebay.Pipeline(plan, forebay.Image())
-            .text("caption", forebay.text.CaptionDropout(0.1), tokenizer=tokenizer)
-        )
-        for step, batch in pipe.epoch(0):
-            captions, ids = batch["caption"], batch["caption_tokens"]
-        ```
-
-        `batch[column]` is a list of strings, after the text ops. The tokenizer's output goes under `out`.
-
-        A `forebay.text.Tokenizer` runs in Rust without holding Python's GIL. A tokenizer written in Python can
-        slow training down; run it in several processes with
-        `forebay.Tuning(text={"caption_tokens": forebay.tuning.Text(workers=4)})`. See the
-        [Text guide](../guides/text.md).
-
-        Args:
-            column: The text column to read.
-            *ops: Text ops from `forebay.text`, such as `TagShuffle` or `CaptionDropout`, applied in order.
-            tokenizer: A `forebay.text.Tokenizer`, or a function from a list of strings to an array. `None` adds
-                no tokens.
-            out: The key of the tokens in the batch. The default is `f"{column}_tokens"`.
-
-        Returns:
-            A pipeline with the stage."""
-        from forebay.text import Text
-
-        return replace(self, _maps=self._maps + (Text(column, ops, self.plan.dataset, tokenizer, out),))
-
     def _text_outputs(self) -> list[str]:
-        """The `out` names of this pipeline's tokenizing `.text` stages (their keys in `Tuning.text`)."""
+        """The token keys of this pipeline's tokenizing `forebay.Text` sources (their keys in `Tuning.text`)."""
         from forebay.text import Text
 
         return [f.out for f in self._maps if isinstance(f, Text) and f.tokenizer is not None]
 
     def _maps_tuned(self) -> tuple[Any, ...]:
-        """The map stages as they run: `.text` stages with `Tuning.text[out].workers` (copies, made once).
+        """The map stages as they run: `forebay.Text` stages with `Tuning.text[out].workers` (copies, made once).
 
         Raises:
             ValueError: `Tuning.text` names a stage this pipeline does not have."""
@@ -3114,8 +3126,8 @@ class Pipeline:
         if t is not None and t.text:
             unknown = sorted(set(t.text) - set(self._text_outputs()))
             if unknown:
-                raise ValueError(f"forebay.Tuning(text=): no .text stage writes {unknown}; this pipeline's text stages "
-                                 f"are {self._text_outputs()} (their `out` names)")
+                raise ValueError(f"forebay.Tuning(text=): no forebay.Text source tokenizes into {unknown}; this "
+                                 f"pipeline's tokens are {self._text_outputs()} (forebay.keys.tokens_of(name))")
         out: list[Any] = []
         for f in self._maps:
             if isinstance(f, Text):
@@ -3386,6 +3398,8 @@ class Pipeline:
         lists = _list_gather(self) if self._fields else None
         probe = offsets_of(next(iter(_list_fields(self)))) if lists is not None else ""
         lib = self._lib
+        names = self._names
+        renamed: dict[str, str] = {}  # (each engine key's batch key, found once)
         for item in gen:
             t0 = _trace.start()
             if post is not None:
@@ -3396,6 +3410,10 @@ class Pipeline:
             if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
                 got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
                 b.update({k: lib.device(v) for k, v in got.items()})
+            if names and isinstance(b, dict):  # (the sources' names: before any stage, which takes batch keys)
+                for k in b.keys() - renamed.keys():
+                    renamed[k] = _renamed(names, k)
+                item = (item[0], {renamed[k]: v for k, v in b.items()})
             _trace.end("python.per_step", t0)
             yield item
 
@@ -3946,6 +3964,19 @@ class Pipeline:
                                 null_mask=mask if nullable else None)
                 if nullable:
                     out[mask] = Output(sample, DType.BOOL, Place.OUTPUT, mask_of=n)
+        if self._names:  # (the sources' names, as every batch has them)
+            def ren(k: str | None) -> str | None:
+                return None if k is None else self._key_of(k)
+
+            out = {self._key_of(k): replace(o, null_mask=ren(o.null_mask), mask_of=ren(o.mask_of), of=ren(o.of),
+                                            offsets=ren(o.offsets)) for k, o in out.items()}
+        from forebay.text import Text as TextStage, Tokenizer
+
+        for f in self._maps:
+            if isinstance(f, TextStage):  # (its strings; the tokens of a tokenizer that declares them)
+                out[f.key] = Output(sample)
+                if isinstance(f.tokenizer, Tokenizer):
+                    out[f.out] = Output(sample, DType.INT64, Place.OUTPUT)
         return out
 
     def _find(self, position: int, start_step: int, start_position: int | None) -> tuple[int, Batch, Any]:
@@ -4192,7 +4223,7 @@ class Pipeline:
         # Every key a lane writes is declared: forebay.keys for the lanes, and the pipeline's own names. (A
         # .python function's batches hold what it and its collate return.)
         declared: set[str] | None = None if self._python is not None else (
-            set(self._reserved()) | {k for k, _ in self._named()})
+            set(self._reserved()) | {self._engine_key(k) for k, _ in self._named()})  # (before the names)
         # (list fields and decoders' ragged outputs: padding items hold empty lists)
         ragged = {offsets_of(n): n for n in [*_list_fields(self), *self._ragged_decoded()]}
 
@@ -4361,8 +4392,8 @@ class Pipeline:
         for f in self._maps:
             if getattr(f, "cuda_only", False):
                 raise RuntimeError(f"forebay: the {type(f).__name__} stage runs on a CUDA device only so far; the CPU "
-                                   "path (to_numpy(), to_torch('cpu'), or no to_*() call) runs .map / .text stages: pick "
-                                   "a GPU with to_torch('cuda')")
+                                   "path (to_numpy(), to_torch('cpu'), or no to_*() call) runs .map stages and "
+                                   "forebay.Text sources: pick a GPU with to_torch('cuda')")
 
     def __iter__(self) -> _Gen:
         g = self._iterate()

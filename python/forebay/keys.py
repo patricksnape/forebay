@@ -19,7 +19,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "dim_of"]
+           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "dim_of", "tokens_of"]
 
 
 class Meta(StrEnum):
@@ -194,6 +194,25 @@ def offsets_of(column: str) -> str:
     Args:
         column: The ragged output's key."""
     return f"{column}_offsets"
+
+
+def tokens_of(text: str) -> str:
+    """The key of a text's tokens (`forebay.Text(tokenizer=)`): `<text>_tokens`.
+
+    Args:
+        text: The text's key."""
+    return f"{text}_tokens"
+
+
+def _derived(key: str) -> tuple[str, ...]:
+    """The keys forebay derives from output `key`: its lengths, offsets, null and padding masks.
+
+    A source's `name=` renames them with it. Its per-axis lengths (`dim_of`) and its per-camera copies
+    (`camera_key`) are named from it too.
+
+    Args:
+        key: The output's key."""
+    return (length_of(key), offsets_of(key), is_null_of(key), is_pad_of(key), tokens_of(key))
 
 
 def camera_key(camera: str, key: str) -> str:

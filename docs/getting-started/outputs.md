@@ -94,7 +94,7 @@ GPU. Float outputs agree to rounding.
 
 </div>
 
-[`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text] and [`Fields(rows=)`][forebay.Fields] (neighbour rows)
+[`.map`][forebay.Pipeline.map], [`forebay.Text`][forebay.Text] and [`Fields(rows=)`][forebay.Fields] (neighbour rows)
 run on the CPU in either case.
 
 The video decoder ([`forebay.VideoDecode`][forebay.options.VideoDecode]) and the image resize

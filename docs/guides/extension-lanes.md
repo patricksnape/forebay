@@ -25,10 +25,12 @@ blob column reads the column with it, `forebay.Tensor("cloud", decoder=forebay.D
 (18, 3) [0, 0, 4, 12, 18] [1, 7, 3, 5]
 ```
 
-A ragged output holds every sample's rows end to end. Beside it, `batch[forebay.keys.offsets_of("points")]` has
-`B + 1` offsets from 0, so sample `i` is `points[offsets[i]:offsets[i + 1]]`, and
-`batch[forebay.keys.length_of("points")]` has each sample's row count. A sample with no points has two equal
-offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows and offsets the same way.
+`decoder.outputs()` names the decoder's outputs. The first arrives under the source's name, by default its
+column (`batch["cloud"]`, or the key given with `forebay.Tensor(..., name=)`); the others, such as the point
+cloud's `intensity`, keep their own names. A ragged output holds every sample's rows end to end. Beside it,
+`batch[forebay.keys.offsets_of("cloud")]` has `B + 1` offsets from 0, so sample `i` is
+`batch["cloud"][offsets[i]:offsets[i + 1]]`, and `batch[forebay.keys.length_of("cloud")]` has each sample's row
+count. A sample with no points has two equal offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows and offsets the same way.
 
 `forebay.Decoder.available()` lists the decoders of the build. The build has three. Two are what built-in sources
 use for formats a column's `Kind` names: `forebay.Tensor` reads a column of `.npy` rows with `npy`, and
@@ -36,7 +38,7 @@ use for formats a column's `Kind` names: `forebay.Tensor` reads a column of `.np
 
 | Name | Decodes | Outputs | Options |
 |---|---|---|---|
-| `pointcloud` | binary little-endian PLY files | `points`: float32 `(N, 3)` per sample, ragged | `intensity=True` adds `intensity`: float32 `(N,)` |
+| `pointcloud` | binary little-endian PLY files | `points` (delivered under the source's name): float32 `(N, 3)` per sample, ragged | `intensity=True` adds `intensity`: float32 `(N,)` |
 | `npy` | raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` gives them: `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column | the column's name: the rows, ragged; null where a row has no bytes | none: the kind gives the dtype and row shape |
 | `image_tiles` | the images `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | the column's name: uint8 `(frames, 3, tile, tile)` per sample, ragged | `tile=` (default 512) |
 

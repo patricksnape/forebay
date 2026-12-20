@@ -517,7 +517,7 @@ when the stage takes a third of the wait. The table lists every message the code
 | finding (kind) | source | means | fix |
 |---|---|---|---|
 | Measure this machine's IO knobs (forebay.tune) (speed) | all | the loop waits and the knobs are at their defaults | [`forebay.tune`](tuning.md) |
-| Map stages take N% of the loop's wait (speed) | all | `.map`, `.transform` or `.text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
+| Map stages take N% of the loop's wait (speed) | all | `.map`, `.transform` or `forebay.Text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
 | Cache the remote dataset locally (speed) | all | a remote dataset with no cache, and the loop waits: every epoch fetches it again | `forebay.tuning.IO(cache_mb=, cache_store=)`, sized and placed as the finding says ([Reuse](reuse.md#the-cache-remote-data-kept-locally)) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | [`.to_torch("cuda")`][forebay.Pipeline.to_torch] if there is a GPU |
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |

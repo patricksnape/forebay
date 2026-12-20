@@ -1,5 +1,5 @@
 """SD fine-tuning (kohya sd-scripts): aspect buckets, per-subset repeats, caption ops, flip.
-forebay (image buckets with crop=forebay.Crop.COVER, integer weights, .text ops) vs kohya's BucketManager /
+forebay (image buckets with crop=forebay.Crop.COVER, integer weights, forebay.Text ops) vs kohya's BucketManager /
 make_buckets / process_caption (ported, reference.py) on COCO val2017 + LVIS tag captions.
 python zoo/sd_kohya/check.py DATA_DIR (from prepare.py)"""
 import os

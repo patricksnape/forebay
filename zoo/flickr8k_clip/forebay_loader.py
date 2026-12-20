@@ -3,9 +3,10 @@
 The dataset is read in place: its manifest gives each row's JPEG as a byte range
 in the Lance file. The image lane decodes each image at full size and resizes it
 to 128 x 128 on its CPU threads, whose filter is torchvision's antialiased
-bilinear, and `.transform` normalises it on the GPU. The text stage takes the
-longest of the image's captions and tokenises it with bert-base-cased in Rust,
-and a map stage adds the attention mask and token types that BERT takes.
+bilinear, and `.transform` normalises it on the GPU. The `forebay.Text` source
+takes the longest of the image's captions and tokenises it with bert-base-cased
+in Rust, and a map stage adds the attention mask and token types that BERT
+takes.
 
 The batch holds:
 
@@ -30,7 +31,8 @@ class BertInputs:
         # (a pipeline without a torch output, as forebay.tune and prime_for run
         # it, holds NumPy arrays)
         device = b["image"].device if torch.is_tensor(b["image"]) else None
-        ids = torch.as_tensor(out.pop("captions_tokens"), device=device)
+        tokens = forebay.keys.tokens_of("captions")
+        ids = torch.as_tensor(out.pop(tokens), device=device)
         out["input_ids"] = ids
         out["attention_mask"] = (ids != 0).long()
         out["token_type_ids"] = torch.zeros_like(ids)
@@ -52,15 +54,15 @@ def pipeline(
         forebay.Pipeline(
             plan,
             forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU),
+            forebay.Text(
+                "captions",
+                forebay.text.Longest(),
+                tokenizer=forebay.text.Tokenizer(tokenizer, MAX_LEN),
+            ),
         )
         .transform(
             forebay.Resize(SIZE),
             forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-        )
-        .text(
-            "captions",
-            forebay.text.Longest(),
-            tokenizer=forebay.text.Tokenizer(tokenizer, MAX_LEN),
         )
         .map(BertInputs())
     )

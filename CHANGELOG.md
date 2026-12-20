@@ -298,9 +298,17 @@ All notable changes to forebay are recorded here. The format follows
     options=)` for a format without a codec), `.patches()` and `.windows()` -> `forebay.Tensor` of a volume or Zarr
     column, `.fields()` -> `forebay.Fields(*names)`, `.raw_bytes()` -> `forebay.Bytes(*columns)`, `.python()` ->
     `forebay.Python(fn, ...)`, `.offsets()` -> `forebay.Fields(column, rows=forebay.RowOffsets(deltas, group=,
-    order=))` of a dataset column. A follower declares its image on its source: `forebay.Tensor("mask",
-    role=forebay.Role.MASK, belongs_to="image")`, and transforms move it without `targets=`. Each source checks the
-    plan's unit when the pipeline is made, and raises naming the `units=` it needs.
+    order=))` of a dataset column, `.text()` -> `forebay.Text(column, *ops, tokenizer=, name=)` with the tokens at
+    `forebay.keys.tokens_of(name)` (`out=` is gone: `name=` names both, and `Tuning(text=)` is keyed by the tokens'
+    key). A follower declares its image on its source: `forebay.Tensor("mask", role=forebay.Role.MASK,
+    belongs_to="image")`, and transforms move it without `targets=`. Each source checks the plan's unit when the
+    pipeline is made, and raises naming the `units=` it needs.
+  - Every source's `name=` is its batch key, and renames its derived keys (`_len`, `_offsets`, `_is_null`, `_is_pad`,
+    `_tokens`, per-axis lengths, `<name>.<key>` camera copies) with it. The defaults: an `Image`, `Tensor`, `Text`,
+    `Fields` or `Bytes` column's name, `"video"`, `"audio"` and `"tokens"`. Two sources of one batch key raise, so
+    several cameras take names (`forebay.Video("side", name="side")`), and `columns=`, `belongs_to=` and `.map`
+    functions see names. A decoder's tensor arrives under its source's name: `Tensor("cloud",
+    decoder=forebay.Decoder("pointcloud"))` delivers `batch["cloud"]`, not `"points"`.
   - `Plan(units=)` says what one sample is: `forebay.Rows(within=, crop=, jitter=)` (the default; `within=` a region
     set, `crop=` a box as columns `<crop>_x0`, `_y0`, `_x1`, `_y1`), `forebay.Clips(frames, stride=, fps=, offsets=,
     spread=, whole=, align=, short=, per_row=, within=, tile=, cover=, crop=, views=, jitter=, at=, clamp=, group=,

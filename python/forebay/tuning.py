@@ -242,7 +242,9 @@ class Python:
 
 @dataclass(frozen=True)
 class Text:
-    """Tune one `.text` stage. Pass it as `Tuning(text={out: Text(...)})`, where `out` is the key of the tokens.
+    """Tune one `forebay.Text` source's tokenizer.
+
+    Pass it as `Tuning(text={key: Text(...)})`, where `key` is the key of the tokens (`forebay.keys.tokens_of(name)`).
 
     Args:
         workers: The number of processes that tokenize. The default, 0, tokenizes without extra processes."""
@@ -291,7 +293,7 @@ class Tuning:
         pools: Decoded data kept in host memory. See [`Pools`][forebay.tuning.Pools].
         stages: Transforms on the CPU. See [`Stages`][forebay.tuning.Stages].
         python: The `.python`, `.lane` and `.windows` lanes. See [`Python`][forebay.tuning.Python].
-        text: One [`Text`][forebay.tuning.Text] per `.text` stage, by the key of its tokens."""
+        text: One [`Text`][forebay.tuning.Text] per tokenizing `forebay.Text` source, by the key of its tokens."""
 
     loader: Loader = field(default_factory=Loader)
     io: IO = field(default_factory=IO)

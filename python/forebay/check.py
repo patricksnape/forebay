@@ -105,8 +105,9 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
     texts = set(pipe._text_outputs()) if hasattr(pipe, "_text_outputs") else set()
     for k in sorted(set(t.text) - texts):
         out.append(Issue(Severity.WARNING, f"tuning.text[{k!r}] is ignored",
-                         f"no tokenizing .text stage writes {k!r}" + (f" (they write {sorted(texts)})" if texts else ""),
-                         "key Tuning(text=...) by the .text stage's output name"))
+                         f"no forebay.Text source tokenizes into {k!r}" + (f" (they write {sorted(texts)})" if texts
+                                                                          else ""),
+                         "key Tuning(text=...) by the tokens' key, forebay.keys.tokens_of(name)"))
     return out
 
 

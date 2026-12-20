@@ -196,7 +196,7 @@ def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str)
     once."""
     plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 1, 2, 3, 4, 5]),
                         units=forebay.Clips(frames=2))
-    pipe = forebay.Pipeline(plan, forebay.Video(), forebay.Video("side")).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Video(name="media"), forebay.Video("side", name="side")).to_numpy()
     steps = list(pipe.epoch(0))
     assert [s for s, _ in steps] == [0, 1]
     b = steps[0][1]
@@ -215,8 +215,8 @@ def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str)
 def test_cameras_without_failures_are_unchanged(cameras: str, tmp_path: Path) -> None:
     plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 2, 3, 4, 5, 0]),
                         units=forebay.Clips(frames=2))
-    got = [b["row"].tolist() for _, b in forebay.Pipeline(plan, forebay.Video(), forebay.Video("side"))
-           .to_numpy().epoch(0)]
+    two = forebay.Pipeline(plan, forebay.Video(name="media"), forebay.Video("side", name="side"))
+    got = [b["row"].tolist() for _, b in two.to_numpy().epoch(0)]
     assert got == [[0, 2, 3], [4, 5, 0]]
 
 

@@ -310,13 +310,13 @@ def _map_note(st: _Stats, verdict: _Verdict, r: Report) -> None:
     if wait > 0 and total > 0.3 * wait and verdict.loader_bound:
         r.findings.append(Finding(
             f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
-            "the .map / .augment / .text stages run on the training loop's thread after the lanes deliver, so "
+            "the .map / .augment stages and forebay.Text sources run on the training loop's thread after the lanes deliver, so "
             "their host time (draws, launches, uploads) adds to every step even when the GPU is idle",
             "run them on helper threads, 2 batches ahead, with identical batches: "
             "forebay.Tuning(loader=forebay.tuning.Loader(prefetch=2)) (a .map function must be safe to call from "
             "another thread); else move per-sample Python work out of the stages (or into forebay ops), use fewer, "
-            "larger stages, and tokenizer processes for .text stages "
-            "(forebay.Tuning(text={out: forebay.tuning.Text(workers=N)}))",
+            "larger stages, and tokenizer processes for forebay.Text sources "
+            "(forebay.Tuning(text={forebay.keys.tokens_of(name): forebay.tuning.Text(workers=N)}))",
             gain=wait / max(wait - total, 1e-3), kind=FindingKind.SPEED))
 
 

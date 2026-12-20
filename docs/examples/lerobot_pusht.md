@@ -13,7 +13,7 @@ forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column=
 - The dataset has one row per frame. `Plan(units=forebay.Clips(frames=2, offsets=(-0.1, 0.0), at="timestamp", clamp="episode_index"))` makes one clip per row, anchored at its time in the episode's video. Each clip is clamped to its episode, so offset frames before the start or after the end repeat the edge frame, as LeRobot pads.
 - [`forebay.Video`][forebay.Video] decodes the frames at offsets of -0.1 s and 0 s from each anchor. AV1 decodes on the CPU with libdav1d.
 - [`forebay.Fields`][forebay.Fields] with [`forebay.RowOffsets`][forebay.RowOffsets] reads the state and action columns at the delta rows. They are clamped to the episode and flagged in `batch[forebay.keys.is_pad_of(column)]`.
-- For several cameras, add one `forebay.Video("cam_a")` source per camera to the same pipeline. The cameras share samples, starts and draws, and each arrives as `batch[camera]`.
+- For several cameras, add one `forebay.Video("cam_a", name="cam_a")` source per camera to the same pipeline. The cameras share samples, starts and draws, and each arrives under its name, as `batch["cam_a"]`.
 
 ## Checked against the canonical loader
 `python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR` runs the check on 25,650 frames.

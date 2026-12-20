@@ -162,7 +162,7 @@ def test_a_resume_and_the_other_rank_deliver_their_plan(ds: str) -> None:
 
 def test_a_media_pipeline_reads_one_image_and_one_video_column(ds: str) -> None:
     mp = _plan(ds)
-    with pytest.raises(ValueError, match=r"forebay.Bytes\(\) reads Rows"):
+    with pytest.raises(ValueError, match=r"forebay.Bytes\('text'\) reads Rows"):
         forebay.Pipeline(mp.plan, forebay.Image("image"), forebay.Video("video"), forebay.Bytes("text"))
 
 

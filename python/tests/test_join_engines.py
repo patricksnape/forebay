@@ -59,7 +59,7 @@ def _host(v: Any) -> np.ndarray:
 
 
 def _clouds(b: dict[str, Any]) -> list[np.ndarray]:
-    pts, offs = _host(b["points"]).reshape(-1, 3), _host(b[offsets_of("points")])
+    pts, offs = _host(b["cloud"]).reshape(-1, 3), _host(b[offsets_of("cloud")])
     return [pts[offs[i]:offs[i + 1]] for i in range(len(offs) - 1)]
 
 
@@ -68,10 +68,10 @@ def _check(b: dict[str, Any]) -> None:
     rows = _host(b["row"])
     if "image" in b:
         np.testing.assert_array_equal(_host(b["image"])[:, 0, 0, 0], rows)
-    if "points" in b:
+    if offsets_of("cloud") in b:  # (the decoded clouds; Bytes("cloud") delivers the stored bytes)
         for r, pts in zip(rows.tolist(), _clouds(b)):
             np.testing.assert_array_equal(pts, np.array([[r, k, -r] for k in range(r % 4)], np.float32).reshape(-1, 3))
-        np.testing.assert_array_equal(_host(b[length_of("points")]), rows % 4)
+        np.testing.assert_array_equal(_host(b[length_of("cloud")]), rows % 4)
     if "raw" in b:
         np.testing.assert_array_equal(_host(b["raw"]).reshape(-1), rows)
     if "note" in b:
@@ -87,7 +87,7 @@ def _epochs(p: forebay.Pipeline, epochs: int = 2, bad_image: bool = False) -> li
             for s, b in p.epoch(e):
                 _check(b)
                 out.append((s, {k: (list(v) if isinstance(v, list) else _host(v).copy()) for k, v in b.items()
-                                if k in ("row", "position", "image", "points", offsets_of("points"), "raw", "note")},
+                                if k in ("row", "position", "image", "cloud", offsets_of("cloud"), "raw", "note")},
                             int(b["failures"])))
         return out
     finally:
@@ -122,7 +122,7 @@ def test_a_join_without_failures_delivers_each_source_alone(rows: str) -> None:
         want = _epochs(p.to_numpy(), epochs=1)
         assert [b["row"].tolist() for _, b, _ in want] == [b["row"].tolist() for _, b, _ in got]
         for (_, w, _), (_, g, _) in zip(want, got):
-            for k in set(w) & {"image", "points", "raw"}:
+            for k in set(w) & {"image", "cloud", "raw"}:
                 np.testing.assert_array_equal(w[k], g[k])
 
 
@@ -144,7 +144,7 @@ def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str)
     _, b = next(iter(pipe.epoch(0)))
     assert _host(b["row"]).tolist() == [5, 13] and int(b["failures"]) == 2
     assert not _host(b["image"]).any()
-    assert _host(b[length_of("points")]).tolist() == [0, 0] and _host(b["points"]).size == 0
+    assert _host(b[length_of("cloud")]).tolist() == [0, 0] and _host(b["cloud"]).size == 0
 
 
 @gpu
@@ -161,7 +161,7 @@ def test_a_join_on_the_gpu_delivers_the_host_joins_batches(rows: str) -> None:
         for k in h:
             np.testing.assert_array_equal(np.asarray(h[k]), np.asarray(c[k]), err_msg=f"step {hs} {k}")
     b = next(iter(pipe("cuda").epoch(0)))[1]
-    assert b["points"].is_cuda and b[offsets_of("points")].is_cuda
+    assert b["cloud"].is_cuda and b[offsets_of("cloud")].is_cuda
 
 
 def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
@@ -195,4 +195,4 @@ def test_a_partial_epoch_end_joins_on_its_real_examples(rows: str, device: str) 
     got = _epochs(pipe, epochs=1)
     sizes = [len(b["row"]) for _, b, _ in got]
     assert sizes == [5, 5, 5, 5, 2]
-    assert [len(b[offsets_of("points")]) for _, b, _ in got] == [n + 1 for n in sizes]
+    assert [len(b[offsets_of("cloud")]) for _, b, _ in got] == [n + 1 for n in sizes]

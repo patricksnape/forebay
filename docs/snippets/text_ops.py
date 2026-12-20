@@ -56,22 +56,26 @@ words.pre_tokenizer = pre_tokenizers.Whitespace()
 
 pipe = (
     forebay.Pipeline(
-        forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Image()
+        forebay.Plan(ds, global_batch_size=4, seed=0),
+        forebay.Image(),
+        forebay.Text(
+            "caption",
+            *ops,
+            tokenizer=forebay.text.Tokenizer(words, max_length=10),
+        ),
     )
     .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    .text(
-        "caption", *ops, tokenizer=forebay.text.Tokenizer(words, max_length=10)
-    )
     .to_numpy(0)
 )
+tokens = forebay.keys.tokens_of("caption")  # "caption_tokens"
 for step, batch in pipe:
     print(
         sorted(k for k in batch if k.startswith("caption")),
-        batch["caption_tokens"].shape,
-        batch["caption_tokens"].dtype,
+        batch[tokens].shape,
+        batch[tokens].dtype,
     )
     print(batch["caption"])
-    print(batch["caption_tokens"][0])
+    print(batch[tokens][0])
     break
 
 # The captions are deterministic: the same plan gives the same captions on every

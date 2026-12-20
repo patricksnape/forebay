@@ -235,9 +235,9 @@ def _hist(b: dict[str, Any]) -> None:
 def _clouds(b: dict[str, Any]) -> None:
     from test_decoders import cloud
 
-    off = np.asarray(b[forebay.keys.offsets_of("points")])
+    off = np.asarray(b[forebay.keys.offsets_of("cloud")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
-        np.testing.assert_array_equal(np.asarray(b["points"])[off[i]:off[i + 1]], cloud(r))
+        np.testing.assert_array_equal(np.asarray(b["cloud"])[off[i]:off[i + 1]], cloud(r))
 
 
 def _array_of(i: int) -> np.ndarray:

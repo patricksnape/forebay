@@ -18,6 +18,7 @@ reads at the same address.
 | [`Video`][forebay.Video] | clips of videos, with their audio | `Clips` |
 | [`Audio`][forebay.Audio] | audio | `Rows`, `Spans` |
 | [`Tokens`][forebay.Tokens] | a token stream | `TokenWindows` |
+| [`Text`][forebay.Text] | strings, and their tokens | `Rows`, `Clips` (of videos), `Spans`, `Boxes`, `Grid` |
 | [`Tensor`][forebay.Tensor] | arrays: raw, compressed, `.npy`, volumes | `Rows`, `Clips`, `Spans`, `Boxes` |
 | [`Fields`][forebay.Fields] | the dataset's scalar and list columns | any |
 | [`Bytes`][forebay.Bytes] | a column's stored bytes | `Rows`, `Spans`, `Boxes` |
@@ -55,6 +56,18 @@ def _role(role: Role, belongs_to: str | None, what: str, column: str) -> None:
         raise ValueError(f"forebay.{what}({column!r}, role=forebay.Role.IMAGE): an image belongs to nothing")
     if belongs_to == column:
         raise ValueError(f"forebay.{what}({column!r}): a column cannot belong to itself")
+
+
+def _name(name: str | None, what: str) -> None:
+    """Check a source's `name=`.
+
+    Raises:
+        TypeError: `name` is not a string.
+        ValueError: `name` is empty."""
+    if name is not None and not isinstance(name, str):
+        raise TypeError(f"forebay.{what}(name=): a string, the batch key (got {type(name).__name__})")
+    if name == "":
+        raise ValueError(f"forebay.{what}(name=''): a batch key is not empty")
 
 
 @dataclass(frozen=True)
@@ -96,9 +109,10 @@ class Image:
     images.
 
     Args:
-        column: The image column, which is also its key in the batch.
+        column: The image column.
+        name: Its key in the batch. `None`: the column's name.
         role: `Role.IMAGE`, or `Role.MASK` for label maps that follow another image (resized by nearest neighbour).
-        belongs_to: With `Role.MASK`: the image it follows.
+        belongs_to: With `Role.MASK`: the image it follows, by its name.
         format: `ImageFormat.AUTO` detects each image's format; `FBZC` reads images forebay stored losslessly.
         decompress: Where FBZC images are decompressed. `AUTO` uses the GPU when nvCOMP is installed.
         jpeg: The JPEG decoder. `Jpeg.CPU` uses the decode threads, `GPU` nvJPEG, and `HARDWARE` sends a share of
@@ -117,6 +131,7 @@ class Image:
         ValueError: `jpeg_share` is outside `[0, 1]`, or the role and `belongs_to` disagree."""
 
     column: str = "image"
+    name: str | None = None
     role: Role = Role.IMAGE
     belongs_to: str | None = None
     format: ImageFormat = ImageFormat.AUTO
@@ -145,10 +160,16 @@ class Image:
                                (self.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU")) if on]
         if gpu and self.resize_on is ResizeOn.CPU:
             raise ValueError(f"forebay.Image({gpu[0]}) needs resize_on=forebay.ResizeOn.GPU")
-        _role(self.role, self.belongs_to, "Image", self.column)
+        _name(self.name, "Image")
+        _role(self.role, self.belongs_to, "Image", self.key)
         if self.role not in (Role.IMAGE, Role.MASK):
             raise ValueError(f"forebay.Image({self.column!r}, role={self.role}): an image column is an image or a mask")
         check_option(self.select, (Tiles, type(None)), "Image(select=)")
+
+    @property
+    def key(self) -> str:
+        """Its key in the batch: `name`, else the column."""
+        return self.name or self.column
 
 
 @dataclass(frozen=True)
@@ -185,12 +206,14 @@ class Video:
 
     Each clip's frames, start included, are the plan's (`Plan(units=forebay.Clips(...))`); the source decodes that
     span, seeking to the nearest keyframe. Frames keep their stored size unless a transform chain starts with
-    `forebay.Resize`. Read a second camera with another `Video` of its column: every camera reads the same clips, and
-    its frames arrive as `batch[forebay.keys.camera_key(column, "video")]`. The [Video guide](../guides/video.md)
-    shows each way to sample frames.
+    `forebay.Resize`. Read a second camera with another `Video` of its column, each camera with a `name` of its own:
+    every camera reads the same clips, its clip arriving as `batch[name]` and its own frames, crops and audio as
+    `batch[forebay.keys.camera_key(name, key)]`. The [Video guide](../guides/video.md) shows each way to sample
+    frames.
 
     Args:
         column: The video column.
+        name: The clip's key in the batch. `None`: `"video"`.
         decode: The decoder: `VideoDecode.AUTO` uses NVDEC and CPU workers together for a CUDA output and the CPU
             otherwise.
         audio: Also read each clip's audio ([`ClipAudio`][forebay.ClipAudio]).
@@ -200,6 +223,7 @@ class Video:
         TypeError: An option has the wrong type."""
 
     column: str = "media"
+    name: str | None = None
     decode: VideoDecode = VideoDecode.AUTO
     audio: ClipAudio | None = None
     manifest: str | None = None
@@ -207,6 +231,12 @@ class Video:
     def __post_init__(self) -> None:
         object.__setattr__(self, "decode", VideoDecode.of(self.decode, "Video(decode=)"))
         check_option(self.audio, (ClipAudio, type(None)), "Video(audio=)")
+        _name(self.name, "Video")
+
+    @property
+    def key(self) -> str:
+        """Its key in the batch: `name`, else `"video"`."""
+        return self.name or "video"
 
 
 @dataclass(frozen=True)
@@ -225,6 +255,7 @@ class Audio:
 
     Args:
         column: The audio column.
+        name: The audio's key in the batch. `None`: `"audio"`.
         rate: The sample rate to resample to.
         mono: Mix down to one channel.
 
@@ -232,12 +263,19 @@ class Audio:
         ValueError: The rate is not positive."""
 
     column: str = "audio"
+    name: str | None = None
     rate: int = 16000
     mono: bool = True
 
     def __post_init__(self) -> None:
+        _name(self.name, "Audio")
         if int(self.rate) < 1:
             raise ValueError(f"forebay.Audio(rate={self.rate}): a positive rate")
+
+    @property
+    def key(self) -> str:
+        """Its key in the batch: `name`, else `"audio"`."""
+        return self.name or "audio"
 
 
 @dataclass(frozen=True)
@@ -253,6 +291,7 @@ class Tokens:
     tokens is this source. The [Language models guide](../guides/language-models.md) has each layout.
 
     Args:
+        name: The tokens' key in the batch. `None`: `"tokens"`.
         dtype: `DType.INT64` or `DType.INT32`.
         documents: Deliver where documents start and end ([`Documents`][forebay.Documents]).
         fim: Rewrite documents for fill-in-the-middle training ([`FIM`][forebay.FIM]).
@@ -261,12 +300,19 @@ class Tokens:
     Raises:
         ValueError: The dtype is not an integer id type, or options that exclude each other are combined."""
 
+    name: str | None = None
     dtype: DType = DType.INT64
     documents: Documents | None = None
     fim: FIM | None = None
     loss_mask: bool = False
 
+    @property
+    def key(self) -> str:
+        """Its key in the batch: `name`, else `"tokens"`."""
+        return self.name or "tokens"
+
     def __post_init__(self) -> None:
+        _name(self.name, "Tokens")
         dtype = dtype_of(self.dtype, "Tokens(dtype=)")
         if dtype not in (DType.INT64, DType.INT32):
             raise ValueError("forebay.Tokens(dtype=): forebay.DType.INT64 or forebay.DType.INT32")
@@ -296,7 +342,8 @@ class Tensor:
     of a volume is cut by the plan's box; under `Clips` a tensor with a `rate` is cut to the clip's span.
 
     Args:
-        column: The column, which is also its key in the batch.
+        column: The column.
+        name: Its key in the batch. `None`: the column's name.
         dtype: The element type. `None` takes the column's `Kind`; given, it must match it (or the column records
             none).
         shape: One item's shape. `None` takes the column's `Kind`. Under a media plan, `None` marks each axis that
@@ -313,14 +360,15 @@ class Tensor:
             ([`Decoder`][forebay.Decoder]).
         role: How the column follows its image's geometry: `Role.MASK`, `DEPTH`, `VECTOR_FIELD`, `POINTS`,
             `BOXES`, ..., or `Role.IMAGE` for an array that is an image (a CT volume).
-        belongs_to: With a following role: the image it belongs to. With `Role.NONE`: a follower this column is a
-            companion of (one element per element of it, such as the classes of the boxes).
+        belongs_to: With a following role: the image it belongs to, by its name. With `Role.NONE`: a follower this
+            column is a companion of (one element per element of it, such as the classes of the boxes).
 
     Raises:
         TypeError: An option has the wrong type.
         ValueError: The role and `belongs_to` disagree, or a size is below 1."""
 
     column: str
+    name: str | None = None
     dtype: DType | None = None
     shape: tuple[int | None, ...] | None = None
     pad: int | None = None
@@ -355,7 +403,13 @@ class Tensor:
         from forebay._decode import Decoder
 
         check_option(self.decoder, (Decoder, type(None)), "Tensor(decoder=)")
-        _role(self.role, self.belongs_to, "Tensor", self.column)
+        _name(self.name, "Tensor")
+        _role(self.role, self.belongs_to, "Tensor", self.key)
+
+    @property
+    def key(self) -> str:
+        """Its key in the batch: `name`, else the column."""
+        return self.name or self.column
 
 
 @dataclass(frozen=True, init=False)
@@ -378,22 +432,34 @@ class Fields:
     To turn a code back into its string, use `forebay.attributes(ds).names[name][code]`.
 
     Args:
-        *names: The columns.
+        *names: The columns, each its own key in the batch.
         rows: Read each column at the sample's neighbour rows ([`RowOffsets`][forebay.RowOffsets]): `(B,
             len(deltas), ...)`, with the padding mask `batch[forebay.keys.is_pad_of(name)]`.
+        name: For one column: its key in the batch, when not the column's name.
 
     Raises:
-        ValueError: No column is named, or `rows=` names several."""
+        ValueError: No column is named, or `name=` is given with several."""
 
     names: tuple[str, ...]
     rows: RowOffsets | None
+    name: str | None
 
-    def __init__(self, *names: str, rows: RowOffsets | None = None) -> None:
+    def __init__(self, *names: str, rows: RowOffsets | None = None, name: str | None = None) -> None:
         if not names:
             raise ValueError("forebay.Fields: name at least one column")
         check_option(rows, (RowOffsets, type(None)), "Fields(rows=)")
+        _name(name, "Fields")
+        if name is not None and len(names) > 1:
+            raise ValueError(f"forebay.Fields{names}: name= is the key of one column; read the others with a Fields "
+                             "of their own")
         object.__setattr__(self, "names", tuple(names))
         object.__setattr__(self, "rows", rows)
+        object.__setattr__(self, "name", name)
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """Each column's key in the batch."""
+        return (self.name,) if self.name is not None else self.names
 
 
 @dataclass(frozen=True, init=False)
@@ -405,17 +471,84 @@ class Bytes:
     ```
 
     Args:
-        *columns: The blob columns.
+        *columns: The blob columns, each its own key in the batch.
+        name: For one column: its key in the batch, when not the column's name.
 
     Raises:
-        ValueError: No column is named."""
+        ValueError: No column is named, or `name=` is given with several."""
 
     columns: tuple[str, ...]
+    name: str | None
 
-    def __init__(self, *columns: str) -> None:
+    def __init__(self, *columns: str, name: str | None = None) -> None:
         if not columns:
             raise ValueError("forebay.Bytes: name at least one blob column")
+        _name(name, "Bytes")
+        if name is not None and len(columns) > 1:
+            raise ValueError(f"forebay.Bytes{columns}: name= is the key of one column; read the others with a Bytes "
+                             "of their own")
         object.__setattr__(self, "columns", tuple(columns))
+        object.__setattr__(self, "name", name)
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """Each column's key in the batch."""
+        return (self.name,) if self.name is not None else self.columns
+
+
+@dataclass(frozen=True, init=False)
+class Text:
+    """Read a column of text, through text ops and an optional tokenizer: `batch[name]`, a list of strings.
+
+    ```python
+    tokenizer = forebay.text.Tokenizer("bert-base-cased", max_length=77)
+    pipe = forebay.Pipeline(plan, forebay.Image(),
+                            forebay.Text("caption", forebay.text.CaptionDropout(0.1), tokenizer=tokenizer))
+    for step, batch in pipe.epoch(0):
+        captions, ids = batch["caption"], batch[forebay.keys.tokens_of("caption")]
+    ```
+
+    Each sample's text is its row's, after the ops, which draw from the sample's draw key: the same text for any rank
+    layout, thread count or resume. A column of lists of strings (several captions per row) arrives as each row's
+    items joined by newlines, the separator `forebay.text.Choice` and `Longest` split alternatives on. With a
+    tokenizer, the tokens are `batch[forebay.keys.tokens_of(name)]`: a `forebay.text.Tokenizer` runs in Rust
+    without holding Python's GIL and declares its output, int64 `(B, max_length)`; a tokenizer written in Python
+    declares nothing (its output is unknown until it runs), and runs in worker processes with
+    `forebay.Tuning(text={forebay.keys.tokens_of(name): forebay.tuning.Text(workers=4)})`. The
+    [Text guide](../guides/text.md) has each op.
+
+    Args:
+        column: The string column.
+        *ops: Text ops from `forebay.text`, such as `TagShuffle` or `CaptionDropout`, applied in order.
+        tokenizer: A `forebay.text.Tokenizer`, or a function from a list of strings to an array. `None` delivers
+            the strings alone.
+        name: The text's key in the batch. `None`: the column's name.
+
+    Raises:
+        TypeError: An op is not a text op."""
+
+    column: str
+    ops: tuple[Any, ...]
+    tokenizer: Any
+    name: str | None
+
+    def __init__(self, column: str, *ops: Any, tokenizer: Any = None, name: str | None = None) -> None:
+        from forebay.text import _OPS
+
+        for o in ops:
+            if not isinstance(o, _OPS):
+                raise TypeError(f"forebay.Text({column!r}): {o!r} is not a text op (forebay.text.Choice, Longest, "
+                                "TagShuffle, TagDropout or CaptionDropout)")
+        _name(name, "Text")
+        object.__setattr__(self, "column", column)
+        object.__setattr__(self, "ops", tuple(ops))
+        object.__setattr__(self, "tokenizer", tokenizer)
+        object.__setattr__(self, "name", name)
+
+    @property
+    def key(self) -> str:
+        """Its key in the batch: `name`, else the column."""
+        return self.name or self.column
 
 
 @dataclass(frozen=True)
@@ -459,28 +592,53 @@ class Python:
 
 
 #: A source of `forebay.Pipeline(plan, *sources)`.
-Source: TypeAlias = "Image | Video | Audio | Tokens | Tensor | Fields | Bytes | Python"
+Source: TypeAlias = "Image | Video | Audio | Tokens | Text | Tensor | Fields | Bytes | Python"
 
 #: Every source type, for checks.
-SOURCES = (Image, Video, Audio, Tokens, Tensor, Fields, Bytes, Python)
+SOURCES = (Image, Video, Audio, Tokens, Text, Tensor, Fields, Bytes, Python)
 
 
-def declared(sources: Sequence[Any]) -> list[Any]:
-    """The `forebay._declare.Source` of each image, follower and companion among `sources`."""
+def keys(s: Any) -> tuple[str, ...]:
+    """The batch keys source `s` names.
+
+    Its `name` (or default) for a source of one column, each column's key for `Fields` and `Bytes`, the text and its tokens for `Text`, none for `Python` (its function's)."""
+    from forebay.keys import tokens_of
+
+    if isinstance(s, (Fields, Bytes)):
+        return s.keys
+    if isinstance(s, Text):
+        return (s.key, tokens_of(s.key)) if s.tokenizer is not None else (s.key,)
+    if isinstance(s, Python):
+        return ()
+    return (s.key,)
+
+
+def declared(sources: Sequence[Any], by_key: bool = False) -> list[Any]:
+    """The `forebay._declare.Source` of each image, follower and companion among `sources`.
+
+    By dataset column (priming resizes columns), or by batch key with `by_key` (a pipeline's stages move keys);
+    `belongs_to=` names a source by its batch key either way."""
     from forebay import _declare
+
+    column = {s.key: s.column for s in sources if isinstance(s, (Image, Tensor, Video))}
+
+    def at(key: str | None) -> str | None:
+        return key if by_key or key is None else column.get(key, key)
 
     out = []
     for s in sources:
         if isinstance(s, (Image, Tensor)) and (s.role is not Role.NONE or s.belongs_to is not None):
-            out.append(_declare.Source(s.column, s.role, s.belongs_to))
+            out.append(_declare.Source(s.key if by_key else s.column, s.role, at(s.belongs_to)))
         elif isinstance(s, Video):
-            out.append(_declare.Source(s.column, Role.IMAGE))
+            out.append(_declare.Source(s.key if by_key else s.column, Role.IMAGE))
     return out
 
 
 def roles(sources: Sequence[Any]) -> Mapping[str, Role]:
-    """Each declared follower column's role (the images left out): the targets of the pipeline's transforms."""
-    return {s.column: s.role for s in sources if isinstance(s, (Image, Tensor)) and s.role not in (Role.IMAGE, Role.NONE)}
+    """Each declared follower's role by its batch key (the images left out).
+
+    These are the targets of the pipeline's transforms."""
+    return {s.key: s.role for s in sources if isinstance(s, (Image, Tensor)) and s.role not in (Role.IMAGE, Role.NONE)}
 
 
-__all__ = ["Image", "Video", "ClipAudio", "Audio", "Tokens", "Tensor", "Fields", "Bytes", "Python", "Tiles"]
+__all__ = ["Image", "Video", "ClipAudio", "Audio", "Tokens", "Text", "Tensor", "Fields", "Bytes", "Python", "Tiles"]

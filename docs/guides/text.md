@@ -1,10 +1,10 @@
 # Text
 
-Captions, prompts and tags travel with the images. [`Pipeline.text`][forebay.Pipeline.text] delivers a
+Captions, prompts and tags travel with the images. The [`forebay.Text`][forebay.Text] source delivers a
 string column with every batch as a list of `str`. It first applies deterministic text augmentation to
 each use, and it can tokenize the result. CLIP-style pretraining needs this to pick one of several
 captions per image and tokenize it to 77 ids. Stable Diffusion fine-tuning needs it to shuffle and drop
-tags, and to drop captions for classifier-free guidance. `.text` gives the same guarantees as the
+tags, and to drop captions for classifier-free guidance. `forebay.Text` gives the same guarantees as the
 image sources: the captions are the same on any rank layout, thread count or resume.
 
 ```python
@@ -28,7 +28,7 @@ what they are.
 
 ## Where the strings come from
 
-`Pipeline.text(column)` reads a string column of the dataset one batch's strings at a time. It reads from
+`forebay.Text(column)` reads a string column of the dataset one batch's strings at a time. It reads from
 a memory-mapped copy cached per node in `~/.cache/forebay/text`, which every rank and process shares. Any
 dataset that has the column works:
 
@@ -72,8 +72,9 @@ is uniform.
 
 ## Tokenizing
 
-A tokenizer is any callable from a list of strings to an array or tensor of ids. Its output is delivered as
-`batch[column + "_tokens"]`, or under the name you give with `out=`, in the batch's array library. With
+A tokenizer is any callable from a list of strings to an array or tensor of ids. The strings are delivered as
+`batch[name]` and the tokens as `batch[forebay.keys.tokens_of(name)]` (`<name>_tokens`), in the batch's array
+library, where `name` is the source's `name=` (the column by default). With
 `to_torch` this is a `torch.Tensor`, but unlike the images it is on the **host** (CPU). Move it with
 `.to(device)` in your step.
 
@@ -87,11 +88,11 @@ A tokenizer is any callable from a list of strings to an array or tensor of ids.
   `[49406, 320, 1125, 539, 320, 2368, 49407, 0, ...]` on the machine these pages were written on, with the
   model in its Hub cache.
 - Any other tokenizer works too, for instance `open_clip.get_tokenizer("ViT-B-32")`. It runs as a Python
-  call on the stage's thread. open_clip's tokenizer takes about 20 ms per 256 captions, which can cap a
+  call on the text stage's thread. open_clip's tokenizer takes about 20 ms per 256 captions, which can cap a
   loader running near 9k images/s.
 
-Tokenizer workers remove that cap. They are set per stage by the stage's output name, as in
-`forebay.Tuning(text={"caption_tokens": forebay.tuning.Text(workers=N)})`, and tokenize each batch in `N`
+Tokenizer workers remove that cap. They are set per `forebay.Text` source by the key of its tokens, as in
+`forebay.Tuning(text={forebay.keys.tokens_of("caption"): forebay.tuning.Text(workers=N)})`, and tokenize each batch in `N`
 spawned processes. The workers start with a stub main, so the pipeline's script does not need an
 `if __name__ == "__main__"` guard. `zoo/clip_wds` runs open_clip's tokenizer with 4 tokenizer workers, and
 its primed benchmark uses `forebay.text.Tokenizer` ([Performance](../performance/index.md)).
@@ -100,10 +101,12 @@ tokenizer workers.
 
 ## Limits
 
-- The text stage is a `.map` stage on the consumer side of the pipeline, so it costs host time per batch.
+- A `forebay.Text` source runs as a stage on the consumer side of the pipeline, so it costs host time per batch.
   The ops are cheap, and tokenization is the cost. `forebay.text.Tokenizer` runs a batch ahead on a helper
   thread.
 - Text ops see strings, not tokens, so tags are dropped or shuffled before tokenization. There is no
   token-level augmentation.
-- Each `.text()` call reads one string column. Call it again for another column, such as a negative prompt
-  or a second caption.
+- Each `forebay.Text` source reads one string column. Add another for another column, such as a negative
+  prompt or a second caption. Two sources that deliver one batch key raise: give one a `name=` of its own.
+- `forebay.Text` reads plans of `Rows`, `Clips` of videos, `Spans`, `Boxes` and `Grid`: one text per sample. It
+  does not read clips of frames stored as rows (`Clips(group=)`).

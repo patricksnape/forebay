@@ -9,9 +9,9 @@ over `webdataset`.
 Data: `python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT`: 10 shards of COCO
 val2017 (key.jpg, key.txt = first caption, key.captions = all), indexed zero-copy by
 `forebay.index.shards`.
-forebay: `forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224, scale=(0.9, 1.0)), forebay.Normalize(...))` (eval:
-`forebay.Resize(224)`, `forebay.CenterCrop(224)`),
-`.text("txt", tokenizer=open_clip.get_tokenizer(...))`; several captions: `.text("captions", forebay.text.Choice("\n"))`.
+forebay: `forebay.Pipeline(plan, forebay.Image(), forebay.Text("txt", tokenizer=open_clip.get_tokenizer(...)))`
+`.transform(forebay.RandomResizedCrop(224, scale=(0.9, 1.0)), forebay.Normalize(...))` (eval:
+`forebay.Resize(224)`, `forebay.CenterCrop(224)`); several captions: `forebay.Text("captions", forebay.text.Choice("\n"))`.
 
 Check (`python zoo/clip_wds/check.py OUT`):
 | | result |
@@ -22,7 +22,7 @@ Check (`python zoo/clip_wds/check.py OUT`):
 | Choice over 5 captions | uniform (0.199-0.203 over 50k draws in the unit test), deterministic |
 
 Gaps found:
-- FIXED (new feature): text. forebay delivered no strings at all: `Pipeline.text(column, *ops,
+- FIXED (new feature): text. forebay delivered no strings at all: `forebay.Text(column, *ops,
   tokenizer=)` with deterministic per-use ops (forebay.text: Choice, TagShuffle, TagDropout,
   CaptionDropout, kohya semantics) and a batch tokenizer.
 - FIXED: bicubic + antialias resize (`forebay.Resize(interpolation=forebay.Interpolation.BICUBIC)`: PIL / torchvision's filter on
@@ -30,8 +30,8 @@ Gaps found:
 
 ## Text in a column instead of tar members
 - Files + a table (csv / parquet / jsonl of path, caption): `index_table(root, "meta.parquet",
-  files={"image": File()})`, then `.text("caption")`.
-- Lance with an image blob column and a caption column: `.text("caption")` reads the column from
+  files={"image": File()})`, then `forebay.Text("caption")`.
+- Lance with an image blob column and a caption column: `forebay.Text("caption")` reads the column from
   the Lance table.
 - Parquet with embedded image bytes (Hugging Face datasets, LAION / DataComp-style tables): not
   readable as byte ranges, so ingest once: `python -m forebay.tools.ingest_parquet OUT

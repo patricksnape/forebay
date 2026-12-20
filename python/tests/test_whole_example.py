@@ -406,7 +406,7 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
 def _video_steps(ds: str, device: str, fail: list[int], cameras: bool = False) -> list[tuple[int, dict[str, Any]]]:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=3, seed=3, units=forebay.Clips(frames=2))
     fields = forebay.Fields("uid", "hist")
-    p = (forebay.Pipeline(plan, forebay.Video(), forebay.Video("side"), fields) if cameras else
+    p = (forebay.Pipeline(plan, forebay.Video(name="media"), forebay.Video("side", name="side"), fields) if cameras else
          forebay.Pipeline(plan, forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25)), fields))
     pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
     forebay._forebay.inject_failures(decode_rows=fail)

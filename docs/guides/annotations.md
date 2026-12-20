@@ -186,4 +186,4 @@ with its row's attributes, and a `forebay.Image` source decodes only the box.
   read-only.
 - Everything is loaded into host memory as arrays, with one entry per row. This is fine for millions of
   rows, but it is not designed for per-row strings of unbounded size; captions go through
-  [`Pipeline.text`](text.md).
+  [`forebay.Text`](text.md).

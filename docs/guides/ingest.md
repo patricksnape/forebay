@@ -208,7 +208,7 @@ Hugging Face `{bytes, path}` struct.
 
 The ingest writes the manifest with them. Numbers, booleans, strings and lists of numbers keep their type.
 Other column types, such as timestamps, structs and lists of strings, are stored as text.
-[`Pipeline.text`][forebay.Pipeline.text] reads captions from the manifest ([Text](text.md)).
+[`forebay.Text`][forebay.Text] reads captions from the manifest ([Text](text.md)).
 
 ```bash
 python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob image
@@ -281,7 +281,7 @@ with writer.Writer("data/ds", schema) as w:
 A number column keeps the dtype it was written with, which `forebay.Fields` delivers. A
 [`writer.Category()`][forebay.writer.Category] column is an attribute however many of its values differ, so
 filters, weights and `forebay.Fields` can use a speaker or source name that most rows do not share. A
-[`writer.Text()`][forebay.writer.Text] column is free text, read by `Pipeline.text`, however often its values
+[`writer.Text()`][forebay.writer.Text] column is free text, read by `forebay.Text`, however often its values
 repeat. A plain `str` column is a category when at most half its values differ, and text otherwise.
 
 Array columns are encoded on the way in: [`writer.Image`][forebay.writer.Image] for pixel arrays,

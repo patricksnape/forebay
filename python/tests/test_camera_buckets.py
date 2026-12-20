@@ -55,12 +55,13 @@ def _plan(ds: str, of: list[int] | None = None) -> forebay.Plan:
 
 def test_cameras_share_the_first_cameras_bucket(cameras: str) -> None:
     ref = _buckets(cameras)
-    joined = (forebay.Pipeline(_plan(cameras), forebay.Video("media"), forebay.Video("side"))
+    joined = (forebay.Pipeline(_plan(cameras), forebay.Video("media", name="media"),
+                               forebay.Video("side", name="side"))
               .transform(forebay.Resize(None), columns=("media", "side")).to_numpy())
     got = list(joined.epoch(0))
     assert len(got) == 4
     alone = {c: list(forebay.Pipeline(_plan(cameras, ref), forebay.Video(c))
-                     .transform(forebay.Resize(None), columns=(c,)).to_numpy().epoch(0)) for c in ("media", "side")}
+                     .transform(forebay.Resize(None)).to_numpy().epoch(0)) for c in ("media", "side")}
     own = {forebay.keys.camera_key("media", "frame"): ("media", "frame"),
            forebay.keys.camera_key("side", "frame"): ("side", "frame")}
     for k, (s, b) in enumerate(got):

@@ -85,7 +85,7 @@ def test_feature_window_needs_a_known_span_and_a_shape(ds):
         fb.Pipeline(plan, fb.Video(), fb.Tensor("feat", dtype=fb.DType.FLOAT32))
     with pytest.raises(ValueError, match="both read column 'feat'"):
         fb.Pipeline(plan, fb.Video(), fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(2,), rate=20),
-                    fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(8, 2)))
+                    fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(8, 2), name="whole"))
     with pytest.raises(ValueError, match="seconds="):
         fb.Pipeline(fb.Plan(ds, global_batch_size=4, units=fb.Clips(frames=8, stride=2)), fb.Video(),
                     fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(2,), rate=20)).transform(fb.Resize((224, 224)))

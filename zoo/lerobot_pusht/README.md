@@ -31,8 +31,9 @@ Gaps found:
 - FIXED (gap B): neighbour rows for non-video keys (`forebay.RowOffsets`, in logical episode order,
   clamped to the episode, *_is_pad); offset video frames clamped to the episode (`Clips(clamp=)`: episodes
   inside one video).
-- FIXED (gap C): several video columns per pipeline (`forebay.Video("cam_a")`, `forebay.Video("cam_b")`,
-  one plan: same clips / starts / draws per camera; batch[camera], batch[camera + ".frame"]);
+- FIXED (gap C): several video columns per pipeline (`forebay.Video("cam_a", name="cam_a")`,
+  `forebay.Video("cam_b", name="cam_b")`, one plan: same clips / starts / draws per camera; batch[name],
+  batch[forebay.keys.camera_key(name, "frame")]);
   index_table indexes every video file column in place (`<column>_index` sidecars).
 - GPU AV1 decode needs NVDEC AV1 (Ampere+); this Turing GPU decodes AV1 on the CPU.
 - Memory (fixed 2026-11-27): the lane added +0.7 GB (+3.9 GB at lookahead 32), which was not the

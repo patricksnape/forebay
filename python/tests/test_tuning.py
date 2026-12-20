@@ -80,7 +80,7 @@ def test_to_torch_prefetch_knob(tmp_path):
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4))
     # (auto: no map stages -> 2 ahead on helper threads, so the lanes' uploads leave the training loop's thread)
     assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 2
-    txt = p.text("txt", tokenizer=lambda texts: texts)  # (a Python tokenizer holds the GIL: inline)
+    txt = fb.Pipeline(p.plan, fb.Text("txt", tokenizer=lambda texts: texts))  # (a Python tokenizer holds the GIL: inline)
     assert txt._prefetch_depth() == 0
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2)))._prefetch == 2
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2))).to_torch("cpu")._prefetch == 2  # kept
@@ -159,12 +159,12 @@ def test_stage_knobs_come_from_tuning(tmp_path):
     assert knobs(py) == (8, 4, 2)
     assert knobs(py.tuned(fb.Tuning(python=fb.tuning.Python(threads=3, lookahead=6, steps_in_flight=1)))) == (3, 6, 1)
 
-    txt = p.text("caption", tokenizer=lambda texts: texts)
-    assert txt._text_outputs() == ["caption_tokens"]
-    (stage,) = txt.tuned(fb.Tuning(text={"caption_tokens": fb.tuning.Text(workers=2)}))._maps_tuned()
+    txt = fb.Pipeline(p.plan, fb.Text("caption", tokenizer=lambda texts: texts))
+    assert txt._text_outputs() == [fb.keys.tokens_of("caption")] == ["caption_tokens"]
+    (stage,) = txt.tuned(fb.Tuning(text={fb.keys.tokens_of("caption"): fb.tuning.Text(workers=2)}))._maps_tuned()
     assert isinstance(stage, Text) and stage.workers == 2
     assert txt._maps[0].workers == 0  # (the pipeline's own stage is untouched: the tuned copy runs)
-    with pytest.raises(ValueError, match=r"no \.text stage writes \['caption'\]"):
+    with pytest.raises(ValueError, match=r"no forebay\.Text source tokenizes into \['caption'\]"):
         txt.tuned(fb.Tuning(text={"caption": fb.tuning.Text(workers=2)}))._maps_tuned()
     assert "text.caption_tokens.workers" in default_grid(txt)
 

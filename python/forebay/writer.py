@@ -68,8 +68,8 @@ class Category:
 class Text:
     """A column of free text, such as captions.
 
-    Read it with `Pipeline.text`. It cannot be used in filters or weights; use [`Category`][forebay.writer.Category]
-    for that."""
+    Read it with [`forebay.Text`][forebay.Text]. It cannot be used in filters or weights; use
+    [`Category`][forebay.writer.Category] for that."""
 
 
 @dataclass(frozen=True)

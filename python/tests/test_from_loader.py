@@ -320,7 +320,7 @@ def test_a_second_video_column_gets_its_index_and_sizes(tmp_path: Path) -> None:
                                                               "a_width", "a_height", "b_width", "b_height"}
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0,
                         units=forebay.Clips(frames=4, column="a"))
-    pipe = forebay.Pipeline(plan, forebay.Video("a"), forebay.Video("b"))
+    pipe = forebay.Pipeline(plan, forebay.Video("a", name="a"), forebay.Video("b", name="b"))
     _, batch = next(iter(pipe.to_numpy()))
     assert np.asarray(batch["a"]).shape == (2, 4, 3, 16, 16) and np.asarray(batch["b"]).shape == (2, 4, 3, 16, 16)
 
