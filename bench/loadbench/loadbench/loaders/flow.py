@@ -375,14 +375,15 @@ def gpu_augment_batched(img1, img2, flow, g, crop=(368, 768), scale=(-0.2, 0.6),
     return a, b, f, valid
 
 
-def sintel_clips(u, codec):
-    """convert_flow_png's units.json ({"units": [[first, n, box], ...], "extra_rows": [...]}) as 2-frame
-    fb.Clips delivering each pair's flow (codec: fb.Codec.SHUFFLE_ZSTD or FBZC)."""
-    import forebay as fb
+def sintel_pipeline(uri: str, batch: int, format=None, decompress=None, endpoint: str | None = None):
+    """convert_flow_png's dataset as 2-frame clips: one per consecutive frame pair of a scene (units.json), each
+    with its flow, read from the clean pass's row of that pair.
 
-    first, rows, box = zip(*u["units"])
-    units = fb.ClipUnits(first, rows, box, extra_row=u["extra_rows"])
-    return fb.Clips(2, units, extra=fb.ClipExtra("flow", fb.DType.FLOAT32, (436, 1024, 2), codec))
+    Raises:
+        NotImplementedError: forebay.Clips has no form for every consecutive pair of a group's frame rows with a
+            tensor read from another row (the explicit clip units this used are not public)."""
+    raise NotImplementedError("Sintel pairs: forebay.Clips(group=) cannot yet place a clip at every consecutive "
+                              "pair of a scene's rows, nor read the pair's flow from the clean pass's row")
 
 
 def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), scale=(-0.2, 0.6), batched: bool = True):
@@ -390,9 +391,7 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
     import forebay as fb
 
     h, w = shape
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=batch))
-            .tensor("img1", fb.DType.UINT8, (h, w, 3)).tensor("img2", fb.DType.UINT8, (h, w, 3))
-            .tensor("flow", fb.DType.FLOAT32, (h, w, 2)).to_torch("cuda:0"))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=batch), fb.Tensor("img1", dtype=fb.DType.UINT8, shape=(h, w, 3)), fb.Tensor("img2", dtype=fb.DType.UINT8, shape=(h, w, 3)), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(h, w, 2))).to_torch("cuda:0"))
     g = np.random.default_rng(0)
     for _, b in pipe:
         yield (gpu_augment_batched if batched else gpu_augment)(b["img1"], b["img2"], b["flow"], g, tuple(crop),
@@ -407,15 +406,11 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
     """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
     zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
     (PNG decode in the decode threads, flow decoded alongside), RAFT's augmentation on the GPU."""
-    import json
-
     import numpy as np
     import forebay as fb
 
-    # units.json is read locally (for an S3 uri, pass the local copy as `units`).
-    u = json.load(open(units or os.path.join(uri, "units.json")))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch))
-            .image(dct_scaling=False, format=fb.ImageFormat(format), decompress=fb.Decompress(decompress), clips=sintel_clips(u, fb.Codec(flow_codec))).transform(fb.Resize((436, 1024)))
+    pipe = (sintel_pipeline(uri, batch, fb.ImageFormat(format), fb.Decompress(decompress), endpoint)
+            .transform(fb.Resize((436, 1024)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead or None),
                                                  io=fb.tuning.IO(io_limit=io_limit or None),
                                                  image=fb.tuning.Image(staging_mb=staging_mb))))

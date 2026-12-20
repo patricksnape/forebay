@@ -182,7 +182,7 @@ row, plus 12 bytes per blob column (its object and base). With one blob column i
 bytes per row, instead of 16 bytes per row for each blob column. A dataset of ten billion rows therefore opens with
 about 3 GB of index in memory (less on disk, where the tables are compressed), rather than 160 GB per blob
 column. Each machine then loads only the parts that hold the rows it reads, one part per million rows. From S3,
-a lane fetches the parts its first rows need 16 at a time when it opens; for an index of up to about a billion rows
+a source fetches the parts its first rows need 16 at a time when it opens; for an index of up to about a billion rows
 it fetches the other parts in the background, so the first steps seldom wait for an index request. A larger index
 fetches each part when a row of it is first read.
 
@@ -190,7 +190,7 @@ fetches each part when a row of it is first read.
 
 A job does not load the manifest into each process. The first process on a machine to open a version decompresses
 its rows table (and, for a grouped dataset, each index part when it is first needed) into
-`~/.cache/forebay/manifests`, once per machine, and every process then memory-maps that copy. A lane looks up a
+`~/.cache/forebay/manifests`, once per machine, and every process then memory-maps that copy. A source looks up a
 row's location and label in the mapped table when it plans or reads that row, so the processes of a multi-GPU job
 share one copy through the page cache, and a process's own memory does not grow with the dataset: opening a
 100-million-row image dataset added 0.05 GB to the process. The copy takes 8 to 24 bytes per row of disk and page
@@ -211,7 +211,7 @@ lifetime.
 | `columns.arrow` | one row per column: its name, its role (a blob, a scalar, a category or a text column) and, for a blob, its kind: `codec`, `kind_role`, `dtype` and `shape`. A number or bool scalar's `dtype` is the one it was written with, which `rows.arrow` may store narrower. A category is a string column declared one, such as a path template's field or a `writer.Category` column. A text column is a string column declared text (`writer.Text`) or one with more than half its values distinct |
 | `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it |
 
-A blob's kind says how its lane decodes it: here, JPEG images (the last line of the output below). Tensors
+A blob's kind says how its source decodes it: here, JPEG images (the last line of the output below). Tensors
 carry a `dtype` and a `shape`; masks and point sets have their own roles.
 
 ## Reading it yourself

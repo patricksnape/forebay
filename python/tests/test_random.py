@@ -54,7 +54,7 @@ def test_draw_keys_are_the_keys_a_pipeline_gives(tmp_path):
         w.write({"x": [np.float32(i).tobytes() for i in range(12)]})
     for draws in fb.Draws:
         plan = fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=9, draws=draws)
-        for step, b in fb.Pipeline(plan).tensor("x", fb.DType.FLOAT32, ()).to_numpy().steps():
+        for step, b in fb.Pipeline(plan, fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=())).to_numpy().steps():
             want = R.draw_keys(9, b["position"], draws, units=b["row"], epochs=b["epoch"])
             np.testing.assert_array_equal(b["draw"], want)
             if step == 5:

@@ -1,4 +1,4 @@
-"""Video on window plans: rows match plan_view (also resumed), and throughput / GETs vs classic.
+"""Video on window plans: rows match Plan.view (also resumed), and throughput / GETs vs classic.
 python bench/spec/check_video_window.py URI"""
 import sys
 import time
@@ -10,14 +10,15 @@ kw = dict(endpoint="http://localhost:9000") if uri.startswith("s3") else {}
 
 
 def pipe(start=0, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=8, **plan)).video(frames=16, stride=4).transform(fb.Resize((224, 224)))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=8, units=fb.Clips(frames=16, stride=4), **plan),
+                     fb.Video()).transform(fb.Resize((224, 224)))
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     return (p.steps(start_step=start) if start else p), p
 
 
 W = {"window": fb.StorageWindow(reuse=1, pool_mb=128, block_mb=16)}
 it, p = pipe(**W)
-v = p.plan_view(steps=20)
+v = p.plan.view(steps=20)
 rows = []
 for i, (_, b) in enumerate(it):
     rows += b["row"].tolist()
@@ -31,7 +32,7 @@ for i, (_, b) in enumerate(it2):
     if i == 3:
         break
 assert rows2 == v.samples["row"][64:96].tolist(), "resume differs"
-print(f"window: 160 clips match plan_view, resume matches; {v.summary()['gets_per_sample'] if 'gets_per_sample' in v.summary() else 'n/a'}")
+print(f"window: 160 clips match Plan.view, resume matches; {v.summary()['gets_per_sample'] if 'gets_per_sample' in v.summary() else 'n/a'}")
 
 for name, plan in (("classic", {}), ("window 16 MB", W)):
     it, p = pipe(**plan)

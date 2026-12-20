@@ -7,10 +7,13 @@ whose aspect is nearest the first frame's, draws a start in `0 .. frames - 145 -
 frames (73 of motion context + 72), decodes and resamples the whole audio track to 16 kHz mono and slices the
 clip's 92,160 samples, loads the caption's T5 embedding from a `.pt`, and draws a reference frame from the window.
 
-forebay (`forebay_loader.py`): the buckets and crop boxes come from the manifest's width / height (no decode), the
-starts from a `UnitTable` per eligible video; `.video(frames=145, fps=25, buckets=shapes, bucket_of=, crop=boxes)`
-decodes only the clip's frames on the GPU, `.audio(rate=16000, mono=True, seconds=144 / 25)` reads the clip's
-audio window, and `.tensor("context", ..., ragged=True)` reads the video's embedding with the clip.
+forebay (`forebay_loader.py`): the buckets come from the manifest's width / height (no decode); each eligible
+video's span (frames 0 .. frames - 40) and crop box are an annotation set written once next to the dataset
+(`annotate_clips`: a new manifest version, the videos untouched). `forebay.Plan(units=forebay.Clips(frames=145,
+fps=25, within="clips-fasttalk-720", crop="box"), batching=forebay.Buckets(sizes=shapes, of=bucket))` places the
+clips; `forebay.Video(audio=forebay.ClipAudio(rate=16000, mono=True, seconds=144 / 25))` decodes only the clip's
+frames on the GPU and reads the clip's audio window, and `forebay.Tensor("context", dtype=forebay.DType.BFLOAT16,
+shape=(None, 4096), pad=512)` reads the video's embedding with the clip.
 
 Data (`prepare.py SOURCE_MP4_DIR OUT_DIR`): a stand-in in TalkVerse's layout from 64 Kinetics-400 val clips with
 audio, at 960x720, 1280x720 and 720x960 so three buckets are used, with synthetic embeddings `[20..120, 4096]` bf16.
@@ -63,10 +66,10 @@ Gaps:
 - FIXED: priming planned the video's short side from the largest output side, x1.43 for any crop (here 1556 for
   720p sources: an upscale), and the encode scaled up to it. It now plans from each video's crop box and bucket,
   and the encode never scales up.
-- FIXED: a primed pipeline kept the source's per-video buckets, crop boxes (in source pixels) and UnitTable
-  videos, while the primed rows are reordered and the videos rescaled; they now follow their rows, boxes scaled.
+- FIXED: a primed pipeline kept the source's per-video buckets, crop boxes (in source pixels) and clip
+  spans, while the primed rows are reordered and the videos rescaled; they now follow their rows, boxes scaled.
   The GOP measurement's sample pipeline dropped the tensor columns it cannot read.
-- FIXED: a video column after `.video()` was one windowed tensor; several columns, and whole-row tensors (the
+- FIXED: a tensor column beside a video was one windowed tensor; several columns, and whole-row tensors (the
   caption embedding), now come with the clip.
 - OPEN (small): the resamplers differ near Nyquist: torchaudio's default kernel (6 zero crossings, cutoff 0.99)
   rolls off from about 6 kHz, forebay's (16 crossings) at 8 kHz.

@@ -1,8 +1,8 @@
 """WFLW faces for STAR / RwSa training, loaded with forebay.
 
-Each unit is one face: its image's row and RwSa's crop box from the tsv. The
-image lane reads each face as a one-frame clip, so only the face box is decoded
-(a libjpeg-turbo region decode with DCT scaling). A map stage moves the
+Each sample is one face: a region of the annotation set `faces` (its image's
+row and RwSa's crop box from the tsv, written by prepare.py). The image source
+decodes only the face box (a libjpeg-turbo region decode with DCT scaling). A map stage moves the
 landmarks into the crop, `.transform` runs RwSa's whole augmentation in the
 fused kernels, and `.heatmaps` draws the heatmap labels on the GPU.
 
@@ -69,20 +69,17 @@ CONTOUR_HEATMAPS = forebay.Heatmaps(
 )
 
 
-def units(meta: str) -> tuple[np.lib.npyio.NpzFile, forebay.ClipUnits]:
-    """Load the face units that prepare.py wrote, and make them one-frame clip
-    units."""
-    u = np.load(os.path.join(meta, "units.npz"))
-    return u, forebay.ClipUnits(
-        first=u["row"], rows=np.ones(len(u["row"]), np.int64), box=u["box"]
-    )
+def landmarks(meta: str) -> NDArray[np.floating]:
+    """Each face's 98 landmarks (pixel-index coordinates), in the order of the
+    region set `faces`: prepare.py's units.npz."""
+    return np.load(os.path.join(meta, "units.npz"))["lmk"]
 
 
 class Landmarks:
     """Map stage that moves each face's landmarks into its crop's pixels.
 
-    It adds `batch["lmk"]` (float32 [B, 98, 2]) and squeezes the one-frame clips
-    to images [B, 3, S, S]. The squeeze makes views, not copies.
+    It adds `batch["lmk"]` (float32 [B, 98, 2]), found from `batch["unit"]`
+    (the face) and `batch["crop"]`.
     """
 
     def __init__(self, lmk: NDArray[np.floating], size: int) -> None:
@@ -91,13 +88,12 @@ class Landmarks:
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         out = dict(b)
         unit = b["unit"]
-        crop = np.asarray(b["crop"])[:, 0]
+        crop = np.asarray(b["crop"])
         # WFLW stores pixel-index landmarks, so they are placed with
         # Coords.INDEX.
         pts = forebay.geometric.crop_points(
             self.lmk[unit], crop, self.size, coords=forebay.Coords.INDEX
         )
-        out["image"] = b["image"][:, 0]
         out["lmk"] = torch.as_tensor(
             pts.astype(np.float32), device=b["image"].device
         )
@@ -121,16 +117,16 @@ def pipeline(
     and normalises it. `labels` adds the landmark heatmaps and `contours` adds
     the contour heatmaps.
     """
-    u, table = units(meta)
+    plan = forebay.Plan(
+        forebay.Dataset(uri),
+        global_batch_size=batch,
+        seed=seed,
+        units=forebay.Rows(within="faces", crop="box"),
+    )
     p = (
-        forebay.Pipeline(
-            forebay.Plan(
-                forebay.Dataset(uri), global_batch_size=batch, seed=seed
-            )
-        )
-        .image(clips=forebay.Clips(1, table))
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.Resize((size, size)))
-        .map(Landmarks(u["lmk"], size))
+        .map(Landmarks(landmarks(meta), size))
     )
     ops = (GEO if augment else ()) + (
         TEXTURE if augment and texture else (NORM,)

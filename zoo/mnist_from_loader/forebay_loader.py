@@ -23,8 +23,7 @@ def pipeline(data: str, batch: int = 64, seed: int = 0) -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset(data), global_batch_size=batch, seed=seed
     )
-    return (
-        forebay.Pipeline(plan)
-        .image(pixels=forebay.Pixels(channels=1))
-        .transform(forebay.Normalize(MEAN, STD))
-    )
+    return forebay.Pipeline(
+        plan,
+        forebay.Image(pixels=forebay.Pixels(channels=1)),
+    ).transform(forebay.Normalize(MEAN, STD))

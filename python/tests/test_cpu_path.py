@@ -40,7 +40,7 @@ def root(tmp_path_factory):
 
 
 def _pipe(root, batch=8, ops=(fb.RandomResizedCrop(48), fb.HFlip()), **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=3)).image(**kw).transform(*ops)
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=3), fb.Image(**kw)).transform(*ops)
 
 
 def _take(p, n=3):
@@ -67,7 +67,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image()).transform(fb.RandomResizedCrop(48), fb.HFlip())
         it = iter(p)
         _, b = next(it)
         x = b["image"]
@@ -177,7 +177,7 @@ def test_gpu_only_options_raise_on_cpu(root):
             _take(_pipe(root, **kw), 1)
     plan = fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3, window=fb.StorageWindow())
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
-        _take(fb.Pipeline(plan).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).tuned(fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=4096))), 1)
+        _take(fb.Pipeline(plan, fb.Image()).transform(fb.RandomResizedCrop(48), fb.HFlip()).tuned(fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=4096))), 1)
     # The engine rejects them too (named), never falls back.
     with pytest.raises(RuntimeError, match="resize=\"gpu\""):
         _forebay.ImageLane(root, 8, (48, 48), device=None, resize="gpu")
@@ -201,7 +201,7 @@ def test_cuda_device_without_gpu_raises(root):
     # Asking for a GPU where none is visible is an error, not a silent CPU fallback (and not a panic).
     out = _run(f"""
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image()).transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
         try:
             next(iter(p))
         except RuntimeError as e:
@@ -236,8 +236,7 @@ def test_cpu_normalize_map(tmp_path):
         plan = fb.Plan(fb.Dataset("data/ds"), global_batch_size=64, seed=0)
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255
-        pipe = (fb.Pipeline(plan)
-                .image().transform(fb.RandomResizedCrop(224), fb.HFlip())
+        pipe = (fb.Pipeline(plan, fb.Image()).transform(fb.RandomResizedCrop(224), fb.HFlip())
                 .map(lambda b: {{**b, "image": (b["image"] - mean) / std}})
                 .to_numpy())
         for step, batch in pipe:
@@ -305,7 +304,8 @@ def sized(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def clipds(tmp_path_factory):
-    """3 episodes of 20 JPEG frames in order, a float32 [2, 4, 4] flow per frame (raw and FBZC columns)."""
+    """3 episodes of 20 JPEG frames in order, a float32 [2, 4, 4] flow per frame (raw and FBZC columns), each row
+    naming its episode (`track`) and the episode's crop box (`box_x0` .. `box_y1`; the 2nd and 3rd past the frame)."""
     from PIL import Image
 
 
@@ -326,19 +326,26 @@ def clipds(tmp_path_factory):
             z.write_bytes(fb.writer.encode_blob(flow))
             fbzc.append(str(z))
     out = str(tmp / "ds")
-    fb.index.table(out, {"image": frames, "flow": raw, "flowz": fbzc}, files={"image": fb.index.File(), "flow": fb.index.File(), "flowz": fb.index.File()})
+    flow = fb.kinds.Kind(fb.Codec.RAW, dtype=fb.DType.FLOAT32, shape=(2, 4, 4))
+    flowz = fb.kinds.Kind(fb.Codec.FBZC, dtype=fb.DType.FLOAT32, shape=(2, 4, 4))
+    boxes = [(10, 8, 90, 72), (-20, -10, 100, 80), (60, 40, 150, 110)]
+    track = [e for e in range(3) for _ in range(20)]
+    box = {c: [float(boxes[e][i]) for e in track] for i, c in enumerate(fb.units.box_columns("box"))}
+    fb.index.table(out, {"image": frames, "flow": raw, "flowz": fbzc, "track": track, **box},
+                   files={"image": fb.index.File(), "flow": fb.index.File(kind=flow), "flowz": fb.index.File(kind=flowz)})
     return out
 
 
 def _sized(sized, mode, batch=8, **kw):
-    image_kw, ops = _MODES[mode]
-    window = fb.StorageWindow(reuse=2, block_mb=1) if image_kw.get("window") else None
-    kw.update({k: v for k, v in image_kw.items() if k != "window"})
-    return fb.Pipeline(fb.Plan(fb.Dataset(sized), global_batch_size=batch, seed=4, window=window)).image(**kw).transform(*ops)
+    plan_kw, ops = _MODES[mode]
+    window = fb.StorageWindow(reuse=2, block_mb=1) if plan_kw.get("window") else None
+    batching = fb.Buckets(sizes=plan_kw["buckets"]) if "buckets" in plan_kw else None
+    plan = fb.Plan(fb.Dataset(sized), global_batch_size=batch, seed=4, window=window, batching=batching)
+    return fb.Pipeline(plan, fb.Image(**kw)).transform(*ops)
 
 
 _BUCKETS = [(32, 64), (48, 48), (64, 32)]
-#: name -> .image() + .transform() options of the image-lane modes that pad or vary their output per batch.
+#: name -> plan options (buckets, window) + .transform() ops of the image-lane modes that pad or vary their output per batch.
 _MODES = {
     "letterbox": ({}, (fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)),
     "center_letterbox": ({}, (fb.Resize((56, 56), fit=fb.Fit.CONTAIN), fb.CenterCrop(48))),
@@ -350,15 +357,12 @@ _MODES = {
 }
 
 
-def _units():
-    return fb.ClipUnits(first=[0, 20, 40], rows=[20] * 3,
-                        box=[(10, 8, 90, 72), (-20, -10, 100, 80), (60, 40, 150, 110)])  # (2nd, 3rd: past the frame)
-
-
 def _clips(clipds, extra=None, **kw):
-    clips = fb.Clips(4, _units(), jitter=(0.1, 0.05), extra=extra)
-    return (fb.Pipeline(fb.Plan(fb.Dataset(clipds), global_batch_size=3, seed=2)).image(clips=clips, **kw)
-            .transform(fb.Resize((32, 40))))
+    """Clips of 4 frames of each episode, cropped to its box; `extra` names a flow column read beside them."""
+    plan = fb.Plan(fb.Dataset(clipds), global_batch_size=3, seed=2,
+                   units=fb.Clips(frames=4, group="track", crop="box", jitter=(0.1, 0.05)))
+    more = () if extra is None else (fb.Tensor(extra),)
+    return fb.Pipeline(plan, fb.Image(**kw), *more).transform(fb.Resize((32, 40)))
 
 
 @pytest.mark.parametrize("mode", list(_MODES))
@@ -395,8 +399,7 @@ def test_image_modes_on_cpu(sized, mode):
                 assert img[:, :ih, :iw].std() > 0
 
 
-@pytest.mark.parametrize("extra", [None, fb.ClipExtra("flow", fb.DType.FLOAT32, (2, 4, 4)),
-                                   fb.ClipExtra("flowz", fb.DType.FLOAT32, (2, 4, 4), fb.Codec.FBZC)])
+@pytest.mark.parametrize("extra", [None, "flow", "flowz"])
 def test_clips_on_cpu(clipds, extra):
     bs = _take(_clips(clipds, extra), 4)
     for b in bs:
@@ -407,7 +410,7 @@ def test_clips_on_cpu(clipds, extra):
         rows = np.asarray(b["row"])
         assert (np.diff(rows, axis=1) <= 1).all()  # (consecutive frames)
         if extra is not None:
-            f = b[extra.blob]
+            f = b[extra]
             assert isinstance(f, np.ndarray) and f.dtype == np.float32 and f.shape == (3, 2, 4, 4)
             first = rows[:, 0]
             want = np.full((3, 2, 4, 4), 0, np.float32) + ((first // 20) * 100 + first % 20)[:, None, None, None]
@@ -444,15 +447,14 @@ def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
 @gpu
 @pytest.mark.parametrize("fmt", ["raw", "fbzc"])
 def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
-    x = (fb.ClipExtra("flow", fb.DType.FLOAT32, (2, 4, 4)) if fmt == "raw"
-         else fb.ClipExtra("flowz", fb.DType.FLOAT32, (2, 4, 4), fb.Codec.FBZC))
+    x = "flow" if fmt == "raw" else "flowz"
     cpu = _take(_clips(clipds, x), 4)
     dev_cpu = _take(_clips(clipds, x, resize_on=fb.ResizeOn.CPU).to_numpy(0), 4)
     dev = _take(_clips(clipds, x).to_numpy(0), 4)
     d = []
     for a, b, c in zip(cpu, dev_cpu, dev):
-        assert np.array_equal(a["image"], b["image"]) and np.array_equal(a[x.blob], b[x.blob])
-        assert np.array_equal(a[x.blob], c[x.blob]) and np.array_equal(a["crop"], c["crop"])
+        assert np.array_equal(a["image"], b["image"]) and np.array_equal(a[x], b[x])
+        assert np.array_equal(a[x], c[x]) and np.array_equal(a["crop"], c["crop"])
         d.append(np.abs(a["image"].astype(np.int16) - c["image"].astype(np.int16)).ravel())
     d = np.concatenate(d)
     print(f"clips: cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}")

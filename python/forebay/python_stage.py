@@ -1,4 +1,4 @@
-"""Pipeline.python(fn): per-sample Python code on forebay's plan and IO.
+"""Python(fn): per-sample Python code on forebay's plan and IO.
 
 forebay plans every step (shuffle, weights / where / rules, window plans, ranks, resume and
 plan_view all apply), reads each planned row's blob bytes ahead with its own IO (ranged, coalesced,
@@ -16,7 +16,7 @@ A sample is a dict:
   default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
   read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
   (blobs=forebay.Blobs.BYTES); None if unreadable;
-- the pipeline's .fields(...) attributes of the row;
+- the pipeline's `forebay.Fields` of the row;
 - "read": read(rows, columns=None) -> [{column: bytes}] for extra rows (mosaics, pairs, negatives).
 """
 from __future__ import annotations
@@ -73,7 +73,7 @@ def pinned_bytes(pipe: Pipeline) -> int | None:
 
 @dataclass(frozen=True)
 class FieldsOf:
-    """The function of a pipeline of `Pipeline.fields` alone.
+    """The function of a pipeline of `Fields` alone.
 
     The fields are the batch, gathered per step, with no blob read and no call per sample."""
 
@@ -87,7 +87,7 @@ class FieldsOf:
 
 @dataclass(frozen=True)
 class Worker:
-    """One of the Python stage's worker threads, as `Pipeline.python(worker_init=)` receives it.
+    """One of the Python stage's worker threads, as `Python(worker_init=)` receives it.
 
     Attributes:
         id: The thread's number, from 0.
@@ -202,18 +202,18 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
     """Return the `RowSource` of a pipeline of rows: a python stage, a decode or window lane, or raw byte columns.
 
     Args:
-        pipe: A pipeline with a `.python(...)` stage, a decode or window lane, or raw byte columns.
+        pipe: A pipeline with a `forebay.Python` source, a decode or window lane, or raw byte columns.
     """
     from forebay import _forebay
 
     p, spec = pipe.plan, pipe._python
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-              io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
+              io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region)
     kw.update(pipe._spec_kw())
     if spec is None:  # (raw byte columns: their decode lanes' rows)
-        return _forebay.RowSource(p.source.uri, p.local_batch_size, list(pipe._bytes), **kw)
+        return _forebay.RowSource(p.dataset.uri, p.local_batch_size, list(pipe._bytes), **kw)
     # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
-    return _forebay.RowSource(p.source.uri, p.local_batch_size,
+    return _forebay.RowSource(p.dataset.uri, p.local_batch_size,
                               None if spec.columns is None else list(spec.columns),
                               read_blobs=not isinstance(spec.fn, FieldsOf), **kw)
 
@@ -222,7 +222,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     """Run a python-stage pipeline: read each step's blobs, call `fn` per sample, collate.
 
     Args:
-        pipe: A pipeline with a `.python(...)` stage.
+        pipe: A pipeline with a `forebay.Python` source.
         lanes: Receives the row source, so the caller can close it.
 
     Yields:
@@ -384,7 +384,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                 if len(fails) == len(outs):
                     # (to_torch(failed_step=) does not apply: the function's outputs have no declared shape to zero)
                     raise RuntimeError(f"forebay python stage: every sample of step {s} failed, so none can replace "
-                                       f"them (to_torch(failed_step=) does not apply to Pipeline.python, whose "
+                                       f"them (to_torch(failed_step=) does not apply to Python, whose "
                                        f"outputs have no declared shape): {results[fails[0]][1]!r}"
                                        ) from results[fails[0]][1]
                 from forebay import _forebay
@@ -442,7 +442,7 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     """Return the `PlanView` of a python-stage pipeline: each use's row, epoch, copy, draw key and bytes.
 
     Args:
-        pipe: A pipeline with a `.python(...)` stage.
+        pipe: A pipeline with a `forebay.Python` source.
         steps: Number of steps to plan.
         start: First step (`None`: the pipeline's start step).
     """
@@ -467,5 +467,5 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
     columns: dict[str, Sequence[Any] | NDArray] = {**sm, "draw": np.asarray(sm["draw"], dtype=np.int64)}
-    return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch_size,
+    return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.dataset.uri, batch=pipe.plan.local_batch_size,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

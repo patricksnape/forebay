@@ -38,7 +38,7 @@ def _dataset(tmp_path, ext, images, save=None):
 def _decode(root, device, n):
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=n, shuffle=forebay.Shuffle.NONE)
     h, w = 48, 64
-    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((h, w)))
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((h, w)))
     out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
     _, b = next(iter(out))
     x = b["image"]
@@ -97,7 +97,7 @@ def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
     forebay.index.files(root, str(tmp_path / "big" / "**" / "*.png"), path=forebay.index.IMAGE_FOLDER)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=8, seed=0)
     tuning = forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=1))
-    pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(32)).to_numpy(tuning=tuning)
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(32)).to_numpy(tuning=tuning)
     it = iter(pipe)
     for _ in range(3):
         _, b = next(it)

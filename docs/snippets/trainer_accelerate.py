@@ -52,8 +52,7 @@ def train(resume: str | None) -> list[np.ndarray]:
         rank=accelerator.process_index,
     )
     pipe = (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.RandomResizedCrop(64),
             forebay.HFlip(),

@@ -13,22 +13,22 @@ classes. Every eighth image is held out for evaluation, and both sets are indexe
 
 ```text
 device cuda:0, autocast torch.float16
-epoch 0: step 6 loss 0.649 val acc 0.66
-checkpoint: {'step': 10, 'position': 320, 'ranks': 1, 'rank': 0}
-epoch 1: step 13 loss 0.543 val acc 0.84
-epoch 2: step 20 loss 0.716 val acc 0.81
+epoch 0: step 6 loss 0.674 val acc 0.59
+checkpoint: {'step': 10, 'position': 320, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': 'a5cca818137b30b6', 'plan_fields': {'format': '2', 'dataset': '224 rows, keys 22d263e2a4b823d103659273f5c13565', 'global_batch_size': '32', 'seed': '0', 'shuffle': '"Shuffle.GLOBAL"', 'units': '{"class":"Rows","crop":null,"jitter":[0.0,0.0],"within":null}', 'batching': 'null', 'weights': 'null', 'window': 'null', 'rule': 'null', 'where': 'null', 'rows': 'null', 'epoch_size': 'null', 'last': '"Last.WRAP"', 'order': 'null', 'draws': '"Draws.PER_USE"'}, 'data': '0b6696b5871c55b6'}
+epoch 1: step 13 loss 0.628 val acc 0.75
+epoch 2: step 20 loss 0.778 val acc 0.84
 again, from the checkpoint:
 resumed at step 10 (epoch 1)
-epoch 1: step 13 loss 0.543 val acc 0.84
-epoch 2: step 20 loss 0.716 val acc 0.81
+epoch 1: step 13 loss 0.628 val acc 0.75
+epoch 2: step 20 loss 0.778 val acc 0.84
 steps 10..20 saw the same rows: True
 --- explain
 forebay explain
 ===============
-delivered: 640 images in 0.7 s = 900.6/s; the training loop waited 1% of the time for batches
-decode: 864 images (0 PNG, 0 FBZC, 864 JPEG), 0.01 MB each; 12 decode threads 2% busy
+delivered: 640 images in 1.2 s = 514.2/s; the training loop waited 0% of the time for batches
+decode: 1056 images (0 PNG, 0 FBZC, 1056 JPEG), 0.01 MB each; 12 decode threads 1% busy
 verdict: training-bound: the loader keeps up
-map stages on the consumer's thread: Augment 0.18 ms per batch (of a 0.5 ms wait per batch)
+map stages on the consumer's thread: Augment 0.62 ms per batch (of a 0.1 ms wait per batch)
 ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
 tuning: Tuning(defaults) (lane defaults)
 first batch after 0.1 s (planning, lane start-up; excluded above)
@@ -43,10 +43,10 @@ the accuracies to within a few of the 32 held-out images.
 ## What it shows
 
 **Two pipelines, two plans.** The training plan is shuffled and endless. It has no epoch boundary, so
-the loop is `for step, batch in train`, and an epoch is `len(train)` steps: 7 here, for 224 images in
-batches of 32. The image lane does the random resized crop to an output size of 64 and the flip while decoding, and
+the loop is `for step, batch in train`, and an epoch is `train.plan.steps(0)` steps: 7 here, for 224 images in
+batches of 32. Its `forebay.Image` source does the random resized crop to an output size of 64 and the flip while decoding, and
 `ColorJitter` and `Normalize` run as GPU (or CPU) stages. The evaluation plan does not shuffle, and its
-image lane resizes and then takes a centre crop. It reads the same images in the same order each time, and
+pipeline resizes and then takes a centre crop. It reads the same images in the same order each time, and
 `val.epoch(0)` iterates exactly one pass and stops ([Dataset, Plan, Pipeline](../concepts/model.md#epochs)).
 Its last step is partial, so that pass holds every held-out image exactly once whatever the batch size: the
 32 images come in batches of 24 and 8. Evaluation uses `max_failures=0` so a skipped or replaced
@@ -115,8 +115,7 @@ val_plan = forebay.Plan(
     rank=rank,
 )
 train = (
-    forebay.Pipeline(train_plan)
-    .image()
+    forebay.Pipeline(train_plan, forebay.Image())
     .transform(
         forebay.RandomResizedCrop(SIZE),
         forebay.HFlip(),
@@ -126,8 +125,7 @@ train = (
     .to_torch(local)
 )
 val = (
-    forebay.Pipeline(val_plan)
-    .image()
+    forebay.Pipeline(val_plan, forebay.Image())
     .transform(
         forebay.Resize(RESIZE),
         forebay.CenterCrop(SIZE),
@@ -179,4 +177,4 @@ if rank == 0:
   passes one dummy image through this CNN in evaluation mode and discards its prediction. Each rank
   contributes only its real examples to the global counts.
 - **One process, several GPUs**, as in a notebook or `DataParallel`-style code, works too.
-  `to_torch([0, 1, ...])` makes one lane per device, and each batch is a list of per-device batches.
+  `to_torch([0, 1, ...])` makes one loader per device, and each batch is a list of per-device batches.

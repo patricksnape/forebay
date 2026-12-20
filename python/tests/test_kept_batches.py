@@ -62,8 +62,8 @@ def _keep(pipe: fb.Pipeline, device: str, n: int = KEPT, timeout: float = 120) -
                 assert np.array_equal(_host(b[k]), v, equal_nan=v.dtype.kind == "f"), f"kept batch {i}: {k} changed"
 
 
-def _plan(ds: Any, batch: int = 2) -> fb.Plan:
-    return fb.Plan(ds if isinstance(ds, fb.Dataset) else fb.Dataset(ds), global_batch_size=batch, seed=0)
+def _plan(ds: Any, batch: int = 2, **kw: Any) -> fb.Plan:
+    return fb.Plan(ds if isinstance(ds, fb.Dataset) else fb.Dataset(ds), global_batch_size=batch, seed=0, **kw)
 
 
 @pytest.fixture(scope="module")
@@ -80,12 +80,12 @@ def images(tmp_path_factory: Any) -> str:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_image_lane(images: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(images)).image(), device)
+    _keep(fb.Pipeline(_plan(images), fb.Image()), device)
 
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_image_lane_with_transforms(images: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(images)).image().transform(fb.RandomResizedCrop(8), fb.HFlip()), device)
+    _keep(fb.Pipeline(_plan(images), fb.Image()).transform(fb.RandomResizedCrop(8), fb.HFlip()), device)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -96,7 +96,7 @@ def test_tensor_lane(tmp_path: Any, device: str) -> None:
         p.write_bytes(np.full((3, 5), i, np.float32).tobytes())
         paths.append(str(p))
     fb.index.table(str(tmp_path / "ds"), {"x": paths, "label": list(range(16))}, files={"x": fb.index.File()})
-    _keep(fb.Pipeline(_plan(str(tmp_path / "ds"))).tensor("x", fb.DType.FLOAT32, (3, 5)), device)
+    _keep(fb.Pipeline(_plan(str(tmp_path / "ds")), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(3, 5))), device)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -105,13 +105,13 @@ def test_token_lane(tmp_path: Any, device: str, mapped: bool) -> None:
     # (with a Python .map there is no prefetch: the lane has max_batches_out buffers, as under the Trainer)
     np.save(tmp_path / "ids.npy", (np.arange(20000) % 60000).astype(np.uint16))
     ix = fb.index.tokens(str(tmp_path / "ds"), str(tmp_path / "*.npy"))
-    pipe = fb.Pipeline(_plan(ix.dataset, 4)).tokens(seq_len=32)
+    pipe = fb.Pipeline(_plan(ix.dataset, 4, units=fb.TokenWindows(32)), fb.Tokens())
     _keep(pipe.map(lambda b: {**b, "input_ids": b["tokens"][:, :-1]}) if mapped else pipe, device)
 
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_python_rows(images: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(images)).python(lambda s: {"x": np.full(4, s["row"], np.float32)}), device)
+    _keep(fb.Pipeline(_plan(images), fb.Python(lambda s: {"x": np.full(4, s["row"], np.float32)})), device)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -122,7 +122,7 @@ def test_decode_lane(tmp_path: Any, device: str, pinned_mb: float | None) -> Non
     kind = fb.kinds.Kind(fb.Codec.RAW, dtype=fb.DType.FLOAT32, shape=(None, 8))
     fb.writer.write(str(tmp_path / "ds"), {"emb": fb.writer.Blob()}, [{"emb": rows}], kinds={"emb": kind})
     t = fb.Tuning(python=fb.tuning.Python(pinned_mb=pinned_mb))
-    _keep(fb.Pipeline(_plan(str(tmp_path / "ds"))).lane(fb.Decoder("npy", column="emb")).tuned(t), device)
+    _keep(fb.Pipeline(_plan(str(tmp_path / "ds")), fb.Tensor("emb")).tuned(t), device)
 
 
 def _ffmpeg(*args: str) -> None:
@@ -146,7 +146,7 @@ def sounds(tmp_path_factory: Any) -> str:
 @media
 @pytest.mark.parametrize("device", DEVICES)
 def test_audio_lane(sounds: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(sounds)).audio(), device)
+    _keep(fb.Pipeline(_plan(sounds), fb.Audio()), device)
 
 
 @pytest.fixture(scope="module")
@@ -169,7 +169,8 @@ def videos(tmp_path_factory: Any) -> str:
 @media
 @pytest.mark.parametrize("device", DEVICES)
 def test_video_lane_with_audio(videos: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(videos)).video(frames=2).audio(rate=8000, seconds=0.25), device)
+    _keep(fb.Pipeline(_plan(videos, units=fb.Clips(frames=2)),
+                      fb.Video(audio=fb.ClipAudio(rate=8000, seconds=0.25))), device)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -181,4 +182,6 @@ def test_patch_lane(tmp_path: Any, device: str) -> None:
     lab = np.zeros(img.shape, np.uint8)
     lab[5:10, 5:10, 5:10] = 1
     ingest(str(tmp_path / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16)
-    _keep(fb.Pipeline(_plan(str(tmp_path / "vols"))).patches(size=(8, 8, 8), samples=1), device)
+    units = fb.Boxes(size=(8, 8, 8), per_row=1, centre=fb.Foreground("label", fraction=0.5))
+    _keep(fb.Pipeline(_plan(str(tmp_path / "vols"), units=units), fb.Tensor("image", role=fb.Role.IMAGE),
+                      fb.Tensor("label", role=fb.Role.MASK, belongs_to="image")), device)

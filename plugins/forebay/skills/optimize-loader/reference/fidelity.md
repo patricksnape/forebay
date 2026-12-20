@@ -73,7 +73,7 @@ view checks all three without reading data:
 import numpy as np
 
 def mix(pipe, steps=200, label="label"):
-    s = pipe.plan_view(steps=steps, columns=(label,)).samples
+    s = pipe.plan.view(steps=steps, columns=(label,)).samples
     lab, st, row = np.asarray(s[label]), np.asarray(s["step"]), np.asarray(s["row"])
     k = lab.max() + 1
     share = [np.bincount(lab[st == j], minlength=k).max() / (st == j).sum() for j in range(steps)]
@@ -84,7 +84,7 @@ print(mix(baseline), mix(candidate))
 ```
 
 1. **Coverage.** Over an epoch, every row is used as often as before (once, or as its weights say): compare
-   `distinct_rows` and `uses` over one epoch's steps (`pipe.steps_per_epoch(0)`).
+   `distinct_rows` and `uses` over one epoch's steps (`pipe.plan.steps(0)`).
 2. **Batch mix.** The largest class's share per batch stays close to the baseline's. It rises when neighbouring
    rows share a label, which is the case for a dataset stored in class or video order: a toy set stored by class
    went from 0.36 (global shuffle) to 0.50 with `Runs(8)`. On such data use a primed copy (stored in a shuffled

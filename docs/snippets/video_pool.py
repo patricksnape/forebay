@@ -6,16 +6,19 @@ import forebay
 
 ds = forebay.Dataset("data/mixed_ds")
 # 3 crops of one clip per video.
-mv = forebay.UnitTable.multiview(
-    ds, clips=1, crops=3, frames=8, stride=2, short=64
-)
 plan = forebay.Plan(
-    ds, global_batch_size=3, shuffle=forebay.Shuffle.NONE, units=mv
+    ds,
+    global_batch_size=3,
+    shuffle=forebay.Shuffle.NONE,
+    units=forebay.Clips(
+        frames=8,
+        stride=2,
+        align=forebay.Align.EVEN,
+        views=forebay.ThreeCrop(64),
+    ),
 )
-pipe = (
-    forebay.Pipeline(plan)
-    .video(frames=8, stride=2, crop=forebay.VideoCrop.UNITS)
-    .transform(forebay.Resize((64, 64)))
+pipe = forebay.Pipeline(plan, forebay.Video()).transform(
+    forebay.Resize((64, 64))
 )
 
 
@@ -29,7 +32,7 @@ def run(p: forebay.Pipeline) -> list[torch.Tensor]:
 pooled = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64)))
 for name, p in (("no pool", pipe), ("gpu_pool_mb=64", pooled)):
     # The plan view models the pool's hits.
-    s = p.plan_view(resolve=True, steps=6).summary()
+    s = p.view(resolve=True, steps=6).summary()
     print(
         f"{name:15} frames decoded per shown {s['decoded_per_shown']:.2f}, GETs per clip {s['gets_per_sample']:.2f}"
     )

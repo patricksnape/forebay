@@ -142,14 +142,13 @@ def _forebay(
         global_batch_size=batch,
         seed=0,
         shuffle=shuffle,
+        units=forebay.TokenWindows(
+            seq,
+            packing=forebay.DocumentPacking() if packed else None,
+            order=forebay.DocumentOrder.SHUFFLED if docs else forebay.DocumentOrder.STORAGE,
+        ),
     )
-    packing = forebay.DocumentPacking() if packed else None
-    order = forebay.DocumentOrder.SHUFFLED if docs else forebay.DocumentOrder.STORAGE
-    pipe = (
-        forebay.Pipeline(plan)
-        .tokens(seq_len=seq, packing=packing, document_order=order)
-        .to_numpy()
-    )
+    pipe = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
     for _, b in pipe.steps():
         yield b["tokens"]
 

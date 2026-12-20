@@ -4,8 +4,9 @@ Canonical (Lhotse, run directly in reference.py): estimate_duration_buckets (10 
 duration), DynamicBucketingSampler(max_duration=200, quadratic_duration None / 30, shuffle,
 drop_last False): batches of one bucket whose padded size (cuts x longest) reaches the budget.
 
-forebay: `.audio(buckets=Lhotse's bins, budget=forebay.Budget(seconds=200, quadratic=..., padded=True,
-flush_epochs=True))`, Plan.batch = max cuts per batch. New: the planner's budget batching
+forebay: `forebay.Plan(units=forebay.Spans(max_seconds=30), batching=forebay.Budget(seconds=200,
+buckets=Lhotse's bins, quadratic=..., padded=True), last=forebay.Last.PARTIAL)` with `forebay.Audio(rate=16000)`,
+Plan.global_batch_size = max cuts per batch. New: the planner's budget batching
 (forebay-plan budget.rs) and the audio lane's variable batch size (it already padded to the batch
 maximum).
 
@@ -18,7 +19,7 @@ Check (`python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE`, train-clean-100, 28,5
 | batches per bucket (TV) | | 0.0035 / 0.0036 |
 | padded size max | 223 / 312 s (0.8% of batches over 200) | 200 / 200 s |
 | each utterance once per epoch | yes | yes |
-| lane == plan_view; 2 ranks disjoint, covering the epoch | | yes |
+| lane == plan.view(); 2 ranks disjoint, covering the epoch | | yes |
 
 Gaps:
 - FIXED (gap A, audio): variable batch sizes by a cost budget: padded (Lhotse) or summed, per-bucket

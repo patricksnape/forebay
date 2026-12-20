@@ -25,14 +25,14 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 import numpy as np
 
 from forebay._typing import NDArray
-from forebay.options import Align, Encoder
+from forebay.options import Align, Encoder, VideoCrop
 from forebay.writer import Video
 
 if TYPE_CHECKING:
 
     from forebay._table import Table
 
-    from forebay import Pipeline, Segments, UnitTable, _Video
+    from forebay import Pipeline, _Segments, _UnitTable, _Video
 
 
 def _need_ffmpeg(spec: Video, what: str) -> None:
@@ -107,28 +107,29 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None,
 
     plan = pipe.plan
     assert pipe._video is not None
-    units: Segments | UnitTable | None = plan.units if isinstance(plan.units, forebay.Segments) else None
-    if isinstance(plan.units, forebay.UnitTable) and rows is not None:
+    units: _Segments | _UnitTable | None = pipe._units if isinstance(pipe._units, forebay._Segments) else None
+    if isinstance(pipe._units, forebay._UnitTable) and rows is not None:
         at = {int(r): i for i, r in enumerate(rows)}
-        ut = plan.units
+        ut = pipe._units
         keep = [k for k, v in enumerate(ut.video) if int(v) in at]
         if keep:
-            units = forebay.UnitTable(video=tuple(at[int(ut.video[k])] for k in keep), start=tuple(ut.start[k] for k in keep),
+            units = forebay._UnitTable(video=tuple(at[int(ut.video[k])] for k in keep), start=tuple(ut.start[k] for k in keep),
                                  end=tuple(ut.end[k] for k in keep),
                                  box=None if ut.box is None else tuple(ut.box[k] for k in keep))
-    p2 = forebay.Plan(forebay.Dataset(uri), global_batch_size=plan.global_batch_size, seed=plan.seed, units=units)
     src = _video_spec(pipe, column)
+    p2 = forebay.Plan(forebay.Dataset(uri), global_batch_size=plan.global_batch_size, seed=plan.seed,
+                      units=forebay.Clips(frames=src.frames, column="media"))
     # (the sample's column: ingest_video layout; the decode is what is measured: per-video boxes and buckets, which
     # are keyed by the source's rows, and the tensor columns, which the sample does not have, are dropped)
-    per_video = (src.crop is not None and not isinstance(src.crop, forebay.VideoCrop)
+    per_video = (src.crop is not None and not isinstance(src.crop, VideoCrop)
                  and not isinstance(src.crop[0], (int, float)))
     vd = replace(src, column="media", manifest=None, sample_buckets=None, buckets=None, feats=(),
                  crop=None if per_video or not isinstance(src.crop, tuple) else src.crop)
-    return replace(pipe, plan=p2, _video=vd, _more_videos=(), _maps=())
+    return replace(pipe, plan=p2, _video=vd, _more_videos=(), _maps=(), _units=units)
 
 
 def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
-    """Return the `.video()` spec of `pipe` that reads `column` (`None`: the first video column).
+    """Return the video spec of `pipe` that reads `column` (`None`: the first video column).
 
     Raises:
         ValueError: `pipe` has no video lane over `column`."""
@@ -136,7 +137,7 @@ def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
     for v in specs:
         if column is None or v.column == column:
             return v
-    raise ValueError(f"the pipeline has no .video(column={column!r}) (has {[v.column for v in specs]})")
+    raise ValueError(f"the pipeline has no forebay.Video({column!r}) (has {[v.column for v in specs]})")
 
 
 def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[int]:
@@ -270,10 +271,10 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
 
     spec = spec or Video()
     if pipe._video is None:
-        raise ValueError("choose_gop: a video pipeline (.video(...))")
+        raise ValueError("choose_gop: a video pipeline (forebay.Video)")
     _need_ffmpeg(spec, "choose_gop")
-    src_uri = src or pipe.plan.source.uri
-    endpoint = endpoint or getattr(pipe.plan.source, "endpoint", None)
+    src_uri = src or pipe.plan.dataset.uri
+    endpoint = endpoint or getattr(pipe.plan.dataset, "endpoint", None)
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     col = _video_spec(pipe, column).column
@@ -298,7 +299,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
                                 zip(srcs, paths)))
             ds = os.path.join(d, "ds")
             nbytes, secs = _write_sample(ds, paths, spec.workers)
-            v = _sample_pipe(pipe, ds, picked, col).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
+            v = _sample_pipe(pipe, ds, picked, col)._view(steps=spec.steps, resolve=True, media_sample=1 << 20)
             s = v.samples
             ok = s["ok"]
             clips = int(ok.sum())
@@ -372,8 +373,8 @@ class PerVideoReport:
 
 def _uses(pipe: "Pipeline", rows: Sequence[int], epochs: int = 4) -> dict[int, float]:
     """Expected clips per epoch of each source row under `pipe`'s plan (weights, units, where)."""
-    a, b = pipe.epoch_bounds(0)
-    r = pipe.plan_view(steps=(b - a) * epochs, start=a).samples["row"]
+    a, b = pipe._epoch_bounds(0)
+    r = pipe._view(steps=(b - a) * epochs, start=a).samples["row"]
     c = np.bincount(r, minlength=max(rows) + 1 if len(rows) else 1) / epochs
     return {int(x): float(c[x]) for x in rows}
 
@@ -383,7 +384,7 @@ def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float,
     """Per probe-dataset row: mean NVDEC ms per clip of `pipe`'s clips over it (exact counts)."""
     p2 = _sample_pipe(pipe, ds, rows, column)
     steps = max(1, -(-n * clips_per_video // p2.plan.global_batch_size))
-    s = p2.plan_view(steps=steps, resolve=True, media_sample=1 << 30).samples
+    s = p2._view(steps=steps, resolve=True, media_sample=1 << 30).samples
     ok = s["ok"]
     cost = s["decoded"].astype(float) * (s["width"].astype(float) * s["height"].astype(float) + picture_px) / unit * 1e3
     tot = np.bincount(s["row"][ok], weights=cost[ok], minlength=n)
@@ -415,7 +416,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         work: The scratch directory, where the probe encodes stay.
         endpoint: The object-store endpoint.
         clips_per_video: The clips planned per video to measure its decode work.
-        column: The video column to measure, one of the pipeline's `.video(column=)`. `None` means the first.
+        column: The video column to measure, one of the pipeline's `forebay.Video` columns. `None` means the first.
 
     Returns:
         `(report, probes)`, where `report` is a `PerVideoReport` and `probes` maps `(interval, row)` to the path
@@ -431,7 +432,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     from forebay.tools.union import _objects_at, _read_manifest
 
     _need_ffmpeg(spec, "per-video GOPs")
-    assert pipe._video is not None, "choose_per_video: a video pipeline (.video(...))"
+    assert pipe._video is not None, "choose_per_video: a video pipeline (forebay.Video)"
     rows = [int(r) for r in rows]
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)

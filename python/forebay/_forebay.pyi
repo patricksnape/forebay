@@ -89,7 +89,7 @@ class Tokenizer:
 
 @final
 class OffsetsExec:
-    """Pipeline.offsets' gather (in place over the values) and, for GPU batches, its upload."""
+    """Fields(rows=)' gather (in place over the values) and, for GPU batches, its upload."""
 
     def __new__(cls, values: NDArray, row: Sequence[int], row_bytes: int, dtype: str | None, deltas: Sequence[int],
                 start: NDArray, end: NDArray) -> Self: ...
@@ -1655,7 +1655,8 @@ class MediaPlanner:
 
     def __new__(cls, heights: _Ints, widths: _Ints, frames: _Ints, weights: Any, tiers: Sequence[int],
                 buckets: Sequence[tuple[int, int]], batch: Sequence[tuple[int, int, int]], global_batch: int,
-                world: int = ..., seed: int = ..., shuffle: str = ..., draws: str = ..., last: str = ...) -> Self: ...
+                world: int = ..., seed: int = ..., shuffle: str = ..., draws: str = ..., last: str = ...,
+                assigned: Sequence[int] | None = ...) -> Self: ...
     def epoch_first_step(self, e: int) -> int: ...
     def epoch_steps(self, e: int) -> int: ...
     def epoch_samples(self, e: int) -> int: ...
@@ -1860,6 +1861,7 @@ class PatchPlanner:
         pos: float | None = ...,
         neg: float | None = ...,
         ratios: Sequence[float] | None = ...,
+        uniform: bool = ...,
         pad_value: float | None = ...,
         seed: int | None = ...,
         start_step: int | None = ...,
@@ -1927,6 +1929,7 @@ class BoxLane:
         pos: float | None = ...,
         neg: float | None = ...,
         ratios: Sequence[float] | None = ...,
+        uniform: bool = ...,
         pad_value: float | None = ...,
         intensity: tuple[float, float, float, float, bool] | None = ...,
         seed: int | None = ...,
@@ -1988,7 +1991,7 @@ class Blob:
 
 @final
 class FieldGather:
-    """The `Pipeline.fields` gather of lanes that assemble their batches in Python: the engine lanes' gather."""
+    """The `Fields` gather of lanes that assemble their batches in Python: the engine lanes' gather."""
 
     def __new__(cls, fields: Sequence[_FieldArg]) -> FieldGather: ...
     def gather(self, rows: NDArray, valid: int) -> list[tuple[str, bytearray, str, list[int]]]:
@@ -1998,7 +2001,7 @@ class FieldGather:
 
 @final
 class RowSource:
-    """The planner's rows per step and their blob bytes, for per-sample Python code (`Pipeline.python`)."""
+    """The planner's rows per step and their blob bytes, for per-sample Python code (`Python`)."""
 
     def __new__(
         cls,
@@ -2294,7 +2297,7 @@ class Column:
 
 @final
 class DecodeLane:
-    """A decoder of this build on forebay's plan, reads and threads (`Pipeline.lane`)."""
+    """A decoder of this build on forebay's plan, reads and threads (`Tensor(decoder=)`)."""
 
     def __new__(
         cls,

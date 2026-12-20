@@ -22,8 +22,8 @@ def _ds(tmp_path, labels, name="ds"):
 
 
 def _rows(plan, steps=8):
-    pipe = forebay.Pipeline(plan).python(lambda s: s)
-    return sorted(set(np.asarray(pipe.plan_view(steps=steps).samples["row"]).tolist()))
+    pipe = forebay.Pipeline(plan, forebay.Python(lambda s: s))
+    return sorted(set(np.asarray(pipe.view(steps=steps).samples["row"]).tolist()))
 
 
 @pytest.fixture(autouse=True)

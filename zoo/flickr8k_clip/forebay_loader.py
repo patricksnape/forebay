@@ -49,8 +49,10 @@ def pipeline(
         shuffle=forebay.Shuffle.NONE,
     )
     return (
-        forebay.Pipeline(plan)
-        .image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU)
+        forebay.Pipeline(
+            plan,
+            forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU),
+        )
         .transform(
             forebay.Resize(SIZE),
             forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),

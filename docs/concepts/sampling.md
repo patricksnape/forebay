@@ -12,8 +12,8 @@ batch may contain. Those are three separate questions, and three arguments of
 | all of it, spelled out per epoch | `order=` | `forebay.Order(curriculum)` ([below](#an-explicit-order-order)) |
 
 All of them are planned ahead. Nothing is read to evaluate them, the result is deterministic, resume is
-exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows the effect without a GPU. Each example
-on this page builds a pipeline, plans one epoch with the plan view and counts.
+exact, and [`plan.view()`][forebay.Plan.view] shows the effect without a GPU or a pipeline. Each example
+on this page builds a plan, plans one epoch with the plan view and counts.
 
 The toy data is an imbalanced set of 400 tiny images. It has four classes in `kind` (cat 240, dog 100,
 fox 50, owl 10), an `origin` (`web` or `internal`), a `group`, a numeric `quality` and a tags column
@@ -26,18 +26,22 @@ fox 50, owl 10), an `origin` (`web` or `internal`), a `group`, a numeric `qualit
 ## What is an item
 
 By default an item is a row of the dataset: an image, an audio clip or one record. For video, one row is
-one video, so which *clips* are drawn is a second question. The plan's `units` argument answers it:
+one video, so which *clips* are drawn is a second question. The plan's `units` argument answers it, with
+[`forebay.Clips`][forebay.Clips]:
 
 | `units=` | an item is | use |
 |---|---|---|
-| `None` | a whole video (a random clip inside it) | one clip per video per epoch |
-| [`forebay.Segments(len, stride)`][forebay.Segments] | a `len`-second span every `stride` seconds of every video | long videos weigh more |
-| [`forebay.UnitTable`][forebay.UnitTable] | an explicit `(video, start, end)` | scenes, events, test-time multi-view ([`UnitTable.multiview`][forebay.UnitTable.multiview]) |
-| [`forebay.Intervals(set)`][forebay.Intervals] | an interval of an annotation set | captions, actions, tracks |
-| [`forebay.TimeWindows(seconds, stride, within=)`][forebay.TimeWindows] | fixed windows over each video, or over each interval of a set | windows of annotated actions |
+| `forebay.Clips(frames)` | a whole video (a random clip inside it) | one clip per video per epoch |
+| `forebay.Clips(frames, tile=forebay.Tile(len, stride))` | a `len`-second span every `stride` seconds of every video | long videos weigh more |
+| `forebay.Clips(frames, within=set)` | a span of an annotation set (`start`, `end`, and its columns) | scenes, events, captions, actions, tracks |
+| `forebay.Clips(frames, within=set, tile=forebay.Tile(seconds, stride))` | fixed windows over each span of a set | windows of annotated actions |
+| `forebay.Clips(frames, per_row=k, align=forebay.Align.EVEN, views=forebay.ThreeCrop(short))` | `k` evenly placed clips per video, times three spatial views | test-time multi-view |
+
+Audio windows ([`forebay.Spans`][forebay.Spans]), boxes of volumes ([`forebay.Boxes`][forebay.Boxes]) and
+token windows ([`forebay.TokenWindows`][forebay.TokenWindows]) are units in the same way.
 
 With units, `where`, `weights` and `rule` apply to *units*. A unit has its video's attributes, its
-interval's columns, `seconds` (its length) and `row` (its video, as a category). For example,
+span's columns, `seconds` (its length) and `row` (its video, as a category). For example,
 `Distinct("row")` puts at most one unit of a video in a batch. The [video guide](../guides/video.md)
 covers the video side. Everything below applies to images, audio and units alike, and "row" means "item".
 
@@ -52,7 +56,7 @@ dataset's own columns and from [annotations](../guides/annotations.md). Each att
 | numeric | numbers, as float64 (a missing value, NaN or a null in an integer column, is NaN) | integer-valued numerics group by value; others can only be used by `Weight` and `where` |
 | tags | several categories per item (a list, or a separated string) | each tag |
 
-`pipe.attributes()` lists them. [`Pipeline.fields`][forebay.Pipeline.fields] adds them to each batch,
+`forebay.attributes(dataset)` lists them. A [`forebay.Fields`][forebay.Fields] source adds them to each batch,
 and the plan view can join them to the plan.
 
 ## Which rows: `where`
@@ -167,9 +171,9 @@ weighted row is used more than once, so fewer different rows are seen:
 ```
 
 ```text
-as stored                   400 uses, 400 different rows, mean quality 0.50
-Weight('quality')           400 uses, 304 different rows, mean quality 0.66
-where='quality > 0.5'       207 uses, 207 different rows, mean quality 0.75
+as stored                    400 uses, 400 different rows, mean quality 0.50
+Weight('quality')            400 uses, 304 different rows, mean quality 0.66
+where='quality > 0.5'        207 uses, 207 different rows, mean quality 0.75
 ```
 
 ### Tags
@@ -222,20 +226,20 @@ only as far as the data allows:
 ```text
 as stored
 400 uses in the epoch
-  web      cat 180  dog  78  fox  39  owl   8
   internal cat  60  dog  22  fox  11  owl   2
+  web      cat 180  dog  78  fox  39  owl   8
 Balance('kind') * Mixture('origin', proportion={'internal': 0.5})
 400 uses in the epoch
-  web      cat  51  dog  54  fox  52  owl  53
   internal cat  53  dog  46  fox  48  owl  43
+  web      cat  51  dog  54  fox  52  owl  53
 Balance('kind') * Mixture('origin', repeat={'internal': 3}), no epoch_size
 6 uses in the epoch
-  web      cat   1  dog   1  fox   0  owl   1
   internal cat   1  dog   0  fox   2  owl   0
+  web      cat   1  dog   1  fox   0  owl   1
 the same with epoch_size=400
 400 uses in the epoch
-  web      cat  51  dog  54  fox  53  owl  56
   internal cat  53  dog  46  fox  46  owl  41
+  web      cat  51  dog  54  fox  53  owl  56
 ```
 
 !!! warning "Absolute terms in a product need `epoch_size`"
@@ -328,10 +332,10 @@ rows of step 0: [12, 7, 399, 7]
 
 `forebay.Order(seq)` uses the same sequence every epoch. `forebay.Order(fn)` calls `fn(epoch, rng, attrs)`
 to get each epoch's sequence. `rng` is seeded by `(Plan.seed, epoch)`, and `attrs` are the dataset's
-attributes (`pipe.attributes()`).
+attributes (`forebay.attributes(dataset)`).
 
 The function must depend only on its arguments. Every data-parallel rank calls it on its own, a resumed
-run calls it again, and the lanes call it ahead of the epoch. A function that reads training state, such
+run calls it again, and the pipeline calls it ahead of the epoch. A function that reads training state, such
 as the latest losses, breaks that. To steer sampling from training, build each epoch's plan from what the
 epoch before measured instead ([below](#sampling-steered-by-training)).
 
@@ -340,16 +344,15 @@ The entries are rows: positions in the manifest, as `batch["row"]` and the plan 
 `id`. `forebay.Order.from_keys` takes keys instead of rows, for orders made outside forebay, and a key that
 names no row raises `KeyError`.
 
-On a plan with units, the entries are unit ids. They index into a [`UnitTable`][forebay.UnitTable] or into
-the units of `Intervals` or `TimeWindows`. For a `UnitTable`, `attrs` holds each unit's video attributes and
-the table's `row`, `start` and `end`. An order does not combine with window plans, rules, `Segments` or
-bucketed batches, because those reorder units themselves.
+On a plan with units, the entries are unit ids: the spans of `Clips(within=)`, or its tiles. An order does not
+combine with window plans, rules, `Clips(tile=)` without `within=`, or bucketed batches, because those reorder
+units themselves.
 
-A failing or invalid epoch raises on the training thread at the next batch, not inside a lane. That covers
+A failing or invalid epoch raises on the training thread at the next batch, not inside a source. That covers
 an exception, an entry out of range and an empty epoch.
 
 **Cost.** The function runs once per epoch, on your training thread between two batches. It runs one epoch
-ahead: when epoch `e` starts, epoch `e + 1` is computed. The lanes therefore find each epoch's order ready
+ahead: when epoch `e` starts, epoch `e + 1` is computed. The sources therefore find each epoch's order ready
 and never wait for Python. A random permutation of ImageNet's 1.28M rows takes about 23 ms, once per epoch.
 Training throughput matches the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on an
 RTX 2060 SUPER with 6 cores. Resuming late in a run calls the function once for each earlier epoch, to count their lengths.
@@ -375,7 +378,7 @@ epoch 3: mean loss 0.69, uses {'cat': 163, 'dog': 130, 'fox': 80, 'owl': 27}
 
 - **Every rank builds the same plan.** All-reduce what you measured before computing the weights, as the
   comment in the example says. Ranks that built different plans would read overlapping or missing rows.
-- **Each epoch starts a new pipeline.** Its first batch waits for the lanes to start, a fraction of a second
+- **Each epoch starts a new pipeline.** Its first batch waits for the sources to start, a fraction of a second
   for an image pipeline, and the batches the previous pipeline had read ahead are dropped.
 - **Resume from the weights.** Save the epoch and its weights next to the pipeline's `state_dict`. To resume,
   build that epoch's plan from the saved weights, load the state into its pipeline and iterate the pipeline,
@@ -388,8 +391,8 @@ epoch 3: mean loss 0.69, uses {'cat': 163, 'dog': 130, 'fox': 80, 'owl': 27}
 
 A fixed batch size is the wrong choice when items differ greatly in cost, as speech clips of 1 to 30 s
 do. [`forebay.Budget`][forebay.Budget] sizes each batch by a budget instead, like Lhotse's
-`DynamicBucketingSampler` and NeMo. Pass it to the audio lane ([`Pipeline.audio`][forebay.Pipeline.audio]).
-Every batch then holds as many clips of one duration bucket as fit in the budget's `seconds`, and
+`DynamicBucketingSampler` and NeMo. Pass it as `Plan(batching=)`, with audio units
+([`forebay.Spans`][forebay.Spans]) read by a [`forebay.Audio`][forebay.Audio] source. Every batch then holds as many clips of one duration bucket as fit in the budget's `seconds`, and
 `Plan.local_batch_size` becomes the cap on clips per batch.
 
 ```python
@@ -405,7 +408,7 @@ batch of 64   clips per step [64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64]
               clips x longest clip, seconds: [766.1, 572.2, 380.8, 187.5, 766.1, 572.2, 766.1, 380.8, 187.5, 766.1, 572.2, 380.8]
 Budget(60 s)  clips per step [5, 5, 5, 6, 5, 7, 5, 10, 5, 7, 5, 10]
               clips x longest clip, seconds: [58.9, 56.8, 57.6, 53.6, 57.5, 59.8, 58.9, 56.8, 58.5, 58.7, 59.9, 56.5]
-steps that hold epoch 0: 19 ; steps_per_epoch(0): 19
+steps that hold epoch 0: 19 ; steps(0): 19
 0 (5, 94320) lengths [94320, 77280, 93200, 74720, 77120]
 1 (5, 90880) lengths [90880, 82000, 79760, 89600, 85120]
 2 (5, 92240) lengths [86240, 92240, 79600, 72640, 89760]
@@ -417,15 +420,18 @@ below 60, and the batch size varies instead, from 5 to 10 clips. The options are
 | `Budget(...)` | |
 |---|---|
 | `seconds` | the budget per batch; `bucket_seconds` gives one budget per bucket instead |
+| `buckets` | the duration bounds of the buckets, as `Buckets(seconds=)`; `None` makes one bucket |
 | `padded=True` (default) | cost is clips x the longest clip, which is what padding really costs; with `False`, cost is the summed seconds |
 | `quadratic=q` | a clip of `d` seconds counts `d + d**2 / q`, for models whose cost grows with length squared |
-| `flush_epochs=True` | an epoch's leftover queues become partial batches (kohya sd-scripts) instead of waiting for their bucket to fill |
+
+With `Plan(last=forebay.Last.PARTIAL)` an epoch's leftover queues become partial batches (kohya sd-scripts)
+instead of carrying into the next epoch.
 
 Batch sizes vary per step and per rank, because each rank takes its own batch of a step. The plan is as
 deterministic and resumable as any other. The budget is a hard ceiling, which makes it a memory bound.
 Lhotse can overshoot when the last clip added is the longest, and forebay does not.
 [asr_lhotse](../examples/asr_lhotse.md) checks the result against Lhotse's own sampler.
 
-Budgets are audio-only, because the image and video lanes have a fixed batch. `epoch_bounds`,
-`steps_per_epoch` and `pipe.epoch(e)` follow the batches the budget packs: the plan view's 19 steps of epoch 0
-are the 19 that `steps_per_epoch(0)` counts.
+Budgets are audio-only, because image and video batches have a fixed size. `plan.epoch_bounds(e)`,
+`plan.steps(e)` and `pipe.epoch(e)` follow the batches the budget packs: the plan view's 19 steps of epoch 0
+are the 19 that `plan.steps(0)` counts.

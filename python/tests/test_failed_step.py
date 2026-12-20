@@ -39,6 +39,8 @@ BAD = (4, 5, 8, 9)
 #: failures, but together they lose the steps of rows (4, 5) and (8, 9).
 BAD_IMAGE, BAD_TENSOR = (4, 8), (5, 9)
 LOST = (2, 4)  # (the steps of BAD in batches of two)
+#: Frames stored as image rows, two per track, and the frames that fail: one in each of the last two tracks.
+FRAMES, BAD_FRAMES = 8, (4, 7)
 
 
 def _host(v: Any) -> Any:
@@ -86,6 +88,18 @@ class Data:
             "image": [GARBAGE if i in BAD else _png(i) for i in range(ROWS)], "label": list(range(ROWS)),
             "uid": [2**53 + i for i in range(ROWS)], "hist": [[2**60 + i] * (i % 3) for i in range(ROWS)],
             "t": [np.full((2, 3), i + 1, np.float32) for i in range(ROWS)]}])
+        return str(d)
+
+    @staticmethod
+    def _frames(d: Path) -> str:
+        """FRAMES rows of video frames, two per track (`track` i // 2) with a box over the whole frame: the frames of
+        BAD_FRAMES are garbage, so tracks 0 and 1 decode and tracks 2 and 3 each have one failed frame."""
+        schema = {"image": writer.Blob(), "uid": np.int64, "track": np.int64, "box_x0": np.int64,
+                  "box_y0": np.int64, "box_x1": np.int64, "box_y1": np.int64}
+        writer.write(str(d), schema, [{
+            "image": [GARBAGE if i in BAD_FRAMES else _png(i) for i in range(FRAMES)],
+            "uid": [2**53 + i for i in range(FRAMES)], "track": [i // 2 for i in range(FRAMES)],
+            "box_x0": [0] * FRAMES, "box_y0": [0] * FRAMES, "box_x1": [12] * FRAMES, "box_y1": [10] * FRAMES}])
         return str(d)
 
     @staticmethod
@@ -221,42 +235,52 @@ class Case:
     good: list[Callable[[dict[str, Any], int], None]] = field(default_factory=list)
     ids: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
     inject: tuple[int, ...] = ()
+    units: forebay.units.Unit = field(default_factory=forebay.Rows)
 
 
-def _image(p: forebay.Plan) -> forebay.Pipeline:
-    return forebay.Pipeline(p).image().transform(forebay.Resize((8, 8)))
+def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
+    return forebay.Pipeline(p, forebay.Image(), *more).transform(forebay.Resize((8, 8)))
 
 
-def _video(p: forebay.Plan) -> forebay.Pipeline:
-    return forebay.Pipeline(p).video(frames=2).transform(forebay.Resize((16, 16)))
+def _video(p: forebay.Plan, *more: Any, audio: bool = False) -> forebay.Pipeline:
+    video = forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25) if audio else None)
+    return forebay.Pipeline(p, video, *more).transform(forebay.Resize((16, 16)))
 
+
+_FEAT = forebay.Tensor("feat", dtype=DType.FLOAT32, shape=(2,), rate=8, seconds=0.25)
+_CLIPS = forebay.Clips(frames=2)
 
 CASES: dict[str, Case] = {
     "image": Case("images", _image, [_zero("image")], [_solid], [_label]),
-    "image+fields": Case("images", lambda p: _image(p).fields("uid", "hist"), [_zero("image")], [_solid],
+    "image+fields": Case("images", lambda p: _image(p, forebay.Fields("uid", "hist")), [_zero("image")], [_solid],
                          [_label, _uid]),
-    "image+tensor": Case("split", lambda p: _image(p).tensor("t", DType.FLOAT32, (2, 3), ragged=True).fields("uid"),
+    "image+tensor": Case("split", lambda p: _image(p, forebay.Tensor("t", pad=2), forebay.Fields("uid")),
                          [_zero("image", "t", "t_len")], [_solid, _tensor], [_label, _uid]),
-    "tensor-raw": Case("tensors", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3), ragged=True)
-                       .fields("uid"), [_zero("t", "t_len")], [_tensor], [_uid]),
-    "tensor-fbzc": Case("fbzc", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3), ragged=True),
+    "tensor-raw": Case("tensors", lambda p: forebay.Pipeline(p, forebay.Tensor("t", pad=2), forebay.Fields("uid")),
+                       [_zero("t", "t_len")], [_tensor], [_uid]),
+    "tensor-fbzc": Case("fbzc", lambda p: forebay.Pipeline(p, forebay.Tensor("t", pad=2)),
                         [_zero("t", "t_len")], [_tensor]),
-    "pointcloud": Case("clouds", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("pointcloud", column="cloud"))
-                       .fields("uid"), [_empty("points")], [], [_uid]),
-    "audio": Case("sounds", lambda p: forebay.Pipeline(p).audio(rate=8000, seconds=0.25),
-                  [_zero("audio", "length")]),
-    "video": Case("videos", lambda p: _video(p).audio(rate=8000, seconds=0.25).fields("uid"),
-                  [_zero("video", "audio")], [], [_label, _uid], inject=BAD),
-    "video+features": Case("videos", lambda p: _video(p).tensor("feat", DType.FLOAT32, (2,), rate=8, seconds=0.25),
-                           [_zero("video", "feat", "feat_len")], [], [_label], inject=BAD),
-    "cameras": Case("videos", lambda p: _video(p).video(frames=2, column="side").fields("uid"),
-                    [_zero("media", "side")], [], [_label, _uid], inject=BAD),
-    "cameras+companions": Case("videos", lambda p: _video(p).audio(rate=8000, seconds=0.25)
-                               .tensor("feat", DType.FLOAT32, (2,), rate=8, seconds=0.25)
-                               .video(frames=2, column="side").fields("uid"),
-                               [_zero("media", "side", "media.audio", "feat", "feat_len")], [], [_label, _uid], inject=BAD),
-    "patches": Case("volumes", lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=1),
-                    [_zero("image", "label")], [], [], inject=BAD),
+    "pointcloud": Case("clouds", lambda p: forebay.Pipeline(p, forebay.Tensor("cloud",
+                                                                              decoder=forebay.Decoder("pointcloud")),
+                                                            forebay.Fields("uid")),
+                       [_empty("points")], [], [_uid]),
+    "audio": Case("sounds", lambda p: forebay.Pipeline(p, forebay.Audio(rate=8000)),
+                  [_zero("audio", "length")], units=forebay.Spans(seconds=0.25)),
+    "video": Case("videos", lambda p: _video(p, forebay.Fields("uid"), audio=True),
+                  [_zero("video", "audio")], [], [_label, _uid], inject=BAD, units=_CLIPS),
+    "video+features": Case("videos", lambda p: _video(p, _FEAT),
+                           [_zero("video", "feat", "feat_len")], [], [_label], inject=BAD, units=_CLIPS),
+    "cameras": Case("videos", lambda p: _video(p, forebay.Video("side"), forebay.Fields("uid")),
+                    [_zero("media", "side")], [], [_label, _uid], inject=BAD, units=_CLIPS),
+    "cameras+companions": Case("videos", lambda p: _video(p, _FEAT, forebay.Video("side"), forebay.Fields("uid"),
+                                                          audio=True),
+                               [_zero("media", "side", "media.audio", "feat", "feat_len")], [], [_label, _uid],
+                               inject=BAD, units=_CLIPS),
+    "patches": Case("volumes", lambda p: forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE),
+                                                          forebay.Tensor("label", role=forebay.Role.MASK,
+                                                                         belongs_to="image")),
+                    [_zero("image", "label")], [], [], inject=BAD,
+                    units=forebay.Boxes(size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label", fraction=0.5))),
 }
 MEDIA = {"audio", "video", "video+features", "cameras", "cameras+companions"}
 PARAMS = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
@@ -267,7 +291,7 @@ def _pipe(data: Data, name: str, device: str, failed_step: forebay.FailedStep, b
           rank: int = 0, last: forebay.Last = forebay.Last.PARTIAL) -> forebay.Pipeline:
     c = CASES[name]
     plan = forebay.Plan(forebay.Dataset(data.get(c.ds)), global_batch_size=batch * world, seed=3, last=last,
-                        world_size=world, rank=rank, shuffle=forebay.Shuffle.NONE)
+                        world_size=world, rank=rank, shuffle=forebay.Shuffle.NONE, units=c.units)
     pipe = c.make(plan)
     return (pipe.to_numpy(failed_step=failed_step) if device == "cpu"
             else pipe.to_torch("cuda:0", failed_step=failed_step))
@@ -328,7 +352,7 @@ def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(data: Data, name: s
 
     pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER)
     got = _batches(pipe.epoch(0), name)
-    assert [s for s, _ in got] == list(range(pipe.steps_per_epoch(0))) == list(range(ROWS // 2))
+    assert [s for s, _ in got] == list(range(pipe.plan.steps(0))) == list(range(ROWS // 2))
     outputs = pipe._outputs()
     for step, b in got:
         assert validate(outputs, b) == [], (name, step)
@@ -348,8 +372,9 @@ def test_the_python_stage_raises_under_either_setting(data: Data) -> None:
     plan = forebay.Plan(forebay.Dataset(data.get("images")), global_batch_size=2, seed=0,
                         shuffle=forebay.Shuffle.NONE)
     for fs in forebay.FailedStep:
-        pipe = forebay.Pipeline(plan).python(fn, columns=(), on_error=forebay.OnError.REPLACE).to_numpy(failed_step=fs)
-        with pytest.raises(RuntimeError, match="does not apply to Pipeline.python"):
+        pipe = forebay.Pipeline(plan, forebay.Python(fn, columns=(), on_error=forebay.OnError.REPLACE)).to_numpy(
+            failed_step=fs)
+        with pytest.raises(RuntimeError, match="does not apply to Python"):
             list(pipe.epoch(0))
 
 
@@ -362,7 +387,7 @@ def test_a_lost_partial_tail_is_delivered(data: Data, name: str, device: str) ->
     # Batches of four: step 1 (rows 4..7) replaces its failed examples, the tail (rows 8, 9) loses both.
     pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER, batch=4)
     got = _batches(pipe.epoch(0), name)
-    assert len(got) == pipe.steps_per_epoch(0) == 3
+    assert len(got) == pipe.plan.steps(0) == 3
     tail = got[-1][1]
     rows = np.asarray(tail["row"])
     np.testing.assert_array_equal(rows[:, 0] if rows.ndim > 1 else rows, [8, 9])
@@ -378,7 +403,7 @@ def test_two_ranks_keep_the_same_step_count(data: Data, name: str, device: str) 
     for rank in range(2):
         pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER, world=2, rank=rank)
         got = _batches(pipe.epoch(0), name)
-        assert len(got) == pipe.steps_per_epoch(0)
+        assert len(got) == pipe.plan.steps(0)
         counts.append(len(got))
         for _, b in got:
             _check(name, b)
@@ -417,10 +442,9 @@ def test_a_checkpoint_resumes_across_the_lost_step(data: Data, name: str, device
 def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) -> None:
     """A clip is one example: a step whose every clip shows a failed frame is delivered with every frame of its
     clips zeroed, the frames that decoded included, and each clip counted once."""
-    units = forebay.ClipUnits(first=[0, 1, 3, 7], rows=[2] * 4, box=[(0, 0, 12, 10)] * 4)
-    plan = forebay.Plan(forebay.Dataset(data.get("images")), global_batch_size=2, seed=0,
-                        shuffle=forebay.Shuffle.NONE)
-    p = forebay.Pipeline(plan).image(clips=forebay.Clips(2, units)).transform(forebay.Resize((8, 8))).fields("uid")
+    plan = forebay.Plan(forebay.Dataset(data.get("frames")), global_batch_size=2, seed=0,
+                        shuffle=forebay.Shuffle.NONE, units=forebay.Clips(frames=2, group="track", crop="box"))
+    p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid")).transform(forebay.Resize((8, 8)))
     for fs in forebay.FailedStep:
         pipe = (p.to_numpy(failed_step=fs) if device == "cpu" else p.to_torch("cuda:0", failed_step=fs))
         if fs is forebay.FailedStep.RAISE:
@@ -431,7 +455,7 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
         assert len(got) == 2
         (_, a), (_, b) = got
         assert int(a["failures"]) == 0 and (np.asarray(a["image"]) != 0).all()
-        np.testing.assert_array_equal(np.asarray(b["row"]), [[3, 4], [7, 8]])
+        np.testing.assert_array_equal(np.asarray(b["row"]), [[4, 5], [6, 7]])
         np.testing.assert_array_equal(np.asarray(b["unit"]), [2, 3])
         _uid(b)
         assert int(b["failures"]) == 2 and not np.asarray(b["image"]).any()

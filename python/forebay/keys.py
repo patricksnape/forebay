@@ -64,7 +64,7 @@ class VideoKey(StrEnum):
     VIDEO = "video"
     """The clips' frames (one video column; with several, each camera's column)."""
     AUDIO = "audio"
-    """The clips' audio (`.audio()` after `.video()`)."""
+    """The clips' audio (`forebay.Video(audio=forebay.ClipAudio())`)."""
     LABEL = "label"
     """Each sample's label: the dataset's `label` column (patches: the label volume)."""
     FRAME = "frame"
@@ -166,7 +166,7 @@ def is_pad_of(out: str) -> str:
 def is_null_of(column: str) -> str:
     """The key of a field's null mask: `<column>_is_null`.
 
-    `Pipeline.fields` delivers it beside an integer or bool column that holds nulls: True where the value is
+    `Fields` delivers it beside an integer or bool column that holds nulls: True where the value is
     missing (the column's own value there is 0).
 
     Args:

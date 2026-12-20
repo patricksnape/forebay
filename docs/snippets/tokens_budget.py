@@ -47,7 +47,8 @@ plan = forebay.Plan(
     global_batch_size=8,
     seed=0,
     weights=forebay.Mixture("corpus", proportion={"chat": 0.5}),
+    units=forebay.TokenWindows(32),
 )
-pipe = forebay.Pipeline(plan).tokens(seq_len=32, loss_mask=True)
+pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True))
 budget = pipe.token_budget(500_000)
 print(budget.text())

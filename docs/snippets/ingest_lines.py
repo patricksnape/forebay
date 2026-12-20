@@ -14,15 +14,10 @@ forebay.index.lines(
 ds = forebay.Dataset("data/ing_lines")
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(
-            ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE
-        )
-    )
-    .python(lambda s: {"n": len(bytes(s["line"]))}, columns=["line"])
-    .to_numpy(0)
-)
+pipe = forebay.Pipeline(
+    forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE),
+    forebay.Python(lambda s: {"n": len(bytes(s["line"]))}, columns=["line"]),
+).to_numpy(0)
 for step, batch in pipe:
     print(step, batch["n"].ravel(), batch["row"].tolist())
     break

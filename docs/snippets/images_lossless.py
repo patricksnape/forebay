@@ -42,8 +42,7 @@ for column, fmt in (
     ("png", forebay.ImageFormat.AUTO),
 ):
     pipe = (
-        forebay.Pipeline(plan)
-        .image(column=column, format=fmt)
+        forebay.Pipeline(plan, forebay.Image(column=column, format=fmt))
         .transform(forebay.Resize((64, 64)), columns=[column])
         .to_torch("cuda:0")
     )

@@ -20,9 +20,13 @@ plan = forebay.Plan(
     forebay.Dataset("data/scans_ds"), global_batch_size=16, seed=0
 )
 pipe = (
-    forebay.Pipeline(plan)
-    # the stored channels, 16-bit
-    .image(pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16))
+    forebay.Pipeline(
+        plan,
+        # the stored channels, 16-bit
+        forebay.Image(
+            pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+        ),
+    )
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_numpy()
 )
@@ -32,8 +36,12 @@ print("raw:", batch["image"].shape, batch["image"].dtype)
 # Normalize takes one mean and one standard deviation per channel, on the [0, 1]
 # scale (here x / 65535).
 pipe = (
-    forebay.Pipeline(plan)
-    .image(pixels=forebay.Pixels(channels=1, dtype=forebay.DType.UINT16))
+    forebay.Pipeline(
+        plan,
+        forebay.Image(
+            pixels=forebay.Pixels(channels=1, dtype=forebay.DType.UINT16)
+        ),
+    )
     .transform(
         forebay.RandomResizedCrop(64),
         forebay.HFlip(),

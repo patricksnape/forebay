@@ -94,13 +94,14 @@ def _epochs(p: forebay.Pipeline, epochs: int = 2, bad_image: bool = False) -> li
         forebay._forebay.inject_failures()
 
 
-DECODER = forebay.Decoder("pointcloud", column="cloud")
+CLOUD = forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))
+RAW = forebay.Tensor("raw")
 
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_images_and_a_decoder_join_with_every_failure_replaced_whole(rows: str, device: str) -> None:
     """An image read failure and a corrupt cloud are each replaced, whole, in both engines, and counted once."""
-    pipe = _out(forebay.Pipeline(_plan(rows)).image().transform(forebay.Resize((12, 12))).lane(DECODER), device)
+    pipe = _out(forebay.Pipeline(_plan(rows), forebay.Image(), CLOUD).transform(forebay.Resize((12, 12))), device)
     got = _epochs(pipe, bad_image=True)
     delivered = [r for _, b, _ in got for r in b["row"].tolist()]
     assert not set(delivered) & set(BAD_CLOUD + BAD_IMAGE)
@@ -112,11 +113,11 @@ def test_a_join_without_failures_delivers_each_source_alone(rows: str) -> None:
     """With nothing failing, the joined rows are the rows each source plans alone, and every output is that
     source's own."""
     clean = forebay.Order([r for r in range(ROWS) if r not in BAD_CLOUD])
-    joined = forebay.Pipeline(_plan(rows, order=clean)).image().transform(forebay.Resize((12, 12))).lane(DECODER)
-    alone = [forebay.Pipeline(_plan(rows, order=clean)).image().transform(forebay.Resize((12, 12))),
-             forebay.Pipeline(_plan(rows, order=clean)).lane(DECODER),
-             forebay.Pipeline(_plan(rows, order=clean)).tensor("raw", forebay.DType.INT32, (1,))]
-    got = _epochs(joined.tensor("raw", forebay.DType.INT32, (1,)).to_numpy(), epochs=1)
+    joined = forebay.Pipeline(_plan(rows, order=clean), forebay.Image(), CLOUD, RAW).transform(forebay.Resize((12, 12)))
+    alone = [forebay.Pipeline(_plan(rows, order=clean), forebay.Image()).transform(forebay.Resize((12, 12))),
+             forebay.Pipeline(_plan(rows, order=clean), CLOUD),
+             forebay.Pipeline(_plan(rows, order=clean), RAW)]
+    got = _epochs(joined.to_numpy(), epochs=1)
     for p in alone:
         want = _epochs(p.to_numpy(), epochs=1)
         assert [b["row"].tolist() for _, b, _ in want] == [b["row"].tolist() for _, b, _ in got]
@@ -127,8 +128,7 @@ def test_a_join_without_failures_delivers_each_source_alone(rows: str) -> None:
 
 def test_raw_byte_columns_join_each_other_and_a_tensor(rows: str) -> None:
     """Several raw byte columns are decode lanes of their own, joined with each other and with a tensor."""
-    pipe = (forebay.Pipeline(_plan(rows)).tensor("raw", forebay.DType.INT32, (1,)).raw_bytes("note", "cloud")
-            .to_numpy())
+    pipe = forebay.Pipeline(_plan(rows), RAW, forebay.Bytes("note", "cloud")).to_numpy()
     for _, b in pipe.epoch(0):
         _check(b)
         assert b["cloud"] == [b"not a ply file" if r in BAD_CLOUD else ply(r) for r in b["row"].tolist()]
@@ -139,8 +139,8 @@ def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str)
     """A step every example of which failed in some engine is delivered zeroed under FailedStep.DELIVER: the image
     zeroed, every cloud empty, each slot with its planned row."""
     order = forebay.Order([5, 13, 0, 1])  # (step 0: both clouds corrupt)
-    pipe = _out(forebay.Pipeline(_plan(rows, batch=2, order=order)).image().transform(forebay.Resize((12, 12)))
-                .lane(DECODER), device, failed_step=forebay.FailedStep.DELIVER)
+    pipe = _out(forebay.Pipeline(_plan(rows, batch=2, order=order), forebay.Image(), CLOUD)
+                .transform(forebay.Resize((12, 12))), device, failed_step=forebay.FailedStep.DELIVER)
     _, b = next(iter(pipe.epoch(0)))
     assert _host(b["row"]).tolist() == [5, 13] and int(b["failures"]) == 2
     assert not _host(b["image"]).any()
@@ -151,8 +151,8 @@ def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str)
 def test_a_join_on_the_gpu_delivers_the_host_joins_batches(rows: str) -> None:
     """The decoder's outputs, uploaded by its decode thread and resolved on the device, equal the host join's."""
     def pipe(device: str) -> forebay.Pipeline:
-        return _out(forebay.Pipeline(_plan(rows)).image().transform(forebay.Resize((12, 12))).lane(DECODER)
-                    .tensor("raw", forebay.DType.INT32, (1,)), device)
+        return _out(forebay.Pipeline(_plan(rows), forebay.Image(), CLOUD, RAW).transform(forebay.Resize((12, 12))),
+                    device)
 
     host, cuda = _epochs(pipe("cpu"), bad_image=True), _epochs(pipe("cuda"), bad_image=True)
     assert len(host) == len(cuda)
@@ -171,8 +171,11 @@ def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
     cases = [(np.full((8, 8, 8), r, np.float32), ((np.arange(512) % 2) * (r % 3 + 1)).reshape(8, 8, 8).astype(np.uint8))
              for r in range(4)]
     ds = ingest_volumes.ingest(str(tmp_path / "vols"), cases, chunk=4, verbose=False)
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=0)
-    pipe = forebay.Pipeline(plan).patches(size=(4, 4, 4), samples=2).fields("label_max").to_numpy()
+    units = forebay.Boxes(size=(4, 4, 4), per_row=2, centre=forebay.Foreground("label", fraction=0.5))
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=0, units=units)
+    pipe = forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
+                            forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"),
+                            forebay.Fields("label_max")).to_numpy()
     seen = 0
     for _, b in pipe.epoch(0):
         rows = np.asarray(b["row"])
@@ -188,7 +191,7 @@ def test_a_partial_epoch_end_joins_on_its_real_examples(rows: str, device: str) 
     batch holds only the real examples: rows, images, and the decoder's offsets alike."""
     clean = forebay.Order([r for r in range(ROWS) if r not in BAD_CLOUD])
     plan = _plan(rows, batch=5, order=clean, last=forebay.Last.PARTIAL)
-    pipe = _out(forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12))).lane(DECODER), device)
+    pipe = _out(forebay.Pipeline(plan, forebay.Image(), CLOUD).transform(forebay.Resize((12, 12))), device)
     got = _epochs(pipe, epochs=1)
     sizes = [len(b["row"]) for _, b, _ in got]
     assert sizes == [5, 5, 5, 5, 2]

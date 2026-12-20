@@ -46,7 +46,9 @@ plan = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
 )
 # Decode only: 128x128 uint8 images.
-plain = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128)))
+plain = forebay.Pipeline(plan, forebay.Image()).transform(
+    forebay.Resize((128, 128))
+)
 targets = {
     "mask": forebay.Role.MASK,
     "boxes": forebay.Role.BOXES,
@@ -87,8 +89,7 @@ ROWS = {
         )
     ),
     "Mosaic": (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.ResizeShortestEdge(128, max_size=128, divisibility=128)
         )

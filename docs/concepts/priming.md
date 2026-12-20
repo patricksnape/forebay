@@ -9,7 +9,7 @@ Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] sho
 or the number of small reads is holding up training ([Explain and check](explain.md)), and the pipeline is
 not going to change much.
 
-A primed dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every lane reads it.
+A primed dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every source reads it.
 Priming is optional: every other page of this site works on the data as it is.
 
 ## Priming in one call
@@ -32,7 +32,7 @@ What happened:
   for the crop.
 - The rows were written into Arrow files under `data/primed/data/` in the order that the pipeline's epoch 0
   reads them, so the epoch's reads are contiguous. In place, the epoch takes 256 GETs, one per file; primed,
-  it takes one. These counts come from `plan_view`, which does no IO
+  it takes one. These counts come from `plan.view()`, which does no IO
   ([Querying the plan](../guides/plan-view.md)). On this small toy set the primed dataset is 2.2 MB against the
   source's 1.5 MB; what matters is the request count.
 - `verify=8` decoded eight sampled rows from both the source and the primed dataset and compared them
@@ -88,7 +88,7 @@ its images decode cheaply, the text stage's tokenizer workers and the loader thr
 Priming pays where the loader is CPU-bound on decoding large images, because JPEG at training
 resolution decodes faster than the original and FBZC moves the decode to the GPU. It also pays where reads
 are many and small. It does not pay where decode is already cheap or the data is read whole anyway (the
-tuned-only rows), or where the lane needs source-resolution pixels.
+tuned-only rows), or where the pipeline needs source-resolution pixels.
 
 ## What it costs
 
@@ -104,21 +104,21 @@ tuned-only rows), or where the lane needs source-resolution pixels.
   dataset for 384. Prime again when the resolution or crop mode changes. A transcode is a new encode: lossy
   JPEG loses some pixel detail, and `verify` reports the PSNR (50.2 dB mean for the toy prime above).
   Lossless FBZC and PNG lose nothing in the codec. A resize done at priming is area averaging, which matches
-  the lane only when the lane uses `AREA` too.
+  the pipeline only when its transforms use `AREA` too.
 - **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
   tables keyed by the original row.
-- **Not for every column.** Columns that are not transcoded are copied as they are. A lane that reads
+- **Not for every column.** Columns that are not transcoded are copied as they are. A pipeline that reads
   source-resolution pixels, such as landmark boxes given in source pixels, is better left in place.
 
 ## What prime_for chooses
 
 [`forebay.priming.plan_prime`][forebay.priming.plan_prime] returns `(specs, lane, notes)` without writing anything: the
-transcode for each column, the lane settings that change when reading the primed dataset, and the reasons.
+transcode for each column, the source settings that change when reading the primed dataset, and the reasons.
 
 | Source pipeline | What the primed dataset stores |
 |---|---|
 | Random crops (`RandomResizedCrop`) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
-| Deterministic resize (`Resize`, then `CenterCrop` or not) | the image at exactly the size the decoder would resize it to, resized by area averaging, so the primed lane copies pixels 1:1 (a geometry, below) |
+| Deterministic resize (`Resize`, then `CenterCrop` or not) | the image at exactly the size the decoder would resize it to, resized by area averaging, so the primed pipeline copies pixels 1:1 (a geometry, below) |
 | Short-edge resizes (`ResizeShortestEdge`, for detection) | the largest short side the decoder can ask for, with the long side capped |
 | Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
@@ -136,24 +136,24 @@ measurement, which takes about half a minute there. FBZC's frame size (`chunk_kb
 GPU unless you give it with `frames=`.
 
 `prime_for` primes only the media columns the pipeline reads. A row's columns sit side by side, so a column
-the pipeline skips would otherwise sit between every row's bytes; it stays in the source instead. A patches
-lane, or a `.python` lane that does not name its columns, primes every column. Pass `columns=` to choose them
+the pipeline skips would otherwise sit between every row's bytes; it stays in the source instead. A `Tensor`
+source under `Boxes`, or a `forebay.Python` source that does not name its columns, primes every column. Pass `columns=` to choose them
 yourself.
 
 So rows that are adjacent in the plan are adjacent on disk, and a run of them is one byte range that covers
 all of their media. A training batch takes one range per block of adjacent rows it draws from (with
 [`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
 
-[`forebay.options.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's output
-tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and they take
+[`forebay.options.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image pipeline's output
+tensors as raw `uint8 [3, H, W]`. A `forebay.Tensor` source reads them at PCIe bandwidth with no decode, and they take
 about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops, and only for a sizing
-transform with `interpolation=forebay.Interpolation.AREA`. Priming resizes by area averaging, and the lane's
-other filters give different pixels, so `prime_for` refuses them rather than store tensors the lane would not
+transform with `interpolation=forebay.Interpolation.AREA`. Priming resizes by area averaging, and the
+other filters give different pixels, so `prime_for` refuses them rather than store tensors the pipeline would not
 make.
 
-The resize matters for compact primes too. A deterministic lane reading a compact prime copies pixels that
-priming resized by area averaging. With the lane's default `BILINEAR` or with `BICUBIC`, those pixels differ
-from what the lane makes from the source, most where the image has fine detail, and `verify` reports by how
+The resize matters for compact primes too. A deterministic pipeline reading a compact prime copies pixels that
+priming resized by area averaging. With the default `BILINEAR` or with `BICUBIC`, those pixels differ
+from what the pipeline makes from the source, most where the image has fine detail, and `verify` reports by how
 much. With `AREA` and a lossless codec they are the same.
 
 ## Checking a prime
@@ -164,12 +164,12 @@ differs where it does not. It compares K sampled rows, and each comparison answe
 | What is checked | Compared | It shows |
 |---|---|---|
 | copied column | the stored bytes with the source's bytes | the copy is exact |
-| lossless transcode | the primed image's pixels with the source's pixels resized again by the priming transcoder | the codec lost nothing; it says nothing about the lane |
+| lossless transcode | the primed image's pixels with the source's pixels resized again by the priming transcoder | the codec lost nothing; it says nothing about the pipeline |
 | lossy transcode | the same, by PSNR, with a floor of 30 dB | how much the codec lost |
 | video | the first frames by PSNR, with a floor of 30 dB | how much the encode lost |
-| `prime_for`, deterministic image lanes | the lane's output tensors from the source pipeline with the primed pipeline's, row by row, on the training device, flips off | what training sees changed: `loader_max_abs` and `loader_mean_abs` on the 0-255 scale (`loader_psnr` for JPEG) |
+| `prime_for`, deterministic image pipelines | the pipeline's output tensors from the source pipeline with the primed pipeline's, row by row, on the training device, flips off | what training sees changed: `loader_max_abs` and `loader_mean_abs` on the 0-255 scale (`loader_psnr` for JPEG) |
 
-The loader comparison must be byte-identical for `store=OUTPUT`, and for a lossless codec when the lane resizes
+The loader comparison must be byte-identical for `store=OUTPUT`, and for a lossless codec when the pipeline resizes
 with `AREA`. A JPEG prime must keep 30 dB. Other configurations report their differences without failing.
 
 A failed check raises [`forebay.priming.VerifyFailed`][forebay.priming.VerifyFailed], with the report in its
@@ -264,16 +264,16 @@ and masks with nearest-neighbour.
 
 | Field | Meaning |
 |---|---|
-| `codec` | `forebay.Codec.PNG` (lossless, the default), `FBZC` (lossless; masks are PNG only) or `JPEG` (lossy); `RAW`, a lane's output tensor, which needs `geometry` |
+| `codec` | `forebay.Codec.PNG` (lossless, the default), `FBZC` (lossless; masks are PNG only) or `JPEG` (lossy); `RAW`, a pipeline's output tensor, which needs `geometry` |
 | `short_side`, `max_side` | size caps; `None` for no cap |
 | `quality` | JPEG quality (default 90) |
 | `chunk_kb` | FBZC bytes per independent zstd frame: smaller frames give the GPU decompressor more parallelism, larger ones compress slightly better |
-| `geometry` | perform a deterministic lane's resize at priming time (below) |
+| `geometry` | perform a deterministic pipeline's resize at priming time (below) |
 
-A **geometry** says how a deterministic lane resizes. The primed dataset then stores each image at the size the lane
-would produce, and the lane copies pixels. Import these classes from `forebay.priming`. The transcode threads are `forebay.prime(workers=)`.
+A **geometry** says how a deterministic pipeline resizes. The primed dataset then stores each image at the size the
+pipeline would produce, and the pipeline copies pixels. Import these classes from `forebay.priming`. The transcode threads are `forebay.prime(workers=)`.
 
-| Geometry | The lane's resize |
+| Geometry | The pipeline's resize |
 |---|---|
 | `Letterbox(resize, out)` | fit inside `resize`, keeping the aspect ratio, and centre on a black `out` canvas |
 | `ShortSide(short, out)` | resize the short side to `short`, then take the centre `out` crop |
@@ -311,16 +311,16 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 
 ## Pointing training at the primed dataset
 
-- After `prime_for`, use `report.pipeline`. It is your pipeline over the primed dataset, with the lanes
+- After `prime_for`, use `report.pipeline`. It is your pipeline over the primed dataset, with the sources
   switched as `plan_prime` said; for example, images primed as FBZC are decoded as FBZC. It carries weights,
   bucket assignments and video unit references into the new row order, and if priming resized a video, it
-  scales the source-pixel crop boxes to the new frame size. Everything after the lanes carries over:
+  scales the source-pixel crop boxes to the new frame size. Everything after the sources carries over:
   `.transform`, `.map`, `.to_torch` and `tuned`. The [TalkVerse example](../examples/s2v_talkverse.md) uses all
   three video settings together.
 - In a later run, do not prime again. `forebay.priming.primed_pipeline(pipe, "out/")` rebuilds that pipeline
   from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists.
 - After `forebay.prime`, open the primed dataset and build the pipeline yourself, naming what changed:
-  `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)`.
+  `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...), forebay.Image("img1", format=forebay.ImageFormat.FBZC))`.
   Only FBZC needs a format; JPEG and PNG are detected.
 
 ## On many machines

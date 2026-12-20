@@ -9,8 +9,7 @@ plan = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
 )
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .to_dlpack(0)
 )
@@ -85,8 +84,7 @@ except RuntimeError as e:
 # bfloat16 has no __cuda_array_interface__ typestr: take it through DLPack.
 _, batch = next(
     iter(
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.Resize(73), forebay.CenterCrop(64), dtype="bfloat16")
         .to_dlpack(0)
     )

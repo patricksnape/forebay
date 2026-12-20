@@ -52,7 +52,7 @@ is_video = np.asarray(attrs["frames"], np.int64) > 1
 stored: dict[int, bytes] = {}
 plain = forebay.Plan(forebay.Dataset(primed), global_batch_size=16, shuffle=forebay.Shuffle.NONE,
                      last=forebay.Last.PARTIAL)
-for _, b in forebay.Pipeline(plain).raw_bytes("image", "video").to_numpy().epoch(0):
+for _, b in forebay.Pipeline(plain, forebay.Bytes("image", "video")).to_numpy().epoch(0):
     for row, im, vd in zip(b["row"].tolist(), b["image"], b["video"]):
         stored[row] = bytes(vd if is_video[row] else im)
 tmp = tempfile.mkdtemp(prefix="t2v_wan-")
@@ -75,7 +75,7 @@ def video_file(row: int) -> str:
 ours = L.buckets()
 theirs = tuple(sorted(((h, w) for w, h in sel.bucket_resolutions), key=lambda hw: (hw[1], hw[0])))
 r.check("bucket sizes are musubi's", ours == theirs, sizes=len(ours))
-mp = L.media_plan(primed, last=forebay.Last.PARTIAL)
+mp = L.pixel_pipeline(primed, last=forebay.Last.PARTIAL)._media
 keys = mp.keys()
 ref_bucket, ties = {}, []
 for row in range(n):
@@ -92,12 +92,11 @@ for row in range(n):
 agree = sum(1 for row in range(n) if keys[row][0]) - len(ties)
 squares = sum(w == h for _, w, h, _ in ties)
 near = max((g for *_, g in ties), default=0.0)
-r.check("each sample's bucket is musubi's, or a near tie of the two metrics", near < 0.03, agree=agree,
+r.check("each sample's bucket is musubi's (Buckets(metric=ASPECT)), or a near tie", near < 0.03, agree=agree,
         squares=squares, other_ties=len(ties) - squares, widest_gap=float(near))
 if ties:
-    r.gap(f"{len(ties)} samples sit between two buckets ({squares} exact squares): musubi takes the nearest in linear "
-          "w / h, forebay in log aspect (and a primed image's source aspect, which its resize rounds): "
-          "Buckets(metric=) at the API switch")
+    r.gap(f"{len(ties)} samples sit between two buckets ({squares} exact squares): a primed image's manifest keeps its "
+          "source size, whose aspect its resize rounds; musubi sizes the stored file")
 
 # Tiers
 tier_ok = 0

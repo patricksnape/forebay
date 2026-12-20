@@ -6,15 +6,23 @@ plan = forebay.Plan(
     forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0
 )
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
-    .image(column="mask")  # the masks, PNGs of labels 0 and 1
-    # three corners of each rectangle
-    .tensor("points", forebay.DType.FLOAT32, (3, 2))
+    forebay.Pipeline(
+        plan,
+        forebay.Image(),
+        # the masks, PNGs of labels 0 and 1
+        forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+        # three corners of each rectangle
+        forebay.Tensor(
+            "points",
+            dtype=forebay.DType.FLOAT32,
+            shape=(3, 2),
+            role=forebay.Role.POINTS,
+            belongs_to="image",
+        ),
+    )
     .transform(
         forebay.RandomResizedCrop(96, scale=(0.3, 1.0)),
         forebay.HFlip(),
-        targets={"mask": forebay.Role.MASK, "points": forebay.Role.POINTS},
     )
     .to_torch("cuda:0")
 )

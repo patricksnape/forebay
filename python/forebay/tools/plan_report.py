@@ -375,7 +375,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
         The metrics of each strategy, by name."""
     strategies = strategies or DEFAULT_STRATEGIES
     storage = storage or {}
-    first = pipe.plan_view(steps=1)
+    first = pipe._view(steps=1)
     n = first.epoch_samples
     batch = pipe.plan.local_batch_size
     spe = -(-n // batch)
@@ -383,7 +383,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
     rows: list[_Row] = []
     for name, ov in strategies.items():
         p = _apply(pipe, ov)
-        v = p.plan_view(steps=steps)
+        v = p._view(steps=steps)
         d = diversity(v, p._label_distribution())
         s = v.summary()
         e = v.estimate(decode_ms_per_sample=decode_ms_per_sample, decode_threads=decode_threads, **storage)
@@ -414,7 +414,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
         heat = tuple(h for h in dict.fromkeys(names) if h)
     epoch_steps = [spe] * epochs
     model = rows[0]["model"]
-    src = pipe.plan.source.uri
+    src = pipe.plan.dataset.uri
     best = max(rows, key=lambda r: r["sps"] if r["div"]["diversity"] >= 0.95 else -1)
     title = title or f"Sampling strategies for {src.rstrip('/').split('/')[-1]}"
     tiles = [("Images", f"{n:,}"), ("Labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
@@ -508,8 +508,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-ms", type=float, default=None)
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), global_batch_size=a.batch)).image().transform(
-        forebay.RandomResizedCrop(224), forebay.HFlip())
+    plan = forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), global_batch_size=a.batch)
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
     res = compare(pipe, epochs=a.epochs, out=a.out, storage=storage, decode_ms_per_sample=a.decode_ms,
                   decode_threads=a.decode_threads)

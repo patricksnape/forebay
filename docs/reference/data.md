@@ -189,30 +189,10 @@ A dataset is a directory with a manifest, which records where each sample is sto
     options:
       heading_level: 3
 
-## Divide videos into units
-
-By default, one sample of a video dataset is a clip from a whole video. Pass one of these as `Plan(units=)` to sample
-scenes, annotated spans or windows of equal length instead.
-
-::: forebay.Segments
-    options:
-      heading_level: 3
-
-::: forebay.UnitTable
-    options:
-      heading_level: 3
-
-::: forebay.Intervals
-    options:
-      heading_level: 3
-
-::: forebay.TimeWindows
-    options:
-      heading_level: 3
-
 ## Annotate rows
 
-Annotations add columns to a dataset without changing its data. Plans can filter and weight by them. See the
+Annotations add columns to a dataset without changing its data. Plans can filter and weight by them, and sample
+their spans and regions (`Clips(within=)`, `Rows(within=)`). See the
 [Annotations guide](../guides/annotations.md).
 
 ::: forebay.annotations.annotate

@@ -103,17 +103,17 @@ One change at a time, re-measured, checked for its tier.
   re-measured at +0.6%. Re-measure with the step before keeping. When it keeps the defaults, that is a result:
   report the rung as "defaults confirmed".
 - **Map stages on the training thread.** When `explain()` says "Map stages take N% of the loop's wait", the
-  stages after the lanes run on the training loop's thread. `forebay.tuning.Loader(prefetch=2)` runs them on
+  stages after the sources run on the training loop's thread. `forebay.tuning.Loader(prefetch=2)` runs them on
   helper threads, 2 batches ahead, with identical batches. GPU pipelines whose stages are all forebay's own
   (`.transform`, `.mixup`, `.mosaic`, ...) do this by default from forebay 0.1.0 (it took ImageNet-500 with
   RandAugment from 12.0k to 15.0k images/s with the step on an RTX 2060 SUPER; earlier releases ran them inline);
   a user `.map` stays inline unless you set `prefetch`, so check that the function is safe to run on another
   thread first. `forebay.tune` does not sweep `prefetch`: try 0, 2 and 4 by hand.
-- **Your own stages.** A `.python(fn)` stage is limited by the GIL, and `.map` by what it runs; `explain()` says
+- **Your own stages.** A `forebay.Python(fn)` source is limited by the GIL, and `.map` by what it runs; `explain()` says
   when. Move the work to a built-in op, `.transform`, or a Triton `.kernel` (same results, by construction or by a
   check against the old stage).
 - **A remote dataset: a local cache.** Over S3 or HTTP every epoch fetches the dataset again.
-  `forebay.tuning.IO(cache_mb=, cache_store=)` keeps the fetched items on disk, in RAM, or in files the tensor lane
+  `forebay.tuning.IO(cache_mb=, cache_store=)` keeps the fetched items on disk, in RAM, or in files `forebay.Tensor`
   reads straight into GPU memory (`forebay.CacheStore`); the plan decides what stays and fetches ahead into it, and
   the batches never change. `pipe.resources()` (before a run), `explain()` and `forebay.tune`'s report suggest a
   size and store; `tune` does not measure it, since it pays off from the second epoch. Ask before turning it on:
@@ -167,7 +167,7 @@ with `pipe.tradeoffs()` first.
   codec is then measured where it is read. Re-tune on the primed pipeline. It changes pixels (re-encode, and an area resize before
   the pipeline's own resize: about 2 levels and 37 dB for JPEG q95) and the sample sequence; check both
   (fidelity.md), matching rows with `forebay.source_rows(fast)`. Lossless FBZC (`codec=forebay.Codec.FBZC`, then
-  `.image(format=forebay.ImageFormat.FBZC)`) keeps pixels exact apart from the area resize and moves decode to the
+  `forebay.Image(format=forebay.ImageFormat.FBZC)`) keeps pixels exact apart from the area resize and moves decode to the
   GPU, at a larger size.
 - **`Plan(shuffle=forebay.Runs(k))`** reads `k` neighbouring rows per request; **`forebay.Blocks(b, w)`** reads
   blocks of `b` rows and mixes `w` of them per batch. Batches hold neighbours, so on data stored in class or video
@@ -178,7 +178,9 @@ with `pipe.tradeoffs()` first.
 - **Window plans** (`Plan(window=forebay.StorageWindow(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
   and serve several uses from one read, for oversampled data and rules over remote data. On data stored in a
   random order they read the fewest requests of any in-place plan: `StorageWindow(reuse=1, pool_mb=256, block_mb=8)`
-  ran ImageNet from S3 at 4x a global shuffle with the same batch mix.
+  ran ImageNet from S3 at 4x a global shuffle with the same batch mix. Every stored blob column sizes the
+  windows; when the dataset stores large columns the pipeline never reads, name the read ones with
+  `StorageWindow(columns=[...])`.
 - **Sweep the read shape on a slow store.** The sizes matter and `tradeoffs()` only ranks them (its rates ran 1.1
   to 2 times high over S3). Shortlist 3 or 4 candidates with it, then measure each with the training step, in
   interleaved rounds (benchmarking.md), next to its requests per sample (`pipe.stats()["io"]`) and its batch mix
@@ -186,7 +188,7 @@ with `pipe.tradeoffs()` first.
   blocks. `bench/io/read_shapes.py` in the forebay repository runs this whole sweep; on ImageNet over S3 with 20 ms
   it measured global 2.0k, runs 4.3 to 4.7k, `Blocks(64, 16)` 4.9k, windows 7.6 to 8.6k, and a primed copy read
   in blocks 10.0k samples/s (any `group_rows` from 16 to 256).
-- **Video clips aligned to keyframes** (`.video(..., align=forebay.Align.KEYFRAME)`) skip decoding up to a
+- **Video clips aligned to keyframes** (`Plan(units=forebay.Clips(..., align=forebay.Align.KEYFRAME))`) skip decoding up to a
   keyframe; clip starts move by up to one GOP (prime with a short GOP to make that small).
 
 ### When the ladder runs out

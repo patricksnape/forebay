@@ -24,7 +24,7 @@ def _plan(tmp_path: Path, seed: int = 0) -> forebay.Plan:
 def test_raw_bytes_alone_deliver_lists_of_bytes(tmp_path: Path) -> None:
     plan = _plan(tmp_path)
     seen: list[int] = []
-    for _, b in forebay.Pipeline(plan).raw_bytes("note").to_numpy().epoch(0):
+    for _, b in forebay.Pipeline(plan, forebay.Bytes("note")).to_numpy().epoch(0):
         assert isinstance(b["note"], list) and all(isinstance(v, bytes) for v in b["note"])
         assert b["note"] == [_note(int(r)) for r in b["row"]]
         seen += [int(r) for r in b["row"]]
@@ -38,7 +38,7 @@ def test_raw_bytes_come_with_the_tensor_lanes_samples(tmp_path: Path) -> None:
         b["note_len"] = np.asarray([len(v) for v in b["note"]])
         return b
 
-    pipe = forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (2,)).raw_bytes("note").map(lengths).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(2,)), forebay.Bytes("note")).map(lengths).to_numpy()
     for _, b in pipe.epoch(0):
         np.testing.assert_array_equal(b["x"][:, 0], b["row"])
         assert b["note"] == [_note(int(r)) for r in b["row"]]
@@ -49,6 +49,6 @@ def test_raw_bytes_come_with_the_tensor_lanes_samples(tmp_path: Path) -> None:
 def test_raw_bytes_names_are_checked(tmp_path: Path) -> None:
     plan = _plan(tmp_path)
     with pytest.raises(ValueError, match="at least one"):
-        forebay.Pipeline(plan).raw_bytes()
+        forebay.Pipeline(plan, forebay.Bytes())
     with pytest.raises(ValueError, match="'row' is a key forebay writes"):
-        forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (2,)).raw_bytes("row").to_numpy()
+        forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(2,)), forebay.Bytes("row")).to_numpy()

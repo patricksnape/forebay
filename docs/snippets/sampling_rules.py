@@ -9,25 +9,19 @@ window = forebay.StorageWindow(reuse=4, pool_mb=4, block_mb=1)
 
 
 def batches(
-    rule: forebay.Rule | None, batch: int = 16, steps: int = 3, **plan: Any
+    rule: forebay.Rule | None, batch: int = 16, steps: int = 3, **options: Any
 ) -> None:
     """Print the groups, origins and kinds in each of the first `steps` batches
     under `rule`."""
-    pipe = (
-        forebay.Pipeline(
-            forebay.Plan(
-                ds,
-                global_batch_size=batch,
-                seed=0,
-                rule=rule,
-                window=window,
-                **plan,
-            )
-        )
-        .image()
-        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=batch,
+        seed=0,
+        rule=rule,
+        window=window,
+        **options,
     )
-    v = pipe.plan_view(steps=steps, columns=["kind", "group", "origin"])
+    v = plan.view(steps=steps, columns=["kind", "group", "origin"])
     s = v.samples
     for t in range(steps):
         m = s["step"] == t

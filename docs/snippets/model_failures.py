@@ -20,9 +20,9 @@ def run(**limits: int) -> None:
         forebay.Pipeline(
             forebay.Plan(
                 forebay.Dataset("data/ds_bad"), global_batch_size=64, seed=0
-            )
+            ),
+            forebay.Image(),
         )
-        .image()
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_torch("cuda:0", **limits)
     )

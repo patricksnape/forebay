@@ -7,16 +7,15 @@ and 1 GPU or 8 see the same samples in the same order.
 | object | job | contract |
 |---|---|---|
 | [`forebay.Dataset`][forebay.Dataset] (or [`forebay.Pack`][forebay.Pack]) | says where the data is | a frozen description; constructing it reads nothing |
-| [`forebay.Plan`][forebay.Plan] | says what each step contains: which items, in what order | a frozen, pure function of its arguments that does no IO |
-| [`forebay.Pipeline`][forebay.Pipeline] | says how each step is produced and where it goes | immutable: every builder method returns a new pipeline |
+| [`forebay.Plan`][forebay.Plan] | says what each step contains: which samples, in what order, and which piece of which row each sample is | a frozen, pure function of its arguments that does no IO |
+| [`forebay.Pipeline`][forebay.Pipeline] | says how each step is produced and where it goes: the sources that read the plan's samples, the stages and the output | immutable: every builder method returns a new pipeline |
 
 ```python
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_torch("cuda:0")
 )
@@ -24,6 +23,27 @@ pipe = (
 
 The [first pipeline](../getting-started/first-pipeline.md) runs this end to end. This page says what
 each object guarantees and what you can build on it.
+
+## What a sample is
+
+By default a sample is one row of the dataset. `Plan(units=)` makes it a piece of a row instead, and the plan
+works out every piece from the dataset's manifest and media indexes alone:
+
+| `Plan(units=)` | one sample is |
+|---|---|
+| [`forebay.Rows()`][forebay.Rows] (default) | a row, or a region of one (`Rows(within=, crop=)`) |
+| [`forebay.Clips(...)`][forebay.Clips] | a window along a row's time axis: a clip of a video, or of frames stored as image rows |
+| [`forebay.Spans(...)`][forebay.Spans] | a window of a row's audio |
+| [`forebay.Boxes(...)`][forebay.Boxes] | a box of a row's volume |
+| [`forebay.TokenWindows(n)`][forebay.TokenWindows] | a window of the token stream, or whole documents packed into one |
+
+`Plan(batching=)` groups samples into batches: [`forebay.Buckets`][forebay.Buckets] of similar shapes or durations,
+or a [`forebay.Budget`][forebay.Budget] of audio seconds. Because both belong to the plan, `plan.samples(e)`,
+`plan.steps(e)` and [`plan.view()`][forebay.Plan.view] count and list every sample before any source exists.
+
+The sources given to `forebay.Pipeline(plan, *sources)` say what a column is and decode the piece of each row the
+plan names. A source that cannot read the plan's unit raises when the pipeline is built and names the `units=` it
+needs.
 
 ## The plan is a function
 
@@ -108,7 +128,7 @@ Three things can make the result differ from training:
 
 - CPU and GPU decoders can differ slightly, so ask the pipeline that you train with, output included.
 - A failed read moves the samples after it.
-- Your own `.map` and `.python` functions follow the plan only if they take their random numbers from
+- Your own `.map` and `forebay.Python` functions follow the plan only if they take their random numbers from
   [`forebay.random.Random`][forebay.random.Random].
 
 `item_at` and `batch_at` start the pipeline for a single batch. To look at many steps, iterate
@@ -174,15 +194,16 @@ On a data-parallel plan, a `PARTIAL` step's items fill the start of its global b
 unequal shares of the last step, and some may get an empty batch. To combine metrics, sum the per-rank
 counts rather than averaging per-rank means.
 
-Bucketed batches (image, video and audio buckets, and audio budgets) accept only `WRAP`, because a
-bucket's items wait for the bucket to fill.
+Bucketed batches (`Plan(batching=forebay.Buckets(...))`) accept only `WRAP`, because a bucket's items wait for
+the bucket to fill. An audio [`Budget`][forebay.Budget] takes `WRAP` or `PARTIAL`: with `PARTIAL` an epoch's
+leftover clips arrive as smaller batches.
 
 ```python
 --8<-- "snippets/model_epochs.py"
 ```
 
 ```text
-steps_per_epoch(0) = 3 ; epoch bounds: [(0, 3), (3, 6), (6, 8)]
+steps(0) = 3 ; epoch bounds: [(0, 3), (3, 6), (6, 8)]
 step 0 items per epoch: [100, 0]
 step 1 items per epoch: [100, 0]
 step 2 items per epoch: [56, 44]
@@ -195,8 +216,9 @@ forebay.Last.PARTIAL epoch bounds: [(0, 3), (3, 6)] batch sizes of epoch 0: [100
 
 | call | gives |
 |---|---|
-| [`pipe.epoch_bounds(e)`][forebay.Pipeline.epoch_bounds] | the `[first, end)` global steps of epoch `e` |
-| [`pipe.steps_per_epoch(e)`][forebay.Pipeline.steps_per_epoch] | the steps of epoch `e` (of epoch 0 for `len`) |
+| [`plan.epoch_bounds(e)`][forebay.Plan.epoch_bounds] | the `[first, end)` global steps of epoch `e` |
+| [`plan.steps(e)`][forebay.Plan.steps] | the steps of epoch `e` (of epoch 0 for `len`) |
+| [`plan.samples(e)`][forebay.Plan.samples] | the samples of epoch `e`, over every rank |
 | [`pipe.epoch(e)`][forebay.Pipeline.epoch] | iterates exactly those steps, then stops |
 | `for step, batch in pipe` | the continuous stream, forever |
 
@@ -205,19 +227,16 @@ forebay.Last.PARTIAL epoch bounds: [(0, 3), (3, 6)] batch sizes of epoch 0: [100
 plans, give epochs of different lengths ([Sampling and balance](sampling.md)). Ask for each epoch's bounds
 rather than assuming one length.
 
-!!! warning "Budget batching"
-    [`forebay.Budget`][forebay.Budget] sizes batches by a budget instead of a count. Under it,
-    `epoch_bounds` and `steps_per_epoch` count steps of the full `Plan.global_batch_size` size, not the
-    variable batches, so their counts are far too small. Count steps with `plan_view` instead
-    ([Sampling and balance](sampling.md#budget-batching)).
+Under a [`forebay.Budget`][forebay.Budget], which sizes batches by seconds of audio instead of a count, the counts
+follow the batches the budget packs ([Sampling and balance](sampling.md#budget-batching)).
 
 ## What a batch contains
 
 Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
-- **Decoded data**, such as `image`, from the lane that reads it.
+- **Decoded data**, such as `image`, from the source that reads it.
 - **Columns of the dataset.** `label` comes with images and video. Ask for others with
-  [`fields`][forebay.Pipeline.fields].
+  [`forebay.Fields`][forebay.Fields].
 - **Metadata**, such as `row`, the dataset row of each sample. Use it to look up your own tables.
 
 ```python
@@ -247,22 +266,21 @@ pipeline, without changing its position.
 
 **Columns keep their stored type**, so an int64 ID stays exact. Text columns arrive as codes, and
 `pipe.attributes().names[column]` holds the names. Codes number the sorted values, so they do not depend on the order of
-the rows. [`fields`][forebay.Pipeline.fields] describes how missing values arrive.
+the rows. [`forebay.Fields`][forebay.Fields] describes how missing values arrive.
 
 **Stages add or change entries.** `.transform` changes `image`, `.mixup` adds `target`, and `.heatmaps` adds `heatmap`.
 
 **Names that forebay writes are reserved.** A column or stage output with such a name is refused when the pipeline is
 built, and a `.map` function must not remove or replace these entries. [`forebay.keys`][forebay.keys] lists them all.
-Each lane writes:
+Each source writes:
 
-| lane | entries, besides `row`, `position`, `epoch` and `draw` |
+| source | entries, besides `row`, `position`, `epoch` and `draw` |
 |---|---|
-| `.image` | `image`, `label`, `crop`, `failures`, `skipped`. Depending on the options: `flip`, `unit`, `bucket`, `image_size` |
-| `.video` | `video`, `label`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced`. With [features](../guides/video.md#features-with-the-clip): `audio`, and each tensor with its `<name>_len` |
-| `.audio` | `audio`, `length`, `bucket`, `failures`, `replaced` |
-| `.tensor` | each column, `failures`. For ragged columns: `<name>_len` |
-| `.patches` | `image`, `label`, `class`, `centre`, `start`, `failures`, `replaced` |
-| `.python` | what your function returns |
+| `forebay.Image` | `image`, `label`, `crop`, `failures`, `skipped`. Depending on the plan and the transforms: `flip`, `unit`, `bucket`, `image_size` |
+| `forebay.Video` | `video`, `label`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced`. With `audio=`: `audio`; with a [`forebay.Tensor`](../guides/video.md#features-with-the-clip) beside it: each tensor with its `<name>_len` |
+| `forebay.Audio` | `audio`, `length`, `bucket`, `failures`, `replaced` |
+| `forebay.Tensor` | each column, `failures`. With `pad=`: `<name>_len`. Under `Boxes`: `class`, `centre`, `start`, `replaced` |
+| `forebay.Python` | what your function returns |
 
 ## Samples that cannot be read
 
@@ -290,13 +308,13 @@ The batch size stays the same in both cases that can occur:
 
 - **A sample that cannot be read or decoded is replaced** by another sample of its batch, and counted in
   `batch["failures"]`. The whole sample is replaced: its data, label, `row` and all other entries. In a pipeline with
-  several lanes, a sample that fails in one lane is replaced in all of them.
+  several sources, a sample that fails in one source is replaced in all of them.
 - **A row that the plan cannot read at all is skipped**, and the batch is filled from the samples after it. It is counted
   in `batch["skipped"]`, and moves the positions of later samples.
 
 The batch that exceeds a limit is not delivered. `state_dict()` still names its step, so a resumed run tries it again.
 
-In [`Pipeline.python`][forebay.Pipeline.python], an exception in your function stops the run, unless you pass
+In [`forebay.Python`][forebay.Python], an exception in your function stops the run, unless you pass
 `on_error=forebay.OnError.REPLACE`. The sample is then replaced and counted like any other failure.
 
 ### A step whose every sample failed
@@ -308,23 +326,25 @@ happens:
 - `FailedStep.DELIVER` delivers the step with its data set to zero. `row`, `label` and the other columns keep the values
   of the planned samples. The failures count towards `max_failures`. Use it when all ranks must run every step.
 
-The step keeps its number either way, and a checkpoint can be loaded under either setting. A step in which a `.python`
+The step keeps its number either way, and a checkpoint can be loaded under either setting. A step in which a `forebay.Python`
 function failed on every sample always raises.
 
-## Lanes, stages and outputs
+## Sources, stages and outputs
 
-A pipeline is built in three parts, normally in this order. Each part has one job, so you can swap the
+A pipeline is built in three parts, in this order. Each part has one job, so you can swap the
 output library or add a stage without touching how data is read.
 
-| part | what it does | methods |
+| part | what it does | API |
 |---|---|---|
-| **lane** | reads and decodes the plan's items into the batch's arrays, on native threads | [`.image`][forebay.Pipeline.image], [`.video`][forebay.Pipeline.video], [`.audio`][forebay.Pipeline.audio], [`.patches`][forebay.Pipeline.patches], [`.tensor`][forebay.Pipeline.tensor], [`.python`][forebay.Pipeline.python] |
-| **stages** | transform the whole batch, in the order you call them | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets], [`.map`][forebay.Pipeline.map] |
+| **sources** | read and decode the piece of each row the plan names into the batch's arrays, on native threads | `forebay.Pipeline(plan, *sources)`: [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio], [`Tokens`][forebay.Tokens], [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes], [`Python`][forebay.Python] |
+| **stages** | transform the whole batch, in the order you call them | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.map`][forebay.Pipeline.map] |
 | **output** | hands the batch to a library and sets the loader knobs | [`.to_torch`][forebay.Pipeline.to_torch], [`.to_jax`][forebay.Pipeline.to_jax], [`.to_dlpack`][forebay.Pipeline.to_dlpack], [`.to_numpy`][forebay.Pipeline.to_numpy] |
 
-A *lane* is the part that touches the dataset. It receives the plan's rows and returns decoded arrays.
-Calling `.image` again on another column adds a second image lane over the same plan, for a frame pair.
-Calling `.video` again on other columns adds more cameras in the same way. The lanes' batches are merged.
+A *source* is the part that touches the dataset. It says what a column is (an image, a video, audio, tokens, an
+array) and decodes the piece of each row the plan names. A second `forebay.Image` of another column reads a second
+image of the same samples, for a frame pair; a second `forebay.Video` reads another camera's clips at the same times.
+A column that follows an image's geometry, such as a mask or keypoints, says so on its source:
+`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`. The sources' batches are merged.
 
 A *stage* never touches storage. It takes the batch dict and returns one, usually on the GPU and on the
 whole batch at once: each augmentation is a fused kernel, not a Python call per sample. `.map` is the
@@ -333,7 +353,7 @@ escape hatch, and your function receives the batch dict.
 The *output* picks the array library. Everything before it is the same for every output.
 
 !!! note "One plan, one dataset"
-    A pipeline's lanes share the plan, so they read the same items in the same order. If your sample is a
+    A pipeline's sources share the plan, so they read the same samples in the same order. If your sample is a
     pair or a group drawn from different tables, make it one dataset with several columns
     ([Getting data in](../guides/ingest.md)). Do not keep several pipelines in step by hand.
 
@@ -344,9 +364,9 @@ them. Five settings size this work:
 
 | setting | default | meaning |
 |---|---|---|
-| `loader.threads` | this process's share of the cores | decode threads per lane |
+| `loader.threads` | this process's share of the cores | decode threads per source |
 | `loader.lookahead` | 4 | how many batches ahead to start reading |
-| `loader.max_batches_out` | 4 | how many finished batches a lane may hold |
+| `loader.max_batches_out` | 4 | how many finished batches a source may hold |
 | `loader.prefetch` | 2, or 0 with Python stages that hold the GIL | how many batches to collect and pass through `.map` ahead of the loop |
 | `io.io_limit` | 16 | how many reads run at once |
 
@@ -360,7 +380,7 @@ The CPU never waits for the GPU when a batch is handed over, so your loop can ke
 ```
 
 ```text
-checksum 993.812
+checksum 995.537
 {'steps': 8, 'samples': 512} True
 ```
 

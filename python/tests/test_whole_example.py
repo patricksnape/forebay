@@ -79,8 +79,8 @@ def _image_pipe(ds: str, device: str, world: int = 1, rank: int = 0, batch: int 
                 tuning: forebay.Tuning | None = None, last: forebay.Last = forebay.Last.WRAP) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch * world, seed=4, world_size=world, rank=rank,
                         last=last)
-    p = (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
-         .fields("uid", "hist"))
+    p = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid", "hist"))
+         .transform(forebay.RandomResizedCrop(8), forebay.HFlip()))
     return p.to_numpy(tuning=tuning) if device == "cpu" else p.to_torch("cuda:0", tuning=tuning)
 
 
@@ -117,7 +117,7 @@ def _check_examples(b: dict[str, Any]) -> int:
 def test_a_failed_image_is_replaced_with_its_whole_example(images: str, device: str) -> None:
     pipe = _image_pipe(images, device)
     got = _epoch(pipe)
-    assert len(got) == pipe.steps_per_epoch(0) == ROWS // 6
+    assert len(got) == pipe.plan.steps(0) == ROWS // 6
     assert sum(_check_examples(b) for _, b in got) == len(BAD)  # (each failed example counted once)
     # Every replaced slot names the example it holds: positions repeat only where a slot was replaced.
     for _, b in got:
@@ -153,8 +153,8 @@ def test_a_checkpoint_after_failures_resumes_the_same_batches_on_two_ranks(image
             for k in ("row", "position", "draw", "uid", "image", "failures"):
                 np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]), err_msg=k)
     # Both ranks deliver the same number of steps, failures or not.
-    assert (_image_pipe(images, device, 2, 0, batch=3).steps_per_epoch(0)
-            == _image_pipe(images, device, 2, 1, batch=3).steps_per_epoch(0) == len(_epoch(
+    assert (_image_pipe(images, device, 2, 0, batch=3).plan.steps(0)
+            == _image_pipe(images, device, 2, 1, batch=3).plan.steps(0) == len(_epoch(
                 _image_pipe(images, device, 2, 1, batch=3))))
 
 
@@ -170,7 +170,7 @@ def test_a_step_whose_every_example_failed_raises(images: str) -> None:
     # Only the bad rows, in batches of two: every example of each step fails, and nothing can replace it.
     plan = forebay.Plan(forebay.Dataset(images), global_batch_size=2, seed=0, rows=list(BAD),
                         shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((8, 8))).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
     with pytest.raises(RuntimeError, match="every example of step 0 failed"):
         next(iter(pipe))
 
@@ -184,8 +184,7 @@ def test_images_and_tensors_replace_an_example_in_every_lane(tmp_path: Path, ima
             "t": [np.full((5 if i == 7 else 2, 3), i, np.float32) for i in range(ROWS)]}
     writer.write(str(tmp_path / "ds"), schema, [rows])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=6, seed=4)
-    p = (forebay.Pipeline(plan).image().transform(forebay.Resize((8, 8)))
-         .tensor("t", DType.FLOAT32, (2, 3), ragged=True))
+    p = forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("t", pad=2)).transform(forebay.Resize((8, 8)))
     pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
     failures = 0
     for _, b in _epoch(pipe):
@@ -215,8 +214,8 @@ def tensors(tmp_path_factory: pytest.TempPathFactory) -> str:
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_row_any_of_whose_tensors_failed_is_replaced_whole_and_counted_once(tensors: str, device: str) -> None:
     plan = forebay.Plan(forebay.Dataset(tensors), global_batch_size=8, seed=1)
-    p = (forebay.Pipeline(plan).tensor("a", DType.FLOAT32, (2, 3)).tensor("b", DType.INT16, (3, 2), ragged=True)
-         .tensor("c", DType.INT16, (3, 2), ragged=True))  # (b and c both fail on the same rows)
+    p = forebay.Pipeline(plan, forebay.Tensor("a"), forebay.Tensor("b", pad=3),
+                         forebay.Tensor("c", pad=3))  # (b and c both fail on the same rows)
     pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
     failures = 0
     for _, b in _epoch(pipe):
@@ -281,7 +280,8 @@ def test_a_dropped_pipeline_with_work_in_flight_exits(images: str) -> None:
     r = _subprocess(f"""
         import forebay
         plan = forebay.Plan(forebay.Dataset({images!r}), global_batch_size=6, seed=4)
-        pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((8, 8))).fields("uid").to_numpy()
+        pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid")).transform(forebay.Resize((8, 8)))
+                .to_numpy())
         gen = pipe.steps()
         next(gen)
         print("ok")
@@ -308,7 +308,7 @@ def test_a_window_plan_rejects_an_arena_below_its_working_set(blocks: str, arena
         plan = forebay.Plan(forebay.Dataset({blocks!r}), global_batch_size=4, seed=0,
                             window=forebay.StorageWindow(pool_mb=8, block_mb=4))
         tuning = forebay.Tuning(io=forebay.tuning.IO(read_arena_mb={arena_mb}))
-        pipe = forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (512, 1024)).to_numpy(tuning=tuning)
+        pipe = forebay.Pipeline(plan, forebay.Tensor("t")).to_numpy(tuning=tuning)
         try:
             print(len(list(pipe.epoch(0))), "steps")
         except RuntimeError as e:
@@ -321,24 +321,51 @@ def test_a_window_plan_rejects_an_arena_below_its_working_set(blocks: str, arena
         assert "refused:" in r.stdout and "read_arena_mb" in r.stdout and "at least 56" in r.stdout, r.stdout
 
 
-def test_a_clip_with_a_failed_frame_is_replaced_whole(images: str) -> None:
+#: Frames whose image is corrupt, in the `frames` dataset.
+BAD_FRAMES = (3, 10)
+
+
+@pytest.fixture(scope="module")
+def frames(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """ROWS frames stored as image rows, 4 per track (`track` i // 4), each a solid 12 x 16 PNG (row i is 10 * i
+    grey) with a box over the whole frame, a label (i % 3), an int64 uid (2**53 + i) and a list `hist` (`_hist`);
+    the images of BAD_FRAMES are garbage."""
+    import io
+
+    def png(i: int) -> bytes:
+        buf = io.BytesIO()
+        Image.fromarray(np.full((12, 16, 3), 10 * i, np.uint8)).save(buf, format="PNG")
+        return buf.getvalue()
+
+    d = tmp_path_factory.mktemp("frames")
+    schema = {"image": writer.Blob(), "label": np.int64, "uid": np.int64, "hist": writer.List(np.int64),
+              "track": np.int64, "box_x0": np.int64, "box_y0": np.int64, "box_x1": np.int64, "box_y1": np.int64}
+    writer.write(str(d), schema, [{
+        "image": [b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4 if i in BAD_FRAMES else png(i) for i in range(ROWS)],
+        "label": [i % 3 for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)],
+        "hist": [_hist(i) for i in range(ROWS)], "track": [i // 4 for i in range(ROWS)],
+        "box_x0": [0] * ROWS, "box_y0": [0] * ROWS, "box_x1": [16] * ROWS, "box_y1": [12] * ROWS}])
+    return str(d)
+
+
+def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
     """A clip is one example: a clip that shows a failed frame takes another clip of its batch, every frame, with
     its rows, unit, crops, position, draw key and fields."""
-    # Units of 4 rows; the units at 0 and 7 show a bad row (3; 10), the others none.
-    units = forebay.ClipUnits(first=[0, 5, 7, 11, 18, 20], rows=[4] * 6, box=[(0, 0, 16, 12)] * 6)
-    plan = forebay.Plan(forebay.Dataset(images), global_batch_size=3, seed=1)
-    pipe = (forebay.Pipeline(plan).image(clips=forebay.Clips(4, units)).transform(forebay.Resize((8, 8)))
-            .fields("uid", "hist").to_numpy())
+    # Frames stored as rows, tracks of 4 rows; the tracks 0 and 2 show a bad row (3; 10), the others none.
+    plan = forebay.Plan(forebay.Dataset(frames), global_batch_size=3, seed=1,
+                        units=forebay.Clips(frames=4, group="track", crop="box"))
+    pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid", "hist")).transform(forebay.Resize((8, 8)))
+            .to_numpy())
     got = _epoch(pipe)
-    assert len(got) == pipe.steps_per_epoch(0) == 2
+    assert len(got) == pipe.plan.steps(0) == 2
     failures = 0
     for _, b in got:
         rows = np.asarray(b["row"])
         assert rows.shape == (3, 4)
         for c in range(3):
-            assert not np.isin(rows[c], BAD).any(), f"a clip with a failed frame was delivered: {rows[c]}"
+            assert not np.isin(rows[c], BAD_FRAMES).any(), f"a clip with a failed frame was delivered: {rows[c]}"
             assert rows[c].tolist() == list(range(rows[c][0], rows[c][0] + 4))  # (one clip's frames)
-            assert units.first.index(int(rows[c][0])) == int(b["unit"][c])
+            assert int(rows[c][0]) // 4 == int(b["unit"][c])
             for f in range(4):
                 assert (b["image"][c, f] == 10 * rows[c, f]).all()
         np.testing.assert_array_equal(np.asarray(b["uid"]), 2**53 + rows)
@@ -377,10 +404,10 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def _video_steps(ds: str, device: str, fail: list[int], cameras: bool = False) -> list[tuple[int, dict[str, Any]]]:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=3, seed=3)
-    p = forebay.Pipeline(plan).video(frames=2)
-    p = (p.video(frames=2, column="side") if cameras else p.audio(rate=8000, seconds=0.25))
-    p = p.fields("uid", "hist")
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=3, seed=3, units=forebay.Clips(frames=2))
+    fields = forebay.Fields("uid", "hist")
+    p = (forebay.Pipeline(plan, forebay.Video(), forebay.Video("side"), fields) if cameras else
+         forebay.Pipeline(plan, forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25)), fields))
     pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
     forebay._forebay.inject_failures(decode_rows=fail)
     try:
@@ -474,16 +501,21 @@ def volumes(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(d / "vols")
 
 
-#: The audio and patch pipelines of the replacement tests: (fixture, pipeline from a plan).
-REPLACING: dict[str, Any] = {
-    "audio": lambda p: forebay.Pipeline(p).audio(rate=8000).fields("uid", "hist"),
-    "audio-window": lambda p: forebay.Pipeline(p).audio(rate=8000, seconds=0.25).fields("uid", "hist"),
-    "audio-budget": lambda p: (forebay.Pipeline(p).audio(rate=8000, max_seconds=2.0, buckets=(0.5,),
-                                                         budget=forebay.Budget(seconds=4.0, flush_epochs=True))
-                               .fields("uid", "hist")),
-    "patches": lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=2, decompress=forebay.Decompress.CPU),
-    "patches-gpu": lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=2,
-                                                         decompress=forebay.Decompress.GPU),
+def _boxes(decompress: forebay.Decompress) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    units = forebay.Boxes(size=(8, 8, 8), per_row=2, centre=forebay.Foreground("label", fraction=0.5))
+    return {"units": units}, (forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=decompress),
+                              forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))
+
+
+_AUDIO = (forebay.Audio(rate=8000), forebay.Fields("uid", "hist"))
+#: The audio and patch pipelines of the replacement tests: (the plan's options, the pipeline's sources).
+REPLACING: dict[str, tuple[dict[str, Any], tuple[Any, ...]]] = {
+    "audio": ({}, _AUDIO),
+    "audio-window": ({"units": forebay.Spans(seconds=0.25)}, _AUDIO),
+    "audio-budget": ({"units": forebay.Spans(max_seconds=2.0), "batching": forebay.Budget(seconds=4.0, buckets=(0.5,)),
+                      "last": forebay.Last.PARTIAL}, _AUDIO),
+    "patches": _boxes(forebay.Decompress.CPU),
+    "patches-gpu": _boxes(forebay.Decompress.GPU),
 }
 
 
@@ -491,9 +523,10 @@ def _replacing(sounds: tuple[str, str], volumes: str, name: str, failed: bool, d
                rank: int = 0, batch: int = 4, last: forebay.Last = forebay.Last.WRAP,
                shuffle: forebay.Shuffle = forebay.Shuffle.GLOBAL) -> forebay.Pipeline:
     ds = volumes if name.startswith("patches") else sounds[failed]
+    options, sources = REPLACING[name]
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch * world, seed=5, world_size=world, rank=rank,
-                        last=last, shuffle=shuffle)
-    p = REPLACING[name](plan)
+                        **{"last": last, "shuffle": shuffle, **options})
+    p = forebay.Pipeline(plan, *sources)
     return p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
 
 
@@ -615,7 +648,7 @@ def test_an_audio_step_whose_reads_all_failed_raises_in_step_order(sounds: tuple
     """A step whose every read failed raises when the consumer reaches it, after the steps before it (which are read
     ahead together with it), naming its reads' error; a step with one failed read replaces that clip."""
     plan = forebay.Plan(forebay.Dataset(sounds[0]), global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE)
-    p = forebay.Pipeline(plan).audio(rate=8000)
+    p = forebay.Pipeline(plan, forebay.Audio(rate=8000))
     seen: list[tuple[int, list[int]]] = []
     forebay._forebay.inject_failures(io_rows=[3, 6, 7])
     try:

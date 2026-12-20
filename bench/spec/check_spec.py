@@ -1,5 +1,5 @@
 """The sampling spec end to end on ImageNet val: annotations (paths, a CSV, derived), where /
-weights / rules over them, plan_view columns, delivered fields. python bench/spec/check_spec.py URI"""
+weights / rules over them, Plan.view columns, delivered fields. python bench/spec/check_spec.py URI"""
 import os
 import shutil
 import sys
@@ -33,8 +33,8 @@ assert (attrs["wnid"] >= 0).all() and len(attrs.names["superclass"]) == 20
 # 2. where + Balance + PerBatch over the annotations.
 plan = fb.Plan(ds, global_batch_size=64, where="split == 'train' and quality > 0.2",
                weights=fb.Balance("superclass"), rule=fb.PerBatch("superclass", k=4))
-pipe = fb.Pipeline(plan).image().transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8))).fields("superclass", "quality")
-view = pipe.plan_view(steps=300, columns=("superclass", "quality", "split"))
+pipe = fb.Pipeline(plan, fb.Image(), fb.Fields("superclass", "quality")).transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
+view = pipe.plan.view(steps=300, columns=("superclass", "quality", "split"))
 sm = view.samples
 train = attrs.names["split"].index("train")
 assert (sm["split"] == train).all() and (sm["quality"] > 0.2).all(), "where violated"
@@ -63,8 +63,8 @@ for name, w, check in [
     ("Mixture(split, repeat heldout x3)", fb.Mixture("split", repeat={"heldout": 3}),
      lambda v: (v.samples["split"] != train).mean()),
 ]:
-    p = fb.Pipeline(fb.Plan(ds, global_batch_size=64, weights=w)).image().transform(fb.RandomResizedCrop(224), fb.HFlip())
-    v = p.plan_view(steps=700, columns=("split",))
+    p = fb.Pipeline(fb.Plan(ds, global_batch_size=64, weights=w), fb.Image()).transform(fb.RandomResizedCrop(224), fb.HFlip())
+    v = p.plan.view(steps=700, columns=("split",))
     print(f"{name}: heldout share {check(v):.3f}; epoch rows {v.epoch_samples}")
 
 # 5. RepeatFactor over a rare-class tag set.
@@ -73,6 +73,6 @@ rare = rng.random(len(keys)) < 0.01
 ann.from_table({"path": keys, "objects": [("rare,common" if r else "common") for r in rare]}, on="path",
                columns={"objects": fb.annotations.Tags()})
 ann.commit()
-p = fb.Pipeline(fb.Plan(ds, global_batch_size=64, weights=fb.RepeatFactor("objects", thresh=0.1))).image().transform(fb.RandomResizedCrop(224), fb.HFlip())
-v = p.plan_view(steps=200)
+p = fb.Pipeline(fb.Plan(ds, global_batch_size=64, weights=fb.RepeatFactor("objects", thresh=0.1)), fb.Image()).transform(fb.RandomResizedCrop(224), fb.HFlip())
+v = p.plan.view(steps=200)
 print(f"RepeatFactor(objects, 0.1): rare-tag rows {100 * rare[v.samples['row']].mean():.1f}% of samples (stored: {100 * rare.mean():.1f}%)")

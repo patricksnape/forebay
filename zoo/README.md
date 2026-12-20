@@ -26,15 +26,15 @@ entries need the packages in `requirements-llm.txt`, in an environment of their 
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
 | medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
-| video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
+| video_multiview | mmaction2 5 clips x 3 crops | Clips(per_row=, align=EVEN, views=ThreeCrop) |
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
 | sd_kohya | kohya sd-scripts buckets / repeats / captions | Resize(fit=forebay.Fit.COVER); partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
-| landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
+| landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, face regions (Rows(within=, crop=)); edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
-| lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
+| lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, neighbour rows (RowOffsets), clips anchored in an episode (Clips(at=, clamp=)), several video columns (cameras) |
 | s2v_talkverse | TalkVerse VideoDatasetWithContextDynamicReso | aspect buckets with per-video crop boxes, clip audio in sync with the frames, whole-row text embedding with the clip |
-| t2v_wan | musubi-tuner Wan dataset (BucketSelector, load_video, head clips) | joint image + video batches per (frames, height, width) key (frame-count tiers, per-key batch sizes); cached latents whose shape varies with the key; media plan private until the API switch (open) |
+| t2v_wan | musubi-tuner Wan dataset (BucketSelector, load_video, head clips) | joint image + video batches per (frames, height, width) key (frame-count tiers, per-key batch sizes); cached latents whose shape varies with the key |
 | av2_cbgs | mmdet3d CBGS | Balance(multi=forebay.Multi.SUM); sweep point clouds open |
 | ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
 | detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |

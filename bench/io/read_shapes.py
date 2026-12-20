@@ -53,7 +53,7 @@ def make_step():
 
 
 def pipeline(ds, **plan_kw):
-    return (forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0, **plan_kw)).image()
+    return (forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0, **plan_kw), forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD)))
 
 
@@ -69,7 +69,7 @@ def io_numbers(pipe, samples: int) -> tuple[float, float]:
 
 
 def batch_mix(pipe, steps: int = 20) -> float:
-    s = pipe.plan_view(steps=steps, columns=("label",)).samples
+    s = pipe.plan.view(steps=steps, columns=("label",)).samples
     lab, st = np.asarray(s["label"]), np.asarray(s["step"])
     return float(np.mean([np.bincount(lab[st == j]).max() / (st == j).sum() for j in range(steps)]))
 

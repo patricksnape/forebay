@@ -1,7 +1,7 @@
 """LVIS detection sampling: detectron2 RepeatFactorTrainingSampler + AspectRatioGroupedDataset vs
 forebay RepeatFactor("cats") + Homogeneous("orient"). Compares repeat factors (exact), expected
 uses per image (forebay's plan vs r), the share of samples by LVIS frequency class (rare / common /
-frequent) and per category, orientation homogeneity, and lane == plan_view.
+frequent) and per category, orientation homogeneity, and lane == plan.view().
 python zoo/detection_lvis/check.py LVIS_INDEX [LVIS_V1_VAL_JSON] DATASET (from prepare.py)"""
 import json
 import os
@@ -32,8 +32,8 @@ ref, rf = reference.batches(cats, land, B, EPOCHS)
 fb_rf = RepeatFactor("cats", thresh=0.001).factors(attrs, np.ones(attrs.rows, bool))
 r.check("repeat factors == detectron2's", np.allclose(fb_rf, rf), max_abs=float(np.abs(fb_rf - rf).max()),
         mean=float(rf.mean()))
-steps = pipe.epoch_bounds(EPOCHS - 1)[1]  # the first EPOCHS epochs, exactly
-v = pipe.plan_view(steps=int(steps))
+steps = pipe.plan.epoch_bounds(EPOCHS - 1)[1]  # the first EPOCHS epochs, exactly
+v = pipe.plan.view(steps=int(steps))
 rows = v.samples["row"]
 uses = np.bincount(rows, minlength=len(cats)) / EPOCHS
 ref_uses = np.bincount(np.concatenate(ref), minlength=len(cats)) / EPOCHS
@@ -71,7 +71,7 @@ for i, (_, b) in enumerate(it):
     if i == 3:
         break
 it.close()
-r.check("lane rows == plan_view rows", got == rows[: 4 * B].reshape(4, B).tolist())
+r.check("lane rows == plan.view() rows", got == rows[: 4 * B].reshape(4, B).tolist())
 # detectron2's train input: ResizeShortestEdge((640..800 step 32), max_size 1333, "choice") + flip, the
 # batch padded to its largest image rounded up to 32 (ImageList.from_tensors(size_divisibility=32)).
 SHORT = tuple(range(640, 801, 32))
@@ -100,7 +100,7 @@ from forebay.tools._manifest import read_rows  # noqa: E402
 mrows = read_rows(os.path.join(uri, "_forebay"), None)
 objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_path()).read("objects.arrow"))).read_all()
 opaths = objs.column(objs.column_names[0]).to_pylist()
-src_obj = mrows.column("image.object").to_numpy()
+src_obj = np.asarray(mrows["image.object"])
 it = iter(tp.to_torch("cuda:0"))
 for k, (_, b) in enumerate(it):
     x, sz = b["image"], b["image_size"].numpy()

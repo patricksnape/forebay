@@ -1,6 +1,6 @@
 """Metric learning (P x K batches): pytorch-metric-learning MPerClassSampler vs forebay
 Balance + PerBatch. Compares batch structure (P classes x m rows, distinct rows), class frequency
-(equal for every class), per-sample usage and the delivered rows (lane == plan_view).
+(equal for every class), per-sample usage and the delivered rows (lane == plan.view()).
 python zoo/metric_learning/check.py IMAGE_LANCE (labels: the dataset's `label` column)"""
 import os
 import sys
@@ -18,12 +18,12 @@ import reference  # noqa: E402
 uri = sys.argv[1]
 M, B = 4, 64
 r = Report("metric_learning")
-labels = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=B)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()["label"], np.int64)
+labels = np.asarray(forebay.attributes(forebay.Dataset(uri))["label"], np.int64)
 C = len(np.unique(labels))
 ref = reference.batches(labels, M, B, seed=0)
 E = len(ref)
 pipe = forebay_loader.pipeline(uri, M, B, E, seed=0)
-view = pipe.plan_view(steps=E)
+view = pipe.plan.view(steps=E)
 rows = view.samples["row"].reshape(E, B)
 
 
@@ -41,7 +41,8 @@ def structure(batches):
 ok_ref, dup_ref = structure(ref)
 ok_fb, dup_fb = structure(rows)
 r.check("reference batches are P x m", ok_ref == 1.0, share=ok_ref)
-r.check("forebay batches are P x m", ok_fb >= 0.99, share=ok_fb, well_formed=float(view.steps["well_formed"].mean()))
+r.check("forebay batches are P x m", ok_fb >= 0.99, share=ok_fb,
+        well_formed=float(pipe.view(steps=E).steps["well_formed"].mean()))
 # The reference rotates endlessly (no windows); forebay composes within resident windows and
 # completes groups from other resident rows: a residue at window boundaries / the epoch's end.
 r.check("repeated rows within batches (< 0.5% of uses)", dup_fb <= dup_ref + 0.005 * E * B,
@@ -62,7 +63,7 @@ def usage_cv(rs):
     return float(np.mean(cv))
 r.check("per-sample usage spread (coefficient of variation) comparable", usage_cv(rows) < usage_cv(np.concatenate(ref)) + 0.5,
         forebay=usage_cv(rows), reference=usage_cv(np.concatenate(ref)))
-# The lane delivers plan_view's rows.
+# The lane delivers plan.view()'s rows.
 it = iter(pipe.to_torch("cuda:0"))
 got = []
 for i, (_, b) in enumerate(it):
@@ -70,5 +71,5 @@ for i, (_, b) in enumerate(it):
     if i == 4:
         break
 it.close()
-r.check("lane rows == plan_view rows", got == rows[:5].tolist())
+r.check("lane rows == plan.view() rows", got == rows[:5].tolist())
 r.done()

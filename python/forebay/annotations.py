@@ -38,7 +38,7 @@ the manifest versions that held them.
 
 Kinds: `Category` (values -> int codes, names kept), `Numeric` (float64), `Tags` (several categories per
 row, e.g. the classes in an image), `Intervals` (time ranges in seconds with their own attributes;
-stored separately, used by `units=Intervals(...)`). Sets are Arrow tables, read and written without extra
+stored separately, used by `Clips(within=)`; regions of images, used by `Rows(within=)`). Sets are Arrow tables, read and written without extra
 dependencies; `from_table` reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
 """
 from __future__ import annotations
@@ -291,7 +291,8 @@ class Annotator:
         return self
 
     def from_table(self, table: TableLike, on: str, columns: Mapping[str, ColumnKind] | None = None,
-                   start: str | None = None, end: str | None = None, match: Match = Match.EXACT) -> Self:
+                   start: str | None = None, end: str | None = None, match: Match = Match.EXACT,
+                   box: str | None = None) -> Self:
         """Add columns from a table, such as a CSV file, matched to the dataset's rows by a key.
 
         ```python
@@ -300,8 +301,10 @@ class Annotator:
         ann.from_table("actions.csv", on="video", start="t0", end="t1")
         ```
 
-        With `start` and `end`, each row of the table annotates a span of a video or recording. Sample the spans with
-        `Plan(units=forebay.Intervals(name))`.
+        With `start` and `end`, each row of the table annotates a span of a video or recording: sample the spans with
+        `Plan(units=forebay.Clips(within=name))`. With `box`, each row of the table annotates a region of an image,
+        the box in its columns `<box>_x0`, `<box>_y0`, `<box>_x1`, `<box>_y1` (source pixels): sample the regions
+        with `Plan(units=forebay.Rows(within=name, crop=box))`.
 
         Args:
             table: A `.csv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas DataFrame or a dict of lists.
@@ -311,12 +314,14 @@ class Annotator:
             start: The column with the start of each span, in seconds.
             end: The column with the end of each span, in seconds.
             match: How to compare keys. `Match.BASENAME` compares only file names.
+            box: The name of the box of each region (a set of regions, not spans).
 
         Returns:
             This annotator.
 
         Raises:
-            ValueError: `on` is not a column, a column is added twice, or only one of `start` and `end` is given.
+            ValueError: `on` is not a column, a column is added twice, only one of `start` and `end` is given, `box`
+                is combined with them, or a box column is missing.
             TypeError: `match` is not a `forebay.options.Match`, or the table has an unsupported type."""
         t = _read_table(table)
         if on not in t:
@@ -326,6 +331,20 @@ class Annotator:
             print(f"forebay.annotations.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
         skip = {on, start, end}
         cols: Mapping[str, ColumnKind] = columns or {c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip}
+        if box is not None:
+            from forebay.units import box_columns
+
+            if start is not None or end is not None:
+                raise ValueError("from_table: a region set (box=) has no start= or end=")
+            missing = [c for c in box_columns(box) if c not in t]
+            if missing:
+                raise ValueError(f"from_table(box={box!r}): the table has no column {missing[0]!r}")
+            for c, k in cols.items():
+                self.interval_kinds[c] = _kind_of(k)
+            for i, r in enumerate(rows):
+                if r >= 0:  # (a region: a span of no time)
+                    self.intervals.append((int(r), 0.0, 0.0, {c: t[c][i] for c in cols}))
+            return self
         if start is not None or end is not None:
             if start is None or end is None:
                 raise ValueError("intervals need both start= and end=")
@@ -783,7 +802,7 @@ def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
     ```
 
     Annotations are columns stored next to the dataset, whose data does not change. Plans can filter and weight by
-    them, and `Pipeline.fields` delivers them. See [Annotations](../guides/annotations.md).
+    them, and `Fields` delivers them. See [Annotations](../guides/annotations.md).
 
     Args:
         ds: The dataset or pack.

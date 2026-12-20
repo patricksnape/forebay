@@ -1,5 +1,5 @@
-"""Decode lanes (`Pipeline.lane(forebay.Decoder(...))`): the registry, the point-cloud and npy decoders, ragged and
-nullable outputs, whole-example failure, ranks, threads and resume."""
+"""Decode lanes (`forebay.Tensor(column)`, `forebay.Tensor(column, decoder=forebay.Decoder(...))`): the registry,
+the point-cloud and npy decoders, ragged and nullable outputs, whole-example failure, ranks, threads and resume."""
 from __future__ import annotations
 
 import io
@@ -44,10 +44,11 @@ def npy(a: np.ndarray) -> bytes:
 
 @pytest.fixture(scope="module")
 def clouds(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """Row r: `cloud` (r % 4 points with intensities), `raw` (the same bytes) and label r."""
     d = tmp_path_factory.mktemp("clouds") / "ds"
-    writer.write(str(d), {"cloud": writer.Blob(), "label": np.int64},
-                 [{"cloud": [ply(cloud(r), np.full(r % 4, r / 10)) for r in range(ROWS)],
-                   "label": list(range(ROWS))}])
+    data = [ply(cloud(r), np.full(r % 4, r / 10)) for r in range(ROWS)]
+    writer.write(str(d), {"cloud": writer.Blob(), "raw": writer.Blob(), "label": np.int64},
+                 [{"cloud": data, "raw": list(data), "label": list(range(ROWS))}])
     return str(d)
 
 
@@ -64,8 +65,8 @@ def _pipe(ds: str, batch: int = 4, last: forebay.Last = forebay.Last.PARTIAL, wo
           intensity: bool = True, tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch * world, seed=5, last=last, world_size=world,
                         rank=rank)
-    dec = forebay.Decoder("pointcloud", column="cloud", options={"intensity": intensity})
-    return forebay.Pipeline(plan).lane(dec).fields("label").to_numpy(tuning=tuning)
+    dec = forebay.Decoder("pointcloud", options={"intensity": intensity})
+    return forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=dec), forebay.Fields("label")).to_numpy(tuning=tuning)
 
 
 def _check_clouds(b: dict[str, Any]) -> None:
@@ -83,12 +84,12 @@ def test_the_registry_lists_its_decoders_and_refuses_unknown_names_and_options()
     names = forebay.Decoder.available()
     assert {"npy", "pointcloud"} <= set(names)
     with pytest.raises(ValueError, match=r'no decoder named "nope" in this build \(decoders: npy, image_tiles, pointcloud'):
-        forebay.Decoder("nope", column="c").outputs()
+        forebay.Decoder("nope").outputs()
     with pytest.raises(ValueError, match='unknown option "colour"'):
-        forebay.Decoder("pointcloud", column="c", options={"colour": True}).outputs()
+        forebay.Decoder("pointcloud", options={"colour": True}).outputs()
     with pytest.raises(ValueError, match="not a bool"):
-        forebay.Decoder("pointcloud", column="c", options={"intensity": 3}).outputs()
-    out = forebay.Decoder("pointcloud", column="c").outputs()
+        forebay.Decoder("pointcloud", options={"intensity": 3}).outputs()
+    out = forebay.Decoder("pointcloud").outputs()
     assert [(o.name, o.dtype, o.ragged, o.shape, o.nullable) for o in out] == [
         ("points", forebay.DType.FLOAT32, True, (3,), False)]
 
@@ -102,7 +103,7 @@ def test_clouds_arrive_ragged_by_row_and_match_their_declarations(clouds: str) -
         _check_clouds(b)
         seen += np.asarray(b["row"]).tolist()
     assert sorted(seen) == list(range(ROWS))
-    assert "lane('pointcloud', 'cloud')" in repr(pipe)
+    assert "Tensor(column='cloud'" in repr(pipe) and "Decoder(name='pointcloud'" in repr(pipe)
 
 
 def test_item_at_cuts_a_sample_by_its_offsets(clouds: str) -> None:
@@ -129,7 +130,7 @@ def test_a_corrupt_cloud_is_replaced_whole_and_counted(corrupt: str) -> None:
 def test_a_step_whose_every_cloud_is_corrupt_fails(tmp_path: Path) -> None:
     writer.write(str(tmp_path / "ds"), {"cloud": writer.Blob()}, [{"cloud": [b"x", b"y"]}])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
-    pipe = forebay.Pipeline(plan).lane(forebay.Decoder("pointcloud", column="cloud")).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))).to_numpy()
     with pytest.raises(RuntimeError, match="every example of step 0 failed"):
         next(iter(pipe.epoch(0)))
 
@@ -160,8 +161,7 @@ def test_indexed_npy_files_decode_ragged_and_a_missing_file_is_null(tmp_path: Pa
     paths: list[str | None] = [None if r == 3 else _npy_file(tmp_path / f"{r}.npy", a) for r, a in enumerate(arrays)]
     ix = forebay.index.table(str(tmp_path / "ds"), {"emb": paths}, files={"emb": forebay.index.File()})
     plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
-    dec = forebay.Decoder("npy", column="emb")
-    pipe = forebay.Pipeline(plan).lane(dec).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Tensor("emb")).to_numpy()
     b = pipe.batch_at(0)
     assert validate(pipe._outputs(), b) == []
     rows, off = np.asarray(b["row"]), np.asarray(b[offsets_of("emb")])
@@ -170,7 +170,7 @@ def test_indexed_npy_files_decode_ragged_and_a_missing_file_is_null(tmp_path: Pa
         np.testing.assert_array_equal(b["emb"][off[i]:off[i + 1]], want)  # (exact past 2**53)
     np.testing.assert_array_equal(b[is_null_of("emb")], (rows == 3) | (rows == 0))  # (row 0: no rows, no bytes)
     with pytest.raises(ValueError, match=r'unknown option "dtype"'):
-        forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb", options={"dtype": "int64"}))
+        forebay.Pipeline(plan, forebay.Tensor("emb", decoder=forebay.Decoder("npy", options={"dtype": "int64"})))
 
 
 def test_npy_refuses_opaque_bytes_and_counts_a_part_row_corrupt(tmp_path: Path) -> None:
@@ -178,7 +178,9 @@ def test_npy_refuses_opaque_bytes_and_counts_a_part_row_corrupt(tmp_path: Path) 
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "opaque")), global_batch_size=1, seed=0)
     with pytest.raises(ValueError, match=r'column "emb" has no kind: index its .npy files with forebay.index.files or '
                                          r'forebay.index.table'):
-        forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
+        forebay.Pipeline(plan, forebay.Tensor("emb", decoder=forebay.Decoder("npy")))
+    with pytest.raises(ValueError, match=r"forebay.Tensor\('emb'\): the column records no dtype and shape"):
+        forebay.Pipeline(plan, forebay.Tensor("emb"))
     rows = [np.full((1 + r % 3, 2), r, np.float32).tobytes() for r in range(8)]
     rows[5] = rows[5][:-4]  # (not whole rows)
     kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 2))
@@ -186,7 +188,7 @@ def test_npy_refuses_opaque_bytes_and_counts_a_part_row_corrupt(tmp_path: Path) 
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "rows")), global_batch_size=8, seed=0,
                         shuffle=forebay.Shuffle.NONE)
     with pytest.warns(RuntimeWarning, match="failed to read or decode"):
-        _, b = next(iter(forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb")).to_numpy()))
+        _, b = next(iter(forebay.Pipeline(plan, forebay.Tensor("emb")).to_numpy()))
     assert b["failures"] == 1
     off = np.asarray(b[offsets_of("emb")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
@@ -218,7 +220,7 @@ def test_indexed_npy_files_hold_exactly_their_data_as_ragged_rows(tmp_path: Path
     assert forebay.kinds.kinds(ix.dataset)["emb"] == forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32,
                                                                        shape=(None, 4))
     plan = forebay.Plan(ix.dataset, global_batch_size=5, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).raw_bytes("emb").to_numpy().epoch(0)))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Bytes("emb")).to_numpy().epoch(0)))
     assert b["emb"] == [a.tobytes() for a in arrays]
 
 
@@ -258,10 +260,10 @@ def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> No
     data = [np.full((2048,), r, np.float32) for r in range(256)]
     writer.write(str(tmp_path / "ds"), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None,))}, [{"emb": data}])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=16, seed=0)
-    dec = forebay.Decoder("npy", column="emb")
     got = {}
     for kb in (None, 4096):
-        p = forebay.Pipeline(plan).lane(dec).tuned(forebay.Tuning(io=forebay.tuning.IO(coalesce_kb=kb))).to_numpy()
+        tuning = forebay.Tuning(io=forebay.tuning.IO(coalesce_kb=kb))
+        p = forebay.Pipeline(plan, forebay.Tensor("emb")).tuned(tuning).to_numpy()
         rows = [int(r) for _, b in p.epoch(0) for r in np.asarray(b["row"])]
         assert sorted(rows) == list(range(256))
         got[kb] = _io(p.stats()["io"][0])
@@ -273,20 +275,22 @@ def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> No
 
 def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=0)
-    dec = forebay.Decoder("pointcloud", column="cloud")
+    clouds_ = forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))
     with pytest.raises(ValueError, match="a pipeline has one of them"):
-        forebay.Pipeline(plan).lane(dec).python(lambda s: s)
+        forebay.Pipeline(plan, clouds_, forebay.Python(lambda s: s))
     with pytest.raises(ValueError, match="a pipeline has one of them"):
-        forebay.Pipeline(plan).python(lambda s: s).lane(dec)
-    # (the decoded column's stored bytes beside it: two decode lanes on the same rows, one join)
-    both = forebay.Pipeline(plan).lane(dec).raw_bytes("cloud").to_numpy().batch_at(0)
-    alone = forebay.Pipeline(plan).raw_bytes("cloud").to_numpy().batch_at(0)
+        forebay.Pipeline(plan, forebay.Python(lambda s: s), clouds_)
+    # (a copy of the decoded column's stored bytes beside it: two decode lanes on the same rows, one join)
+    both = forebay.Pipeline(plan, clouds_, forebay.Bytes("raw")).to_numpy().batch_at(0)
+    alone = forebay.Pipeline(plan, forebay.Bytes("raw")).to_numpy().batch_at(0)
     np.testing.assert_array_equal(both["row"], alone["row"])
-    assert both["cloud"] == alone["cloud"] and all(len(x) > 0 for x in both["cloud"])
-    with pytest.raises(TypeError, match="a forebay.Decoder"):
-        forebay.Pipeline(plan).lane("pointcloud")  # type: ignore[arg-type]
+    assert both["raw"] == alone["raw"] and all(len(x) > 0 for x in both["raw"])
+    with pytest.raises(ValueError, match="both read column 'cloud'"):
+        forebay.Pipeline(plan, clouds_, forebay.Bytes("cloud"))
+    with pytest.raises(TypeError, match=r"Tensor\(decoder=\)"):
+        forebay.Tensor("cloud", decoder="pointcloud")  # type: ignore[arg-type]
     # (fields first: the decode lane takes over the rows lane that fields alone run on)
-    b = forebay.Pipeline(plan).fields("label").lane(dec).to_numpy().batch_at(0)
+    b = forebay.Pipeline(plan, forebay.Fields("label"), clouds_).to_numpy().batch_at(0)
     np.testing.assert_array_equal(b["label"], b["row"])
 
 
@@ -315,7 +319,7 @@ def test_two_ranks_split_each_step_and_resume_on_another_layout(clouds: str) -> 
 @gpu
 def test_clouds_arrive_on_the_gpu(clouds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=5)
-    pipe = forebay.Pipeline(plan).lane(forebay.Decoder("pointcloud", column="cloud")).to_torch("cuda:0")
+    pipe = forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))).to_torch("cuda:0")
     b = pipe.batch_at(0)
     assert b["points"].is_cuda and b[offsets_of("points")].is_cuda
     host = {k: (v.cpu().numpy() if hasattr(v, "cpu") else v) for k, v in b.items()}
@@ -340,14 +344,15 @@ def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: 
     kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 64))
     writer.write(str(tmp_path / "rows"), {"emb": writer.Blob()}, [{"emb": rows}], kinds={"emb": kind})
     tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb, lookahead=6))
-    for ds, dec in ((str(tmp_path / "rows"), forebay.Decoder("npy", column="emb")),
-                    (corrupt, forebay.Decoder("pointcloud", column="cloud"))):
+    for ds, col, dec in ((str(tmp_path / "rows"), "emb", forebay.Decoder("npy")),
+                         (corrupt, "cloud", forebay.Decoder("pointcloud"))):
         plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=3)
-        cpu = [_host(b) for _, b in forebay.Pipeline(plan).lane(dec).to_numpy().epoch(0)]
-        keys = [key for o in dec.outputs(forebay.kinds.kinds(ds).get(dec.column))
+        src = forebay.Tensor(col) if dec.name == "npy" else forebay.Tensor(col, decoder=dec)
+        cpu = [_host(b) for _, b in forebay.Pipeline(plan, src).to_numpy().epoch(0)]
+        keys = [key for o in dec.outputs(forebay.kinds.kinds(ds).get(col))
                 for key in (o.name, offsets_of(o.name), length_of(o.name), is_null_of(o.name))]
         got = []
-        for _, b in forebay.Pipeline(plan).lane(dec).to_torch("cuda:0", tuning=tuning).epoch(0):
+        for _, b in forebay.Pipeline(plan, src).to_torch("cuda:0", tuning=tuning).epoch(0):
             assert all(b[k].is_cuda for k in keys if k in b)
             got.append(_host(b))
         assert len(got) == len(cpu)
@@ -369,7 +374,7 @@ def test_a_gpu_decode_lane_closes_mid_stream(tmp_path: Path, pinned_mb: float | 
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "rows")), global_batch_size=16, seed=1)
     tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb))
     for _ in range(2):
-        it = forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb")).to_torch("cuda:0", tuning=tuning).steps()
+        it = forebay.Pipeline(plan, forebay.Tensor("emb")).to_torch("cuda:0", tuning=tuning).steps()
         for _ in range(3):
             _, b = next(it)
             off = b[offsets_of("emb")].cpu().numpy()

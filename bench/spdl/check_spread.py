@@ -29,10 +29,12 @@ def spdl_clip(path):
     return t[idx], idx.tolist(), n
 
 
-rows = list(range(N))
-plan = fb.Plan(ds, global_batch_size=8, shuffle=fb.Shuffle.NONE,
-               units=fb.UnitTable(video=tuple(rows), start=(0.0,) * N, end=(SEC,) * N))
-pipe = fb.Pipeline(plan).video(frames=T, spread=SEC).transform(fb.Resize((H, H))).to_torch("cuda:0")
+sys.path.insert(0, __import__("os").path.dirname(__file__))
+from video_classification_forebay import first_seconds  # noqa: E402
+
+plan = fb.Plan(ds, global_batch_size=8, shuffle=fb.Shuffle.NONE, rows=list(range(N)),
+               units=fb.Clips(frames=T, spread=SEC, within=first_seconds(ds, SEC)))
+pipe = fb.Pipeline(plan, fb.Video()).transform(fb.Resize((H, H))).to_torch("cuda:0")
 same = 0
 diffs = []
 for k, (_, b) in enumerate(pipe):

@@ -54,11 +54,8 @@ def jitter(
     return batch
 
 
-pipe = (
-    forebay.Pipeline(plan)
-    .tensor("scan", forebay.DType.FLOAT32, (16, 16))
-    .fields("label")
-    .map(jitter)
-)
+pipe = forebay.Pipeline(
+    plan, forebay.Tensor("scan"), forebay.Fields("label")
+).map(jitter)
 step, batch = next(iter(pipe.to_numpy()))
 print(batch["scan"].shape, batch["label"].tolist())

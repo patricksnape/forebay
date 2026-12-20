@@ -53,12 +53,11 @@ def get(sample: dict[str, Any]) -> dict[str, Any]:
     return {"img": np.asarray(img), "label": sample["label"]}
 
 
-pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=32, seed=0))
-    .fields("label")  # the attributes the sample dict carries
-    .python(get, columns=["image"], device="cuda:0")
-    .tuned(forebay.Tuning(python=forebay.tuning.Python(threads=4)))
-)
+pipe = forebay.Pipeline(
+    forebay.Plan(ds, global_batch_size=32, seed=0),
+    forebay.Fields("label"),  # the attributes the sample dict carries
+    forebay.Python(get, columns=["image"], device="cuda:0"),
+).tuned(forebay.Tuning(python=forebay.tuning.Python(threads=4)))
 step, batch = next(iter(pipe))
 print(
     "forebay:",

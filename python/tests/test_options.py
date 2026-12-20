@@ -19,26 +19,26 @@ def _rejects(fn, hint):
 
 
 def test_strings_are_rejected_with_the_member_to_pass():
-    p = fb.Pipeline(fb.Plan(_UNREAD))
+    plan = fb.Plan(_UNREAD)
+    clips = fb.Plan(_UNREAD, units=fb.Clips(frames=8))
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="global"), "forebay.Shuffle.GLOBAL")
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="runs:64"), "forebay.Runs(64)")
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="block:8,64"), "forebay.Blocks(8, 64)")
     _rejects(lambda: fb.Plan(_UNREAD, rule="distinct"), "forebay.Rule")
-    _rejects(lambda: p.image().transform(fb.Resize((224, 224), fit="contain")), "forebay.Fit.CONTAIN")
-    _rejects(lambda: p.image(jpeg="hardware").transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.Jpeg.HARDWARE")
-    _rejects(lambda: p.image(resize_on="cpu").transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.ResizeOn.CPU")
-    _rejects(lambda: p.image(format="fbzc").transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.ImageFormat.FBZC")
-    _rejects(lambda: p.image(decompress="gpu").transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.Decompress.GPU")
-    _rejects(lambda: p.image().transform(fb.RandomResizedCrop(224, interpolation="bicubic"), fb.HFlip()), "forebay.Interpolation.BICUBIC")
-    _rejects(lambda: p.video(decode="hybrid").transform(fb.Resize((224, 224))), "forebay.VideoDecode.HYBRID")
-    _rejects(lambda: p.video(align="keyframe").transform(fb.Resize((224, 224))), "forebay.Align.KEYFRAME")
-    _rejects(lambda: p.video(short="skip").transform(fb.Resize((224, 224))), "forebay.Short.SKIP")
-    _rejects(lambda: p.video().transform(fb.Resize((224, 224), fit="contain")), "forebay.Fit.CONTAIN")
-    _rejects(lambda: p.video(crop="units").transform(fb.Resize((224, 224))), "forebay.VideoCrop.UNITS")
-    _rejects(lambda: p.python(lambda s: s, on_error="replace"), "forebay.OnError.REPLACE")
-    _rejects(lambda: p.python(lambda s: s, blobs="bytes"), "forebay.Blobs.BYTES")
-    _rejects(lambda: p.patches(decompress="cpu"), "forebay.Decompress.CPU")
-    _rejects(lambda: p.tensor("x", "float32"), "forebay.DType.FLOAT32")
+    _rejects(lambda: fb.Pipeline(plan, fb.Image()).transform(fb.Resize((224, 224), fit="contain")), "forebay.Fit.CONTAIN")
+    _rejects(lambda: fb.Pipeline(plan, fb.Image(jpeg="hardware")).transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.Jpeg.HARDWARE")
+    _rejects(lambda: fb.Pipeline(plan, fb.Image(resize_on="cpu")).transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.ResizeOn.CPU")
+    _rejects(lambda: fb.Pipeline(plan, fb.Image(format="fbzc")).transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.ImageFormat.FBZC")
+    _rejects(lambda: fb.Pipeline(plan, fb.Image(decompress="gpu")).transform(fb.RandomResizedCrop(224), fb.HFlip()), "forebay.Decompress.GPU")
+    _rejects(lambda: fb.Pipeline(plan, fb.Image()).transform(fb.RandomResizedCrop(224, interpolation="bicubic"), fb.HFlip()), "forebay.Interpolation.BICUBIC")
+    _rejects(lambda: fb.Video(decode="hybrid"), "forebay.VideoDecode.HYBRID")
+    _rejects(lambda: fb.Clips(align="keyframe"), "forebay.Align.KEYFRAME")
+    _rejects(lambda: fb.Clips(short="skip"), "forebay.Short.SKIP")
+    _rejects(lambda: fb.Pipeline(clips, fb.Video()).transform(fb.Resize((224, 224), fit="contain")), "forebay.Fit.CONTAIN")
+    _rejects(lambda: fb.Python(lambda s: s, on_error="replace"), "forebay.OnError.REPLACE")
+    _rejects(lambda: fb.Python(lambda s: s, blobs="bytes"), "forebay.Blobs.BYTES")
+    _rejects(lambda: fb.Tensor("image", decompress="cpu"), "forebay.Decompress.CPU")
+    _rejects(lambda: fb.Tensor("x", dtype="float32"), "forebay.DType.FLOAT32")
     _rejects(lambda: fb.RandomErasing(mode="pixel"), "forebay.EraseMode.PIXEL")
     _rejects(lambda: fb.RandomNoise(dist="normal"), "forebay.Dist.NORMAL")
     _rejects(lambda: fb.RandomAffine(dist="normal"), "forebay.Dist.NORMAL")
@@ -64,7 +64,7 @@ def test_subsets_are_checked():
     with pytest.raises(ValueError, match="forebay.SourceKind.MANIFEST"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
     with pytest.raises(ValueError, match="needs resize_on=forebay.ResizeOn.GPU"):
-        fb.Pipeline(fb.Plan(_UNREAD)).image(jpeg=fb.Jpeg.GPU, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(224), fb.HFlip())
+        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg=fb.Jpeg.GPU, resize_on=fb.ResizeOn.CPU)).transform(fb.RandomResizedCrop(224), fb.HFlip())
 
 
 def test_wire_names_round_trip():
@@ -83,7 +83,7 @@ def test_dtypes_from_libraries():
     assert fb.In("x", np.dtype("int64")).dtype is fb.DType.INT64
     torch = pytest.importorskip("torch")
     assert fb.Out("y", torch.bfloat16, (1,)).dtype is fb.DType.BFLOAT16
-    assert fb.Pipeline(fb.Plan(_UNREAD)).tensor("x", torch.float16)._tensors[0][1] is fb.DType.FLOAT16
+    assert fb.Tensor("x", dtype=torch.float16).dtype is fb.DType.FLOAT16
 
 
 def test_rules_over_labels_or_attributes():
@@ -109,7 +109,7 @@ def test_structured_specs_not_strings_or_tuples():
     assert fb.kernel.Kernel("m:f", {}, (), name=fb.kernel.Name("warp", "src")).variant({"src": "float32"}) == "warp_f32"
 
     def geometry(*ops):
-        return _lane_geometry(fb.Pipeline(fb.Plan(_UNREAD)).image().transform(*ops)._image)
+        return _lane_geometry(fb.Pipeline(fb.Plan(_UNREAD), fb.Image()).transform(*ops)._image)
     # Resize(256) is the short side (torchvision Resize(256) + CenterCrop(224)), not a squash to 256 x 224
     assert geometry(fb.Resize(256), fb.CenterCrop(224)) == ShortSide(256, (224, 224))
     assert geometry(fb.Resize((256, 320)), fb.CenterCrop(224)) == Squash((256, 320), (224, 224))

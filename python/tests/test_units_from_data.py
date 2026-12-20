@@ -1,5 +1,6 @@
-"""Units from data (`forebay._units`): spans of an annotation set (`within=`), crop boxes (`crop=`), evenly placed
-clips (`Placement.EVEN`) and spatial views (`views=`), compiled from the manifest into the units the engines read.
+"""Units from data: spans of an annotation set (`within=`), crop boxes (`crop=`), evenly placed clips
+(`Align.EVEN`) and spatial views (`views=`) of `forebay.Clips` and `forebay.Rows`, compiled from the manifest into the
+units the engines read (`forebay._units`).
 
 Each compiled unit table is checked against an independent reference: the zoo entry's own construction in plain
 Python (faces_star's face tracks with boxes, s2v_talkverse's usable spans, landmarks_rwsa's one-frame face boxes) or
@@ -17,6 +18,7 @@ from PIL import Image
 
 import forebay
 from forebay import _units
+from forebay.clips import ClipUnits, FrameClips
 
 FPS = 10
 #: (frames, width, height) of each video.
@@ -41,7 +43,7 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
     out = str(d / "ds")
     forebay.index.table(out, {"media": paths, "source": paths}, files={"media": forebay.index.File()})
     ann = forebay.annotations.annotate(forebay.Dataset(out), "tracks")
-    cols = _units.box_columns("box")
+    cols = forebay.units.box_columns("box")
     ann.from_table({"path": [paths[v] for v, *_ in TRACKS], "t0": [a for _, a, _, _ in TRACKS],
                     "t1": [b for _, _, b, _ in TRACKS],
                     **{c: [bx[k] for *_, bx in TRACKS] for k, c in enumerate(cols)}},
@@ -56,9 +58,18 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
     return out
 
 
-def _batches(units: forebay.UnitTable, ds: str, **video: Any) -> list[dict[str, Any]]:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=2, seed=4, units=units)
-    pipe = forebay.Pipeline(plan).video(frames=4, decode=forebay.VideoDecode.CPU, **video) \
+def _batches(clips: forebay.Clips, ds: str) -> list[dict[str, Any]]:
+    """The batches of a public pipeline over `clips`."""
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=2, seed=4, units=clips)
+    pipe = forebay.Pipeline(plan, forebay.Video(decode=forebay.VideoDecode.CPU)) \
+        .transform(forebay.Resize((16, 16))).to_numpy()
+    return [{k: np.asarray(v) for k, v in b.items() if hasattr(v, "shape")} for _, b in pipe.epoch(0)]
+
+
+def _reference(units: forebay._UnitTable, ds: str, **video: Any) -> list[dict[str, Any]]:
+    """The batches of the video engine reading a hand-built unit table."""
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=2, seed=4, units=forebay.Clips(frames=4))
+    pipe = forebay.Pipeline(plan, _units=units)._add_video(frames=4, decode=forebay.VideoDecode.CPU, **video) \
         .transform(forebay.Resize((16, 16))).to_numpy()
     return [{k: np.asarray(v) for k, v in b.items() if hasattr(v, "shape")} for _, b in pipe.epoch(0)]
 
@@ -73,19 +84,21 @@ def _same(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> None:
 
 def test_tracks_with_boxes_are_faces_stars_unit_table(videos: str) -> None:
     """faces_star: one unit per face track, cropped to its box, as its hand-built UnitTable."""
-    got = _units.unit_table(forebay.Dataset(videos), _units.Clips(4, within="tracks", crop="box"))
-    ref = forebay.UnitTable(video=tuple(v for v, *_ in TRACKS), start=tuple(a for _, a, _, _ in TRACKS),
-                            end=tuple(b for _, _, b, _ in TRACKS), box=tuple(bx for *_, bx in TRACKS))
+    clips = forebay.Clips(4, within="tracks", crop="box", jitter=(0.1, 0.05))
+    got = _units.unit_table(forebay.Dataset(videos), clips)
+    ref = forebay._UnitTable(video=tuple(v for v, *_ in TRACKS), start=tuple(a for _, a, _, _ in TRACKS),
+                             end=tuple(b for _, _, b, _ in TRACKS), box=tuple(bx for *_, bx in TRACKS))
     assert got == ref
-    _same(_batches(got, videos, crop=forebay.VideoCrop.UNITS, crop_jitter=(0.1, 0.05)),
-          _batches(ref, videos, crop=forebay.VideoCrop.UNITS, crop_jitter=(0.1, 0.05)))
+    _same(_batches(clips, videos),
+          _reference(ref, videos, crop=forebay._VideoCrop.UNITS, crop_jitter=(0.1, 0.05)))
 
 
 def test_usable_spans_are_s2v_talkverses_unit_table(videos: str) -> None:
     """s2v_talkverse: clips start within each video's usable span; short videos are left out."""
-    got = _units.unit_table(forebay.Dataset(videos), _units.Clips(25, within="usable"))
+    got = _units.unit_table(forebay.Dataset(videos), forebay.Clips(25, within="usable", per_row=1,
+                                                                   align=forebay.Align.RANDOM))
     keep = [i for i, (n, _, _) in enumerate(VIDEOS) if n - 25 - 5 >= 0]
-    ref = forebay.UnitTable(video=tuple(keep), start=(0.0,) * len(keep),
+    ref = forebay._UnitTable(video=tuple(keep), start=(0.0,) * len(keep),
                             end=tuple((VIDEOS[i][0] - 5) / FPS for i in keep))
     assert got == ref
 
@@ -115,33 +128,36 @@ def _mmaction(n: int, w: int, h: int, clips: int, frames: int, stride: int, shor
     return out
 
 
-@pytest.mark.parametrize("views", [_units.ThreeCrop(32), _units.CentreCrop(32)])
+@pytest.mark.parametrize("views", [forebay.ThreeCrop(32), forebay.CentreCrop(32)])
 def test_even_clips_and_views_are_mmaction_test_sampling(videos: str, views: Any) -> None:
     """video_multiview: per_row clips at the centres of equal parts, each cut into views, as mmaction2 samples them
-    at test time; `UnitTable.multiview` gives the same units."""
+    at test time."""
     ds = forebay.Dataset(videos)
-    got = _units.unit_table(ds, _units.Clips(4, stride=2, per_row=3, placement=_units.Placement.EVEN, views=views))
-    crops = 3 if isinstance(views, _units.ThreeCrop) else 1
+    clips = forebay.Clips(4, stride=2, per_row=3, align=forebay.Align.EVEN, views=views)
+    got = _units.unit_table(ds, clips)
+    crops = 3 if isinstance(views, forebay.ThreeCrop) else 1
     ref = [(i, *u) for i, (n, w, h) in enumerate(VIDEOS) for u in _mmaction(n, w, h, 3, 4, 2, 32, crops)]
     assert got.video == tuple(r[0] for r in ref)
     np.testing.assert_allclose(got.start, [r[1] for r in ref], rtol=0, atol=1e-9)
     np.testing.assert_allclose(got.end, [r[2] for r in ref], rtol=0, atol=1e-9)
     assert got.box is not None
     np.testing.assert_allclose(np.asarray(got.box), np.asarray([r[3] for r in ref]), rtol=0, atol=1e-9)
-    assert forebay.UnitTable.multiview(ds, clips=3, crops=crops, frames=4, stride=2, short=32) == got
+    plan = forebay.Plan(ds, global_batch_size=3 * crops, shuffle=forebay.Shuffle.NONE, units=clips)
+    assert plan.samples(0) == len(ref)
+    assert plan.view(steps=1).samples["row"].tolist() == [r[0] for r in ref[:3 * crops]]
 
 
 def test_clips_refuse_a_crop_and_views_together() -> None:
     with pytest.raises(ValueError, match="not both"):
-        _units.Clips(4, crop="box", views=_units.ThreeCrop(32))
+        forebay.Clips(4, crop="box", views=forebay.ThreeCrop(32))
 
 
 def test_a_missing_set_or_box_is_named(videos: str) -> None:
     ds = forebay.Dataset(videos)
     with pytest.raises(ValueError, match="no annotation set of spans of that name"):
-        _units.unit_table(ds, _units.Clips(4, within="nope"))
+        forebay.Plan(ds, units=forebay.Clips(4, within="nope", per_row=2)).samples()
     with pytest.raises(ValueError, match="has no column 'face_x0'"):
-        _units.unit_table(ds, _units.Clips(4, within="tracks", crop="face"))
+        forebay.Plan(ds, units=forebay.Clips(4, within="tracks", crop="face")).samples()
 
 
 #: landmarks_rwsa's faces: (image row, box), several per image.
@@ -160,40 +176,42 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
     out = str(d / "ds")
     forebay.index.table(out, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
     ann = forebay.annotations.annotate(forebay.Dataset(out), "faces")
-    cols = _units.box_columns("box")
-    ann.from_table({"path": [paths[r] for r, _ in FACES], "t0": [0.0] * len(FACES), "t1": [1.0] * len(FACES),
-                    **{c: [bx[k] for _, bx in FACES] for k, c in enumerate(cols)}},
-                   on="path", start="t0", end="t1", columns={c: forebay.annotations.Numeric() for c in cols})
+    cols = forebay.units.box_columns("box")
+    ann.from_table({"path": [paths[r] for r, _ in FACES], **{c: [bx[k] for _, bx in FACES] for k, c in enumerate(cols)}},
+                   on="path", box="box", columns={c: forebay.annotations.Numeric() for c in cols})
     ann.commit()
     return out
 
 
 def test_face_boxes_are_landmarks_rwsas_one_frame_clips(images: str) -> None:
-    """landmarks_rwsa: one sample per face box of an image row, decoded as a one-frame clip of the box."""
-    got = _units.clip_units(forebay.Dataset(images), _units.Rows(within="faces", crop="box"))
-    ref = forebay.ClipUnits(first=[r for r, _ in FACES], rows=[1] * len(FACES), box=[bx for _, bx in FACES])
+    """landmarks_rwsa: one sample per face box of an image row (a region set), decoded as the box alone."""
+    rows = forebay.Rows(within="faces", crop="box")
+    got = _units.clip_units(forebay.Dataset(images), rows)
+    ref = ClipUnits(first=[r for r, _ in FACES], rows=[1] * len(FACES), box=[bx for _, bx in FACES])
     assert got == ref
-
-    def run(units: forebay.ClipUnits) -> list[dict[str, Any]]:
-        plan = forebay.Plan(forebay.Dataset(images), global_batch_size=2, seed=1)
-        pipe = forebay.Pipeline(plan).image(clips=forebay.Clips(1, units)).transform(forebay.Resize((8, 8)))
-        return [{k: np.asarray(v) for k, v in b.items() if hasattr(v, "shape")} for _, b in pipe.to_numpy().epoch(0)]
-
-    _same(run(got), run(ref))
+    plan = forebay.Plan(forebay.Dataset(images), global_batch_size=2, seed=1, units=rows)
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8)))
+    public = [{k: np.asarray(v) for k, v in b.items() if hasattr(v, "shape")} for _, b in pipe.to_numpy().epoch(0)]
+    plan = forebay.Plan(forebay.Dataset(images), global_batch_size=2, seed=1)
+    pipe = forebay.Pipeline(plan)._add_image(clips=FrameClips(1, ref)).transform(forebay.Resize((8, 8)))
+    clips = [{k: np.asarray(v) for k, v in b.items() if hasattr(v, "shape")} for _, b in pipe.to_numpy().epoch(0)]
+    for b in clips:  # (one-frame clips: the frame axis is the rows' samples')
+        b["image"], b["crop"], b["row"] = b["image"][:, 0], b["crop"][:, 0], b["row"][:, 0]
+    _same(public, clips)
 
 
 def test_rows_need_a_crop(images: str) -> None:
-    with pytest.raises(ValueError, match="need crop="):
-        _units.clip_units(forebay.Dataset(images), _units.Rows(within="faces"))
+    with pytest.raises(ValueError, match="give crop= too"):
+        forebay.Rows(within="faces")
 
 
 def test_a_box_column_of_the_dataset_crops_each_row(images: str, tmp_path: Path) -> None:
     """Without within=, the box is the dataset's own columns: one unit per row."""
     paths = [str(Path(images).parent / f"{r}.png") for r in range(3)]
     out = str(tmp_path / "ds")
-    cols = _units.box_columns("box")
+    cols = forebay.units.box_columns("box")
     forebay.index.table(out, {"image": paths, **{c: [float(k + r) for r in range(3)] for k, c in enumerate(cols)}},
                         files={"image": forebay.index.File()})
-    got = _units.clip_units(forebay.Dataset(out), _units.Rows(crop="box"))
-    assert got == forebay.ClipUnits(first=[0, 1, 2], rows=[1, 1, 1],
+    got = _units.clip_units(forebay.Dataset(out), forebay.Rows(crop="box"))
+    assert got == ClipUnits(first=[0, 1, 2], rows=[1, 1, 1],
                                     box=[(float(r), r + 1.0, r + 2.0, r + 3.0) for r in range(3)])

@@ -125,7 +125,7 @@ sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-c
 | cinic10_lance as-is / primed | 57,809 / 59,873 | 7.2 / 5.8 | 5 / 44% | | 0.2 | per-batch host work at B 64 (the loop waits 89%) |
 | flickr8k_clip as-is / primed | 8,229 / 10,681 | 15.7 / 3.0 | 5 / 7% | | 0.5 / 0.6 | the cores (full-size JPEG) / the consumer's text stage |
 | flow_raft as-is / primed | 968 / 1,439 | 13.6 / 8.7 | 75 / 91% | | 7.9 / 8.9 | CPU PNG, then the GPU (augment, warp) / the GPU |
-| medical_monai plain / window | 2,224 / 1,791 | 5.4 / 7.5 | 94 / 93% | | 3.5 / 2.8 | the GPU (nvCOMP decompress, patch gather) |
+| medical_monai plain / window | 2,224 / 1,791 | 5.4 / 7.5 | 94 / 93% | | 3.5 / 2.8 | the GPU (nvCOMP decompress, box gather) |
 | video_multiview as-is / pool / hybrid | 288 / 735 / 1,161 | 1.7 / 1.8 / 9.8 | 28 / 48 / 48% | 81 / 72 / 54% | 0.3 / 0.3 / 1.1 | NVDEC sessions, then the CPU decoders in hybrid |
 | faces_star NVDEC / hybrid / cropped / frames | 423 / 682 / 2,743 / 2,660 | 1.3 / 9.2 / 10.5 / 14.7 | 14 / 38 / 42 / 62% | 84 / 81 / 72 / 0% | 0.3 / 3.2 / 1.9 / 7.1 | NVDEC sessions; CPU JPEG for the frames |
 | lerobot_pusht / tuned | 20,268 / 25,014 | 7.0 / 8.8 | 30 / 34% | | 0.6 / 0.8 | AV1 decode on the CPU (the bench decodes on the CPU, not NVDEC) |
@@ -144,12 +144,12 @@ primed image paths of clip_wds, flow_raft, medical_monai and ava256 reach the GP
 These were measured on a desktop (an RTX 2060 SUPER, a Ryzen 5 3600 with 12 threads, PCIe 3) and have not been
 repeated on the A100 machine.
 
-- **PCIe.** The tensor lane, reading page-cached latents, delivers 12.3 GB/s at 4.5 cores. That is 94% of
+- **PCIe.** `forebay.Tensor`, reading page-cached latents, delivers 12.3 GB/s at 4.5 cores. That is 94% of
   the pinned host-to-device bandwidth of 13.1 GB/s. 89% of that CPU time is the kernel's copy from the page
   cache to pinned memory, at about 3.2 GB/s per core. This machine's measured page-cache ceiling is
   19.4 GB/s. Filling PCIe 4 (about 25 GB/s) this way takes about 8 cores. On a larger machine, check the
   cores per GPU and the DRAM bandwidth, or skip the copy with GPUDirect Storage.
-- **S3.** These runs use a local object store with 20 ms of added latency and no TLS. Every lane runs at
+- **S3.** These runs use a local object store with 20 ms of added latency and no TLS. Every source runs at
   the store's limit: raw boto3 GETs peak at about 300/s for 230 KB ranges, and forebay's audio reads reach
   322/s. [`tune`][forebay.tune] finds +3 to +23%. For tensors it raises the rate from 102 to 124/s by
   setting `remote_window`, the part size and one IO thread. Video is NVDEC-bound, at 114/s on S3, the same

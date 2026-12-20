@@ -1,4 +1,4 @@
-"""Priming that resizes an image takes the same declarations as training (`forebay._declare`): every declared
+"""Priming that resizes an image takes the same sources as training (`forebay.prime(sources=)`): every declared
 follower of the image is resized with it exactly once, in the image's frame, the frame and the size are recorded,
 and an ambiguous resize raises. A plan on the primed copy then maps every sample's address (`source_rows`) and
 targets back to the source exactly, and priming the primed copy again transforms nothing a second time."""
@@ -13,7 +13,6 @@ import pytest
 from PIL import Image
 
 import forebay
-from forebay import _declare
 from forebay.kinds import Kind, set_kinds
 
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
@@ -52,19 +51,19 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(d / "ds")
 
 
-SOURCES = (_declare.image("image"), _declare.follower("mask", forebay.Role.MASK, "image"),
-           _declare.follower("points", forebay.Role.POINTS, "image"))
+SOURCES = (forebay.Image("image"), forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+           forebay.Tensor("points", role=forebay.Role.POINTS, belongs_to="image"))
 RESIZE = {"image": forebay.writer.Image(forebay.Codec.PNG, short_side=SHORT)}
 
 
 def _prime(src: str, out: Path, **kw: Any) -> forebay.Dataset:
-    forebay.prime(src, str(out), **({"order": list(range(ROWS))[::-1], "transcode": RESIZE, "_sources": SOURCES} | kw))
+    forebay.prime(src, str(out), **({"order": list(range(ROWS))[::-1], "transcode": RESIZE, "sources": SOURCES} | kw))
     return forebay.Dataset(str(out))
 
 
 def _delivered(ds: forebay.Dataset) -> list[tuple[int, dict[str, bytes]]]:
     """Every sample of a plan's first epoch over `ds`, read as stored: (row, {column: bytes})."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0)).raw_bytes("image", "mask", "points")
+    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Bytes("image", "mask", "points"))
     out = []
     for _, b in pipe.to_numpy().epoch(0):
         for i, row in enumerate(np.asarray(b["row"]).tolist()):
@@ -136,16 +135,16 @@ def test_an_ambiguous_resize_raises(source: str, tmp_path: Path) -> None:
     mask = forebay.writer.Image(forebay.Codec.PNG, short_side=SHORT)
     with pytest.raises(ValueError, match="give it no transcode of its own"):
         _prime(source, tmp_path / "a", transcode=RESIZE | {"mask": mask})
-    with pytest.raises(ValueError, match="'image', not declared"):
-        _prime(source, tmp_path / "b", _sources=(_declare.Source("points"),))
+    with pytest.raises(ValueError, match="'mask', not declared"):
+        _prime(source, tmp_path / "b", transcode=RESIZE | {"mask": mask}, sources=SOURCES[:1])
     with pytest.raises(ValueError, match="declare which image it follows"):
-        _prime(source, tmp_path / "d", _sources=SOURCES[:1])
+        _prime(source, tmp_path / "d", sources=SOURCES[:1])
     with pytest.raises(ValueError, match="not declared an image"):
-        _prime(source, tmp_path / "c", _sources=SOURCES[1:])
-    with pytest.raises(ValueError, match="needs belongs_to"):
-        _declare.Source("mask", forebay.Role.MASK)
+        _prime(source, tmp_path / "c", sources=SOURCES[1:])
+    with pytest.raises(ValueError, match="give belongs_to="):
+        forebay.Tensor("mask", role=forebay.Role.MASK)
     with pytest.raises(ValueError, match="an image belongs to nothing"):
-        _declare.Source("image", forebay.Role.IMAGE, belongs_to="mask")
+        forebay.Image("image", belongs_to="mask")
 
 
 def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations(source: str, tmp_path: Path) -> None:
@@ -156,12 +155,12 @@ def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations
     for row, blobs in _delivered(plain):
         s = int(forebay.source_rows(plain)[row])
         assert blobs["points"] == (Path(source).parent / f"{s}.pts").read_bytes()
-    assert _declare.targets(SOURCES) == {"mask": forebay.Role.MASK, "points": forebay.Role.POINTS}
+    assert forebay.sources.roles(SOURCES) == {"mask": forebay.Role.MASK, "points": forebay.Role.POINTS}
 
 
 def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_path: Path) -> None:
     """A prime of the primed copy that resizes nothing keeps the dataset's provenance, row by row in its new order:
     every follower still maps back to the first source."""
     once = _prime(source, tmp_path / "once")
-    again = _prime(once.uri, tmp_path / "again", order=list(range(ROWS))[3:] + [0, 1, 2], transcode={}, _sources=())
+    again = _prime(once.uri, tmp_path / "again", order=list(range(ROWS))[3:] + [0, 1, 2], transcode={}, sources=())
     _check_round_trip(again, source)

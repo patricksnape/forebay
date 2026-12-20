@@ -276,35 +276,42 @@ def _window(b: dict[str, Any]) -> None:
                                                               np.arange(4), indexing="ij")))
 
 
-def _image(p: forebay.Plan) -> forebay.Pipeline:
-    return forebay.Pipeline(p).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip())
+def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
+    return forebay.Pipeline(p, forebay.Image(), *more).transform(forebay.RandomResizedCrop(8), forebay.HFlip())
 
 
+T = forebay.Tensor("t", dtype=DType.FLOAT32, shape=(2, 3))
+CHAT = forebay.index.Chat
 EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], int]] = {
     # name: (dataset, pipeline, payload checks, global batch)
     "image": ("images", _image, [_solid], 4),
-    "image+fields": ("images", lambda p: _image(p).fields("uid"), [_solid, _uid], 4),
-    "image+tensor": ("images", lambda p: _image(p).tensor("t", DType.FLOAT32, (2, 3)), [_solid, _tensor], 4),
-    "tensor-raw": ("tensors", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3)).fields("uid"),
-                   [_tensor, _uid], 4),
-    "tensor-fbzc": ("fbzc", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3)), [_tensor], 4),
-    "fields": ("tensors", lambda p: forebay.Pipeline(p).fields("uid"), [_uid], 4),
-    "fields-lists": ("lists", lambda p: forebay.Pipeline(p).fields("uid", "hist"), [_uid, _hist], 4),
-    "tensor+lists": ("lists", lambda p: forebay.Pipeline(p).tensor("t", DType.FLOAT32, (2, 3)).fields("hist"),
-                     [_tensor, _hist], 4),
-    "pointcloud": ("clouds", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("pointcloud", column="cloud"))
-                   .fields("uid"), [_clouds, _uid], 4),
-    "npy": ("arrays", lambda p: forebay.Pipeline(p).lane(forebay.Decoder("npy", column="emb")).fields("uid"),
-            [_arrays, _uid], 4),
-    "image_tiles": ("chats", lambda p: forebay.Pipeline(p).lane(forebay.Decoder(
-        "image_tiles", column=forebay.index.Chat.IMAGES)).fields(*forebay.index.Chat.COLUMNS), [_tiles], 4),
-    "zarr": ("windows", lambda p: forebay.Pipeline(p).windows().fields("time", "lat", "lon"), [_window], 4),
-    "python": ("images", lambda p: forebay.Pipeline(p).python(lambda s: {"r": np.int64(s["row"])}, columns=()),
+    "image+fields": ("images", lambda p: _image(p, forebay.Fields("uid")), [_solid, _uid], 4),
+    "image+tensor": ("images", lambda p: _image(p, T), [_solid, _tensor], 4),
+    "tensor-raw": ("tensors", lambda p: forebay.Pipeline(p, T, forebay.Fields("uid")), [_tensor, _uid], 4),
+    "tensor-fbzc": ("fbzc", lambda p: forebay.Pipeline(p, T), [_tensor], 4),
+    "fields": ("tensors", lambda p: forebay.Pipeline(p, forebay.Fields("uid")), [_uid], 4),
+    "fields-lists": ("lists", lambda p: forebay.Pipeline(p, forebay.Fields("uid", "hist")), [_uid, _hist], 4),
+    "tensor+lists": ("lists", lambda p: forebay.Pipeline(p, T, forebay.Fields("hist")), [_tensor, _hist], 4),
+    "pointcloud": ("clouds", lambda p: forebay.Pipeline(
+        p, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")), forebay.Fields("uid")), [_clouds, _uid], 4),
+    "npy": ("arrays", lambda p: forebay.Pipeline(p, forebay.Tensor("emb"), forebay.Fields("uid")), [_arrays, _uid], 4),
+    "image_tiles": ("chats", lambda p: forebay.Pipeline(
+        p, forebay.Image(CHAT.IMAGES, select=forebay.Tiles()), forebay.Fields(*CHAT.COLUMNS)), [_tiles], 4),
+    "zarr": ("windows", lambda p: forebay.Pipeline(p, forebay.Tensor("v"), forebay.Fields("time", "lat", "lon")),
+             [_window], 4),
+    "python": ("images", lambda p: forebay.Pipeline(p, forebay.Python(lambda s: {"r": np.int64(s["row"])}, columns=())),
                [lambda b: np.testing.assert_array_equal(np.asarray(b["r"]), np.asarray(b["row"]))], 4),
-    "tokens": ("tokens", lambda p: forebay.Pipeline(p).tokens(16), [], 4),
-    "audio": ("sounds", lambda p: forebay.Pipeline(p).audio(rate=8000, seconds=0.25), [], 2),
-    "video": ("videos", lambda p: forebay.Pipeline(p).video(frames=2).audio(rate=8000, seconds=0.25), [], 2),
-    "patches": ("volumes", lambda p: forebay.Pipeline(p).patches(size=(8, 8, 8), samples=1), [], 2),
+    "tokens": ("tokens", lambda p: forebay.Pipeline(p, forebay.Tokens()), [], 4),
+    "audio": ("sounds", lambda p: forebay.Pipeline(p, forebay.Audio(rate=8000)), [], 2),
+    "video": ("videos", lambda p: forebay.Pipeline(
+        p, forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25))), [], 2),
+    "patches": ("volumes", lambda p: forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE), forebay.Tensor(
+        "label", role=forebay.Role.MASK, belongs_to="image")), [], 2),
+}
+#: The plan's units of each case (rows otherwise).
+UNITS: dict[str, Any] = {
+    "tokens": forebay.TokenWindows(16), "audio": forebay.Spans(seconds=0.25), "video": forebay.Clips(frames=2),
+    "patches": forebay.Boxes(size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label")),
 }
 MEDIA = {"audio", "video"}
 CASES = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
@@ -317,7 +324,7 @@ def _pipe(data: Data, name: str, device: str, world: int = 1, rank: int = 0,
           last: forebay.Last = forebay.Last.PARTIAL) -> forebay.Pipeline:
     ds, make, _, batch = EXECUTORS[name]
     plan = forebay.Plan(forebay.Dataset(data.get(ds)), global_batch_size=batch * world, seed=3, last=last,
-                        world_size=world, rank=rank)
+                        world_size=world, rank=rank, units=UNITS.get(name, forebay.Rows()))
     pipe = make(plan)
     return pipe.to_numpy() if device == "cpu" else pipe.to_torch("cuda:0")
 
@@ -353,7 +360,7 @@ def test_slots_are_aligned_and_the_valid_prefix_is_delivered(data: Data, name: s
         pipe = _pipe(data, name, device, world=2, rank=rank)
         outputs = pipe._outputs()
         got = _batches(pipe.epoch(0))
-        assert len(got) == pipe.steps_per_epoch(0)
+        assert len(got) == pipe.plan.steps(0)
         counts.append(len(got))
         for _, b in got:
             assert validate(outputs, b) == [], name

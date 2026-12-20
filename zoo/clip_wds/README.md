@@ -9,7 +9,7 @@ over `webdataset`.
 Data: `python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT`: 10 shards of COCO
 val2017 (key.jpg, key.txt = first caption, key.captions = all), indexed zero-copy by
 `forebay.index.shards`.
-forebay: `.image().transform(forebay.RandomResizedCrop(224, scale=(0.9, 1.0)), forebay.Normalize(...))` (eval:
+forebay: `forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224, scale=(0.9, 1.0)), forebay.Normalize(...))` (eval:
 `forebay.Resize(224)`, `forebay.CenterCrop(224)`),
 `.text("txt", tokenizer=open_clip.get_tokenizer(...))`; several captions: `.text("captions", forebay.text.Choice("\n"))`.
 
@@ -25,7 +25,7 @@ Gaps found:
 - FIXED (new feature): text. forebay delivered no strings at all: `Pipeline.text(column, *ops,
   tokenizer=)` with deterministic per-use ops (forebay.text: Choice, TagShuffle, TagDropout,
   CaptionDropout, kohya semantics) and a batch tokenizer.
-- FIXED: bicubic + antialias resize (`.image(interpolation=forebay.Interpolation.BICUBIC)`: PIL / torchvision's filter on
+- FIXED: bicubic + antialias resize (`forebay.Resize(interpolation=forebay.Interpolation.BICUBIC)`: PIL / torchvision's filter on
   the GPU and CPU resize paths; median PSNR 34.5 -> 35.8 dB). The rest is DCT-scaled decoding.
 
 ## Text in a column instead of tar members

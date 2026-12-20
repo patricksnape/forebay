@@ -10,7 +10,7 @@ The canonical loader is OpenCLIP's `get_wds_dataset` in `open_clip_train/data.py
 --8<-- "zoo/clip_wds/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image] does the training crop at 224 with a scale range of (0.9, 1.0), and a centre crop for evaluation. Bicubic interpolation selects the antialiased bicubic filter of PIL and torchvision on both the GPU and the CPU resize paths.
+- [`forebay.Image`][forebay.Image] with a `RandomResizedCrop` does the training crop at 224 with a scale range of (0.9, 1.0), and a centre crop for evaluation. Bicubic interpolation selects the antialiased bicubic filter of PIL and torchvision on both the GPU and the CPU resize paths.
 - [`forebay.Normalize`][forebay.Normalize] applies the CLIP mean and std.
 - [`Pipeline.text`][forebay.Pipeline.text] tokenizes a column. Any callable tokenizer works; here open_clip's runs in worker processes. [`forebay.text.Tokenizer`][forebay.text.Tokenizer] is forebay's own Rust tokenizer, and `forebay.text.Tokenizer.clip()` gives the same tokens as open_clip's, as the check shows. For several captions per sample, write `.text("captions", forebay.text.Choice("\n"))`. [`Choice`][forebay.text.Choice] picks one caption per use, deterministically.
 

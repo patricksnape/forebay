@@ -32,7 +32,7 @@ def tds(tmp_path_factory):
 
 
 def _image(ds, tuning=None):
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=0)).image().transform(
+    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=0), forebay.Image()).transform(
         forebay.RandomResizedCrop(32))
     return (p.tuned(tuning) if tuning else p).to_numpy()
 
@@ -61,8 +61,7 @@ def test_knobs_move_the_allocations(ds, tds):
                                      image=forebay.tuning.Image(staging_buffers=2))).resources()
     assert _use(lean, "read arena").bytes == 8 << 20
     assert _use(lean, "staging regions").bytes < _use(rep, "staging regions").bytes
-    tensor = forebay.Pipeline(forebay.Plan(forebay.Dataset(tds), global_batch_size=8, seed=0)).tensor(
-        "t", forebay.DType.FLOAT32, (64,)).tuned(forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=16)))
+    tensor = forebay.Pipeline(forebay.Plan(forebay.Dataset(tds), global_batch_size=8, seed=0), forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(64,))).tuned(forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=16)))
     assert _use(tensor.to_numpy().resources(), "read arena").bytes == 16 << 20
 
 
@@ -78,7 +77,8 @@ def test_a_short_place_gets_a_note(ds, monkeypatch):
 def _token_pipe(tmp_path, tuning=None):
     np.save(tmp_path / "ids.npy", np.arange(5000, dtype=np.int32))
     text = forebay.index.tokens(str(tmp_path / "text"), str(tmp_path / "ids.npy"))
-    p = forebay.Pipeline(forebay.Plan(text.dataset, global_batch_size=8, seed=0)).tokens(seq_len=64)
+    p = forebay.Pipeline(forebay.Plan(text.dataset, global_batch_size=8, seed=0, units=forebay.TokenWindows(64)),
+                         forebay.Tokens())
     return p.to_numpy(tuning=tuning)
 
 
@@ -101,9 +101,10 @@ def test_each_image_column_reports_its_own_arena_and_staging(ds, tmp_path):
     paths = sorted(str(p) for p in Path(ds).parent.glob("*.jpg"))
     forebay.index.table(str(tmp_path / "two"), {"image": paths, "second": paths, "label": [0] * len(paths)},
                         files={"image": forebay.index.File(), "second": forebay.index.File()})
-    base = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "two")), global_batch_size=8, seed=0)).image()
-    one = base.transform(forebay.Resize((12, 12))).to_numpy().resources()
-    two = base.image(column="second").transform(forebay.Resize((12, 12))).to_numpy().resources()
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "two")), global_batch_size=8, seed=0)
+    one = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((12, 12))).to_numpy().resources()
+    two = forebay.Pipeline(plan, forebay.Image(), forebay.Image("second")).transform(
+        forebay.Resize((12, 12)), columns=("image", "second")).to_numpy().resources()
     assert [u.lane for u in one.uses if u.what == "read arena"] == ["image"]
     assert sorted(u.lane for u in two.uses if u.what == "read arena") == ["image image", "image second"]
     assert sorted(u.lane for u in two.uses if u.what == "staging regions") == ["image image", "image second"]

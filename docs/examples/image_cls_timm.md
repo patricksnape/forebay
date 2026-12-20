@@ -8,7 +8,7 @@
 --8<-- "zoo/image_cls_timm/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image] does the random resized crop, with scale (0.08, 1) and ratio (3/4, 4/3), and the flip while decoding.
+- [`forebay.Image`][forebay.Image] with `RandomResizedCrop` and `HFlip` does the random resized crop, with scale (0.08, 1) and ratio (3/4, 4/3), and the flip while decoding.
 - [`forebay.RandAugment`][forebay.RandAugment], at magnitude 9 with std 0.5, runs timm's 15 ops on the decoded uint8 crops. Triton kernels reproduce PIL's arithmetic, and the affine ops sample as Pillow does.
 - [`forebay.Normalize`][forebay.Normalize] and [`forebay.RandomErasing`][forebay.RandomErasing] run in the fused kernels after RandAugment. Erasing fills with per-pixel noise, which is timm's default mode.
 - [`Pipeline.mixup`][forebay.Pipeline.mixup] with [`forebay.Mixup`][forebay.Mixup] mixes the batch and returns the soft targets. It does Mixup and CutMix in batch, pair and element modes.

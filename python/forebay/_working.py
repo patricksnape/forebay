@@ -82,11 +82,13 @@ def _dataset_stamp(ds: Any) -> str | None:
     return repr((ds.uri, current, sorted((k, repr(v)) for k, v in meta.items()), files, anns))
 
 
-def key(plan: Any) -> str | None:
-    """The cache key of `plan`'s working set; `None` when it is not cached (unit plans, no manifest)."""
-    if plan.units is not None:
+def key(plan: Any, units: Any = None) -> str | None:
+    """The cache key of `plan`'s working set; `None` when it is not cached.
+
+    It is not cached for a pipeline's compiled units of videos (`units`), or without a manifest."""
+    if units is not None:
         return None
-    stamp = _dataset_stamp(plan.source)
+    stamp = _dataset_stamp(plan.dataset)
     if stamp is None:
         return None
     h = hashlib.sha256(stamp.encode())

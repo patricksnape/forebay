@@ -50,13 +50,14 @@ def landed(img):
 def test_square_lands_where_crop_points_says(ds, mode, resize):
     """(PNG items: resize_on=fb.ResizeOn.CPU decodes lossless images whole on the decode threads, as the GPU path.)"""
     uri, centres = ds
-    p = fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=8, seed=5))
+    plan = fb.Plan(fb.Dataset(uri), global_batch_size=8, seed=5)
     if mode is fb.Crop.RANDOM_RESIZED:
-        p = p.image(resize_on=resize).transform(fb.RandomResizedCrop(96, scale=(0.5, 1.0)), fb.HFlip())
+        p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(fb.RandomResizedCrop(96, scale=(0.5, 1.0)), fb.HFlip())
     elif mode is fb.Crop.SHORT_EDGE:
-        p = p.image().transform(fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32), fb.HFlip())
+        p = fb.Pipeline(plan, fb.Image()).transform(fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32),
+                                                    fb.HFlip())
     else:
-        p = p.image(resize_on=resize).transform(fb.Resize(112), fb.CenterCrop(96))
+        p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(fb.Resize(112), fb.CenterCrop(96))
     it = iter(p.to_torch("cuda:0"))
     errs, flips = [], 0
     for k, (_, b) in enumerate(it):
@@ -98,7 +99,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
     fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
     errs = {}
     for interp in (fb.Interpolation.BICUBIC, fb.Interpolation.BILINEAR):
-        p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2)).image(dct_scaling=False, resize_on=resize).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
+        p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2), fb.Image(dct_scaling=False, resize_on=resize)).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
         it = iter(p.to_torch("cuda:0"))
         _, b = next(it)
         it.close()
@@ -160,7 +161,7 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
     area = fb.Interpolation.AREA
     ops = ([fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=area), fb.HFlip()]
            if crop is fb.Crop.RANDOM_RESIZED else [fb.Resize((96, 96), fit=fb.Fit.CONTAIN, interpolation=area)])
-    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2)).image(resize_on=resize, dct_scaling=False).transform(*ops)
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2), fb.Image(resize_on=resize, dct_scaling=False)).transform(*ops)
     it = iter(p.to_torch("cuda:0"))
     _, b = next(it)
     it.close()

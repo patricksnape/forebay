@@ -1,5 +1,5 @@
 """Plan(draws=): exact repeats, and the video GPU pool that keeps them. Under PER_EPOCH a repeated video's clips
-within an epoch are the same clip, keyed by its draw key, so the pool (modelled by plan_view on the CPU, as the lane
+within an epoch are the same clip, keyed by its draw key, so the pool (modelled by Pipeline.view on the CPU, as the lane
 places it) serves them, evicting by the plan's next use."""
 import shutil
 import subprocess
@@ -29,10 +29,11 @@ def vds(tmp_path_factory):
 
 
 def _view(vds, draws):
-    plan = forebay.Plan(forebay.Dataset(vds), global_batch_size=3, seed=0, weights=forebay.Weight("w"), draws=draws)
-    pipe = forebay.Pipeline(plan).video(frames=4).transform(forebay.Resize((16, 16)))
+    plan = forebay.Plan(forebay.Dataset(vds), global_batch_size=3, seed=0, weights=forebay.Weight("w"), draws=draws,
+                        units=forebay.Clips(frames=4))
+    pipe = forebay.Pipeline(plan, forebay.Video()).transform(forebay.Resize((16, 16)))
     pipe = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=1)))
-    return pipe.plan_view(steps=12, resolve=True).samples
+    return pipe.view(steps=12, resolve=True).samples  # (as this pipeline reads it: its tuning sizes the pool)
 
 
 def test_exact_repeats_are_served_by_the_video_pool(vds):

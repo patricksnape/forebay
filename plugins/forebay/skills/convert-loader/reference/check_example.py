@@ -49,17 +49,17 @@ ref = ImageFolder(ROOT)  # (classes: sorted folder names)
 # image's width and height from its header, so batches report the crop box and flip each sample drew.
 forebay.index.files(os.path.join(SCRATCH, "ds"), [os.path.abspath(p) for p, _ in ref.samples], path=forebay.index.PARENT)
 ds = forebay.Dataset(os.path.join(SCRATCH, "ds"))
-assert "width" in forebay.Pipeline(forebay.Plan(ds)).attributes(), "no image sizes: index with index.table and sizes"
+assert "width" in forebay.attributes(ds), "no image sizes: index with index.table and sizes"
 
 
 def forebay_train(seed=0):
     plan = forebay.Plan(ds, global_batch_size=64, seed=seed)
-    return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(SIZE, scale=SCALE, ratio=RATIO), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+    return forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(SIZE, scale=SCALE, ratio=RATIO), forebay.HFlip(), forebay.Normalize(MEAN, STD))
 
 
 def forebay_eval():
     plan = forebay.Plan(ds, global_batch_size=64, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
-    return (forebay.Pipeline(plan).image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU)
+    return (forebay.Pipeline(plan, forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU))
             .transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(MEAN, STD)))
 
 

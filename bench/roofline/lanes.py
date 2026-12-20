@@ -202,28 +202,27 @@ def main():
     tt = dict(tuning=tun)
     if a.workload == "tensor":
         warm(files_of(os.path.join(a.data, "data")))
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle))
-              .tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104)).tensor("text", fb.DType.BFLOAT16, (512, 4096))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle), fb.Tensor("latent", dtype=fb.DType.BFLOAT16, shape=(16, 21, 60, 104)), fb.Tensor("text", dtype=fb.DType.BFLOAT16, shape=(512, 4096)))
               .to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "flow":
         root, paths = sintel_view(a.data, a.scratch, True)
         warm(paths)
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=a.batch, shuffle=a.shuffle))
-              .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", **tt))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=a.batch, shuffle=a.shuffle), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2))).to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "python":
         warm(files_of(os.path.join(a.data, "data")))
         roof_gbps, what = a.host, "page cache -> cold memory"
         sizes = lambda b: sum(int(x) for x in b["n"])  # noqa: E731
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle))
-              .python(lambda s: {"n": len(memoryview(s["latent"])) + len(memoryview(s["text"]))},
-                      columns=["latent", "text"], collate=lambda xs: {"n": [x["n"] for x in xs]})
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle), fb.Python(lambda s: {"n": len(memoryview(s["latent"])) + len(memoryview(s["text"]))},
+                      columns=["latent", "text"], collate=lambda xs: {"n": [x["n"] for x in xs]}))
               .tuned(tun.with_knob("python.threads", a.threads)))
         got, dt, dc = run(it, a.batches, a.warmup, size_of=sizes, sync=False)
     elif a.workload == "patches":
         warm(files_of(os.path.join(a.data, "data")))
-        it = fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle)).patches().to_torch("cuda:0", **tt)
+        boxes = fb.Boxes(centre=fb.Foreground("label", fraction=0.5))
+        it = fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle, units=boxes),
+                         fb.Tensor("image", role=fb.Role.IMAGE), fb.Tensor("label", role=fb.Role.MASK, belongs_to="image")).to_torch("cuda:0", **tt)
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload in ("sintel", "sintel-fbzc"):
         root, paths = sintel_view(a.data, a.scratch, False)
@@ -237,11 +236,8 @@ def main():
             root, paths = primed, files_of(os.path.join(primed, "data"))   # (the primed media: data/*.arrow)
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)
-        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=a.batch, shuffle=a.shuffle))
-              .image(column="img1", dct_scaling=False, **fmt)
-              .image(column="img2", dct_scaling=False, **fmt)
-              .transform(fb.Resize((436, 1024)), columns=["img1", "img2"])
-              .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", **tt))
+        it = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=a.batch, shuffle=a.shuffle), fb.Image(column="img1", dct_scaling=False, **fmt), fb.Image(column="img2", dct_scaling=False, **fmt), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2)))
+              .transform(fb.Resize((436, 1024)), columns=["img1", "img2"]).to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     else:
         raise SystemExit(f"unknown workload {a.workload}")

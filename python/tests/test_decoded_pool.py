@@ -28,9 +28,9 @@ def _dataset(tmp_path, n=24):
 
 def _pipe(ds, pool_mb):
     # Every row four times an epoch; a 1 MiB pool holds 16 of the 24 rows (16000 float32 samples each).
-    plan = fb.Plan(ds, global_batch_size=8, seed=0, weights=[4.0] * 24)
+    plan = fb.Plan(ds, global_batch_size=8, seed=0, weights=[4.0] * 24, units=fb.Spans(seconds=1.0))
     tuning = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=pool_mb), loader=fb.tuning.Loader(threads=2))
-    return fb.Pipeline(plan).audio(rate=16000, seconds=1.0, mono=True).tuned(tuning)
+    return fb.Pipeline(plan, fb.Audio(rate=16000, mono=True)).tuned(tuning)
 
 
 def _fifo_hits(rows, cap):
@@ -47,7 +47,7 @@ def _fifo_hits(rows, cap):
 
 def test_pool_hits_follow_next_use_and_batches_do_not_change(tmp_path):
     ds = _dataset(tmp_path)
-    pv = _pipe(ds, 1).plan_view(steps=24)
+    pv = _pipe(ds, 1).view(steps=24)  # (as this pipeline reads it: its tuning sizes the pool)
     rows, hit = np.asarray(pv.samples["row"]), np.asarray(pv.samples["pool_hit"], bool)
     # Next use beats first-in-first-out on the same uses and pool size.
     assert hit.sum() > _fifo_hits(rows.tolist(), 16) > 0

@@ -12,8 +12,8 @@ import forebay as fb  # noqa: E402
 
 
 def _blobs(ds_uri, n):
-    p = fb.Pipeline(fb.Plan(fb.Dataset(ds_uri), global_batch_size=n, seed=0, shuffle=fb.Shuffle.NONE)).python(
-        lambda s: {"v": np.frombuffer(s["blob"], np.uint8).copy()}).tuned(fb.Tuning(python=fb.tuning.Python(threads=1)))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(ds_uri), global_batch_size=n, seed=0, shuffle=fb.Shuffle.NONE), fb.Python(
+        lambda s: {"v": np.frombuffer(s["blob"], np.uint8).copy()})).tuned(fb.Tuning(python=fb.tuning.Python(threads=1)))
     it = iter(p)
     _, b = next(it)
     it.close()

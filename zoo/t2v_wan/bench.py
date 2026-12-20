@@ -36,12 +36,12 @@ root, repo = sys.argv[1:3]
 primed, cache = os.path.join(root, "primed"), os.path.join(root, "latents")
 _, mu = R.musubi(repo)
 attrs = forebay.attributes(forebay.Dataset(primed))
-keys = L.media_plan(primed).keys()
+keys = L.pixel_pipeline(primed)._media.keys()
 tmp = tempfile.mkdtemp(prefix="t2v_wan-bench-")
 files: dict[int, str] = {}
 plain = forebay.Plan(forebay.Dataset(primed), global_batch_size=16, shuffle=forebay.Shuffle.NONE,
                      last=forebay.Last.PARTIAL)
-for _, b in forebay.Pipeline(plain).raw_bytes("image", "video").to_numpy().epoch(0):
+for _, b in forebay.Pipeline(plain, forebay.Bytes("image", "video")).to_numpy().epoch(0):
     for row, im, vd in zip(b["row"].tolist(), b["image"], b["video"]):
         if keys[row][0]:
             files[row] = os.path.join(tmp, f"{row}.{'mp4' if keys[row][0] > 1 else 'jpg'}")

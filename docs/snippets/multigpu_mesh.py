@@ -26,11 +26,11 @@ def worker(rank: int, out: Any) -> None:
                 seed=0,
                 world_size=size,
                 rank=dp_rank,
-            )
+            ),
+            forebay.Image(),
         )
-        .image()
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
-        .plan_view(steps=1)
+        .view(steps=1)
     )
     out.put((rank, size, dp_rank, view.samples["row"].tolist()))
     dist.destroy_process_group()

@@ -18,7 +18,7 @@ The WFLW images are ingested as they are with `forebay.tools.ingest_images`, giv
 --8<-- "zoo/landmarks_rwsa/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image] reads one-frame clips with the face box as the unit, through [`Clips`][forebay.Clips] and [`ClipUnits`][forebay.ClipUnits]. Only the box is decoded, using libjpeg-turbo's region decode and DCT scaling.
+- [`forebay.Image`][forebay.Image] reads each face under `Plan(units=forebay.Rows(crop="box"))`: one sample per row, cropped to the box in the row's columns `box_x0` .. `box_y1`. Only the box is decoded, using libjpeg-turbo's region decode and DCT scaling.
 - A [`Pipeline.map`][forebay.Pipeline.map] stage maps the 98 landmarks into the crop with `forebay.geometric.crop_points`, in index coordinates.
 - [`Pipeline.transform`][forebay.Pipeline.transform] runs the whole RwSa augmentation in fused kernels. The ops are [`HFlip`][forebay.HFlip] with the WFLW pairs, [`RandomAffine`][forebay.RandomAffine] with normal draws, [`RandomGrayscale`][forebay.RandomGrayscale], [`RandomGamma`][forebay.RandomGamma] with two ranges, [`BoxBlur`][forebay.BoxBlur], [`RandomNoise`][forebay.RandomNoise], [`Normalize`][forebay.Normalize] in BGR order, and [`Occlude`][forebay.Occlude] with relative, centred boxes and a constant fill.
 - [`Pipeline.heatmaps`][forebay.Pipeline.heatmaps] with [`forebay.Heatmaps`][forebay.Heatmaps] draws the 98 heatmaps on the GPU at sigma 1.5 and stride 4. It snaps each peak to an integer pixel, which matches RwSa's encoder. Optional contour heatmaps, at sigma 0.75 and stretched by 0.5 along each face contour, stand in for the edge maps.

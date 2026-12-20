@@ -1,4 +1,4 @@
-"""plan_view's requests and bytes against a transport that counts them: a local HTTP server serving the dataset.
+"""Plan.view's requests and bytes against a transport that counts them: a local HTTP server serving the dataset.
 
 The lanes read ahead of the consumer, so the test waits until reading stops (the read-ahead is full), then requires
 the GET requests and bytes the server saw to equal the plan's for a prefix of it: whole steps for the image lane, whose
@@ -139,9 +139,8 @@ def served(tmp_path_factory):
 def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffle):
     srv, url = served
     plan = forebay.Plan(forebay.Dataset(url), global_batch_size=32, seed=0, shuffle=shuffle)
-    pipe = forebay.Pipeline(plan)
-    pipe = (pipe.image().transform(forebay.Resize((32, 32))) if lane == "image"
-            else pipe.tensor("t", forebay.DType.UINT8, (4096,)))
+    pipe = (forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((32, 32))) if lane == "image"
+            else forebay.Pipeline(plan, forebay.Tensor("t", dtype=forebay.DType.UINT8, shape=(4096,))))
     pipe = pipe.tuned(forebay.Tuning(loader=forebay.tuning.Loader(lookahead=1))).to_numpy()
     with srv.lock:
         srv.media.clear()
@@ -158,7 +157,7 @@ def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffl
     with srv.lock:
         gets, fetched = len(srv.media), sum(srv.media)
     it.close()
-    view = pipe.plan_view(steps=64)
+    view = pipe.view(steps=64)  # (as this pipeline reads it)
     if lane == "image":  # (merged reads: whole merge groups, so whole steps)
         g, f = np.cumsum(view.steps["gets"]), np.cumsum(view.steps["fetched"])
     else:  # (one GET per sample: the tensor lane's read-ahead stops between samples)

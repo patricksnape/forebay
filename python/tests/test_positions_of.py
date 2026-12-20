@@ -23,16 +23,16 @@ def ds(tmp_path_factory):
 
 def _pipe(ds, **plan):
     p = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=3, **plan)
-    return forebay.Pipeline(p).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip()).to_numpy()
+    return forebay.Pipeline(p, forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip()).to_numpy()
 
 
 def test_positions_are_where_the_plan_delivers_the_row(ds):
     weights = forebay.Weight("w")  # (rows 0, 4, ...: weight 0, never read; the others 1 to 3 copies)
     for plan in ({}, {"shuffle": forebay.Runs(4)}, {"weights": weights}, {"last": forebay.Last.DROP}):
         pipe = _pipe(ds, **plan)
-        a, b = pipe.epoch_bounds(0)
-        a2, b2 = pipe.epoch_bounds(2)
-        view = pipe.plan_view(steps=b2 - a, start=a).samples
+        a, b = pipe.plan.epoch_bounds(0)
+        a2, b2 = pipe.plan.epoch_bounds(2)
+        view = pipe.plan.view(steps=b2 - a, start=a).samples
         for row in (0, 17, 39):
             want = sorted(int(p) for p in np.asarray(view["position"])[np.asarray(view["row"]) == row])
             assert pipe.positions_of(row, epochs=range(3)) == want, plan
@@ -125,7 +125,7 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
     forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [0] * 7}, files={"image": forebay.index.File()})
     os.remove(paths[0])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(16)).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(16)).to_numpy()
     live, cursors, positions, images = {}, {}, {}, {}
     import warnings
 
@@ -173,12 +173,13 @@ def wavs(tmp_path_factory):
 
 
 def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs):
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(wavs), global_batch_size=4, seed=1)).audio(
-        rate=8000, max_seconds=0.25, buckets=[0.18, 0.30], budget=forebay.Budget(seconds=0.5, flush_epochs=True),
-    ).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(wavs), global_batch_size=4, seed=1, last=forebay.Last.PARTIAL,
+                        units=forebay.Spans(max_seconds=0.25),
+                        batching=forebay.Budget(seconds=0.5, buckets=[0.18, 0.30]))
+    pipe = forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()
     for e in (0, 1):
         batches = list(pipe.epoch(e))
-        assert len(batches) == pipe.steps_per_epoch(e)
+        assert len(batches) == plan.steps(e)
         rows = np.concatenate([np.asarray(b["row"]) for _, b in batches])
         assert sorted(rows.tolist()) == list(range(12)), e  # (every clip once)
         assert all((np.asarray(b["epoch"]) == e).all() for _, b in batches)
@@ -187,23 +188,24 @@ def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs
                 assert pipe.item_at(int(p))["position"] == p
 
 
-@pytest.mark.parametrize("budget", [forebay.Budget(seconds=0), forebay.Budget(seconds=1, quadratic=-1.0),
-                                    forebay.Budget(seconds=1, bucket_seconds=(1.0, 0.0))])
+@pytest.mark.parametrize("budget", [{"seconds": 0}, {"seconds": 1, "quadratic": -1.0},
+                                    {"seconds": 1, "bucket_seconds": (1.0, 0.0)}])
 def test_a_budget_that_cannot_be_planned_is_refused(wavs, budget):
-    """The budget's cost rule is checked when the pipeline opens: positive limits and quadratic term."""
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(wavs), global_batch_size=4, seed=1)).audio(
-        rate=8000, max_seconds=0.25, buckets=[0.18, 0.30], budget=budget).to_numpy()
-    with pytest.raises((RuntimeError, ValueError), match="must be a positive number"):
-        next(iter(pipe))
+    """The budget's cost rule is checked by the time the pipeline opens: positive limits and quadratic term."""
+    with pytest.raises((RuntimeError, ValueError), match="positive"):
+        plan = forebay.Plan(forebay.Dataset(wavs), global_batch_size=4, seed=1, units=forebay.Spans(max_seconds=0.25),
+                            batching=forebay.Budget(**budget, buckets=[0.18, 0.30]))
+        next(iter(forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()))
 
 
 def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
     """Ranks run the same steps; a rank whose share of the last step is past the epoch gets an empty batch."""
     rows, steps = [], []
     for rank in (0, 1):
-        plan = forebay.Plan(forebay.Dataset(wavs), global_batch_size=12, seed=1, world_size=2, rank=rank)
-        pipe = forebay.Pipeline(plan).audio(
-            rate=8000, max_seconds=0.25, budget=forebay.Budget(seconds=0.5, flush_epochs=True)).to_numpy()
+        plan = forebay.Plan(forebay.Dataset(wavs), global_batch_size=12, seed=1, world_size=2, rank=rank,
+                            units=forebay.Spans(max_seconds=0.25), batching=forebay.Budget(seconds=0.5),
+                            last=forebay.Last.PARTIAL)
+        pipe = forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()
         batches = list(pipe.epoch(0))
         steps.append(len(batches))
         for _, b in batches:
@@ -225,7 +227,7 @@ def test_a_steps_start_is_its_own(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(d / f"{i}.png")
     forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.png"), path=forebay.index.IMAGE_FOLDER)
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).image().to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).to_numpy()
     it = pipe.steps(start_step=3)
     it.close()  # (closed before its first batch)
     it = iter(pipe)
@@ -242,7 +244,7 @@ def test_draw_keys_differ_by_seed(ds):
     """A draw key folds in the plan seed: the same uses under two seeds get different keys."""
     def keys(seed):
         p = forebay.Plan(forebay.Dataset(ds), global_batch_size=8, seed=seed, shuffle=forebay.Shuffle.NONE)
-        b = forebay.Pipeline(p).image().transform(forebay.Resize(16), forebay.CenterCrop(16)).to_numpy().batch_at(0)
+        b = forebay.Pipeline(p, forebay.Image()).transform(forebay.Resize(16), forebay.CenterCrop(16)).to_numpy().batch_at(0)
         return np.asarray(b["position"]), np.asarray(b["draw"])
 
     (p0, d0), (p1, d1) = keys(0), keys(1)

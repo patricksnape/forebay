@@ -1,10 +1,9 @@
 """Video test-time multi-view (mmaction2 / VideoMAE K400: 5 clips x 3 crops, clip_len 16,
-frame_interval 4): forebay UnitTable.multiview vs mmaction's SampleFrames(test_mode) + ThreeCrop
-(ported, reference.py). Per view: frame numbers == mmaction's frame indices; crop box == ThreeCrop's
+frame_interval 4): forebay Clips(per_row=5, align=EVEN, views=ThreeCrop(224)) vs mmaction's
+SampleFrames(test_mode) + ThreeCrop (ported, reference.py). Per view: frame numbers == mmaction's frame indices; crop box == ThreeCrop's
 box in source pixels; a batch holds whole videos (views grouped by row); pixels vs decord decode +
 cv2 short-side resize + crop (mmaction's own decode / resize path).
-python zoo/video_multiview/check.py K400_LANCE"""
-import io
+python zoo/video_multiview/check.py K400_INDEX (the mp4s indexed in place: forebay.index.files)"""
 import os
 import sys
 
@@ -21,7 +20,7 @@ import reference as R  # noqa: E402
 uri = sys.argv[1]
 r = Report("video_multiview")
 V = L.CLIPS * L.CROPS
-a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).video().transform(forebay.Resize((224, 224))).attributes().values
+a = forebay.attributes(forebay.Dataset(uri)).values
 it = iter(L.pipeline(uri, videos=2).to_torch("cuda:0"))
 frames_ok = boxes_ok = grouped = loop_views = views = 0
 batches = []
@@ -53,14 +52,11 @@ r.check("each batch holds whole videos (views grouped)", grouped == 10, batches=
 # Pixels: decord (mmaction DecordDecode) + cv2 bilinear Resize(-1, 224) + crop, for a few views.
 import cv2  # noqa: E402
 import decord  # noqa: E402
-import lance  # noqa: E402
-
-ds = lance.dataset(uri)
+paths = forebay.row_keys(forebay.Dataset(uri))  # (each row's mp4)
 diffs = []
 for rows, vids, frs in batches:
     for j, row in enumerate(rows[:: L.CROPS * 2]):
-        blob = ds.take_blobs("media", indices=[int(row)])[0]
-        vr = decord.VideoReader(io.BytesIO(blob.read()))
+        vr = decord.VideoReader(paths[int(row)])
         imgs = vr.get_batch(list(frs[j])).asnumpy()
         h, w = imgs.shape[1:3]
         s = 224 / min(w, h)

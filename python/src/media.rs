@@ -23,7 +23,7 @@ pub struct MediaPlanner {
 impl MediaPlanner {
     #[new]
     #[pyo3(signature = (heights, widths, frames, weights, tiers, buckets, batch, global_batch, world=1, seed=0,
-        shuffle="global", draws="per-use", last="wrap"))]
+        shuffle="global", draws="per-use", last="wrap", assigned=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -40,6 +40,7 @@ impl MediaPlanner {
         shuffle: &str,
         draws: &str,
         last: &str,
+        assigned: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         if heights.0.len() != widths.0.len() {
             return Err(PyValueError::new_err(
@@ -52,6 +53,7 @@ impl MediaPlanner {
             weights: weights.0,
             tiers,
             buckets,
+            assigned,
             batch: batch
                 .into_iter()
                 .map(|(frames, bucket, n)| (Key { frames, bucket }, n))

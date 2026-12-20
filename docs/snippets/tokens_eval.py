@@ -26,8 +26,9 @@ val = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
     # the last step holds the epoch's last windows only
     last=forebay.Last.PARTIAL,
+    units=forebay.TokenWindows(1024),
 )
-pipe = forebay.Pipeline(val).tokens(seq_len=1024).to_torch("cuda")
+pipe = forebay.Pipeline(val, forebay.Tokens()).to_torch("cuda")
 loss, targets, windows = 0.0, 0, []
 with torch.no_grad():
     for step, batch in pipe.epoch(0):
@@ -39,7 +40,7 @@ with torch.no_grad():
         targets += t[:, 1:].numel()
         windows += batch["window"].tolist()
 perplexity = math.exp(loss / targets)
-print("steps:", pipe.steps_per_epoch(0), "| last batch:", len(t))
+print("steps:", val.steps(0), "| last batch:", len(t))
 once_each = sorted(windows) == list(range(97))
 assert once_each
 print("windows once each:", once_each, "| targets:", targets)

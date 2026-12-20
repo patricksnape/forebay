@@ -78,8 +78,9 @@ def test_writer_encodes_frame_arrays_with_nvenc(tmp_path):
     with writer.Writer(str(tmp_path / "ds"), {"video": spec, "label": np.int64}) as w:
         w.write({"video": [frames, frames[::-1].copy()], "label": [0, 1]})
     ds = fb.Dataset(str(tmp_path / "ds"))
-    plan = fb.Plan(ds, global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE)
-    pipe = fb.Pipeline(plan).video(frames=24, column="video", align=fb.Align.KEYFRAME)
+    plan = fb.Plan(ds, global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE,
+                   units=fb.Clips(frames=24, align=fb.Align.KEYFRAME, column="video"))
+    pipe = fb.Pipeline(plan, fb.Video("video"))
     a = pipe.attributes().values
     assert list(a["width"]) == [214, 214] and list(a["height"]) == [160, 160]  # (short side 160, even long side)
     assert list(a["frames"]) == [24, 24] and ds[0]["video_codec"] == "h264"

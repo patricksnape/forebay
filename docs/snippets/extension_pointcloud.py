@@ -23,9 +23,11 @@ with writer.Writer("data/clouds", schema, overwrite=True) as output:
     output.write({"cloud": [ply(c) for c in clouds], "label": list(range(8))})
 
 plan = forebay.Plan(forebay.Dataset("data/clouds"), global_batch_size=4, seed=0)
-decoder = forebay.Decoder("pointcloud", column="cloud")
+decoder = forebay.Decoder("pointcloud")
 print([(o.name, o.dtype.value, o.ragged, o.shape) for o in decoder.outputs()])
-pipe = forebay.Pipeline(plan).lane(decoder).fields("label").to_numpy()
+pipe = forebay.Pipeline(
+    plan, forebay.Tensor("cloud", decoder=decoder), forebay.Fields("label")
+).to_numpy()
 step, batch = next(iter(pipe))
 offsets = batch[forebay.keys.offsets_of("points")]
 print(batch["points"].shape, offsets.tolist(), batch["label"].tolist())

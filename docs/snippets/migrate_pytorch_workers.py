@@ -6,15 +6,11 @@ import torch
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=32, seed=0)
-base = (
-    forebay.Pipeline(plan)
-    .image()
-    .transform(
-        forebay.RandomResizedCrop(64),
-        forebay.HFlip(),
-        forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
-        forebay.Normalize((0.5,) * 3, (0.25,) * 3),
-    )
+base = forebay.Pipeline(plan, forebay.Image()).transform(
+    forebay.RandomResizedCrop(64),
+    forebay.HFlip(),
+    forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
+    forebay.Normalize((0.5,) * 3, (0.25,) * 3),
 )
 
 

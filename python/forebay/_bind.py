@@ -1,0 +1,520 @@
+"""Binding a pipeline's sources to its plan: `forebay.Pipeline(plan, *sources)`.
+
+Each source is checked against the plan's unit (a source that cannot read it raises, naming the `units=` it needs),
+and the plan's unit and batching are compiled with the sources into the engines' configuration: a video engine's
+unit table, an image engine's clip units, the audio engine's spans and buckets, the box engine's boxes and centres,
+the token engine's windows, or a media plan over image and video rows. Nothing here reads data beyond the manifest.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from forebay.options import Align, Codec, Last, Role, VideoCrop
+from forebay.sources import SOURCES, Audio, Bytes, Fields, Image, Python, Tensor, Tokens, Video
+from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, Boxes, Clips, Foreground, Rows, Spans,
+                           TokenWindows)
+
+if TYPE_CHECKING:
+    from forebay import Pipeline, Plan
+    from forebay.kinds import Kind
+
+#: The units each source reads, for the bind check's message.
+READS: dict[type, tuple[type, ...]] = {
+    Image: (Rows, Clips), Video: (Clips,), Audio: (Rows, Spans), Tokens: (TokenWindows,),
+    Tensor: (Rows, Clips, Spans, Boxes), Fields: (Rows, Clips, Spans, Boxes, TokenWindows),
+    Bytes: (Rows, Spans, Boxes), Python: (Rows,),
+}
+
+#: What each unit's message suggests, by the first unit a source reads.
+_SUGGEST: dict[type, str] = {Rows: "forebay.Rows()", Clips: "forebay.Clips(frames=16)", Spans: "forebay.Spans(seconds=4.0)",
+            Boxes: "forebay.Boxes(size=(96, 96, 96))", TokenWindows: "forebay.TokenWindows(1024)"}
+
+
+def _unit_repr(u: Any) -> str:
+    return f"{type(u).__name__}()" if u == type(u)() else repr(u) if not isinstance(u, TokenWindows) else \
+        f"TokenWindows({u.n})"
+
+
+def _name(s: Any) -> str:
+    col = getattr(s, "column", None)
+    return f"forebay.{type(s).__name__}({col!r})" if isinstance(col, str) else f"forebay.{type(s).__name__}()"
+
+
+def check(plan: Plan, sources: Sequence[Any]) -> None:
+    """Raise unless every source can read the plan's unit, and no column is read twice.
+
+    Raises:
+        TypeError: A source is not a forebay source.
+        ValueError: A source does not read the plan's unit, or two sources read one column."""
+    u = plan.units
+    seen: dict[str, str] = {}
+    for s in sources:
+        if not isinstance(s, SOURCES):
+            raise TypeError(f"forebay.Pipeline(plan, *sources): {type(s).__name__} is not a source (forebay.Image, "
+                            "Video, Audio, Tokens, Tensor, Fields, Bytes or Python)")
+        reads = READS[type(s)]
+        if not isinstance(u, reads):
+            want = _SUGGEST[reads[0]]
+            if isinstance(s, Audio) and isinstance(u, Clips):
+                raise ValueError(f"Pipeline: {_name(s)} reads Rows or Spans; a clip's audio is the video's: use "
+                                 "forebay.Video(audio=forebay.ClipAudio())")
+            raise ValueError(f"Pipeline: {_name(s)} reads {' or '.join(t.__name__ for t in reads)}, but the plan's "
+                             f"units are {_unit_repr(u)}: use Plan(units={want})")
+        cols: tuple[str, ...]
+        if isinstance(s, Fields):
+            cols = s.names
+        elif isinstance(s, Bytes):
+            cols = s.columns
+        elif isinstance(s, Python):
+            cols = ()
+        elif isinstance(s, Tokens):
+            cols = (u.column,) if isinstance(u, TokenWindows) else ()
+        else:
+            cols = (s.column,)
+        for c in cols:
+            if c in seen:
+                raise ValueError(f"Pipeline: {seen[c]} and {_name(s)} both read column {c!r}")
+            seen[c] = _name(s)
+    images = {s.column for s in sources if isinstance(s, (Image, Video)) or (isinstance(s, Tensor) and
+                                                                            s.role is Role.IMAGE)}
+    followers = {s.column for s in sources if isinstance(s, (Image, Tensor)) and s.role not in (Role.IMAGE,
+                                                                                                Role.NONE)}
+    for s in sources:
+        if isinstance(s, (Image, Tensor)) and s.belongs_to is not None:
+            ok = images if s.role is not Role.NONE else followers
+            if s.belongs_to not in ok:
+                what = "an image" if s.role is not Role.NONE else "a follower"
+                raise ValueError(f"Pipeline: {_name(s)} belongs_to={s.belongs_to!r}, which is not {what} of this "
+                                 f"pipeline (its {what.split()[1]}s: {sorted(ok) or 'none'})")
+    if isinstance(plan.batching, Budget) and plan.last is Last.DROP:
+        raise ValueError("Plan(batching=forebay.Budget(...), last=forebay.Last.DROP): a budget's epoch ends carry "
+                         "into the next epoch (Last.WRAP) or are delivered as smaller batches (Last.PARTIAL)")
+
+
+def _kinds(plan: Plan) -> dict[str, Kind]:
+    from forebay import Dataset, SourceKind
+    from forebay.kinds import kinds
+
+    ds = plan.dataset
+    if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST:
+        return {}
+    try:
+        return kinds(ds)
+    except Exception:  # noqa: BLE001 (an unreadable manifest, as a store without credentials: no kinds recorded)
+        return {}
+
+
+def nearest(widths: Any, heights: Any, sizes: Sequence[tuple[int, int]], metric: BucketMetric) -> Any:
+    """Each row's nearest size `(height, width)` by `metric`."""
+    w = np.maximum(np.asarray(widths, float), 1)
+    h = np.maximum(np.asarray(heights, float), 1)
+    target = np.asarray([bw / bh for bh, bw in sizes])
+    if metric is BucketMetric.LOG_ASPECT:
+        return np.abs(np.log(w / h)[:, None] - np.log(target)[None, :]).argmin(1)
+    d = np.abs((w / h)[:, None] - target[None, :])
+    # (the narrower of equals: among the nearest, the smallest width over height)
+    best = d.min(1, keepdims=True)
+    cand = np.where(np.isclose(d, best, rtol=0, atol=1e-12), target[None, :], np.inf)
+    return cand.argmin(1)
+
+
+def _bucket_of(pipe: Pipeline, b: Buckets, column: str) -> Any:
+    """`Buckets(of=)` for the engines: the given assignment, or the nearest sizes by a metric the engine lacks."""
+    if b.of is not None or b.metric is BucketMetric.LOG_ASPECT:
+        return b.of
+    from forebay import _forebay
+
+    attrs = pipe.attributes()
+    names = _forebay.size_columns(column, list(attrs.keys()))
+    if names is None:
+        raise ValueError(f"Buckets: the dataset records no sizes of column {column!r} (width / height); give of=")
+    return nearest(attrs[names[0]], attrs[names[1]], b.spatial, b.metric).tolist()
+
+
+def video_units(plan: Plan, clips: Clips) -> Any:
+    """The video engine's units of `clips`.
+
+    A unit table, segments, annotated spans, time windows, or None (one unit per row)."""
+    from forebay import Dataset, _Segments, _UnitTable, _units
+    from forebay.spec import Intervals, TimeWindows
+
+    ds = plan.dataset
+    if clips.cover:
+        if not isinstance(ds, Dataset):
+            raise ValueError("Clips(cover=True): a forebay.Dataset of videos (its manifest's frames and fps)")
+        return _UnitTable.chunks(ds, clips.tiers[0])
+    if clips.at is not None:
+        return _units.unit_table(ds, clips)
+    if clips.tile is not None:
+        t = clips.tile
+        if clips.within is None:
+            return _Segments(t.seconds, t.stride, t.min_tail)
+        return TimeWindows(t.seconds, t.stride, clips.within, t.min_tail)
+    simple = clips.per_row == 1 and clips.align is not Align.EVEN and clips.crop is None and clips.views is None
+    if clips.within is not None and simple:
+        return Intervals(clips.within)
+    if clips.within is not None or not simple:
+        return _units.unit_table(ds, clips)
+    return None
+
+
+def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[Any]) -> Pipeline:
+    clips = plan.units
+    assert isinstance(clips, Clips)
+    b = plan.batching
+    buckets = bucket_of = None
+    if first and isinstance(b, Buckets):
+        if b.sizes is None:
+            raise ValueError("Plan(batching=forebay.Buckets(seconds=)) buckets audio; clips take sizes=")
+        buckets = b.sizes
+        bucket_of = _bucket_of(p, b, b.column or src.column)
+    units = p._units
+    crop: Any = VideoCrop.UNITS if getattr(units, "box", None) is not None else None
+    align = Align.RANDOM if clips.align is Align.EVEN else clips.align
+    p = p._add_video(frames=clips.tiers[0], stride=clips.stride, fps=clips.fps, align=align, short=clips.short,
+                     buckets=buckets, bucket_of=bucket_of, manifest=src.manifest, decode=src.decode, crop=crop,
+                     crop_jitter=clips.jitter, offsets=clips.offsets, spread=clips.spread,
+                     whole=clips.whole or clips.cover, column=src.column)
+    if src.audio is not None:
+        if not first:
+            raise ValueError(f"Pipeline: {_name(src)}: a clip's audio is read with the first camera's video")
+        a = src.audio
+        p = p._add_audio(rate=a.rate, mono=a.mono, seconds=a.seconds)
+    return p
+
+
+def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) -> Any:
+    """The image engine's clips of the plan's unit, or None (one image per row)."""
+    from forebay import _units
+    from forebay.clips import ClipExtra, FrameClips
+
+    u = plan.units
+    if isinstance(u, Rows):
+        if u.crop is None:
+            return None
+        return FrameClips(1, _units.clip_units(plan.dataset, u), jitter=u.jitter)
+    assert isinstance(u, Clips)
+    if u.group is None:
+        raise ValueError(f"Pipeline: {_name(src)} reads clips of frames stored as image rows: give "
+                         "Clips(group=) (the column naming each row's video or track)")
+    extra = None
+    kinds = _kinds(plan)
+    for t in sources:
+        if isinstance(t, Tensor):
+            k = kinds.get(t.column)
+            codec = k.codec if k is not None and k.codec in (Codec.RAW, Codec.SHUFFLE_ZSTD, Codec.FBZC) else Codec.RAW
+            dtype = t.dtype or (k.dtype if k is not None else None)
+            shape = t.shape or (k.shape if k is not None else None)
+            if dtype is None or shape is None or None in shape:
+                raise ValueError(f"Pipeline: {_name(t)} beside clips of frames: give dtype= and shape= (the column "
+                                 "records none)")
+            if extra is not None:
+                raise ValueError("Pipeline: clips of frames deliver one tensor column per clip")
+            extra = ClipExtra(t.column, dtype, tuple(int(x) for x in shape if x is not None), codec)
+    return FrameClips(u.tiers[0], _units.group_units(plan.dataset, u, src.column), jitter=u.jitter, extra=extra,
+                      window_stride=u.tiers[0] if u.cover else None)
+
+
+def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[Any]) -> Pipeline:
+    from forebay._decode import Decoder
+
+    if src.select is not None:
+        if not isinstance(plan.units, Rows) or plan.units != Rows():
+            raise ValueError(f"Pipeline: {_name(src)} with select=forebay.Tiles(...) reads whole rows: Plan(units="
+                             "forebay.Rows())")
+        return p._add_lane(Decoder("image_tiles", column=src.column, options={"tile": int(src.select.side)}))
+    b = plan.batching
+    buckets = bucket_of = None
+    if first and isinstance(b, Buckets):
+        if b.sizes is None or any(len(s) != 2 for s in b.sizes):
+            raise ValueError("Plan(batching=forebay.Buckets(...)) of images: sizes= of (height, width)")
+        buckets = b.sizes
+        bucket_of = _bucket_of(p, b, b.column or src.column)
+    clips = _image_clips(p, plan, src, sources)
+    p = p._add_image(column=src.column, format=src.format, decompress=src.decompress, jpeg=src.jpeg,
+                     jpeg_share=src.jpeg_share, resize_on=src.resize_on, dct_scaling=src.dct_scaling, clips=clips,
+                     buckets=buckets, bucket_of=bucket_of, pixels=src.pixels, jpeg2000=src.jpeg2000, tiff=src.tiff)
+    if isinstance(plan.units, Rows) and clips is not None:
+        im = p._image if p._image is not None and p._image.column == src.column else None
+        if im is not None:
+            p = replace(p, _image=replace(im, one_frame=True))
+        else:
+            p = replace(p, _more_images=tuple(replace(m, one_frame=True) if m.column == src.column else m
+                                              for m in p._more_images))
+    return p
+
+
+def _audio(p: Pipeline, plan: Plan, src: Audio) -> Pipeline:
+    u = plan.units
+    spans = u if isinstance(u, Spans) else Spans()
+    b = plan.batching
+    buckets = None
+    budget = None
+    if isinstance(b, Buckets):
+        if b.seconds is None:
+            raise ValueError("Plan(batching=forebay.Buckets(sizes=)) buckets images or clips; audio takes seconds=")
+        buckets = b.seconds
+    elif isinstance(b, Budget):
+        budget = b
+        buckets = b.buckets
+    return p._add_audio(rate=src.rate, mono=src.mono, seconds=spans.seconds, max_seconds=spans.max_seconds,
+                        buckets=buckets, column=src.column, budget=budget)
+
+
+def _tensor_kind(plan: Plan, t: Tensor) -> Kind | None:
+    return _kinds(plan).get(t.column)
+
+
+def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
+    from forebay import DType
+    from forebay._decode import Decoder  # noqa: F401 (the decoder spec)
+
+    if t.decoder is not None:
+        return p._add_lane(replace(t.decoder, column=t.column))
+    k = _tensor_kind(plan, t)
+    u = plan.units
+    if isinstance(u, Clips):
+        if not has_video:
+            return p  # (frames stored as rows: the clip's tensor column, `_image_clips`)
+        clip_dtype = t.dtype or (k.dtype if k is not None else None) or DType.FLOAT32
+        kshape = k.shape if k is not None else None
+        clip_shape = t.shape if t.shape is not None else (kshape[1:] if kshape is not None and t.rate is not None
+                                                          else kshape)
+        if t.pad is not None and clip_shape is not None and t.rate is None:  # (rows of the clip's item, padded)
+            clip_shape = (int(t.pad), *clip_shape[1:]) if clip_shape and clip_shape[0] is None else clip_shape
+        if clip_shape is None or None in clip_shape:
+            raise ValueError(f"Pipeline: {_name(t)} beside clips: give shape= (one row's, with rate=, or one "
+                             "item's)")
+        return p._add_tensor(t.column, dtype=clip_dtype, shape=[int(x) for x in clip_shape if x is not None],
+                             rate=t.rate, seconds=t.seconds, decompress=t.decompress)
+    if k is not None and k.codec in (Codec.VOLUME, Codec.ZARR):
+        # (a chunked array: the box engine cuts it, a box or a window per sample; the routing table names it)
+        if k.codec is Codec.ZARR:
+            if not isinstance(u, Rows):
+                raise ValueError(f"Pipeline: {_name(t)} is a Zarr array's windows: Plan(units=forebay.Rows())")
+            if p._engine() is None:
+                p = p._add_windows()
+            return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.FLOAT32,
+                                 shape=[int(x) for x in (t.shape or k.shape or ()) if x is not None])
+        if not isinstance(u, Boxes):
+            raise ValueError(f"Pipeline: {_name(t)} is a chunked volume, read box by box: use Plan(units="
+                             "forebay.Boxes(size=(96, 96, 96)))")
+        if t.column == "image":
+            return p  # (the box engine's main array, `_boxes`)
+        return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.UINT8, shape=list(u.shape))
+    ragged = k is not None and k.shape is not None and len(k.shape) > 0 and k.shape[0] is None
+    if (k is not None and k.codec is Codec.NPY) or (ragged and t.pad is None and t.shape is None):
+        return p._add_lane(Decoder("npy", column=t.column))
+    dtype = t.dtype or (k.dtype if k is not None else None)
+    shape: Any = t.shape if t.shape is not None else (k.shape if k is not None else None)
+    if dtype is None or shape is None:
+        raise ValueError(f"Pipeline: {_name(t)}: the column records no dtype and shape (its Kind): give dtype= and "
+                         "shape=")
+    if t.pad is not None:
+        shape = (int(t.pad), *shape[1:]) if shape and shape[0] is None else (int(t.pad), *shape)
+    if None in shape:
+        raise ValueError(f"Pipeline: {_name(t)}: shape {tuple(shape)} varies; give pad= to deliver it padded")
+    return p._add_tensor(t.column, dtype=dtype, shape=[int(x) for x in shape], ragged=t.pad is not None,
+                         decompress=t.decompress)
+
+
+def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
+    u = plan.units
+    assert isinstance(u, Boxes)
+    arrays = [t for t in sources if isinstance(t, Tensor) and (k := _tensor_kind(plan, t)) is not None
+              and k.codec is Codec.VOLUME]
+    if not arrays:
+        raise ValueError("Pipeline: Plan(units=forebay.Boxes(...)) cuts boxes of a volume dataset's arrays: read them "
+                         "with forebay.Tensor('image') (and forebay.Tensor('label', role=forebay.Role.MASK, "
+                         "belongs_to='image'))")
+    main = next((t for t in arrays if t.column == "image"), arrays[0])
+    c = u.centre
+    pos = neg = 1.0
+    ratios = None
+    uniform = isinstance(c, Anywhere)
+    if isinstance(c, Foreground):
+        pos, neg = c.fraction, 1.0 - c.fraction
+    elif isinstance(c, ByClass):
+        ratios = list(c.weights)
+    return p._add_patches(size=u.shape, samples=u.per_row, pos=pos, neg=neg, ratios=ratios, pad_value=main.pad_value,
+                          intensity=main.intensity, decompress=main.decompress, uniform=uniform)
+
+
+def _tokens(p: Pipeline, plan: Plan, src: Tokens) -> Pipeline:
+    u = plan.units
+    assert isinstance(u, TokenWindows)
+    return p._add_tokens(int(u.n), column=u.column, documents=src.documents, fim=src.fim, loss_mask=src.loss_mask,
+                         packing=u.packing, dtype=src.dtype, document_order=u.order)
+
+
+def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
+    from forebay import _media
+
+    u = plan.units
+    b = plan.batching
+    if not isinstance(u, Clips) or not isinstance(b, Buckets) or b.batch is None:
+        raise ValueError("Plan(units=forebay.Clips(frames=(...))): frame-count tiers batch each key at its own size: "
+                         "give batching=forebay.Buckets(sizes=[...], batch={(frames, height, width): n, ...})")
+    mp = media_plan(plan)
+    image = next((s.column for s in sources if isinstance(s, Image)), None)
+    video = next((s.column for s in sources if isinstance(s, Video)), None)
+    tensors = [_media.Tensor(t.column, t.dtype if t.dtype is not None else _need(t, "dtype"),
+                             t.shape if t.shape is not None else _need(t, "shape"), sizes=t.sizes,
+                             ragged=t.pad is not None, decompress=t.decompress)
+               for t in sources if isinstance(t, Tensor)]
+    for s in sources:
+        if not isinstance(s, (Image, Video, Tensor, Fields)):
+            raise ValueError(f"Pipeline: {_name(s)} does not read a media plan's samples (Image, Video, Tensor)")
+    out = _media.pipeline(mp, image=image, video=video, tensors=tensors)
+    fields = [n for s in sources if isinstance(s, Fields) for n in s.names]
+    if fields:
+        raise ValueError("Pipeline: a media plan's batches carry no Fields yet; read them by batch['row'] in a .map")
+    return replace(out, _sources=tuple(sources), _start_step=pipe._start_step)
+
+
+def _need(t: Tensor, what: str) -> Any:
+    raise ValueError(f"Pipeline: {_name(t)} under a media plan: give {what}= (with None on each axis that varies, "
+                     "and sizes= naming the columns that size them)")
+
+
+def media_plan(plan: Plan) -> Any:
+    """The media plan of a plan of frame-count tiers (`Clips(frames=(...))` with `Buckets(batch=)`)."""
+    from forebay import _media
+
+    got = plan.__dict__.get("_media_plan")
+    if got is None:
+        u, b = plan.units, plan.batching
+        assert isinstance(u, Clips) and isinstance(b, Buckets) and b.batch is not None
+        got = _media.MediaPlan(plan, u, b, size_column=b.column or u.column)
+        object.__setattr__(plan, "_media_plan", got)
+    return got
+
+
+def is_media(plan: Plan) -> bool:
+    """Whether the plan is a media plan: frame-count tiers, or per-key batch sizes."""
+    u, b = plan.units, plan.batching
+    return (isinstance(u, Clips) and u.tiered) or (isinstance(b, Buckets) and b.batch is not None)
+
+
+def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
+    """`pipe` (a pipeline of its plan alone) reading `sources` at the plan's addresses.
+
+    Raises:
+        TypeError: A source is not a forebay source.
+        ValueError: A source cannot read the plan's unit, or the sources cannot be combined."""
+    from forebay import _units
+
+    plan = pipe.plan
+    check(plan, sources)
+    if is_media(plan):
+        return _media(pipe, plan, sources)
+    u = plan.units
+    p = replace(pipe, _sources=tuple(sources))
+    videos = [s for s in sources if isinstance(s, Video)]
+    if isinstance(u, Clips) and videos:
+        p = replace(p, _units=video_units(plan, u))
+    elif isinstance(u, Clips) and not any(isinstance(s, Image) for s in sources):
+        raise ValueError("Pipeline: Plan(units=forebay.Clips(...)) reads clips with forebay.Video (or forebay.Image "
+                         "for frames stored as rows)")
+    for i, v in enumerate(videos):
+        p = _video(p, plan, v, i == 0, sources)
+    images = [s for s in sources if isinstance(s, Image)]
+    for i, im in enumerate(images):
+        p = _image(p, plan, im, i == 0, sources)
+    for s in sources:
+        if isinstance(s, Audio):
+            p = _audio(p, plan, s)
+        elif isinstance(s, Tokens):
+            p = _tokens(p, plan, s)
+    if isinstance(u, Boxes):
+        p = _boxes(p, plan, sources)
+    for s in sources:
+        if isinstance(s, Tensor):
+            p = _tensor(p, plan, s, bool(videos))
+    for s in sources:
+        if isinstance(s, Bytes):
+            p = p._add_bytes(*s.columns)
+        elif isinstance(s, Python):
+            p = p._add_python(s.fn, columns=s.columns, collate=s.collate, device=s.device, on_error=s.on_error,
+                              blobs=s.blobs, worker_init=s.worker_init)
+    for s in sources:
+        if isinstance(s, Fields):
+            if s.rows is None:
+                p = p._add_fields(*s.names)
+            else:
+                from forebay.offsets import Offsets
+
+                stages: list[Offsets] = [_units.row_offsets(plan.dataset, n, s.rows, key="row", out=n)
+                                         for n in s.names]
+                p = replace(p, _maps=p._maps + tuple(stages))
+    if isinstance(plan.batching, Buckets) and not (videos or images) and plan.batching.seconds is None:
+        raise ValueError("Plan(batching=forebay.Buckets(sizes=)) batches images or clips by shape: read an "
+                         "forebay.Image or forebay.Video")
+    p._check_lanes()  # (the engines of the sources, and whether they combine: raised when the pipeline is made)
+    return p
+
+
+def addressed(plan: Plan) -> tuple[Any, ...]:
+    """The source that reads the column a plan's unit addresses, for the plan's own counts and view.
+
+    Rows of images: the dataset's image column (`"image"`, else the first column of images), else the rows alone;
+    clips: the video column (or the frames stored as image rows); spans: the audio column; boxes: the volume's image
+    array; token windows: the token column."""
+    from forebay.kinds import IMAGE_CODECS
+
+    u = plan.units
+    if isinstance(u, Clips):
+        if u.group is not None:
+            return (Image(_image_column(plan, IMAGE_CODECS) or "image"),)
+        return (Video(u.column),)
+    if isinstance(u, Spans):
+        return (Audio(),)
+    if isinstance(u, Boxes):
+        return (Tensor("image"),)
+    if isinstance(u, TokenWindows):
+        return (Tokens(),)
+    audio = _image_column(plan, (Codec.FLAC, Codec.WAV, Codec.AAC))
+    b = plan.batching
+    if isinstance(b, Budget) or (isinstance(b, Buckets) and b.seconds is not None):
+        return (Audio(audio or "audio"),)
+    col = _image_column(plan, IMAGE_CODECS)
+    if col is not None or u.crop is not None:
+        return (Image(col or "image"),)
+    if audio is not None:
+        return (Audio(audio),)
+    return ()
+
+
+def _image_column(plan: Plan, codecs: Sequence[Codec]) -> str | None:
+    """The dataset's column of one of `codecs`: the default name of its source when it has one, else the first."""
+    kinds = _kinds(plan)
+    cols = [c for c, k in kinds.items() if k.codec in codecs]
+    if not kinds:
+        from forebay import Pack
+
+        return "image" if isinstance(plan.dataset, Pack) and Codec.JPEG in codecs else None
+    default = "image" if Codec.JPEG in codecs else "audio"
+    return default if default in cols else cols[0] if cols else None
+
+
+def counting(plan: Plan) -> Pipeline:
+    """The pipeline whose planner answers a plan's counts and view (`Plan.samples`, `steps`, `view`)."""
+    from forebay import Pipeline
+    from forebay.python_stage import FieldsOf, _Python
+
+    if is_media(plan):
+        return replace(Pipeline(plan), _media=media_plan(plan))
+    srcs = addressed(plan)
+    if not srcs:
+        return replace(Pipeline(plan), _python=_Python(FieldsOf(), ()))
+    p = Pipeline(plan, *srcs)
+    # (the plan's addresses need no output size: a nominal one, so images of many sizes count without a transform)
+    if p._image is not None and p._image.size is None:
+        p = replace(p, _image=replace(p._image, size=(1, 1)))
+    if p._video is not None and p._video.size is None:
+        p = replace(p, _video=replace(p._video, size=(2, 2)))
+    return p

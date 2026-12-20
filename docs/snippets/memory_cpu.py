@@ -19,8 +19,7 @@ if len(sys.argv) > 1:
         forebay.Dataset("data/ds"), global_batch_size=128, seed=0
     )
     pipe = (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
         .to_torch("cpu", tuning=tuning)
     )

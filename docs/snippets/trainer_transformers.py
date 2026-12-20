@@ -89,7 +89,11 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
             forebay.CenterCrop(64),
             forebay.Normalize(*STATS),
         )
-    return forebay.Pipeline(plan).image().transform(*ops).to_torch(targs.device)
+    return (
+        forebay.Pipeline(plan, forebay.Image())
+        .transform(*ops)
+        .to_torch(targs.device)
+    )
 
 
 class ForebayTrainer(Trainer):
@@ -113,7 +117,8 @@ class ForebayTrainer(Trainer):
         # already there (PipelineState loaded it).
         pipe = dataloader.pipe
         done = (
-            pipe.state_dict()["step"] - pipe.epoch_bounds(dataloader.epoch)[0]
+            pipe.state_dict()["step"]
+            - pipe.plan.epoch_bounds(dataloader.epoch)[0]
         )
         assert done == num_batches, (done, num_batches)
         return dataloader

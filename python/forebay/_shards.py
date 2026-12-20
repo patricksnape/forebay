@@ -82,10 +82,10 @@ class Spec:
     #: A task's view (`load_task`): each of its blobs' staging task, and its staging task's blobs in read order.
     b_stage: I64 | None = None
     stage_blobs: I64 | None = None
-    #: Per blob, for a follower of a resized image (`prime(_sources=)`): its image's frame (width, height before)
+    #: Per blob, for a follower of a resized image (`prime(sources=)`): its image's frame (width, height before)
     #: and size (after), packed by `pack_follow`; -1 for the other blobs. `None`: no follower is resized.
     b_follow: I64 | None = None
-    #: Each resized follower's image (`prime(_sources=)`).
+    #: Each resized follower's image (`prime(sources=)`).
     follows: dict[str, str] = field(default_factory=dict)
 
     @property

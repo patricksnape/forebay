@@ -51,14 +51,14 @@ def pipeline() -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
         world_size=config.world_size, rank=config.process_index,
+        units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)),
     )  # fmt: skip
     return (
-        forebay.Pipeline(plan)
-        .tokens(
-            seq_len=32,
-            packing=forebay.DocumentPacking(pad_id=0),
-            loss_mask=True,
-            documents=forebay.Documents(position_ids=True),
+        forebay.Pipeline(
+            plan,
+            forebay.Tokens(
+                loss_mask=True, documents=forebay.Documents(position_ids=True)
+            ),
         )
         .map(model_keys)
         .to_torch(config.device)

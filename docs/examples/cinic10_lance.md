@@ -19,9 +19,9 @@ flip and normalisation. A torch DataLoader shuffles and batches 64 images.
   [manifest](../concepts/manifest.md) records every PNG as a byte range in the Lance file
   ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)). Building it for
   the 90,000-row test split takes 0.06 s.
-- [`Pipeline.image`][forebay.Pipeline.image] decodes the 32 x 32 images whole, and
+- [`forebay.Image`][forebay.Image] decodes the 32 x 32 images whole, and
   [`Pipeline.transform`][forebay.Pipeline.transform] flips and normalises them on the GPU.
-- The image lane delivers the string label as category codes, numbering the sorted class names. Those are
+- [`forebay.Fields`][forebay.Fields] delivers the string label as category codes, numbering the sorted class names. Those are
   the recipe's `CLASSES`, so the codes are its class indices.
 
 ## Checked against the canonical loader

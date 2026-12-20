@@ -15,7 +15,7 @@ The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` ->
 header, ...). `set_kinds(ds, {...})`
 records corrections as `kinds.arrow` in a new manifest version; `kinds(ds)` merges
 both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a primed dataset picks
-transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).
+transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `forebay.Bytes` or `forebay.Python`).
 """
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     ext = path_or_ext.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()
     k = _BY_EXT.get(ext, Kind())
     if ext == "flo" and offset != 12:
-        return Kind(Codec.OPAQUE)  # the whole file (header + payload): only a .python() reader knows it
+        return Kind(Codec.OPAQUE)  # the whole file (header + payload): only a forebay.Python reader knows it
     return k
 
 

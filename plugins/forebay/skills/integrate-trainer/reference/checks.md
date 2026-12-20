@@ -59,7 +59,7 @@ print(f"world size {world_size}: disjoint {ok_disjoint}, union == global batch {
 - `in rank order` is expected for `Shuffle.GLOBAL`, `NONE`, `Blocks`, window plans and filtered plans. With
   `forebay.Runs(k)` only the union holds.
 - Compare the step counts too. The number of micro-batches a rank trained in one epoch must equal
-  `pipe.steps_per_epoch(0)`, and `len(loader)` as the trainer sees it must agree.
+  `plan.steps(0)`, and `len(loader)` as the trainer sees it must agree.
 
 With gradient accumulation, `ref` has `accumulation_steps` entries per optimizer step. The comparison above is per
 micro-batch, which is what it should be.

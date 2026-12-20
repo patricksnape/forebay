@@ -25,8 +25,7 @@ The same pipeline runs on the CPU, including on machines with no NVIDIA driver. 
 
 ```python
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()
     )
@@ -36,22 +35,22 @@ for step, batch in pipe:
     ...  # batch["image"]: numpy float32 [B, 3, 224, 224]
 ```
 
-The arrays are views of the lane's own memory, so nothing is copied, and the memory goes back to the lane
-when you drop them.
+The arrays are views of the pipeline's own memory, so nothing is copied, and the memory goes back to the
+pipeline when you drop them.
 
-### Available lanes
+### Available sources
 
-A *lane* is the part of a pipeline that reads the dataset: it takes the plan's items and decodes them into
-one of the batch's arrays, so `.image()` produces `batch["image"]`. *Stages* come after the lanes
-and transform whole batches ([Lanes, stages and outputs](../concepts/model.md#lanes-stages-and-outputs)).
+A *source* is the part of a pipeline that reads the dataset: it decodes the piece of each row the plan names
+into one of the batch's arrays, so `forebay.Image()` produces `batch["image"]`. *Stages* come after the
+sources and transform whole batches ([Sources, stages and outputs](../concepts/model.md#sources-stages-and-outputs)).
 
-Every lane and every built-in stage also runs without a GPU. The badges say how close the CPU output is
+Every source and every built-in stage also runs without a GPU. The badges say how close the CPU output is
 to the GPU's, in 8-bit pixel levels.
 
 <div class="fb-cards" markdown>
 
 <div class="fb-card" markdown>
-**[`.image`][forebay.Pipeline.image]** <span class="fb-badge">vs GPU: ≤ a few levels</span>
+**[`forebay.Image`][forebay.Image]** <span class="fb-badge">vs GPU: ≤ a few levels</span>
 
 Decodes JPEG and PNG, cropped and resized by the sizing transforms that open a `.transform` chain. A GPU
 pipeline that resizes on the CPU gives exactly the same pixels. [Images](../guides/images.md) covers crops,
@@ -59,29 +58,29 @@ letterboxing and aspect buckets.
 </div>
 
 <div class="fb-card" markdown>
-**[`.video`][forebay.Pipeline.video]** <span class="fb-badge">vs GPU: ≤ 1 level</span>
+**[`forebay.Video`][forebay.Video]** <span class="fb-badge">vs GPU: ≤ 1 level</span>
 
 Decodes H.264, HEVC, AV1, VP9, VP8 and MPEG-4 Part 2 clips, converts them to RGB and resizes them with the GPU kernel's maths
 ([Video](../guides/video.md#decode-paths)).
 </div>
 
 <div class="fb-card" markdown>
-**[`.audio`][forebay.Pipeline.audio]** <span class="fb-badge fb-same">vs GPU: identical</span>
+**[`forebay.Audio`][forebay.Audio]** <span class="fb-badge fb-same">vs GPU: identical</span>
 
 Decodes clips, mixes them down to mono if you ask, and resamples them to the rate you choose.
 </div>
 
 <div class="fb-card" markdown>
-**[`.tensor`][forebay.Pipeline.tensor]** <span class="fb-badge fb-same">vs GPU: identical</span>
+**[`forebay.Tensor`][forebay.Tensor]** <span class="fb-badge fb-same">vs GPU: identical</span>
 
 Streams stored tensors, such as latents or embeddings, into the batch unchanged.
 </div>
 
 <div class="fb-card" markdown>
-**[`.patches`][forebay.Pipeline.patches]** <span class="fb-badge fb-same">vs GPU: identical</span>
+**[`forebay.Tensor`][forebay.Tensor] under [`Boxes`][forebay.Boxes]** <span class="fb-badge fb-same">vs GPU: identical</span>
 
 Decompresses the [chunks](../guides/ingest.md#volumes) of 3D volumes and assembles each
-[patch](../guides/augment.md#patches-3d) from them.
+[box](../guides/augment.md#boxes-of-volumes-3d) from them.
 </div>
 
 <div class="fb-card" markdown>
@@ -95,17 +94,17 @@ GPU. Float outputs agree to rounding.
 
 </div>
 
-[`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text] and [`.offsets`][forebay.Pipeline.offsets]
+[`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text] and [`Fields(rows=)`][forebay.Fields] (neighbour rows)
 run on the CPU in either case.
 
 The video decoder ([`forebay.VideoDecode`][forebay.options.VideoDecode]) and the image resize
 ([`forebay.ResizeOn`][forebay.options.ResizeOn]) default to `AUTO`, which chooses the CPU path here and the GPU
 path on a GPU, so the same code runs in both places. [`pipe.explain()`][forebay.Pipeline.explain] reports
-that the pipeline ran on the CPU and what its lanes would use on a GPU.
+that the pipeline ran on the CPU and what its sources would use on a GPU.
 
 ### Threads
 
-Two pools of threads do the CPU work, and both default to the process's cores: the lanes' decode threads
+Two pools of threads do the CPU work, and both default to the process's cores: the sources' decode threads
 ([`forebay.tuning.Loader`][forebay.tuning.Loader]) and the built-in stages' workers
 ([`forebay.tuning.Stages`][forebay.tuning.Stages]). Each pipeline has its own of both.
 
@@ -128,7 +127,7 @@ A CPU pipeline raises a `RuntimeError` naming the option for each of these; noth
 
 ```text
 torch.float32 (16, 3, 128, 128) cuda:0 | torch.int64 (16,)
-step 3: loss 1.155
+step 3: loss 1.356
 ```
 
 Batches arrive as tensors on the device, ready on your current CUDA stream. When the loop receives a
@@ -164,7 +163,7 @@ on.
 
 ```text
 GpuTensor(uint8 [16, 3, 128, 128] on cuda:0)
-ndarray uint8 (16, 3, 128, 128) 116.80085881551106
+ndarray uint8 (16, 3, 128, 128) 123.02792231241862
 ```
 
 A `GpuTensor` is handed over once, to whichever library calls its `__dlpack__` first: CuPy, PyTorch,
@@ -183,7 +182,7 @@ arrays.
 
 ```text
 0x321000000 [16, 3, 128, 128] None uint8 786432
-91855933
+96753095
 ```
 
 `export(stream)` returns a [`DeviceView`][forebay._forebay.DeviceView]: the device pointer and the array's
@@ -225,5 +224,5 @@ GPU. `to_numpy()` with no device runs the whole pipeline on the CPU ([Without a 
 !!! note "Without an array library"
     forebay's own stages and your Triton kernels work with `to_dlpack` and `to_numpy` too. Your
     [`.map`][forebay.Pipeline.map] functions then receive `GpuTensor`s or NumPy arrays. Intensity scaling
-    in [`.patches`][forebay.Pipeline.patches] and [`Pipeline.ceiling`][forebay.Pipeline.ceiling] need an
+    in [`forebay.Tensor(intensity=)`][forebay.Tensor] and [`Pipeline.ceiling`][forebay.Pipeline.ceiling] need an
     array library, and say so when it is missing.

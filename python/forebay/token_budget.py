@@ -4,7 +4,7 @@
     print(budget.text())                         # steps, and each source's samples, tokens and passes
     budget.sources[0].passes
 
-With `.tokens(loss_mask=True)`, each source's supervised targets come too: the method then reads the loss masks
+With `forebay.Tokens(loss_mask=True)`, each source's supervised targets come too: the method then reads the loss masks
 once (one byte per id).
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ class SourceBudget:
         share: Its share of the budget's samples.
         passes: Its passes over its own data: `samples` over its samples per pass. A source weighted up repeats
             (passes above 1), each pass in a fresh order.
-        supervised: The targets its samples count in the loss, with `.tokens(loss_mask=True)` (else None):
+        supervised: The targets its samples count in the loss, with `forebay.Tokens(loss_mask=True)` (else None):
             `passes` times the supervised targets of one pass over the source in its stored order.
     """
     name: str
@@ -55,7 +55,7 @@ class TokenBudget:
         steps: The fewest global steps whose delivered samples hold at least `asked` tokens, across epoch boundaries.
             Each step delivers `global_batch_size * seq_len` tokens, but under `Last.PARTIAL` an epoch's last step
             delivers only the epoch's remaining samples. With a limit on the epochs, at most their steps.
-        epochs: The pipeline's epochs those steps make (`steps` over `steps_per_epoch`, counting each epoch's own).
+        epochs: The pipeline's epochs those steps make (`steps` over `plan.steps(e)`, counting each epoch's own).
         sources: Each source's samples, tokens, passes and supervised targets.
         shortfall: The tokens asked for that the limited epochs do not deliver (0: the budget is reached).
     """
@@ -134,7 +134,7 @@ def token_budget(pipe: Pipeline, tokens: int, epochs: int | None = None) -> Toke
 
     tk = pipe._tokens
     if tk is None:
-        raise ValueError("token_budget: a token pipeline (Pipeline.tokens)")
+        raise ValueError("token_budget: a token pipeline (Tokens)")
     if int(tokens) < 1:
         raise ValueError("token_budget(tokens=): a positive number of tokens")
     if epochs is not None and int(epochs) < 1:

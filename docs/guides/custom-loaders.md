@@ -1,17 +1,17 @@
 # Bring your own loader
 
-forebay's lanes decode images, video, audio, tensors and tokens natively. Data in a format no lane reads, or a
+forebay's sources decode images, video, audio, tensors and tokens natively. Data in a format no source reads, or a
 loader you already trust, still has a path in. This page covers four, from the fastest to train with:
 
 | Your data | Path | Training reads |
 |---|---|---|
-| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.index.from_loader` | forebay's native lanes |
-| one sample at a time, in Python | [`.python(fn)`](#per-sample-python) on forebay's threads | your function's output |
-| a batch at a time, in a `.map` | [`.raw_bytes(column)`](#whole-batches-of-bytes) | each sample's bytes |
-| a format worth a native lane | a pull request with a lane | forebay's native lanes |
+| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.index.from_loader` | forebay's native sources |
+| one sample at a time, in Python | [`forebay.Python(fn)`](#per-sample-python) on forebay's threads | your function's output |
+| a batch at a time, in a `.map` | [`forebay.Bytes(column)`](#whole-batches-of-bytes) | each sample's bytes |
+| a format worth native decoding | a pull request with a decoder | forebay's native sources |
 
-All four keep the plan: the shuffle, weights, ranks, resume, `item_at` and `plan_view` work as they do for the
-built-in lanes. What each must get right is randomness ([Randomness](../concepts/randomness.md)): a random
+All four keep the plan: the shuffle, weights, ranks, resume, `item_at` and `plan.view` work as they do for the
+built-in sources. What each must get right is randomness ([Randomness](../concepts/randomness.md)): a random
 draw has to come from the sample's draw key, not from a generator whose state depends on what ran before.
 
 ## Convert an existing loader
@@ -23,7 +23,7 @@ a forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tens
 the `ffmpeg` program, or with NVENC on the GPU), [`writer.Audio`][forebay.writer.Audio] for waveforms (int16 or float32, encoded as FLAC),
 [`writer.Blob`][forebay.writer.Blob] for bytes, [`writer.List`][forebay.writer.List], NumPy number types, and
 [`writer.Category`][forebay.writer.Category], [`writer.Text`][forebay.writer.Text] or `str` for strings.
-Training then reads the result with forebay's lanes. A loader that decodes slowly pays that cost once instead of
+Training then reads the result with forebay's sources. A loader that decodes slowly pays that cost once instead of
 every epoch.
 
 Only the deterministic part of a loader belongs in the dataset: reading and decoding. A random augmentation inside
@@ -43,9 +43,9 @@ from_loader: sample 0 gives other values for ['scan'] when asked again; the glob
 
 Volumes and token streams have layouts of their own, and two schemas write them: an `image`
 [`writer.Volume()`][forebay.writer.Volume] and a `label` `writer.Volume(label=True)` write a volume dataset for
-[`.patches`][forebay.Pipeline.patches], and a [`writer.Tokens()`][forebay.writer.Tokens] column (with a
+[`forebay.Boxes`][forebay.Boxes], and a [`writer.Tokens()`][forebay.writer.Tokens] column (with a
 [`writer.LossMask()`][forebay.writer.LossMask]) writes each sample as one document of Megatron shards for
-[`.tokens`][forebay.Pipeline.tokens].
+[`forebay.Tokens`][forebay.Tokens].
 
 A sample is a dict of the schema's columns, or a tuple with `names=`. `workers=` reads the samples in several
 processes (through torch's DataLoader, in order). An iterable that can be read only once cannot be checked: pass
@@ -54,7 +54,7 @@ example to store images smaller or as JPEG, prime the dataset ([Priming](../conc
 
 ## Per-sample Python
 
-[`.python(fn)`][forebay.Pipeline.python] calls your function on each sample, on forebay's worker threads, with the
+[`forebay.Python(fn)`][forebay.Python] calls your function on each sample, on forebay's worker threads, with the
 sample's blob columns (zero-copy views) and its draw key, `sample["draw"]`. It is the path for a decoder or an
 augmentation library that works one sample at a time. A library object that keeps its own generator, such as an
 Albumentations `Compose`, is reseeded from the sample's key for every sample, so each worker thread needs its own:
@@ -74,9 +74,9 @@ inside `forebay.random.Random(sample["draw"]).seeded()`, which seeds them per sa
 
 ## Whole batches of bytes
 
-[`.raw_bytes(column)`][forebay.Pipeline.raw_bytes] delivers a blob column as `batch[column]`, a list of `bytes`
+[`forebay.Bytes(column)`][forebay.Bytes] delivers a blob column as `batch[column]`, a list of `bytes`
 per batch, for a `.map` that works on the whole batch: a decoder of your own, or one that hands the payloads to a
-GPU kernel. It runs alone or beside image, tensor and decode lanes, whose batch holds the same samples:
+GPU kernel. It runs alone or beside `Image` and `Tensor` sources, whose batch holds the same samples:
 
 ```python
 --8<-- "snippets/custom_raw_bytes.py"
@@ -88,13 +88,13 @@ GPU kernel. It runs alone or beside image, tensor and decode lanes, whose batch 
 
 A `.map` draws its randomness from `forebay.random.Random(batch["draw"])`: one row of draws per sample.
 
-## A native lane
+## A native decoder
 
-When a format is common enough that converting it costs real time, a native lane is the right answer: decoding in
+When a format is common enough that converting it costs real time, native decoding is the right answer: decoding in
 Rust, planned reads, no Python per sample. A format whose rows decode one at a time on the CPU needs only a decoder:
-[Writing a lane for a new data type](extension-lanes.md) shows one, a point-cloud lane, end to end. For anything
-more (GPU decoding, joins with other lanes), the design notes in [Design](../concepts/design.md) and the existing
-lanes are the starting point: the format crates `crates/forebay-image` (the image lane),
+[Custom formats](extension-lanes.md) shows one, for point clouds, end to end. For anything
+more (GPU decoding, joins with other sources), the design notes in [Design](../concepts/design.md) and the existing
+engines are the starting point: the format crates `crates/forebay-image`,
 `crates/forebay-video`, `crates/forebay-tensor`, `crates/forebay-tokens`, `crates/forebay-audio` and
-`crates/forebay-boxes` (patches and windows). Open an
+`crates/forebay-boxes` (boxes of volumes and windows of arrays). Open an
 issue first to agree on the shape.

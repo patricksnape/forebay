@@ -137,7 +137,7 @@ list` names the cases, in four groups:
   named.
 
 Per case, `DIR/<case>.jsonl` holds a header (the build, a hash of the case's definition, each epoch's first and
-end step, the rows `plan_view` plans for the first steps, and the identity of the data), one line per delivered
+end step, the rows `Plan.view` plans for the first steps, and the identity of the data), one line per delivered
 step and a footer. Each case records the first 8 steps (`--steps`) of epochs 0 and 1, or every step of the epochs
 it names when they are short. It then builds the pipeline again, loads the state saved halfway through epoch 0 and
 records the rest of those steps. A step's line describes every batch entry: its type, dtype, shape and device, a
@@ -161,16 +161,16 @@ indexes a capture came from survive a new index of the data.
 
 | Workload | Pipeline |
 |---|---|
-| `tokens` | `.tokens(seq_len=2048)`, global shuffle, host |
-| `tokens-packed` | `.tokens(seq_len=1023, packing=forebay.DocumentPacking())`, host |
-| `tensor-raw`, `tensor-fbzc` | `.tensor` of float16 (4, 64, 64), raw and `forebay.Codec.FBZC`, GPU |
+| `tokens` | `forebay.TokenWindows(2048)` read by `forebay.Tokens()`, global shuffle, host |
+| `tokens-packed` | `forebay.TokenWindows(1023, packing=forebay.DocumentPacking())`, host |
+| `tensor-raw`, `tensor-fbzc` | `forebay.Tensor` of float16 (4, 64, 64), raw and `forebay.Codec.FBZC`, GPU |
 | `tensor-cpu` | `tensor-fbzc` on a CPU pipeline (`to_numpy()`) |
-| `tensor-offsets` | `tensor-raw` with `.offsets`: 16 future rows of a (7,) action, episodes of 128 rows |
-| `tensor-replace` | `.tensor` of one file per row, every 100th file too short, replaced whole |
-| `fields` | `.fields` alone: four scalar columns, host |
-| `fields-lists` | `.fields` alone: a scalar and a list column, host |
-| `tensor-lists` | `.tensor` with a scalar and a list field placed by the tensor lane, GPU |
-| `image` | `.image()` with `RandomResizedCrop`, `HFlip` (in the decoder) and `Normalize` (the augment stage), GPU |
+| `tensor-offsets` | `tensor-raw`'s latents with `forebay.Fields(rows=forebay.RowOffsets(...))`: 16 future rows of a (7,) action, episodes of 128 rows |
+| `tensor-replace` | `forebay.Tensor` of one file per row, every 100th file too short, replaced whole |
+| `fields` | `forebay.Fields` alone: four scalar columns, host |
+| `fields-lists` | `forebay.Fields` alone: a scalar and a list column, host |
+| `tensor-lists` | `forebay.Tensor` with a scalar and a list field placed by the tensor lane, GPU |
+| `image` | `forebay.Image()` with `RandomResizedCrop`, `HFlip` (in the decoder) and `Normalize` (the augment stage), GPU |
 | `image-fields` | `image` with three dataset fields |
 | `image-tensor` | the join of an image lane and a tensor lane over one plan |
 | `image-window` | `image` under `forebay.StorageWindow(reuse=4)` with a 256 MiB GPU decoded pool |
@@ -181,18 +181,18 @@ indexes a capture came from survive a new index of the data.
 | `image-pack` | `image` from a local `forebay.Pack` |
 | `image-cpu` | `image` on a CPU pipeline (`to_numpy()`) |
 | `image-replace` | `image` over the labelled table with every 100th JPEG corrupt (the failed ones replaced whole); not in the default list (`NEW` in `paired.py`: the baseline build fails it or never returns: measure it on the candidate alone with `one`) |
-| `audio-budget` | `.audio` with duration buckets and `forebay.Budget(seconds=60)` |
+| `audio-budget` | `forebay.Audio` under `forebay.Spans(max_seconds=8.0)` with `forebay.Budget(seconds=60, buckets=(2, 4, 6))` and `forebay.Last.PARTIAL` |
 | `audio-replace` | `audio-budget` with every 50th clip undecodable, replaced whole; failed steps delivered |
 | `audio-cpu` | `audio-budget` on a CPU pipeline |
-| `patches` | `.patches(size=(64, 64, 64), samples=4)` of int16 volumes |
+| `patches` | `forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", 0.5))` of int16 volumes |
 | `patches-replace` | `patches` with every 8th volume failing (injected), replaced whole |
 | `patches-cpu` | `patches` on a CPU pipeline |
-| `zarr` | `.windows()` of a Zarr v3 array, decoded pool at 256 MiB, host |
-| `vlm` | `.lane(forebay.Decoder("image_tiles"))` with the chat list fields, GPU |
-| `npy` | `.lane(forebay.Decoder("npy"))`: ragged float32 arrays stored as raw rows (the kind `(None, 16)`), with a scalar field, GPU |
+| `zarr` | `forebay.Tensor` of a Zarr v3 array's windows, decoded pool at 256 MiB, host |
+| `vlm` | `forebay.Image(select=forebay.Tiles())` with the chat list fields, GPU |
+| `npy` | `forebay.Tensor`: ragged float32 arrays stored as raw rows (the kind `(None, 16)`), with a scalar field, GPU |
 | `npy-replace` | `npy` with every 100th blob 4 bytes short of whole rows, replaced whole |
-| `pointcloud` | `.lane(forebay.Decoder("pointcloud", options={"intensity": True}))`: binary PLY, GPU |
-| `video` | `.video(frames=16, decode=forebay.VideoDecode.NVDEC)` of synthetic H.264 clips, GPU |
+| `pointcloud` | `forebay.Tensor(decoder=forebay.Decoder("pointcloud", options={"intensity": True}))`: binary PLY, GPU |
+| `video` | `forebay.Clips(frames=16)` read by `forebay.Video(decode=forebay.VideoDecode.NVDEC)` of synthetic H.264 clips, GPU |
 | `video-cpu` | `video` decoded by libavcodec on a CPU pipeline |
 | `video-replace` | `video` with one clip in 100 failing to decode (injected), replaced whole |
 
@@ -210,6 +210,7 @@ starts with `image`, and so on.
 | Code | Workloads |
 |---|---|
 | `Pipeline._timed`, `_pipelined`, `steps()`, the stats and the outer loop | every workload |
+| `forebay._bind` (the sources bound to the plan's units), `forebay.units`, `forebay.sources` | every workload |
 | `Pipeline._iter_tokens`; `python/src/tokens.rs`; `forebay-tokens` `tokens.rs`; plan `tokens.rs` | `tokens`, `tokens-packed` |
 | plan `packing.rs` | `tokens-packed` |
 | `Pipeline._iter_tensors`; `TensorLane`; `forebay-tensor` `tensor.rs` | `tensor-*`, `image-tensor`, `image-geometric` |
@@ -227,7 +228,7 @@ starts with `image`, and so on.
 | `forebay.geometric.Geometric`; `forebay-augment` `geometric_exec.rs` | `image-geometric` |
 | `forebay.Kernel`, `Pipeline.kernel`; `forebay-augment` `kernel_exec.rs` | `image-kernel` |
 | `forebay-augment` `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
-| `forebay.offsets`, `Pipeline.offsets`; `forebay-augment` `offsets.rs` | `tensor-offsets` |
+| `forebay.offsets`, `forebay.RowOffsets`; `forebay-augment` `offsets.rs` | `tensor-offsets` |
 | `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
 | `Pipeline._iter_patches`; `BoxLane`; `forebay-boxes` | `patches*`, `zarr` |
 | `Pipeline._iter_video`; `VideoLane`; `forebay-video` `video.rs`, `video_source.rs`, `video_pool.rs` | `video*` |

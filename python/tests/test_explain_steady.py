@@ -45,13 +45,12 @@ def test_map_note_silent_without_stages():
 
 
 def test_tensor_item_bytes_reads_pipeline_tensors(tmp_path):
-    """explain's tensor report sizes a sample from Pipeline._tensors as .tensor() records it (it
+    """explain's tensor report sizes a sample from Pipeline._tensors as forebay.Tensor records it (it
     unpacked 3 fields after a 4th, ragged, was added and failed on every tensor pipeline)."""
     import forebay as fb
     from forebay.explain import tensor_item_bytes
 
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2)).tensor("a", fb.DType.BFLOAT16, (2, 3))
-         .tensor("b", fb.DType.FLOAT32, (4,)))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Tensor("a", dtype=fb.DType.BFLOAT16, shape=(2, 3)), fb.Tensor("b", dtype=fb.DType.FLOAT32, shape=(4,))))
     assert tensor_item_bytes(p._tensors) == 2 * 3 * 2 + 4 * 4
 
 
@@ -69,8 +68,8 @@ def token_pipe(tmp_path_factory):
     root = tmp_path_factory.mktemp("tok")
     np.save(root / "ids.npy", np.arange(5000, dtype=np.int32))
     text = forebay.index.tokens(str(root / "text"), str(root / "ids.npy"))
-    plan = forebay.Plan(text.dataset, global_batch_size=8, shuffle=forebay.Shuffle.NONE)
-    return forebay.Pipeline(plan).tokens(seq_len=64).to_numpy()
+    plan = forebay.Plan(text.dataset, global_batch_size=8, shuffle=forebay.Shuffle.NONE, units=forebay.TokenWindows(64))
+    return forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
 
 
 @pytest.mark.parametrize("steps", [10_000, 100_000])

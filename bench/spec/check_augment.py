@@ -27,7 +27,7 @@ def take(p, n, start=None):
 
 # (Fresh pipelines: one derived from an iterated pipeline shares its resume state.)
 def base():
-    return fb.Pipeline(fb.Plan(fb.Dataset(img_uri), global_batch_size=32, seed=4)).image().transform(fb.RandomResizedCrop((192, 192)), fb.HFlip())
+    return fb.Pipeline(fb.Plan(fb.Dataset(img_uri), global_batch_size=32, seed=4), fb.Image()).transform(fb.RandomResizedCrop((192, 192)), fb.HFlip())
 
 
 raw = take(base().to_torch("cuda:0"), 8)
@@ -46,8 +46,7 @@ print("images: resumed at step 5 == uninterrupted")
 # Sintel pairs + flow: joint geometry.
 geo = (fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
 def sp():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(sintel), global_batch_size=4, seed=2)).image(column="img1").transform(fb.Resize((436, 1024)), columns=["img1"])
-            .image(column="img2").transform(fb.Resize((436, 1024)), columns=["img2"]).tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(sintel), global_batch_size=4, seed=2), fb.Image(column="img1"), fb.Image(column="img2"), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2))).transform(fb.Resize((436, 1024)), columns=["img1"]).transform(fb.Resize((436, 1024)), columns=["img2"]))
 
 
 r = take(sp().to_torch("cuda:0"), 2)
@@ -63,7 +62,8 @@ for x, y in zip(r, a):
 print("sintel: both images same geometry (== reference), flow == geometric on the same draws")
 
 def vp():
-    return fb.Pipeline(fb.Plan(fb.Dataset(k400), global_batch_size=4, seed=3)).video(frames=8, stride=2).transform(fb.Resize((128, 128)))
+    return fb.Pipeline(fb.Plan(fb.Dataset(k400), global_batch_size=4, seed=3, units=fb.Clips(frames=8, stride=2)),
+                       fb.Video()).transform(fb.Resize((128, 128)))
 
 
 vr = take(vp().to_torch("cuda:0"), 2)

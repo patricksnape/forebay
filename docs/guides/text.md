@@ -4,8 +4,8 @@ Captions, prompts and tags travel with the images. [`Pipeline.text`][forebay.Pip
 string column with every batch as a list of `str`. It first applies deterministic text augmentation to
 each use, and it can tokenize the result. CLIP-style pretraining needs this to pick one of several
 captions per image and tokenize it to 77 ids. Stable Diffusion fine-tuning needs it to shuffle and drop
-tags, and to drop captions for classifier-free guidance. The text lane gives the same guarantees as the
-image lane: the captions are the same on any rank layout, thread count or resume.
+tags, and to drop captions for classifier-free guidance. `.text` gives the same guarantees as the
+image sources: the captions are the same on any rank layout, thread count or resume.
 
 ```python
 --8<-- "snippets/text_ops.py"

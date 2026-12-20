@@ -46,17 +46,16 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
             "both": str(root / "both"), "decoder": str(root / "npy")}
 
 
-def _plan(uri: str) -> forebay.Plan:
-    return forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=3)
+def _plan(uri: str, **kw: Any) -> forebay.Plan:
+    return forebay.Plan(forebay.Dataset(uri), global_batch_size=4, seed=3, **kw)
 
-
-NPY = forebay.Decoder("npy", column="emb")
 
 PIPELINES: dict[str, tuple[Callable[[str], forebay.Pipeline], str]] = {
-    "decoder": (lambda uri: forebay.Pipeline(_plan(uri)).lane(NPY), "emb"),
-    "tokens": (lambda uri: forebay.Pipeline(_plan(uri)).tokens(seq_len=16), "tokens"),
-    "images": (lambda uri: forebay.Pipeline(_plan(uri)).image().transform(forebay.Resize((8, 8))), "image"),
-    "tensors": (lambda uri: forebay.Pipeline(_plan(uri)).tensor("t", forebay.DType.FLOAT32, (4, 3)), "t"),
+    "decoder": (lambda uri: forebay.Pipeline(_plan(uri), forebay.Tensor("emb")), "emb"),
+    "tokens": (lambda uri: forebay.Pipeline(_plan(uri, units=forebay.TokenWindows(16)), forebay.Tokens()), "tokens"),
+    "images": (lambda uri: forebay.Pipeline(_plan(uri), forebay.Image()).transform(forebay.Resize((8, 8))), "image"),
+    "tensors": (lambda uri: forebay.Pipeline(_plan(uri), forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(4, 3))),
+                "t"),
 }
 
 
@@ -161,12 +160,12 @@ def test_a_decode_lane_stops_closes_and_refuses_calls(data: dict[str, str]) -> N
 
 #: Pipelines whose loops end in an error, built in a subprocess from the `data` fixture's datasets (`d`).
 LEAKS = {
-    "images": "forebay.Pipeline(plan(d['images'])).image().transform(forebay.Resize((64, 64)))",
-    "tensors": "forebay.Pipeline(plan(d['tensors'])).tensor('t', forebay.DType.FLOAT32, (4, 3))",
-    "join": "forebay.Pipeline(plan(d['both'])).image().transform(forebay.Resize((64, 64)))"
-            ".tensor('t', forebay.DType.FLOAT32, (4, 3))",
-    "decoder": "forebay.Pipeline(plan(d['decoder'])).lane(forebay.Decoder('npy', column='emb'))",
-    "python": "forebay.Pipeline(plan(d['images'])).python(lambda s: {'n': s['row']}, columns=['image'])",
+    "images": "forebay.Pipeline(plan(d['images']), forebay.Image()).transform(forebay.Resize((64, 64)))",
+    "tensors": "forebay.Pipeline(plan(d['tensors']), forebay.Tensor('t', dtype=forebay.DType.FLOAT32, shape=(4, 3)))",
+    "join": "forebay.Pipeline(plan(d['both']), forebay.Image(), "
+            "forebay.Tensor('t', dtype=forebay.DType.FLOAT32, shape=(4, 3))).transform(forebay.Resize((64, 64)))",
+    "decoder": "forebay.Pipeline(plan(d['decoder']), forebay.Tensor('emb'))",
+    "python": "forebay.Pipeline(plan(d['images']), forebay.Python(lambda s: {'n': s['row']}, columns=['image']))",
 }
 
 

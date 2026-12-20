@@ -122,7 +122,7 @@ def test_an_index_result_feeds_a_plan(tmp_path):
     assert res.manifest_path.endswith(".penstock") and os.path.exists(res.manifest_path)
     assert res.columns[0] == "image" and "label" in res.columns
     plan = forebay.Plan(res.dataset, global_batch_size=2)
-    assert len(plan.source) == 2
+    assert len(plan.dataset) == 2
 
 
 @pytest.mark.parametrize("per", [1, 2, 3])

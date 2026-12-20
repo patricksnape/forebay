@@ -1,5 +1,5 @@
 """Plan(order=): each epoch's units given explicitly (fb.Order, Order.from_keys, fb.row_keys), and
-UnitTable.chunks: every frame of every video once, in order (with Last.PARTIAL). CPU lanes always; the video and
+Clips(cover=True): every frame of every video once, in order (with Last.PARTIAL). CPU lanes always; the video and
 GPU tests with FOREBAY_GPU_TESTS=1 (the video ones also need ffmpeg)."""
 import os
 import shutil
@@ -37,7 +37,7 @@ def root(tmp_path_factory):
 
 
 def _rows(p, epochs=1):
-    end = p.epoch_bounds(epochs - 1)[1]
+    end = p.plan.epoch_bounds(epochs - 1)[1]
     out = []
     it = iter(p)
     for step, b in it:
@@ -49,7 +49,7 @@ def _rows(p, epochs=1):
 
 
 def _pipe(root, order, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=3, order=order, **kw)).image().transform(fb.RandomResizedCrop(32), fb.HFlip())
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=3, order=order, **kw), fb.Image()).transform(fb.RandomResizedCrop(32), fb.HFlip())
 
 
 def test_fixed_order_is_delivered_as_given(root):
@@ -67,7 +67,7 @@ def test_function_order_curriculum(root):
         return rng.permutation(rows)
 
     p = _pipe(root, fb.Order(curriculum), last=fb.Last.PARTIAL)
-    assert p.steps_per_epoch(0) == 3 and p.steps_per_epoch(1) == 5
+    assert p.plan.steps(0) == 3 and p.plan.steps(1) == 5
     got = _rows(p, 2)
     e0 = [r for g in got if g[1][0] == 0 for r in g[0]]
     e1 = [r for g in got if g[1][0] == 1 for r in g[0]]
@@ -76,8 +76,8 @@ def test_function_order_curriculum(root):
     assert _rows(p, 2) == got
     halves = [_rows(_pipe(root, fb.Order(curriculum), last=fb.Last.PARTIAL, world_size=2, rank=r), 2) for r in range(2)]
     assert [a[0] + b[0] for a, b in zip(*halves)] == [g[0] for g in got]
-    # plan_view shows the same plan.
-    v = p.plan_view(8)
+    # The plan's view shows the same plan.
+    v = p.plan.view(8)
     assert v.samples["row"].tolist() == [r for g in got for r in g[0]]
 
 
@@ -109,20 +109,20 @@ def test_order_errors(root):
                {"window": fb.StorageWindow()}):
         with pytest.raises(ValueError, match="do not apply"):
             fb.Plan(ds, order=fb.Order([0]), **kw)
-    with pytest.raises(ValueError, match="UnitTable"):
-        fb.Plan(ds, order=fb.Order([0]), units=fb.Segments(2.0))
+    with pytest.raises(ValueError, match="within="):
+        fb.Plan(ds, order=fb.Order([0]), units=fb.Clips(tile=fb.Tile(2.0)))
 
 
 def test_python_lane_follows_the_order(root):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, order=fb.Order(list(range(0, N, 2)))))
-         .python(lambda s: {"r": s["row"]}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, order=fb.Order(list(range(0, N, 2)))),
+                     fb.Python(lambda s: {"r": s["row"]})).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
     it = iter(p)
     _, b = next(it)
     it.close()
     assert [int(r) for r in b["r"]] == list(range(0, 16, 2))
 
 
-# --- video: UnitTable.chunks, and an order over its units ------------------------------------
+# --- video: Clips(cover=True), and an order over its units ------------------------------------
 
 
 @pytest.fixture(scope="module")
@@ -152,9 +152,9 @@ def _decoded(path):
 @pytest.mark.parametrize("T", [16, 7])
 def test_chunks_deliver_every_frame_once(vroot, T):
     ds = fb.Dataset(vroot)
-    units = fb.UnitTable.chunks(ds, frames=T)
-    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=3, units=units, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL))
-         .video(frames=T, whole=True).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    plan = fb.Plan(ds, global_batch_size=3, units=fb.Clips(frames=T, cover=True), shuffle=fb.Shuffle.NONE,
+                   last=fb.Last.PARTIAL)
+    p = (fb.Pipeline(plan, fb.Video()).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     frames: dict[int, list[int]] = {}
     pixels = {}
     for _, b in p.epoch(0):
@@ -176,19 +176,22 @@ def test_chunks_deliver_every_frame_once(vroot, T):
 @ffmpeg
 def test_order_over_unit_table(vroot):
     ds = fb.Dataset(vroot)
-    units = fb.UnitTable.chunks(ds, frames=16)
     # The last video's chunks first, then the rest: units ordered by their video, descending.
     order = fb.Order(lambda epoch, rng, attrs: np.argsort(-attrs.row, kind="stable"))
-    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=2, units=units, order=order, last=fb.Last.PARTIAL))
-         .video(frames=16, whole=True).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    plan = fb.Plan(ds, global_batch_size=2, units=fb.Clips(frames=16, cover=True), order=order, last=fb.Last.PARTIAL)
+    p = (fb.Pipeline(plan, fb.Video()).transform(fb.Resize((64, 96)))
+         .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     rows = [int(r) for _, b in p.epoch(0) for r in b["row"]]
-    assert rows == sorted(np.asarray(units.video).tolist(), reverse=True)
+    assert rows == [2] * 4 + [1] * 3 + [0] * 4                     # (4, 3 and 4 chunks of 50, 37, 64 frames)
 
 
 @ffmpeg
 def test_chunks_table(vroot):
-    u = fb.UnitTable.chunks(fb.Dataset(vroot), frames=16)
-    assert list(u.video) == [0] * 4 + [1] * 3 + [2] * 4            # 50, 37, 64 frames
-    assert u.start[0] == 0.0 and abs(u.start[1] - 15.5 / 25) < 1e-9 and abs(u.end[3] - 50 / 25) < 1e-9
-    with pytest.raises(ValueError, match="positive"):
-        fb.UnitTable.chunks(fb.Dataset(vroot), frames=0)
+    plan = fb.Plan(fb.Dataset(vroot), global_batch_size=1, units=fb.Clips(frames=16, cover=True),
+                   shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL)
+    assert plan.samples(0) == 11
+    u = plan.view(steps=11).samples
+    assert list(u["row"]) == [0] * 4 + [1] * 3 + [2] * 4            # 50, 37, 64 frames
+    assert u["lo"][0] == 0.0 and abs(u["lo"][1] - 15.5 / 25) < 1e-9 and abs(u["hi"][3] - 50 / 25) < 1e-9
+    with pytest.raises(ValueError, match="at least 1"):
+        fb.Clips(frames=0, cover=True)

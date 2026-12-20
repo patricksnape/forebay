@@ -2,7 +2,7 @@
 # W7: face tracking clips (300VW, 20 videos, 653 2 s units with face boxes): 8 consecutive frames,
 # 256x256 face crops with size/shift jitter (0.1, 0.05), batch 8, landmarks mapped to the crop.
 # Baseline: per-frame JPEG folder + cv2 affine crop in 10 workers. forebay: Lance (H.264, 0.5 s GOP)
-# + UnitTable boxes, crop in the colour-conversion pass; nvdec / cpu / hybrid. Cache hygiene.
+# + annotated unit spans with boxes (Clips(within=, crop=)), crop in the colour-conversion pass; nvdec / cpu / hybrid. Cache hygiene.
 set -u
 cd ~/git/forebay/bench/loadbench
 P=~/.cache/claude-scratch/lb-main/bin/python

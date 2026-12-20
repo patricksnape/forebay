@@ -1,4 +1,4 @@
-"""Pipeline.fields: each column delivered in the dtype it was written with, and a pipeline of fields alone."""
+"""forebay.Fields: each column delivered in the dtype it was written with, and a pipeline of fields alone."""
 from pathlib import Path
 
 import numpy as np
@@ -48,8 +48,7 @@ def _check(b: dict, rows: np.ndarray) -> None:
 
 
 def test_fields_keep_the_written_dtype_beside_a_lane(ds: forebay.Dataset) -> None:
-    pipe = (forebay.Pipeline(_plan(ds)).tensor("x", forebay.DType.INT64, (N,), ragged=True)
-            .fields(*_NAMES).to_numpy())
+    pipe = (forebay.Pipeline(_plan(ds), forebay.Tensor("x", pad=N), forebay.Fields(*_NAMES)).to_numpy())
     _, b = next(iter(pipe))
     _check(b, np.asarray(b["row"]))
     assert b["near24"].tolist() == [2**24 + i for i in range(N)]  # (adjacent IDs past float32's 2**24 stay apart)
@@ -57,8 +56,8 @@ def test_fields_keep_the_written_dtype_beside_a_lane(ds: forebay.Dataset) -> Non
 
 
 def test_fields_alone_are_the_batch(ds: forebay.Dataset) -> None:
-    pipe = forebay.Pipeline(_plan(ds)).fields(*_NAMES).to_numpy()
-    assert "fields(" in repr(pipe)
+    pipe = forebay.Pipeline(_plan(ds), forebay.Fields(*_NAMES)).to_numpy()
+    assert "Fields(" in repr(pipe) and pipe._python is not None  # (fields alone: the fields stage is the batch)
     _, b = next(iter(pipe))
     np.testing.assert_array_equal(b["row"], np.arange(N))
     for k in ("position", "epoch", "draw"):
@@ -69,20 +68,20 @@ def test_fields_alone_are_the_batch(ds: forebay.Dataset) -> None:
 
 def test_fields_alone_keep_their_dtypes_as_torch_tensors(ds: forebay.Dataset) -> None:
     torch = pytest.importorskip("torch")
-    _, b = next(iter(forebay.Pipeline(_plan(ds)).fields(*_NAMES).to_torch("cpu")))
+    _, b = next(iter(forebay.Pipeline(_plan(ds), forebay.Fields(*_NAMES)).to_torch("cpu")))
     assert b["near53"].dtype == torch.int64 and b["small"].dtype == torch.int32
     assert b["flag"].dtype == torch.bool and b["f64"].dtype == torch.float64
     _check({k: v.numpy() if isinstance(v, torch.Tensor) else v for k, v in b.items()}, np.arange(N))
-    _, b = next(iter(forebay.Pipeline(_plan(ds)).tensor("x", forebay.DType.INT64, (N,), ragged=True)
-                     .fields(*_NAMES).to_torch("cpu")))
+    _, b = next(iter(forebay.Pipeline(_plan(ds), forebay.Tensor("x", pad=N), forebay.Fields(*_NAMES))
+                     .to_torch("cpu")))
     assert b["near53"].dtype == torch.int64 and b["small"].dtype == torch.int32 and b["flag"].dtype == torch.bool
     _check({k: v.numpy() if isinstance(v, torch.Tensor) else v for k, v in b.items()}, np.asarray(b["row"]))
 
 
 def test_fields_alone_follow_the_plan_over_epochs(ds: forebay.Dataset) -> None:
     plan = forebay.Plan(ds, global_batch_size=4, seed=3, last=forebay.Last.PARTIAL)
-    pipe = forebay.Pipeline(plan).fields("near53", "small").to_numpy()
-    assert pipe.steps_per_epoch(0) == 2
+    pipe = forebay.Pipeline(plan, forebay.Fields("near53", "small")).to_numpy()
+    assert plan.steps(0) == 2
     seen = []
     for e in range(3):
         rows = []
@@ -95,29 +94,29 @@ def test_fields_alone_follow_the_plan_over_epochs(ds: forebay.Dataset) -> None:
         seen.append(rows)
     assert seen[0] != seen[1]  # (each epoch its own order)
     # The plan's view and item_at agree with the batches.
-    view = pipe.plan_view(steps=2, start=0)
+    view = plan.view(steps=2, start=0)
     assert np.asarray(view.samples["row"]).tolist() == seen[0]
     assert int(pipe.item_at(int(np.asarray(view.samples["position"])[1]))["near53"]) == 2**53 + seen[0][1]
 
 
 def test_fields_alone_resume(ds: forebay.Dataset) -> None:
     plan = forebay.Plan(ds, global_batch_size=2, seed=1)
-    pipe = forebay.Pipeline(plan).fields("near24").to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Fields("near24")).to_numpy()
     it = iter(pipe)
     next(it)
     state = pipe.state_dict()
     want = [np.asarray(next(it)[1]["row"]).tolist() for _ in range(3)]
     it.close()
-    again = forebay.Pipeline(plan).fields("near24").to_numpy()
+    again = forebay.Pipeline(plan, forebay.Fields("near24")).to_numpy()
     again.load_state_dict(state)
     it = iter(again)
     assert [np.asarray(next(it)[1]["row"]).tolist() for _ in range(3)] == want
     it.close()
 
 
-def test_a_lane_after_fields_takes_them(ds: forebay.Dataset) -> None:
-    pipe = forebay.Pipeline(_plan(ds)).fields("near53").tensor("x", forebay.DType.INT64, (N,), ragged=True).to_numpy()
-    assert "fields(" not in repr(pipe)
+def test_a_lane_beside_fields_takes_them(ds: forebay.Dataset) -> None:
+    pipe = forebay.Pipeline(_plan(ds), forebay.Fields("near53"), forebay.Tensor("x", pad=N)).to_numpy()
+    assert pipe._python is None  # (the lane delivers the fields: no fields stage of its own)
     _, b = next(iter(pipe))
     assert "x" in b
     np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
@@ -126,8 +125,8 @@ def test_a_lane_after_fields_takes_them(ds: forebay.Dataset) -> None:
 def test_a_table_without_blobs(tmp_path: Path) -> None:
     rows = [{"customer": 2**24 + i, "amount": 0.1 + i} for i in range(5)]
     d = forebay.index.from_loader(str(tmp_path / "t"), rows, {"customer": np.int64, "amount": np.float64}).dataset
-    _, b = next(iter(forebay.Pipeline(forebay.Plan(d, global_batch_size=5, shuffle=forebay.Shuffle.NONE))
-                     .fields("customer", "amount").to_numpy()))
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(d, global_batch_size=5, shuffle=forebay.Shuffle.NONE),
+                                      forebay.Fields("customer", "amount")).to_numpy()))
     assert b["customer"].dtype == np.int64 and b["customer"].tolist() == [2**24 + i for i in range(5)]
     np.testing.assert_array_equal(b["amount"], 0.1 + np.arange(5))
 
@@ -137,8 +136,8 @@ def test_categories_are_codes_and_integer_labels_their_values(tmp_path: Path) ->
             for i in range(6)]
     schema = {"x": writer.Tensor(forebay.DType.INT64, (1,)), "kind": str, "label": np.int64, "camera_id": np.int32}
     d = forebay.index.from_loader(str(tmp_path / "c"), rows, schema).dataset
-    _, b = next(iter(forebay.Pipeline(forebay.Plan(d, global_batch_size=6, shuffle=forebay.Shuffle.NONE))
-                     .fields("kind", "label", "camera_id").to_numpy()))
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(d, global_batch_size=6, shuffle=forebay.Shuffle.NONE),
+                                      forebay.Fields("kind", "label", "camera_id")).to_numpy()))
     assert b["kind"].dtype == np.int64 and b["kind"].tolist() == [0, 1] * 3
     assert b["label"].dtype == np.int64 and b["label"].tolist() == [0, 10, 20] * 2
     assert b["camera_id"].dtype == np.int32 and b["camera_id"].tolist() == [7, 8] * 3
@@ -152,13 +151,14 @@ def test_the_written_dtype_survives_priming(ds: forebay.Dataset, tmp_path: Path)
 
 
 def test_python_stage_samples_carry_the_written_values(ds: forebay.Dataset) -> None:
-    pipe = forebay.Pipeline(_plan(ds)).python(lambda s: {"v": s["near53"]}, columns=["x"]).fields("near53")
+    pipe = forebay.Pipeline(_plan(ds), forebay.Python(lambda s: {"v": s["near53"]}, columns=["x"]),
+                            forebay.Fields("near53"))
     _, b = next(iter(pipe))
     assert np.asarray(b["v"]).tolist() == [2**53 + i for i in np.asarray(b["row"]).tolist()]
 
 
 def test_raw_bytes_alone_carry_the_fields(ds: forebay.Dataset) -> None:
-    _, b = next(iter(forebay.Pipeline(_plan(ds)).raw_bytes("x").fields("near53", "small").to_numpy()))
+    _, b = next(iter(forebay.Pipeline(_plan(ds), forebay.Bytes("x"), forebay.Fields("near53", "small")).to_numpy()))
     assert len(b["x"]) == N
     np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
     assert b["small"].dtype == np.int32
@@ -187,10 +187,10 @@ def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path
         assert a.names["kind"] == ["p", "q"]  # (str: a category when at most half the values differ)
         plan = forebay.Plan(d, global_batch_size=2, shuffle=forebay.Shuffle.NONE,
                             where="speaker == 's3' or speaker == 's5'")
-        _, b = next(iter(forebay.Pipeline(plan).fields("speaker").to_numpy()))
+        _, b = next(iter(forebay.Pipeline(plan, forebay.Fields("speaker")).to_numpy()))
         assert b["speaker"].dtype == np.int64 and sorted(b["speaker"].tolist()) == [3, 5]
         plan = forebay.Plan(d, global_batch_size=n + 2, seed=0, weights=forebay.Mixture("speaker", repeat={"s0": 3}))
-        _, b = next(iter(forebay.Pipeline(plan).fields("speaker").to_numpy()))
+        _, b = next(iter(forebay.Pipeline(plan, forebay.Fields("speaker")).to_numpy()))
         assert sorted(b["speaker"].tolist()) == [0, 0, 0, *range(1, n)]
 
 
@@ -212,7 +212,7 @@ def test_union_keeps_each_columns_written_dtype(tmp_path: Path) -> None:
     want = {"i32": "int32", "u8": "uint8", "f32": "float32", "flag": "bool", "mix": "int32"}
     assert {c: meta["dtypes"][c] for c in want} == want
     plan = forebay.Plan(forebay.Dataset(out), global_batch_size=6, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).fields(*want).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Fields(*want)).to_numpy()))
     assert {c: b[c].dtype.name for c in want} == want
     assert b["i32"].tolist() == [-(2**31), 7, 2**31 - 1, -(2**31) + 1, 7, 2**31 - 1]
     assert b["u8"].tolist() == [0, 200, 255, 1, 200, 255]
@@ -233,14 +233,14 @@ def _no_blobs(tmp_path: Path) -> forebay.Dataset:
 def test_fields_alone_read_no_blob(tmp_path: Path, window: forebay.StorageWindow | None) -> None:
     d = _no_blobs(tmp_path)
     plan = forebay.Plan(d, global_batch_size=4, seed=2, last=forebay.Last.PARTIAL, window=window)
-    pipe = forebay.Pipeline(plan).fields("near53", "small").to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Fields("near53", "small")).to_numpy()
     assert not [u for u in pipe.resources().uses if "arena" in u.what]  # (nothing is read: no read buffers)
     rows = []
     for _, b in pipe.epoch(0):
         np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
         rows += np.asarray(b["row"]).tolist()
     assert sorted(rows) == list(range(N))
-    view = pipe.plan_view(steps=2, start=0)
+    view = plan.view(steps=2, start=0)
     assert np.asarray(view.samples["row"]).tolist() == rows
     assert int(pipe.item_at(int(np.asarray(view.samples["position"])[3]))["near53"]) == 2**53 + rows[3]
     it = iter(pipe)
@@ -248,7 +248,7 @@ def test_fields_alone_read_no_blob(tmp_path: Path, window: forebay.StorageWindow
     state = pipe.state_dict()
     want = [np.asarray(next(it)[1]["row"]).tolist() for _ in range(2)]
     it.close()
-    again = forebay.Pipeline(plan).fields("near53", "small").to_numpy()
+    again = forebay.Pipeline(plan, forebay.Fields("near53", "small")).to_numpy()
     again.load_state_dict(state)
     it = iter(again)
     assert [np.asarray(next(it)[1]["row"]).tolist() for _ in range(2)] == want
@@ -270,7 +270,8 @@ def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> Non
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/ds"
         tuning = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path / "cache")))
-        pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset(url), global_batch_size=16, seed=0)).fields("label")
+        pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset(url), global_batch_size=16, seed=0),
+                                 forebay.Fields("label"))
                 .tuned(tuning).to_numpy())
         assert not [u for u in pipe.resources().uses if u.lane == "cache"]
         it = iter(pipe)
@@ -298,7 +299,7 @@ _NULLABLE = {"t": writer.Blob(), "id_": np.int64, "flag": np.bool_, "small": np.
 
 def _deliver(d: forebay.Dataset, names: tuple[str, ...] = ("id_", "flag", "small"), torch: bool = False) -> dict:
     plan = forebay.Plan(d, global_batch_size=forebay.attributes(d).rows, shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).fields(*names)
+    pipe = forebay.Pipeline(plan, forebay.Fields(*names))
     _, b = next(iter(pipe.to_torch("cpu") if torch else pipe.to_numpy()))
     return {k: v.numpy() if hasattr(v, "numpy") else v for k, v in b.items()}
 
@@ -332,7 +333,7 @@ def test_nullable_integers_stay_exact_through_writer_and_from_loader(tmp_path: P
             _check_nullable(_deliver(d, torch=True), _IDS)
         # (where= sees a null as a missing number: NaN fails every comparison but !=)
         plan = forebay.Plan(d, global_batch_size=1, shuffle=forebay.Shuffle.NONE, where="not isnan(id_)")
-        assert sorted(forebay.Pipeline(plan).fields("id_").to_numpy().plan_view(steps=2).samples["row"]) == [0, 1]
+        assert sorted(plan.view(steps=2).samples["row"]) == [0, 1]
 
 
 def _indexed(tmp_path: Path, cols: dict) -> forebay.Dataset:
@@ -425,12 +426,12 @@ def test_union_refuses_a_lossy_common_type(tmp_path: Path) -> None:
 
 def test_a_list_column_whose_lists_are_all_empty_is_delivered(tmp_path):
     """A list column with no values in any row (no image in any conversation, say) is a list column of numbers, not of
-    strings: `.fields` delivers it, empty, with its offsets."""
+    strings: `forebay.Fields` delivers it, empty, with its offsets."""
     from forebay.tools.index_files import index_table
 
     cols = {"none": [np.zeros(0, np.int64)] * 3, "some": [np.arange(i, dtype=np.int64) for i in range(3)]}
     ix = index_table(str(tmp_path / "ds"), cols, files={})
-    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=3, seed=0)).fields("none", "some")
+    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=3, seed=0), forebay.Fields("none", "some"))
     b = next(iter(pipe.to_numpy(None).epoch(0)))[1]
     assert b["none"].size == 0 and b[forebay.keys.offsets_of("none")].tolist() == [0, 0, 0, 0]
     assert int(b[forebay.keys.offsets_of("some")][-1]) == 3

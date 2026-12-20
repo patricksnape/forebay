@@ -1,15 +1,12 @@
 import forebay
 
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=32, seed=0)
-    )
-    .image()
-    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-)
+pipe = forebay.Pipeline(
+    forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=32, seed=0),
+    forebay.Image(),
+).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
 
 # what the first 16 steps read, with no IO and no GPU
-view = pipe.plan_view(steps=16)
+view = pipe.view(steps=16)
 print(view)
 print(
     view.sql(
@@ -36,7 +33,7 @@ print(
 )
 
 # Compare another plan for the same pipeline without changing the pipeline.
-runs = pipe.plan_view(steps=16, shuffle=forebay.Runs(8))
+runs = pipe.view(steps=16, shuffle=forebay.Runs(8))
 print(runs.summary()["gets_per_sample"])
 
 view.save("data/plan", estimate=est)

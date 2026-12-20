@@ -4,19 +4,19 @@ Each page covers one modality or feature. It starts from what the feature is for
 working example, and then covers the variations and the limits.
 
 - [Getting data in](ingest.md): every way to make a source, from index files, tables, shards, TFRecord, Parquet, Lance and packs to unions, folders and S3.
-- [Images](images.md): how `Pipeline.image` decodes, how the sizing transforms crop and resize in the decoder, reading FBZC and PNG, letterboxes, buckets by aspect ratio, detection canvases and frame pairs.
-- [Video](video.md): how `Pipeline.video` decodes on NVDEC or the CPU, samples clips, crops them and builds multi-view batches.
-- [Clips](clips.md): reading video stored as JPEG frames as clips, with `forebay.Clips`.
+- [Images](images.md): how `forebay.Image` decodes, how the sizing transforms crop and resize in the decoder, reading FBZC and PNG, letterboxes, buckets by aspect ratio, detection canvases and frame pairs.
+- [Video](video.md): how `forebay.Clips` samples clips and `forebay.Video` decodes them on NVDEC or the CPU, crops them and builds multi-view batches.
+- [Clips](clips.md): reading video stored as JPEG frames as clips, with `forebay.Clips(group=)` and `forebay.Image`.
 - [Tensor columns](tensors.md) covers fixed-size vectors, padded sequences and tensors attached to video clips.
 - [Chunked arrays](arrays.md): windows of a Zarr v3 array (climate, imaging), indexed in place, each chunk read once
   per step and kept decoded for later steps.
-- [Audio](audio.md): how `Pipeline.audio` resamples and forms fixed or budgeted batches.
+- [Audio](audio.md): how `forebay.Audio` resamples and forms fixed or budgeted batches.
 - [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
-- [Bring your own loader](custom-loaders.md): data no lane reads, or a loader you already have: convert it once with
-  `forebay.index.from_loader`, run it per sample with `.python`, or decode whole batches of `.raw_bytes` in a `.map`.
-- [Writing a lane for a new data type](extension-lanes.md): a decoder in Rust, registered in forebay's build, that
-  turns each row's bytes into fixed, ragged or nullable outputs, with the point-cloud lane as the worked example.
-- [Language models](language-models.md): how `Pipeline.tokens` reads tokenized corpora (Megatron, NumPy, datatrove)
+- [Bring your own loader](custom-loaders.md): data no source reads, or a loader you already have: convert it once with
+  `forebay.index.from_loader`, run it per sample with `forebay.Python`, or decode whole batches of `forebay.Bytes` in a `.map`.
+- [Custom formats](extension-lanes.md): a decoder in Rust, registered in forebay's build, that
+  turns each row's bytes into fixed, ragged or nullable outputs, with point clouds as the worked example.
+- [Language models](language-models.md): how `forebay.TokenWindows` and `forebay.Tokens` read tokenized corpora (Megatron, NumPy, datatrove)
   as shuffled, blended windows for pretraining.
 - [Annotations](annotations.md): attributes you sample over, kept beside the dataset, which feed `where=`, weights and rules.
 - [Transforms](augment.md): fused GPU augmentations on whole batches.

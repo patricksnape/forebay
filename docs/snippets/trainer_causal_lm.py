@@ -7,17 +7,18 @@ import forebay
 
 # data/lm-tok: packed prompt / response records, from make_toy_lm.py.
 dataset = forebay.Dataset("data/lm-tok")
-plan = forebay.Plan(dataset, global_batch_size=8, seed=0)
-pipe = (
-    forebay.Pipeline(plan)
-    .tokens(
-        seq_len=32,
-        packing=forebay.DocumentPacking(pad_id=0),
-        loss_mask=True,
-        documents=forebay.Documents(position_ids=True),
-    )
-    .to_torch("cuda")
+plan = forebay.Plan(
+    dataset,
+    global_batch_size=8,
+    seed=0,
+    units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)),
 )
+pipe = forebay.Pipeline(
+    plan,
+    forebay.Tokens(
+        loss_mask=True, documents=forebay.Documents(position_ids=True)
+    ),
+).to_torch("cuda")
 
 torch.manual_seed(0)
 vocab = Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size()

@@ -1,12 +1,15 @@
 # Read tensor columns
 
-Use [`Pipeline.tensor`][forebay.Pipeline.tensor] for stored arrays such as embeddings, latents or
-per-sample coordinates. Each source row supplies the bytes of one item. Specify the dtype and shape
-used to write those bytes so Forebay can lay them out in the batch.
+Use the [`forebay.Tensor`][forebay.Tensor] source for stored arrays such as embeddings, latents or
+per-sample coordinates. Each source row supplies the bytes of one item. The dtype and shape come from the
+column's [`Kind`][forebay.kinds.Kind], recorded when the dataset was indexed or written: raw tensors,
+FBZC-compressed ones, `.npy` files and a volume's chunked arrays. For a column that records none, such as a
+scalar column of `forebay.index.table`, give them: `forebay.Tensor("emb", dtype=forebay.DType.FLOAT32,
+shape=(512,))`.
 
 ## Fixed-size vectors
 
-Run this example in a fresh directory with Forebay and NumPy installed. It writes two three-element
+Run this example in a fresh directory with forebay and NumPy installed. It writes two three-element
 vectors, reads them in storage order and delivers a `float32` array of shape `(2, 3)` on the CPU.
 
 ```python
@@ -18,21 +21,25 @@ vectors, reads them in storage order and delivers a `float32` array of shape `(2
 ```
 
 For an existing collection of safetensors files, [ingest the columns](ingest.md#writing-a-dataset)
-once and point the plan at the resulting dataset. Add a `tensor` call for each column you need.
+once and point the plan at the resulting dataset. Add a `forebay.Tensor` source for each column you need.
 
 ## Variable-length items
 
-Suppose each sample has up to 32 boxes and each box contains four float32 coordinates. Use
-`tensor("boxes", forebay.DType.FLOAT32, (32, 4), ragged=True)`. The array in `batch["boxes"]` has
-shape `(B, 32, 4)`. For item `i`, the first `batch["boxes_len"][i]` rows contain boxes and the
-remaining rows are zero. Use the reported lengths to exclude padding from the loss.
+A column whose rows differ in length (its `Kind` shape is `(None, ...)`, as for `.npy` files of different
+lengths) arrives as values plus offsets: `batch["boxes"]` holds every sample's rows end to end, and
+`batch[forebay.keys.offsets_of("boxes")]` where each sample's rows start.
+
+To get a padded array instead, give `pad=`. Suppose each sample has up to 32 boxes and each box contains four
+float32 coordinates: `forebay.Tensor("boxes", pad=32)` delivers `batch["boxes"]` of shape `(B, 32, 4)`. For item
+`i`, the first `batch["boxes_len"][i]` rows contain boxes and the remaining rows are zero. Use the reported
+lengths to exclude padding from the loss.
 
 ## Store tensors compressed
 
 `forebay.writer.Tensor(dtype, shape, codec=forebay.Codec.FBZC)` stores each array as a chunked, lossless zstd
 blob. Arrays of more than one byte per element are byte-shuffled first, which helps zstd on floats and
-integers. `Pipeline.tensor` reads the column as before: the dataset records the codec, so the call takes the
-same dtype and shape and the batch holds the same values.
+integers. `forebay.Tensor` reads the column as it reads a raw one: the dataset records the codec, dtype and shape,
+and the batch holds the same values.
 
 ```python
 --8<-- "snippets/tensors_compressed.py"
@@ -48,12 +55,11 @@ compresses, so keep such columns raw. The plan's read sizes are the compressed s
 decoded size sets the row count, which must be a whole number of rows and at most `shape[0]`; an item that does not
 fit, or a blob that does not decode, counts as a failed read, on either decoder.
 
-Where an item decompresses follows `Pipeline.tensor(decompress=)`, the option `Pipeline.image` and
-`Pipeline.patches` take:
+Where an item decompresses follows `forebay.Tensor(decompress=)`, the option `forebay.Image` also takes:
 
 - `forebay.Decompress.AUTO` (the default) decompresses on the GPU of a CUDA pipeline when nvCOMP is installed
   (`pip install nvidia-libnvcomp-cu13`, or `-cu12`), else on the CPU.
-- `forebay.Decompress.GPU` requires nvCOMP and a CUDA pipeline. The lane uploads the compressed bytes, nvCOMP
+- `forebay.Decompress.GPU` requires nvCOMP and a CUDA pipeline. The source uploads the compressed bytes, nvCOMP
   decompresses a batch's chunks in one call, and a kernel undoes the byte shuffle in place in the batch. PCIe
   carries the compressed bytes.
 - `forebay.Decompress.CPU` decodes each item on the decode threads (`forebay.tuning.Loader(threads=)`, swept by
@@ -66,16 +72,17 @@ launches; an item that fails the check is decoded on the CPU, which counts it as
 It cannot see damage inside a compressed block, which nvCOMP may not survive: for data that is not trusted, use
 `forebay.Decompress.CPU`.
 
-Smooth float32 `(256, 256)` arrays, 20,000 items, batches of 256 to a GPU (Ryzen 5 3600, RTX 2060 SUPER): raw
+Smooth float32 `(256, 256)` arrays, 20,000 items, batches of 256 to a GPU (Ryzen 5 3600, RTX 2060 SUPER, 32 GB): raw
 41,000 samples/s, stored 39x smaller (127 MB against 4.9 GB), decoded on the CPU 18,000 samples/s, decoded on the GPU 80,000 samples/s. For `(64, 64)`
 arrays the three are 89,000, 85,000 and 105,000 samples/s.
 
-Tensors attached to video are read raw; `Pipeline.tensor` after `video` refuses a compressed column.
+Tensors attached to video are read raw; a `forebay.Tensor` beside a `forebay.Video` refuses a compressed
+column.
 
 ## Tensors attached to video
 
-When each video has a caption embedding, append `tensor` after `video` to deliver the embedding
-with every clip from that video. For a time series, such as speech features at 50 rows per second,
+When each video has a caption embedding, a `forebay.Tensor` source beside the `forebay.Video` delivers the
+embedding with every clip from that video. For a time series, such as speech features at 50 rows per second,
 set `rate=50` to read just the clip's window. The [video guide](video.md#features-with-the-clip)
-shows both kinds of column in one batch. For 3D scans, [volume patch sampling](ingest.md#volumes)
-reads spatial crops from a chunked volume.
+shows both kinds of column in one batch. For 3D scans, [boxes of volumes](augment.md#boxes-of-volumes-3d)
+(`Plan(units=forebay.Boxes(...))`) read spatial crops from a chunked volume.

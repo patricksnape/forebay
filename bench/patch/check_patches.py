@@ -1,6 +1,6 @@
 """Patch lane end to end on an ingested MSD task (forebay.tools.ingest_volumes, no preprocess):
-plan_view's patches (class at the centre, pos : neg share), lane batches = numpy crops of the
-NIfTI volumes at plan_view's boxes (padding included), resume, window plans (correctness only; throughput: bench/patch/bench_patches.py).
+Plan.view's patches (class at the centre, pos : neg share), lane batches = numpy crops of the
+NIfTI volumes at Plan.view's boxes (padding included), resume, window plans (correctness only; throughput: bench/patch/bench_patches.py).
 python bench/patch/check_patches.py URI MSD_TASK_DIR"""
 import sys
 
@@ -35,14 +35,16 @@ def crop(a, start, pad):
 
 
 def pipe(start=0, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=B, **plan)).patches(SIZE, samples=S, pos=1, neg=1)
+    boxes = fb.Boxes(size=SIZE, per_row=S, centre=fb.Foreground("label", fraction=0.5))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=B, units=boxes, **plan), fb.Tensor("image", role=fb.Role.IMAGE),
+                     fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8, lookahead=4))))
     return (p.steps(start_step=start) if start else p), p
 
 
 def check(name, steps=8, **plan):
     it, p = pipe(**plan)
-    v = p.plan_view(steps=steps)
+    v = p.plan.view(steps=steps)
     sm = v.samples
     # Centres: the class drawn is the label there.
     for i in np.argsort(sm["row"], kind="stable"):
@@ -57,7 +59,7 @@ def check(name, steps=8, **plan):
             i = k * B + j
             r = int(sm["row"][i])
             st = (int(sm["start_d"][i]), int(sm["start_h"][i]), int(sm["start_w"][i]))
-            assert b["row"][j] == r and tuple(b["start"][j].tolist()) == st, "lane != plan_view"
+            assert b["row"][j] == r and tuple(b["start"][j].tolist()) == st, "lane != Plan.view"
             vi, vl = vol(r)
             assert np.array_equal(img[j, 0], crop(vi, st, 0)), f"image differs: patch {i} row {r} start {st}"
             assert np.array_equal(lab[j, 0], crop(vl, st, 0)), f"label differs: patch {i}"

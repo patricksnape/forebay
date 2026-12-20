@@ -4,8 +4,7 @@ import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_torch("cuda")
 )
@@ -14,7 +13,7 @@ pipe = (
 print(pipe.check(print_report=False, raise_on=None).text())
 
 # 2. What will the run read? Labels per step, from the plan alone.
-view = pipe.plan_view(steps=8)
+view = pipe.view(steps=8)
 print(
     view.sql(
         "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY label"

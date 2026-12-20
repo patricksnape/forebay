@@ -38,11 +38,10 @@ def augment(
 
 def first_batch(threads: int) -> np.ndarray:
     tuning = forebay.Tuning(python=forebay.tuning.Python(threads=threads))
-    pipe = (
-        forebay.Pipeline(plan)
-        .python(augment, worker_init=make_augment, columns=["image"])
-        .tuned(tuning)
-    )
+    pipe = forebay.Pipeline(
+        plan,
+        forebay.Python(augment, worker_init=make_augment, columns=["image"]),
+    ).tuned(tuning)
     return next(iter(pipe.to_numpy()))[1]["image"]
 
 

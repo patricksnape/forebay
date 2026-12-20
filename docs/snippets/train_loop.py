@@ -37,8 +37,7 @@ def train_pipe() -> forebay.Pipeline:
         forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0
     )
     return (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.RandomResizedCrop(SIZE),
             forebay.HFlip(),
@@ -60,8 +59,7 @@ def eval_pipe() -> forebay.Pipeline:
         last=forebay.Last.PARTIAL,
     )
     return (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.Resize(RESIZE),
             forebay.CenterCrop(SIZE),
@@ -115,7 +113,7 @@ def fit(
     # fp16 needs it, bf16 does not
     scaler = torch.amp.GradScaler("cuda", enabled=device != "cpu")
     train, val = train_pipe(), eval_pipe()
-    steps_per_epoch = train.steps_per_epoch(0)
+    steps_per_epoch = train.plan.steps(0)
     if resume:
         ck = torch.load(resume)
         model.load_state_dict(ck["model"])

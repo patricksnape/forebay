@@ -25,15 +25,26 @@ from examples.video_classification import video_classification as spdl_example  
 import forebay as fb  # noqa: E402
 
 
+def first_seconds(ds, sec):
+    """The annotation set of each video's first `sec` seconds (one span per row), written once; its name."""
+    name = f"first_{round(sec * 1000)}ms"
+    if name not in fb.attributes(ds).intervals:
+        _, keys = fb.annotations.row_keys(ds)
+        ann = fb.annotations.annotate(ds, name)
+        ann.from_table({"key": list(keys), "t0": [0.0] * len(keys), "t1": [float(sec)] * len(keys)}, on="key",
+                       start="t0", end="t1")
+        ann.commit()
+    return name
+
+
 def forebay_pipeline(args, rank, world_size, decode=fb.VideoDecode.NVDEC, raw=False):
     """The loader (raw=True: the fb.Pipeline itself, e.g. to prime it; else SPDL-style batches)."""
     ds = fb.Dataset(args.dataset)
-    n = fb._forebay.VideoPlanner(args.dataset, 1, args.num_frames).len
     sec = args.subclip_duration
+    clips = fb.Clips(frames=args.num_frames, spread=sec, within=first_seconds(ds, sec))
     plan = fb.Plan(ds, global_batch_size=args.batch_size * world_size, world_size=world_size, rank=rank, seed=0,
-                   units=fb.UnitTable(video=tuple(range(n)), start=(0.0,) * n, end=(sec,) * n))
-    pipe = (fb.Pipeline(plan)
-            .video(frames=args.num_frames, spread=sec, decode=decode)
+                   units=clips)
+    pipe = (fb.Pipeline(plan, fb.Video(decode=decode))
             .transform(fb.Resize((args.frame_height, args.frame_width)))
             .to_torch(f"cuda:{int(os.environ.get('LOCAL_RANK', 0))}"))
     return pipe if raw else as_spdl_batches(pipe)

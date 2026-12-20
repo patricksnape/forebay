@@ -253,7 +253,7 @@ def _chunked(pipe: Pipeline, unit: Unit, fn: object) -> dict[str, Content]:
 
     if unit not in (Unit.BOXES, Unit.GRID):
         return {}
-    ks = kinds(pipe.plan.source)
+    ks = kinds(pipe.plan.dataset)
     out = {t[0]: CHUNKED[k.codec] for t in pipe._tensors if (k := ks.get(t[0])) is not None and k.codec in CHUNKED}
     if unit is Unit.GRID and isinstance(fn, Windowed):
         other = [c for c in out if c != fn.name]
@@ -271,7 +271,7 @@ def route(pipe: Pipeline) -> Route:
             combined (another unit, or an engine without a join adapter)."""
     srcs = sources(pipe)
     if not srcs:
-        raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...), .tokens(...) or .patches(...)")
+        raise ValueError("forebay.Pipeline(plan, *sources): the pipeline reads no source")
     units = {s.unit for s in srcs}
     if len(units) > 1:
         by = "; ".join(f"{_what(s)} reads {s.unit.value}" for s in srcs)
@@ -292,7 +292,7 @@ def route(pipe: Pipeline) -> Route:
         else:
             branches[shared] = Branch(engine, branches[shared].sources + (s,))
     if Engine.VIDEO in {b.engine for b in branches} and not any(s.content is Content.VIDEO for s in srcs):
-        raise ValueError("forebay: a clip's audio and tensor columns are read with its video: add .video(...) "
+        raise ValueError("forebay: a clip's audio and tensor columns are read with its video: add forebay.Video(...) "
                          "first, or read the image clips alone")
     if unit in STEPPED:
         engines = {b.engine for b in branches}
@@ -307,15 +307,11 @@ def route(pipe: Pipeline) -> Route:
         missing = [b for b in branches if b.engine not in joinable]
         if missing:
             names = " + ".join(_what(s) for b in branches for s in b.sources)
-            hint = ""
-            if any(b.engine is Engine.VIDEO for b in branches):
-                hint = ("; after .video(), .tensor() and .audio() join each clip, so call them after .video() "
-                        "rather than before it")
             raise ValueError(f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
                              f"join adapter on {unit.value}: rows of images, audio, tensors, decoded and raw byte "
                              "columns join, as do audio spans with their rows' tensors, decoded and raw byte columns, "
                              "the clips of several cameras with their audio and tensor columns, and boxes or windows "
-                             "with their rows' tensors, decoded and raw byte columns" + hint)
+                             "with their rows' tensors, decoded and raw byte columns")
     return Route(unit, tuple(branches))
 
 

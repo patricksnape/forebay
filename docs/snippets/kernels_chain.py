@@ -65,8 +65,7 @@ plan = forebay.Plan(
     forebay.Dataset("data/shapes/ds"), global_batch_size=8, seed=0
 )
 base = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .kernel(*center)
 )

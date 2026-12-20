@@ -7,7 +7,7 @@ PCIe bandwidth, NIC and, for object storage, the request latency. So forebay nei
 compiles them in.
 
 All of these settings, and only these, live in [`forebay.Tuning`][forebay.Tuning], which you set at run
-time. The lanes and outputs take only options that change the batches. [`forebay.tune`][forebay.tune]
+time. The sources and outputs take only options that change the batches. [`forebay.tune`][forebay.tune]
 measures the settings on your machine with your pipeline. Run it once per machine and pipeline shape, save
 the result, and load it in training.
 
@@ -23,7 +23,7 @@ the result, and load it in training.
 
 The toy sweep starts from two loader threads, `forebay.Tuning(loader=forebay.tuning.Loader(threads=2))`, so
 there is something to find. A plain `forebay.tune(pipe)` starts from the pipeline's own tuning, or from
-the defaults if it has none, and sweeps the knobs listed below for the pipeline's lanes.
+the defaults if it has none, and sweeps the knobs listed below for the pipeline's sources.
 
 The rates are noisy on a set this small: the two runs of each trial differ by a few per cent. On real data
 the runs are longer, and the default `min_gain` of 3 per cent keeps noise from being taken as a gain. The
@@ -47,17 +47,17 @@ print(t)
 
 | Section | Fields | What they do |
 |---|---|---|
-| [`loader`][forebay.tuning.Loader] | `threads`, `lookahead`, `max_batches_out`, `prefetch` | decode or worker threads per lane; batches planned and read ahead; finished batches held; batches gathered and mapped ahead on helper threads |
-| [`io`][forebay.tuning.IO] | `io_limit`, `io_threads`, `part_mb`, `max_inflight_mb`, `coalesce_kb`, `inline_first`, `read_arena_mb`, `cache_mb`, `cache_store`, `cache_dir`, `cache_prefetch` | concurrent requests; worker threads of the IO runtime; the size above which a read is split into parallel parts; bytes requested but not yet received; the gap across which reads of one file or object merge into one request; whether single-part reads are polled on the caller first; every lane's read arena; the cache of a remote dataset, where it keeps the items (disk, RAM, or files read straight into GPU memory), its directory, and whether it fetches the plan's coming reads ahead |
+| [`loader`][forebay.tuning.Loader] | `threads`, `lookahead`, `max_batches_out`, `prefetch` | decode or worker threads per source; batches planned and read ahead; finished batches held; batches gathered and mapped ahead on helper threads |
+| [`io`][forebay.tuning.IO] | `io_limit`, `io_threads`, `part_mb`, `max_inflight_mb`, `coalesce_kb`, `inline_first`, `read_arena_mb`, `cache_mb`, `cache_store`, `cache_dir`, `cache_prefetch` | concurrent requests; worker threads of the IO runtime; the size above which a read is split into parallel parts; bytes requested but not yet received; the gap across which reads of one file or object merge into one request; whether single-part reads are polled on the caller first; every source's read arena; the cache of a remote dataset, where it keeps the items (disk, RAM, or files read straight into GPU memory), its directory, and whether it fetches the plan's coming reads ahead |
 | [`image`][forebay.tuning.Image] | `staging_mb`, `staging_buffers`, `decode_chunk`, `hw_jpeg_batch`, `hw_jpeg_workers`, `gpu_huffman_px`, `gpu_pool_mb` | size and number of the pinned staging buffers; decode jobs per pull; batched nvJPEG (`jpeg=forebay.Jpeg.HARDWARE`); the image size above which nvJPEG decodes Huffman on the GPU (`jpeg=forebay.Jpeg.GPU`); the GPU decoded pool for window plans |
 | [`video`][forebay.tuning.Video] | `sessions`, `cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`, `gpu_pool_mb` | NVDEC sessions; CPU decode workers for CPU or hybrid decode, and their priority against the sessions; VRAM for hybrid output; the GPU decoded pool |
 | [`tensor`][forebay.tuning.Tensor] | `chunk_mb`, `local_staged_mb`, `remote_staged_mb`, `local_window`, `remote_window`, `pinned_mb` | the streaming chunk; bytes staged in flight (small for local files, so chunks stay in L3; latency x bandwidth for remote ones); chunks in flight per read; the pinned memory that FBZC items decompressed on the CPU go into on a GPU |
-| [`pools`][forebay.tuning.Pools] | `decoded_pool_mb` | the host pool of decoded samples for audio and patches (off by default) |
+| [`pools`][forebay.tuning.Pools] | `decoded_pool_mb` | the host pool of decoded samples for audio and boxes (off by default) |
 | [`stages`][forebay.tuning.Stages] | `threads` | worker threads of the built-in stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; each pipeline has its own pool, which defaults to all cores |
-| [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight`, `pinned_mb` | the `.python(fn)`, decode and window lanes: threads calling `fn` (or decoding), steps planned ahead, and steps whose reads run at once; the pinned memory a decode lane on a GPU decodes into |
+| [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight`, `pinned_mb` | `forebay.Python(fn)`, decoders and windows of arrays: threads calling `fn` (or decoding), steps planned ahead, and steps whose reads run at once; the pinned memory a decoder on a GPU decodes into |
 | `text` | `{out: `[`Text`][forebay.tuning.Text]`(workers)}` | tokenizer processes for each `.text` stage, keyed by its output name (`out=`, default `f"{column}_tokens"`) |
 
-`io.coalesce_kb` applies to every lane. Two reads of one file or object merge into one request when at most
+`io.coalesce_kb` applies to every source. Two reads of one file or object merge into one request when at most
 this many KiB lie between them, and the request also reads those bytes. The default comes from where the
 data is: 16 KiB for local files, where a read costs a system call and every byte of the gap is copied, and
 256 KiB for remote stores, where each request costs a round trip. Raise it for hard disks and network
@@ -89,7 +89,7 @@ There are two ways to apply a tuning, and the snippet above uses both:
 - Pass it to the output: `pipe.to_torch("cuda:0", tuning=t)`. `to_jax`, `to_dlpack` and `to_numpy` take the
   same argument.
 - Call [`pipe.tuned(t)`][forebay.Pipeline.tuned] on a finished pipeline; `tuned(None)` clears it. This also
-  works for pipelines with `.python()` stages, which have no `to_torch` to pass it to.
+  works for pipelines with `forebay.Python` sources, which have no `to_torch` to pass it to.
 
 `Pipeline.explain()` prints the tuning in effect. When the loader waits on data and the defaults are in
 place, its first finding is to run `forebay.tune` ([Explain and check](explain.md)).
@@ -111,15 +111,15 @@ faster, and the next knob starts from the values kept so far. The result is a
 | `ram_budget_gb` | the RAM budget used |
 
 `report.text()` prints the report, as above. The default grid, `forebay.tuning.default_grid(pipe)`, depends
-on the pipeline's lanes and source:
+on the pipeline's sources and where the dataset is stored:
 
-- the tensor lane: `tensor.local_staged_mb` and `tensor.local_window`, or `tensor.remote_staged_mb` and
+- the tensor source: `tensor.local_staged_mb` and `tensor.local_window`, or `tensor.remote_staged_mb` and
   `tensor.remote_window` for remote sources;
-- the image, audio and patches lanes: `loader.threads`, from half to one and a half times the core count;
-- the python lane: `python.steps_in_flight` and `python.threads`;
-- the image lane: `image.staging_buffers` and `image.decode_chunk`, plus `image.hw_jpeg_batch` and
+- the image, audio and box sources: `loader.threads`, from half to one and a half times the core count;
+- the `forebay.Python` source: `python.steps_in_flight` and `python.threads`;
+- the image source: `image.staging_buffers` and `image.decode_chunk`, plus `image.hw_jpeg_batch` and
   `image.hw_jpeg_workers` for hardware JPEG, and `image.gpu_huffman_px` for GPU JPEG;
-- the video lane: `video.sessions` with NVDEC or hybrid decode on a GPU; `video.cpu_decoders` and
+- the video source: `video.sessions` with NVDEC or hybrid decode on a GPU; `video.cpu_decoders` and
   `loader.lookahead` (16 to 128 batches) with CPU or hybrid decode; and `video.hybrid_extra_mb` with hybrid
   decode on a GPU;
 - each tokenizing `.text` stage: `text.<out>.workers`;
@@ -152,7 +152,7 @@ the page cache the way the real run will have it.
 ## Why runtime, not constants
 
 The best values differ between machines and datasets. On the dev box, 3 `image.staging_buffers`
-held a primed ImageNet lane at 15k images/s and 8 reached 22k. The [loader zoo](../examples/index.md) shows
+held a primed ImageNet pipeline at 15k images/s and 8 reached 22k. The [loader zoo](../examples/index.md) shows
 the same:
 
 - hybrid video wants more look-ahead;

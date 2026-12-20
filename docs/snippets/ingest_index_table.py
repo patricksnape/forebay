@@ -36,16 +36,12 @@ ds = forebay.Dataset(root)
 print(
     sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows"
 )
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(
-            ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE
-        )
-    )
-    .tensor("img", forebay.DType.FLOAT32, (4, 4))
-    .tensor("flow", forebay.DType.FLOAT32, (4, 4))
-    .to_torch("cuda:0")
-)
+pipe = forebay.Pipeline(
+    forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE),
+    # (raw files record no dtype or shape: give them)
+    forebay.Tensor("img", dtype=forebay.DType.FLOAT32, shape=(4, 4)),
+    forebay.Tensor("flow", dtype=forebay.DType.FLOAT32, shape=(4, 4)),
+).to_torch("cuda:0")
 for step, batch in pipe:
     print(
         batch["img"].shape,

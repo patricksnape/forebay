@@ -4,20 +4,17 @@ import forebay
 n = forebay.writer.build_pack("data/images", "data/ing_pack")
 print(n, "images packed")
 
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(
-            forebay.Pack("data/ing_pack"),
-            global_batch_size=32,
-            seed=0,
-            shuffle=forebay.Shuffle.GLOBAL,
-        )
-    )
-    .image()
-    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
-)
+pipe = forebay.Pipeline(
+    forebay.Plan(
+        forebay.Pack("data/ing_pack"),
+        global_batch_size=32,
+        seed=0,
+        shuffle=forebay.Shuffle.GLOBAL,
+    ),
+    forebay.Image(),
+).transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 # what the first 4 steps read, without IO or a GPU
-view = pipe.plan_view(steps=4)
+view = pipe.view(steps=4)
 (row,) = view.sql(
     "SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps"
 )

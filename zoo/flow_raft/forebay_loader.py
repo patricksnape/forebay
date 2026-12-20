@@ -25,25 +25,17 @@ GEO = (
 def pipeline(
     uri: str, batch: int = 4, seed: int = 0, photometric: bool = True
 ) -> forebay.Pipeline:
-    p = (
-        forebay.Pipeline(
-            forebay.Plan(
-                forebay.Dataset(uri), global_batch_size=batch, seed=seed
-            )
-        )
-        .image(column="img1")
-        .transform(forebay.Resize((436, 1024)), columns=["img1"])
-        .image(column="img2")
-        .transform(forebay.Resize((436, 1024)), columns=["img2"])
-        .tensor("flow", forebay.DType.FLOAT32, (436, 1024, 2))
-    )
+    p = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed),
+        forebay.Image("img1"),
+        forebay.Image("img2"),
+        forebay.Tensor(
+            "flow",
+            dtype=forebay.DType.FLOAT32,
+            shape=(436, 1024, 2),
+            role=forebay.Role.VECTOR_FIELD,
+            belongs_to="img1",
+        ),
+    ).transform(forebay.Resize((436, 1024)), columns=["img1", "img2"])
     ops = GEO + ((JITTER, ERASER) if photometric else ())
-    return p.transform(
-        *ops,
-        columns=("img1", "img2"),
-        targets={
-            "img1": forebay.Role.IMAGE,
-            "img2": forebay.Role.IMAGE,
-            "flow": forebay.Role.VECTOR_FIELD,
-        },
-    )
+    return p.transform(*ops, columns=("img1", "img2"))

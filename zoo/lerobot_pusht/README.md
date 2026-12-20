@@ -5,10 +5,14 @@ query rows anchor + delta clamped to the episode's rows with {key}_is_pad; video
 queried rows' timestamps + the episode's from_timestamp (all 206 episodes are one AV1 mp4).
 Deltas: image / state (-0.1, 0) s, action (-0.1 .. 1.4) s (16).
 
-forebay, on the dataset as-is: `forebay.index.files(DIR, [the mp4], column="media")` (a sidecar media index
-under DIR; the video untouched), one `UnitTable` unit per frame (anchor + offsets, `clamp` = its
-episode's span), `.video(frames=2, offsets=(-0.1, 0), decode=forebay.VideoDecode.CPU)` (AV1 via libdav1d),
-`.offsets(state, (-1, 0), groups=episode)`, `.offsets(action, (-1 .. 14), groups=episode)`.
+forebay, on the dataset in place: `forebay_loader.index(PUSHT, DIR)` indexes LeRobot's frame table, one row per
+frame (`episode`, `frame_index`, `video_time` = the episode's from_timestamp + timestamp, `observation.state`,
+`action`), every row naming the one mp4 (`forebay.index.table(..., files={"media": forebay.index.File()})`: a
+sidecar media index under DIR, the video untouched). `forebay.Plan(units=forebay.Clips(frames=2, offsets=(-0.1, 0),
+at="video_time", clamp="episode"))` anchors one clip per frame, clamped to its episode;
+`forebay.Video(decode=forebay.VideoDecode.CPU)` (AV1 via libdav1d), `forebay.Fields("observation.state",
+rows=forebay.RowOffsets((-1, 0), group="episode", order="frame_index"))` and `forebay.Fields("action",
+rows=forebay.RowOffsets((-1 .. 14), group="episode", order="frame_index"))`.
 
 Check (`python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR`, 25,650 frames):
 | | result |
@@ -24,11 +28,11 @@ Gaps found:
 - FIXED: AV1 video (LeRobot v3's default codec): CPU decode via libdav1d (av1C extradata), NVDEC
   mapping for Ampere+ GPUs.
 - FIXED: videos indexed in place by index_files (sidecar media indexes, planner columns).
-- FIXED (gap B): row-offset gathers for non-video keys (`Pipeline.offsets`, clamped to contiguous
-  groups, *_is_pad); offset video frames clamped to a per-unit span (`UnitTable(clamp=)`: episodes
+- FIXED (gap B): neighbour rows for non-video keys (`forebay.RowOffsets`, in logical episode order,
+  clamped to the episode, *_is_pad); offset video frames clamped to the episode (`Clips(clamp=)`: episodes
   inside one video).
-- FIXED (gap C): several video columns per pipeline (`.video(column="cam_a")...video(column="cam_b")`,
-  one plan: same units / starts / draws per camera; batch[camera], batch[camera + ".frame"]);
+- FIXED (gap C): several video columns per pipeline (`forebay.Video("cam_a")`, `forebay.Video("cam_b")`,
+  one plan: same clips / starts / draws per camera; batch[camera], batch[camera + ".frame"]);
   index_table indexes every video file column in place (`<column>_index` sidecars).
 - GPU AV1 decode needs NVDEC AV1 (Ampere+); this Turing GPU decodes AV1 on the CPU.
 - Memory (fixed 2026-11-27): the lane added +0.7 GB (+3.9 GB at lookahead 32), which was not the

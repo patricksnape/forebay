@@ -12,11 +12,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 import forebay
-from forebay import _media, _units, writer
+from forebay import _bind, _media, writer
 from forebay.options import Codec, DType
 
 GPU = os.environ.get("FOREBAY_GPU_TESTS") == "1"
@@ -26,8 +28,8 @@ SIZES = ((32, 48), (48, 32))
 TIERS = (9, 5)
 BATCH = {(f, h, w): {1: 4, 9: 2, 5: 3}[f] for f in (1, *TIERS) for h, w in SIZES}
 C, T5 = 4, 8
-LATENT = _media.Tensor("latent", DType.FLOAT16, (C, None, None, None), sizes=("lat_f", "lat_h", "lat_w"))
-TEXT = _media.Tensor("t5", DType.FLOAT16, (6, T5), ragged=True)
+LATENT = forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None, None, None), sizes=("lat_f", "lat_h", "lat_w"))
+TEXT = forebay.Tensor("t5", dtype=DType.FLOAT16, shape=(6, T5), pad=6)
 
 
 def _row(r: int) -> tuple[int, int, int]:
@@ -75,11 +77,12 @@ def ds(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory)
 
 def _plan(ds: str, world: int = 1, rank: int = 0, last: forebay.Last = forebay.Last.WRAP) -> _media.MediaPlan:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, world_size=world, rank=rank, seed=5, last=last)
-    return _media.MediaPlan(plan, _units.Clips(frames=TIERS), _media.Buckets(SIZES, BATCH), size_column="latent")
+    return _bind.media_plan(replace(plan, units=forebay.Clips(frames=TIERS, column="latent"),
+                                    batching=forebay.Buckets(sizes=SIZES, batch=BATCH)))
 
 
 def _pipe(mp: _media.MediaPlan, device: int | None) -> forebay.Pipeline:
-    p = _media.pipeline(mp, tensors=(LATENT, TEXT))
+    p = forebay.Pipeline(mp.plan, LATENT, TEXT)
     return p.to_numpy() if device is None else p.to_numpy(device=device)
 
 
@@ -145,12 +148,12 @@ def test_the_key_must_fix_the_shape(tmp_path: Path) -> None:
     """A row whose lengths differ from its key's other rows is refused when the pipeline is made, naming both."""
     mp = _plan(_write(tmp_path / "ds", bad=3))
     with pytest.raises(ValueError, match=r"key \(5, 48, 32\) holds rows of lengths \(2, 6, 4\) \(row 9\) and \(2, 7, 4\) \(row 3\)"):
-        _media.pipeline(mp, tensors=(LATENT,))
+        forebay.Pipeline(mp.plan, LATENT)
     with pytest.raises(ValueError, match="no column 'lat_t' sizes"):
-        _media.pipeline(mp, tensors=(_media.Tensor("latent", DType.FLOAT16, (C, None), sizes=("lat_t",)),))
+        forebay.Pipeline(mp.plan, forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None), sizes=("lat_t",)))
     with pytest.raises(ValueError, match="read alone"):
-        _media.pipeline(mp, image="image", tensors=(TEXT,))
+        forebay.Pipeline(mp.plan, forebay.Image("image"), TEXT)
     with pytest.raises(ValueError, match="one sizing column per None axis"):
-        _media.Tensor("latent", DType.FLOAT16, (C, None, None), sizes=("lat_f",))
+        forebay.Pipeline(mp.plan, forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None, None), sizes=("lat_f",)))
     with pytest.raises(ValueError, match="does not vary"):
-        _media.Tensor("t5", DType.FLOAT16, (None, T5), sizes=("n",), ragged=True)
+        forebay.Pipeline(mp.plan, forebay.Tensor("t5", dtype=DType.FLOAT16, shape=(None, T5), sizes=("n",), pad=6))

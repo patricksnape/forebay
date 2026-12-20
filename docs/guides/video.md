@@ -1,7 +1,7 @@
 # Video
 
-[`Pipeline.video`][forebay.Pipeline.video] turns a plan over videos into batches of clips. It decodes a
-window of frames from each video on NVDEC or the CPU, converts colour, crops and resizes on the GPU, and
+A plan of clips, `forebay.Plan(units=forebay.Clips(...))`, says which frames of which video each sample is, and
+the [`forebay.Video`][forebay.Video] source turns them into batches. It decodes the clip's frames on NVDEC or the CPU, converts colour, crops and resizes on the GPU, and
 delivers `uint8 [B, T, 3, H, W]`. The size comes from a `forebay.Resize((h, w))` that opens a
 [`.transform`](augment.md) chain, and the decoder runs it; without one, the frames keep their stored size. It reads the files in place with ranged reads. The use case is a folder
 of mp4s on disk or S3 that you want clips from straight away.
@@ -30,7 +30,8 @@ measured.
 {'duration': [6.0, 4.0, 6.0], 'fps': [16.0, 16.0, 16.0], 'frames': [96.0, 64.0, 96.0], 'width': [128.0, 128.0, 128.0]}
 ```
 
-By default every video is one plan item, and each step draws a random clip from each video. The clip can
+By default (`Clips()` with no `within=`, `tile=` or `cover=`) every video is one sample, and each epoch draws a
+random clip from each video. The clip can
 start anywhere in the video. The start is a draw keyed by the plan seed, so resume and multi-GPU runs see
 the same clips. The batch holds:
 
@@ -38,7 +39,7 @@ the same clips. The batch holds:
 |---|---|
 | `video` | `uint8 [B, T, 3, H, W]` |
 | `label` | the dataset's label column (the first sub-directory of a folder source) |
-| `row`, `position`, `unit` | the video's dataset row, the item's position in the epoch, and the unit it came from (see [Units](#units-what-an-epoch-is-made-of)) |
+| `row`, `position`, `unit` | the video's dataset row, the sample's position in the epoch, and the span or window it came from (see [Spans and windows](#spans-and-windows-what-an-epoch-is-made-of)) |
 | `start` | the clip's start in seconds: the presentation time of its first frame (with `offsets`, the anchor) |
 | `frame` | `int64 [B, T]`: the source frame number of each output frame, `-1` for a padded one |
 | `crop` | `[B, 4]` `(x, y, w, h)`: the region, in source pixels, that became the frame; NaN for a whole-frame clip |
@@ -48,6 +49,8 @@ the same clips. The batch holds:
 `zoo/faces_star`, discussed below, does this.
 
 ## Which frames: `frames`, `stride`, `fps`
+
+These are arguments of [`forebay.Clips`][forebay.Clips], the plan's units.
 
 ```python
 --8<-- "snippets/video_sampling.py"
@@ -70,14 +73,14 @@ short=PAD     [60, 61, 62, 63, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -
 | `frames=T, fps=r` | `T` frames `1 / r` seconds apart, whatever the source rate, so a 30 fps and a 25 fps video give the same time span. Cannot be combined with `stride` |
 | `offsets=[s0, s1, ...]` | frames at these seconds from an anchor; `frames = len(offsets)`. This is LeRobot's `delta_timestamps`: see [Offsets](#offsets-deltas-around-an-anchor) |
 | `spread=S` | `T` frames spread over `S` seconds from the clip start, picked from the window's frames as `linspace(0, n - 1, T)` (SPDL's video classification sampling) |
-| `whole=True` | every frame of the unit from its start, in display order, up to `frames` |
+| `whole=True` | every frame of the row or span from its start, in display order, up to `frames` |
 
 A Wan-style VAE takes `4k + 1` frames, and you ask for them with `frames=81`; nothing else is needed.
 
 A clip that runs past the end of the video is padded with the last frame, and the padded positions show
 as `-1` in `batch["frame"]`. This is the default, `short=forebay.Short.PAD`. With
 `short=forebay.Short.SKIP`, videos shorter than the clip are skipped and the batch is filled from the
-next items. Whole-video decoding gives complete videos at a fixed shape: each batch has `frames` slots,
+next samples. Whole-video decoding gives complete videos at a fixed shape: each batch has `frames` slots,
 and the unused slots repeat the last frame and show `-1`.
 
 The alignment decides where clips start. The default, `align=forebay.Align.RANDOM`, lets a clip start
@@ -95,13 +98,13 @@ CPU     byte-identical to NVDEC: True
 HYBRID  byte-identical to NVDEC: True
 ```
 
-The decode mode chooses who decodes. On a GPU, colour conversion and resizing run on the GPU in every
+The decode mode, `forebay.Video(decode=)`, chooses who decodes. On a GPU, colour conversion and resizing run on the GPU in every
 mode, so the batches are byte-identical whichever decoder made a clip.
 
 | [`forebay.VideoDecode`][forebay.options.VideoDecode] | decodes on | use it when |
 |---|---|---|
 | `AUTO` (default) | `HYBRID` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
-| `NVDEC` | the GPU's NVDEC engine, with one decoder session per engine and at least 3 (`forebay.tuning.Video(sessions=)`) | the CPU cores are needed elsewhere (CPU-heavy `.map` or `.python` stages), NVDEC is not the limit, and NVDEC decodes every video's codec |
+| `NVDEC` | the GPU's NVDEC engine, with one decoder session per engine and at least 3 (`forebay.tuning.Video(sessions=)`) | the CPU cores are needed elsewhere (CPU-heavy `.map` stages or a `forebay.Python` source), NVDEC is not the limit, and NVDEC decodes every video's codec |
 | `CPU` | libavcodec on CPU threads (`forebay.tuning.Video(cpu_decoders=)`): by default half the cores on a CUDA device, and the loader's threads on a CPU pipeline | no NVDEC, a busy GPU, or only codecs NVDEC lacks on your GPU |
 | `HYBRID` | both, taking clips from one queue (`cpu_decoders` defaults to half the cores); clips of a codec NVDEC lacks go to the CPU threads | the default on a GPU: NVDEC and the idle cores both decode |
 
@@ -130,7 +133,7 @@ centres, chroma at its own resolution, the stream's BT.601, BT.709 or BT.2020 ma
 The result is at most one level from the GPU path, on a few pixels. The conversion is vectorised, with
 AVX2 where the CPU has it, and converts 7,400 frames/s per thread from 320p 4:2:0 to 224². Decoding
 therefore dominates. K400 val (320p, 16 frames at 224², batch 8) runs at about 495 clips/s on a 6-core
-Ryzen 5 3600 with its 12 threads. Several video columns, offsets, units, buckets and the clip's audio work
+Ryzen 5 3600 with its 12 threads. Several video columns, offsets, spans, buckets and the clip's audio work
 as they do on a GPU. `NVDEC`, `HYBRID` and the GPU decoded pool (`forebay.tuning.Video(gpu_pool_mb=)`) need
 a GPU and raise on the CPU.
 
@@ -138,7 +141,7 @@ a GPU and raise on the CPU.
 
 [`forebay.VideoOutput`][forebay.options.VideoOutput] is the output layout of the standalone decoder,
 `forebay.VideoDecoder`. It decodes an elementary stream outside any pipeline, for example for a custom
-streaming input, a test or a codec check. The pipeline's `video` lane always produces RGB `[T, 3, H, W]`.
+streaming input, a test or a codec check. The pipeline's `forebay.Video` source always produces RGB `[T, 3, H, W]`.
 
 ```python
 --8<-- "snippets/video_decoder.py"
@@ -168,7 +171,7 @@ box          [16.0, 16.0, 64.0, 64.0]
 box, jitter  [-2.4, 26.1, 67.4, 67.4] [10.0, 5.1, 77.5, 77.5]
 squash       torch.Size([2, 4, 3, 64, 96]) frame kept whole, stretched to 96 wide
 contain      [-32.0, 0.0, 192.0, 128.0] red padding pixel [255, 0, 0] picture pixel [2, 0, 255]
-unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
+span boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
 ```
 
 - **No crop** (the default) resizes the whole frame to the output size. `forebay.Resize((h, w))` stretches
@@ -176,15 +179,17 @@ unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
   letterbox or pillarbox. The padding is black by default, or `fill=` a grey value or an `(r, g, b)` colour. The `crop` the
   batch reports is then the whole padded region in source pixels: `[-32, 0, 192, 128]` for a square
   frame in a 64 x 96 output.
-- **A box per video** is a list of `(x0, y0, x1, y1)` boxes in source pixels, one per video row.
-- **A box per unit**, `forebay.VideoCrop.UNITS`, uses the box of each [`UnitTable`][forebay.UnitTable]
-  unit, such as a face track, an object or a multi-view crop.
-- **Jitter**, `crop_jitter=(size, shift)`, perturbs the box by fractions of its size, using the planner's
-  keys. A box is first expanded to the output's aspect ratio. Boxes that reach past the frame are padded
+- **A box per video**, `Clips(crop="box")`, reads the box from four numeric columns of the dataset,
+  `box_x0`, `box_y0`, `box_x1`, `box_y1`, in source pixels.
+- **A box per span**, `Clips(within="tracks", crop="box")`, reads the box from the columns of an
+  [annotation set](annotations.md) of spans, such as face tracks or objects. Multi-view crops are
+  `Clips(views=forebay.ThreeCrop(short))` ([below](#spans-and-windows-what-an-epoch-is-made-of)).
+- **Jitter**, `Clips(crop=..., jitter=(scale, shift))`, perturbs the box by fractions of its size, using the
+  planner's keys. A box is first expanded to the output's aspect ratio. Boxes that reach past the frame are padded
   with `Resize(fill=)`, which by default repeats the nearest edge pixel.
 
 Every random draw is made once per clip, so all of a clip's frames are cropped and transformed alike. That
-holds for the lane's crop and jitter, and for every op of `.transform` on the clip: a random crop, flip or
+holds for the plan's crop and jitter, and for every op of `.transform` on the clip: a random crop, flip or
 affine moves every frame the same way, colour jitter shifts every frame the same amount, and boxes or
 keypoints on the frames move with them. A clip's motion is never mixed with augmentation jitter between its
 frames.
@@ -197,9 +202,9 @@ pixels. They run at 1,674 clips/s, against 334/s for hybrid decode of the origin
 
 ### Several sizes: buckets
 
-`buckets=[(H, W), (H, W), ...]`, or `(frames, H, W)` triples, makes the batch shape bucketed. Every video
-goes to the shape nearest its aspect ratio, or to the bucket you give it with `bucket_of=`, one index per
-video. Every batch holds a single shape. A sizing transform then takes no size, as in
+`Plan(batching=forebay.Buckets(sizes=[(H, W), (H, W), ...]))`, or `(frames, H, W)` triples, makes the batch shape
+bucketed. Every video goes to the shape nearest its aspect ratio, or to the bucket you give it with `of=`, one index
+per video or the name of a column that holds it. Every batch holds a single shape. A sizing transform then takes no size, as in
 `forebay.Resize(None, fit=forebay.Fit.CONTAIN)`; without one, each clip is stretched to its bucket.
 
 ```python
@@ -215,8 +220,7 @@ video. Every batch holds a single shape. A sizing transform then takes no size, 
 
 The square videos (the even rows) go to the 96 x 96 bucket, and the 192 x 96 ones go to 64 x 128. Each
 batch is filled from a single bucket, so a bucket that fills slowly delays its batches. Plan the
-batches per bucket with [`plan_view`](plan-view.md) (`batches_per_bucket`). Buckets
-cannot be combined with several video columns.
+batches per bucket with [`plan.view`](plan-view.md) (`batches_per_bucket`).
 
 ## GOP: the biggest lever for random access
 
@@ -291,19 +295,19 @@ This is `pipe.explain()` on the toy folder, on this machine. A folder source has
 epoch spends indexing time on every video, about 30 ms each here (5 ms when indexed one at a time), so a
 large bucket is still better ingested once than indexed on the fly on every machine. The cache is per
 machine and not shared. There is no manifest, so
-`forebay.attributes(ds)` (the planner columns `duration`, `fps`, `width` and so on) and
-`UnitTable.multiview`, which both read it, fail on a folder source. `Segments` and your own `UnitTable`
-work.
+`forebay.attributes(ds)` (the planner columns `duration`, `fps`, `width` and so on), annotation sets and
+clips placed from the manifest (`Clips(align=forebay.Align.EVEN)`, `views=`, `cover=`) fail on a folder source.
+`Clips(tile=)` works.
 
 `index_files` keeps the files where they are and writes the manifest and the per-file media indexes next
 to the dataset, once. `video_folder.py` above does this and prints the planner columns it gets:
 `duration`, `fps`, `frames`, `width`, `height` and `video_codec`. For a packed dataset, or to re-encode,
 use `ingest_video`. [Getting data in](ingest.md) lists all the options.
 
-## Units: what an epoch is made of
+## Spans and windows: what an epoch is made of
 
-By default an epoch is one clip per video. The plan's units ([`Plan(units=)`][forebay.Plan]) change what
-the items are:
+By default an epoch is one clip per video. Other arguments of [`forebay.Clips`][forebay.Clips] change what
+the samples are:
 
 ```python
 --8<-- "snippets/video_units.py"
@@ -317,41 +321,38 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
   video 1 (192 x 96): clip starts [0.75, 0.75, 0.75, 2.25, 2.25, 2.25] crop x0 [0, 96, 48, 0, 96, 48]
 ```
 
-- **`None`** gives one unit per video.
-- **[`forebay.Segments(len, stride=None, min_tail=None)`][forebay.Segments]** makes a unit of `len`
-  seconds every `stride` seconds of every video, so long videos contribute more clips per epoch. A
-  trailing remainder of at least `min_tail` seconds (default `len / 2`) gets a last unit that ends at the
-  video's end. The clip's start is drawn inside its unit.
-- **[`forebay.UnitTable(video, start, end, box=None, clamp=None)`][forebay.UnitTable]** holds your own
-  units: scenes, events, captions, face tracks (with a box, for `forebay.VideoCrop.UNITS`) or episodes
-  (with a clamp span, described below).
-- **[`forebay.Intervals`][forebay.Intervals] and [`forebay.TimeWindows`][forebay.TimeWindows]** make units from
-  [annotations](annotations.md).
-- **[`UnitTable.chunks(ds, frames, where=None)`][forebay.UnitTable.chunks]** makes back-to-back chunks that
-  cover every frame of every video once ([below](#every-frame-of-every-video-evaluation)).
-- **[`UnitTable.multiview(ds, clips, crops, frames, stride, short)`][forebay.UnitTable.multiview]** sets up
-  test-time multi-view evaluation, as mmaction2's `SampleFrames(test_mode)` with `ThreeCrop` does. It
-  places `clips` clips at the centres of equal parts of each video, each with `crops` square boxes. With 3
-  crops the boxes are first, last and centre along the long side; with 1 crop the box is central. Units
-  run in video order and each is exactly one clip long, with no slack to draw a start in. A plan with
-  `Plan(shuffle=forebay.Shuffle.NONE, global_batch_size=k * clips * crops)` therefore puts the views of `k` videos in
+- **`Clips()`** gives one sample per video.
+- **`Clips(tile=forebay.Tile(seconds, stride=None, min_tail=None))`** cuts every video into windows of
+  `seconds`, one every `stride` seconds, so long videos contribute more clips per epoch. A trailing
+  remainder of at least `min_tail` seconds (default `seconds / 2`) gets a last window that ends at the
+  video's end. The clip's start is drawn inside its window.
+- **`Clips(within="scenes")`** takes clips from the spans of an [annotation set](annotations.md): scenes,
+  events, captions or face tracks (with a box, for `crop=`). `within=` and `tile=` together cut each span
+  into windows.
+- **`Clips(frames=F, cover=True)`** makes back-to-back clips that cover every frame of every video once
+  ([below](#every-frame-of-every-video-evaluation)).
+- **`Clips(per_row=K, align=forebay.Align.EVEN, views=forebay.ThreeCrop(short))`** sets up test-time
+  multi-view evaluation, as mmaction2's `SampleFrames(test_mode)` with `ThreeCrop` does. It places `K` clips
+  at the centres of equal parts of each video, each with three square views: first, last and centre along
+  the long side. `forebay.CentreCrop(short)` gives one central view. Samples run in video order and each
+  clip is exactly `frames` long, with no slack to draw a start in. A plan with
+  `Plan(shuffle=forebay.Shuffle.NONE, global_batch_size=k * K * 3)` therefore puts the views of `k` videos in
   one batch, and `batch["row"]` groups them. Clips past a video's end repeat the last frame, whereas
   mmaction loops. `zoo/video_multiview` checks this against mmaction2: frame indices and crop boxes are
   equal for 300 of 300 views, and pixels are within 1.3 levels (mean).
 
-With units, `where=`, `weights=` and rules apply to units. A unit has its video's attributes plus its own
-columns. The batch key `unit` says which unit a clip came from.
+`where=`, `weights=` and rules apply to the samples: a span or window has its video's attributes plus its own
+columns. The batch key `unit` says which span or window a clip came from.
 
 ### Every frame of every video: evaluation
 
 Training draws random clips. Evaluation often has to see every frame of every test video exactly once, in
 order, as in landmark tracking, per-frame detection or video VAEs.
-[`UnitTable.chunks(ds, frames)`][forebay.UnitTable.chunks] cuts each video into back-to-back chunks of
-`frames` frames, using the frame counts and rates in the manifest. Three settings deliver them whole:
+`Clips(frames=F, cover=True)` cuts each video into back-to-back chunks of `F` frames, using the frame counts
+and rates in the manifest, and decodes every frame of each chunk. Two more plan settings deliver them whole:
 
-- `shuffle=forebay.Shuffle.NONE` in the plan goes video by video and chunk by chunk.
-- `last=forebay.Last.PARTIAL` in the plan ends the epoch without wrapping round to the first video.
-- `.video(whole=True)` decodes every frame of the unit from its start.
+- `shuffle=forebay.Shuffle.NONE` goes video by video and chunk by chunk.
+- `last=forebay.Last.PARTIAL` ends the epoch without wrapping round to the first video.
 
 ```python
 --8<-- "snippets/video_chunks.py"
@@ -369,12 +370,12 @@ A video's last chunk is shorter. Its missing frames repeat the last one and have
 join on `(batch["row"], batch["frame"])`. Chunk boundaries fall half a frame before each chunk's first
 frame. Timestamps that drift by less than half a frame, through rounding or NTSC rates such as 29.97,
 therefore still give every frame once. The training pipeline over the same dataset is the usual one, with
-`units=forebay.Segments(...)` and random clips. The `where=` filter of `chunks` picks the evaluation
-videos.
+`units=forebay.Clips(..., tile=forebay.Tile(...))` and random clips. The plan's `where=` filter picks the
+evaluation videos.
 
 ### Decoded pools
 
-Several units of the same video often show the same frames, for example the three crops of a multi-view
+Several samples of the same video often show the same frames, for example the three crops of a multi-view
 clip, or a keyframe-aligned clip drawn again in an oversampled video. The GPU decoded pool,
 `forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=...))`, keeps a clip's shown frames at full
 resolution in VRAM, so later uses of those frames skip the decode.
@@ -389,7 +390,7 @@ gpu_pool_mb=64  frames decoded per shown 1.17, GETs per clip 0.33
 same pixels: True
 ```
 
-The pool is a loader knob, not part of the data spec, so outputs never depend on it. `plan_view` models
+The pool is a loader knob, not part of the data spec, so outputs never depend on it. `plan.view` models
 its hits; here the three crops of each clip decode once. Random starts do not repeat, so they do not hit
 the pool. In the zoo, the pool takes `video_multiview` from 112 to 307 views/s on the original files
 (`zoo/README.md`), and to 788/s with hybrid decode on ingested files. It is off by default, because it
@@ -398,22 +399,23 @@ uses VRAM.
 ## Several video columns: cameras
 
 A dataset can have several video columns, with one file per camera per row. One pipeline then has one
-video lane per column: call `.video(column=...)` once for each. The lanes share the plan, so they get the
-same units, the same clip starts and the same draws, and the cameras stay synchronised.
+`forebay.Video` source per column: `forebay.Pipeline(plan, forebay.Video("front"), forebay.Video("side"))`. The
+sources share the plan, so they get the same samples, the same clip starts and the same draws, and the cameras
+stay synchronised.
 
 ```python
 --8<-- "snippets/video_cameras.py"
 ```
 
 ```text
-{'front': (2, 4, 3, 32, 32), 'label': (2,), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front.frame': (2, 4), 'front.crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side.frame': (2, 4), 'side.crop': (2, 4)}
+{'front': (2, 4, 3, 32, 32), 'label': (2,), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front.frame': (2, 4), 'front.crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side.frame': (2, 4), 'side.crop': (2, 4), 'draw': (2,)}
 rows [3, 1] start [1.69, 1.31]
 ```
 
 With two or more columns, the batch keys are the column names (`front`, `front.frame`, `front.crop`).
 With one column, the key is `video` whatever the column is called. Each column has its own size, frame
-count and crop. With `buckets=` on the first `.video()`, every camera of a clip takes that clip's bucket: the one
-nearest the first camera's aspect ratio (or `bucket_of=`), so each step holds one bucket in every camera. The
+count and crop. With `Plan(batching=forebay.Buckets(...))`, every camera of a clip takes that clip's bucket: the one
+nearest the first camera's aspect ratio (or `Buckets(of=)`), so each step holds one bucket in every camera. The
 dataset is built by
 `index_table(..., files={"front": File(), "side": File()})` (see `make_toy_video.py` above), which indexes
 every video file column in place. In the zoo, `lerobot_pusht` and `av2_cbgs` use several video columns.
@@ -421,17 +423,19 @@ every video file column in place. In the zoo, `lerobot_pusht` and `av2_cbgs` use
 ## Offsets: deltas around an anchor
 
 Robot policies and sequence models want inputs such as the image 0.1 s ago and now, the state one step ago
-and now, and the next 16 actions. LeRobot calls these `delta_timestamps`. forebay has two halves that
-share the plan:
+and now, and the next 16 actions. LeRobot calls these `delta_timestamps`. In LeRobot's layout the dataset has
+one row per frame: a column names the shared video, `timestamp` is the frame's time in it, and
+`episode_index` groups the rows into episodes. forebay has two halves that share the plan:
 
-- `.video(offsets=[...])` gives frames at these *seconds* from an anchor. A frame outside the unit's
-  clamp span repeats the edge frame and shows `-1` in `batch["frame"]`.
-- [`Pipeline.offsets(values, deltas, groups, key, out)`][forebay.Pipeline.offsets] handles non-video keys.
-  It gathers `values[anchor + delta]` in *rows*, clamped to the anchor's group (an episode of contiguous
-  rows), and adds a padding mask `<out>_is_pad`.
+- `Clips(offsets=[...], at="timestamp", clamp="episode_index")` makes one clip per row, with frames at these
+  *seconds* from the row's time. A frame before its episode's first row or after its last repeats the edge
+  frame and shows `-1` in `batch["frame"]`.
+- `forebay.Fields(column, rows=forebay.RowOffsets(deltas, group="episode_index"))` reads a column at
+  neighbour *rows*, `deltas` from the sample's own within its episode, as `batch[column]` of shape
+  `(B, len(deltas), ...)`. A neighbour past either end of the episode repeats the edge row and is marked in
+  `batch[forebay.keys.is_pad_of(column)]`.
 
-The two share only the idea: one works in seconds on a video, the other in rows of an array. With
-`key="unit"` the anchor is the unit index, and `key="row"` is for row datasets.
+The two share only the idea: one works in seconds on a video, the other in rows of the dataset.
 
 ```python
 --8<-- "snippets/video_offsets.py"
@@ -448,36 +452,37 @@ units [24, 25, 26, 27]
   pad   [[True, False], [True, False], [False, False], [False, False]]
 ```
 
-Here one video holds two episodes, at 0.5-2.0 s and 2.0-3.5 s. The `UnitTable` has one unit per frame,
-whose clamp span is its episode's span, and the state array has one row per unit. At the start of episode
-1 (units 24-27), the frame 0.125 s earlier would belong to episode 0, so it is `-1`. The state row before
-it is clamped to unit 24 and marked in `state_is_pad`. This is the whole of `zoo/lerobot_pusht`: a
-206-episode AV1 mp4 read with `.video(frames=2, offsets=(-0.1, 0))`, `.offsets(state, (-1, 0))` and
-`.offsets(action, range(-1, 15))`. It is checked equal to LeRobot's batches, exactly for state, actions
-and `*_is_pad`, and to 0.36 levels for frames. It runs at 29,092 clips/s with CPU AV1 decode.
-
-A unit's window starts at its earliest offset, so build units with `start = anchor + offsets[0]`, as the
-example does. `Pipeline.offsets` is a `.map` stage that runs Python on the batch, so its arrays live in
-host memory.
+Here one video holds two episodes, at 0.5-2.0 s and 2.0-3.5 s, and the dataset has one row per frame with a
+`state` column. At the start of episode 1 (rows 24-27), the frame 0.125 s earlier would belong to episode 0,
+so it is `-1`. The state row before it is clamped to the episode's first row and marked in its padding mask.
+This is the whole of `zoo/lerobot_pusht`: a 206-episode AV1 mp4 read with
+`Clips(frames=2, offsets=(-0.1, 0), at="timestamp", clamp="episode_index")`,
+`Fields("observation.state", rows=RowOffsets([-1, 0], group="episode_index"))` and
+`Fields("action", rows=RowOffsets(range(-1, 15), group="episode_index"))`. It is checked equal to LeRobot's
+batches, exactly for state, actions and the padding masks, and to 0.36 levels for frames. It runs at 29,092
+clips/s with CPU AV1 decode on a Ryzen 5 3600.
 
 ## Audio with the clip
 
-Calling `.audio()` after `.video()` adds the clip's own audio window, sample-accurate. See
+`forebay.Video(audio=forebay.ClipAudio(rate=16000))` adds the clip's own audio window, sample-accurate. See
 [Audio](audio.md).
 
 ## Features with the clip
 
-Attach a tensor column to each clip with [`Pipeline.tensor`][forebay.Pipeline.tensor].
+Attach a tensor column to each clip with a [`forebay.Tensor`][forebay.Tensor] source beside the video.
 Use a rate for features that change over time, such as speech embeddings. Omit the rate for a
 value shared by every clip from the video, such as a caption embedding.
 
 ```python
+plan = forebay.Plan(ds, global_batch_size=8, seed=0, units=forebay.Clips(frames=81, fps=16))
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0))
-    .video(frames=81, fps=16).transform(forebay.Resize((480, 832)))
-    .audio(rate=16000)
-    .tensor("wav2vec", forebay.DType.FLOAT16, (1024,), rate=50)
-    .tensor("caption_emb", forebay.DType.BFLOAT16, (512, 4096), ragged=True)
+    forebay.Pipeline(
+        plan,
+        forebay.Video(audio=forebay.ClipAudio(rate=16000)),
+        forebay.Tensor("wav2vec", dtype=forebay.DType.FLOAT16, shape=(1024,), rate=50),
+        forebay.Tensor("caption_emb", dtype=forebay.DType.BFLOAT16, shape=(None, 4096), pad=512),
+    )
+    .transform(forebay.Resize((480, 832)))
     .to_torch("cuda:0")
 )
 ```
@@ -490,7 +495,7 @@ pipe = (
 | `caption_emb_len` | The number of caption rows delivered for each item, up to 512. Short captions are zero-padded. |
 
 `start` is the presentation time of the clip's first frame, in seconds, and the audio and feature windows
-start there too. For feature windows with a frame stride, give `seconds` explicitly. Forebay reads the stored
+start there too. For feature windows with a frame stride, give `seconds` explicitly. forebay reads the stored
 bytes as the dtype and row shape you declare, so declare the ones the column was written with. [Priming](../concepts/priming.md) carries these columns into the prepared
 dataset. The [TalkVerse recipe](../examples/s2v_talkverse.md) combines video, synchronized audio
 and a variable-length caption embedding in a training batch.
@@ -504,7 +509,8 @@ and a variable-length caption embedding in a training batch.
   `decode=forebay.VideoDecode.NVDEC` raises at the first such clip: decode on the CPU, or transcode the
   column to H.264 when priming with [`forebay.writer.Video`][forebay.writer.Video]. A video in any other
   codec raises in every mode: re-encode it to H.264 before indexing it.
-- A folder source has no manifest, so `forebay.attributes` and `UnitTable.multiview` are unavailable.
-  Index the folder to use them.
+- A folder source has no manifest, so `forebay.attributes`, annotation sets and multi-view clips are
+  unavailable. Index the folder to use them.
 - Keyframe-aligned clip starts (`align=KEYFRAME`) are as coarse as the GOP. Check `starts_per_s`.
-- A batch has a single shape unless you give `buckets=`. Several video columns share the first column's buckets.
+- A batch has a single shape unless the plan has `batching=forebay.Buckets(...)`. Several video columns share the
+  first column's buckets.

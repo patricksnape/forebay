@@ -1,55 +1,69 @@
 import itertools
+import os
 
 import numpy as np
 
 import forebay
 
-# Video 0 of the cameras dataset (4 s at 16 fps) holds two "episodes": 0.5-2.0 s
-# and 2.0-3.5 s.
-ds = forebay.Dataset("data/cams")
+# Video 0 of the front camera (4 s at 16 fps) holds two "episodes": 0.5-2.0 s
+# and 2.0-3.5 s. As in LeRobot, the dataset has one row per frame, each naming
+# the shared video, its time in it, its episode and the robot's state.
 PERIOD = 1 / 16
 spans = [(0.5, 2.0), (2.0, 3.5)]
-
-# One unit per frame. A unit's window starts at its earliest offset, anchor -
-# 0.125 s, and `clamp` is the episode's span. Offsets outside the span repeat
-# the edge frame and show as frame -1.
-start, end, clamp, episode = [], [], [], []
+rows = []
 for e, (lo, hi) in enumerate(spans):
-    for anchor in np.arange(lo, hi, PERIOD):
-        start.append(anchor - 0.125)
-        end.append(anchor + PERIOD * 1.001)
-        clamp.append((lo, hi))
-        episode.append(e)
-units = forebay.UnitTable(
-    video=(0,) * len(start),
-    start=tuple(start),
-    end=tuple(end),
-    clamp=tuple(clamp),
+    for t in np.arange(lo, hi, PERIOD):
+        rows.append(
+            {
+                "front": os.path.abspath("data/episodes/front/0.mp4"),
+                "timestamp": float(t),
+                "episode": e,
+                # one number per frame, its index
+                "state": float(len(rows)),
+            }
+        )
+forebay.index.table(
+    "data/offsets_ds", rows, files={"front": forebay.index.File()}
 )
-# one number per unit, its index
-state = np.arange(len(start), dtype=np.float32)[:, None]
+ds = forebay.Dataset("data/offsets_ds")
 
+# One clip per row, its frames at the row's timestamp plus the offsets. An
+# offset before the episode's first row repeats that frame and shows as frame
+# -1.
+plan = forebay.Plan(
+    ds,
+    global_batch_size=4,
+    shuffle=forebay.Shuffle.NONE,
+    units=forebay.Clips(
+        frames=2,
+        offsets=[-0.125, 0.0],
+        at="timestamp",
+        clamp="episode",
+        column="front",
+    ),
+)
 pipe = (
     forebay.Pipeline(
-        forebay.Plan(
-            ds, global_batch_size=4, shuffle=forebay.Shuffle.NONE, units=units
-        )
+        plan,
+        forebay.Video("front"),
+        # the state two rows back and now, within the episode
+        forebay.Fields(
+            "state", rows=forebay.RowOffsets([-2, 0], group="episode")
+        ),
     )
-    .video(frames=2, offsets=[-0.125, 0.0], column="front")
     .transform(forebay.Resize((32, 32)), columns=["front"])
-    .offsets(state, deltas=[-2, 0], groups=episode, key="unit", out="state")
     .to_torch("cuda:0")
 )
 for step, b in itertools.islice(pipe, 7):
-    # the first units of episode 0, and of episode 1 from unit 24
+    # the first rows of episode 0, and of episode 1 from row 24
     if step in (0, 6):
         print(
-            "units",
-            b["unit"].tolist(),
+            "rows",
+            b["row"].tolist(),
             "\n  frame",
             b["frame"].tolist(),
             "\n  state",
-            b["state"][..., 0].tolist(),
+            b["state"].tolist(),
             "\n  pad  ",
-            b["state_is_pad"].tolist(),
+            b[forebay.keys.is_pad_of("state")].tolist(),
         )

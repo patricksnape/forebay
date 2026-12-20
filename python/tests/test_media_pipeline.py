@@ -13,12 +13,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from PIL import Image
 
 import forebay
-from forebay import _media, _units
+from forebay import _bind, _media
 
 pytestmark = [pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg"),
               pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")]
@@ -71,12 +73,12 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 def _plan(ds: str, world: int = 1, rank: int = 0, last: forebay.Last = forebay.Last.WRAP) -> _media.MediaPlan:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, world_size=world, rank=rank, seed=3, last=last)
-    return _media.MediaPlan(plan, _units.Clips(frames=TIERS, fps=FPS), _media.Buckets(SIZES, BATCH),
-                            size_column="video")
+    return _bind.media_plan(replace(plan, units=forebay.Clips(frames=TIERS, fps=FPS, column="video"),
+                                    batching=forebay.Buckets(sizes=SIZES, batch=BATCH)))
 
 
 def _pipe(mp: _media.MediaPlan, device: int | None) -> forebay.Pipeline:
-    p = _media.pipeline(mp, image="image", video="video")
+    p = forebay.Pipeline(mp.plan, forebay.Image("image"), forebay.Video("video"))
     return p.to_numpy() if device is None else p.to_numpy(device=device)
 
 
@@ -160,6 +162,17 @@ def test_a_resume_and_the_other_rank_deliver_their_plan(ds: str) -> None:
 
 def test_a_media_pipeline_reads_one_image_and_one_video_column(ds: str) -> None:
     mp = _plan(ds)
-    pipe = _media.pipeline(mp, image="image", video="video").raw_bytes("image")
-    with pytest.raises(ValueError, match="cannot be read on Media"):
-        next(iter(pipe.to_numpy()))
+    with pytest.raises(ValueError, match=r"forebay.Bytes\(\) reads Rows"):
+        forebay.Pipeline(mp.plan, forebay.Image("image"), forebay.Video("video"), forebay.Bytes("text"))
+
+
+def test_a_media_plan_finds_where_a_row_is_delivered(ds: str) -> None:
+    """`positions_of` and `item_at` of a media plan: the row's sample, as its step delivers it."""
+    pipe = _pipe(_plan(ds), None)
+    rows = pipe._media.view(8, 0)
+    row = int(rows["row"][rows["real"] & (rows["rank"] == 0)][0])
+    (position, *_) = pipe.positions_of(row, epochs=[0])
+    item = pipe.item_at(position)
+    assert int(item["row"]) == row and int(item["position"]) == position
+    v = pipe.plan.view(steps=item["step"] + 1)
+    assert position in v.samples["position"].tolist()

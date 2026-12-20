@@ -11,8 +11,9 @@ uri = sys.argv[1]
 
 
 def pipe(dec, size, pad, seed):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=2, seed=seed))
-            .patches(size=size, pad_value=pad, decompress=dec).to_torch("cuda:0"))
+    boxes = fb.Boxes(size=size, centre=fb.Foreground("label", fraction=0.5))
+    return fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=2, seed=seed, units=boxes),
+                       fb.Tensor("image", role=fb.Role.IMAGE, pad_value=pad, decompress=dec), fb.Tensor("label", role=fb.Role.MASK, belongs_to="image")).to_torch("cuda:0")
 
 
 for size, pad, n, seed in (((96, 96, 96), 0.0, 150, 11), ((160, 160, 160), -1000.0, 40, 5), ((40, 200, 72), 0.0, 40, 5)):

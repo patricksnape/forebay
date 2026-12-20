@@ -230,8 +230,8 @@ def epoch_bytes(pipe: Pipeline, steps: int = 64) -> int | None:
     if pipe._video is not None:
         return pipe._data_bytes()
     try:
-        per_epoch = pipe.steps_per_epoch(0)
-        view = pipe.plan_view(steps=min(steps, max(per_epoch, 1)))
+        per_epoch = pipe._steps(0)
+        view = pipe._view(steps=min(steps, max(per_epoch, 1)))
     except Exception:  # noqa: BLE001 (a plan view this pipeline cannot make: unknown)
         return None
     b = view.steps.get("bytes")

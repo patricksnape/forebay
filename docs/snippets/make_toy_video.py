@@ -129,9 +129,24 @@ forebay.index.table(
 )
 frames = sorted(glob.glob("data/frames/*/*.jpg"))
 flows = sorted(glob.glob("data/flow/*/*.bin"))
+# Each frame row names its episode, and carries two boxes in source pixels: the
+# whole frame and a centre region.
+n = len(frames)
 forebay.index.table(
     "data/clipds",
-    {"image": [A(p) for p in frames], "flow": [A(p) for p in flows]},
+    {
+        "image": [A(p) for p in frames],
+        "flow": [A(p) for p in flows],
+        "episode": [os.path.basename(os.path.dirname(p)) for p in frames],
+        **{
+            f"frame_{a}": [v] * n
+            for a, v in zip(("x0", "y0", "x1", "y1"), (0, 0, 128, 128))
+        },
+        **{
+            f"centre_{a}": [v] * n
+            for a, v in zip(("x0", "y0", "x1", "y1"), (32, 32, 96, 96))
+        },
+    },
     files={"image": forebay.index.File(), "flow": forebay.index.File()},
 )
 clips = sorted(glob.glob("data/audio/*.flac"))

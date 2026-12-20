@@ -36,8 +36,7 @@ rss0, gpu0 = rss_mb(), gpu_mb()
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=128, seed=0)
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.RandomResizedCrop(224),
         forebay.HFlip(),

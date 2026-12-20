@@ -19,7 +19,7 @@ the items of that step. It has no shuffle buffer and no iterator state. That buy
 - **[Exact resume](model.md#exact-resume) on any number of GPUs.** Resuming means asking for step `s`. The
   global batches are the same on 1 or 64 GPUs, so a checkpoint resumes on a different world size. An audio
   `Budget`, whose batches depend on the world size, resumes only on its own.
-- **Inspection.** [`plan_view`](../guides/plan-view.md) shows the rows, bytes and requests of any future
+- **Inspection.** [`plan.view()`](../guides/plan-view.md) shows the rows, bytes and requests of any future
   step without reading data and without a GPU. [`check()`][forebay.Pipeline.check] finds plans the data
   cannot satisfy before you pay for them.
 - **Reproducibility.** The same seed gives the same batches on any machine and with any thread count, so a
@@ -160,7 +160,7 @@ more than reading the manifest:
   and only Lance's library resolves that, by opening the dataset and reading its blob descriptors. With a
   manifest, that cost is paid once per dataset version instead of by every process of every job.
 - **One input for every source.** Files, tar shards and TFRecords need a manifest anyway. Giving Lance
-  datasets the same one keeps Lance out of the training path: the [lanes](model.md#lanes-stages-and-outputs)
+  datasets the same one keeps Lance out of the training path: the [sources](model.md#sources-stages-and-outputs)
   issue plain ranged reads through forebay's scheduler, which merges nearby ranges, splits large ones and adapts
   to the store, whatever format the bytes came from.
 

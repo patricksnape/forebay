@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -60,17 +61,18 @@ def remote():
 
 
 LANES = {
-    "image": lambda p: p.image().transform(forebay.RandomResizedCrop(32)),
-    "tensor": lambda p: p.tensor("t", forebay.DType.FLOAT32, (64,)),
-    "audio": lambda p: p.audio(rate=16000, seconds=0.25),
-    "python": lambda p: p.python(lambda s: {"n": np.frombuffer(s["t"], np.float32)[:1].copy()}, columns=["t"]),
+    "image": lambda p: forebay.Pipeline(p, forebay.Image()).transform(forebay.RandomResizedCrop(32)),
+    "tensor": lambda p: forebay.Pipeline(p, forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(64,))),
+    "audio": lambda p: forebay.Pipeline(replace(p, units=forebay.Spans(seconds=0.25)), forebay.Audio(rate=16000)),
+    "python": lambda p: forebay.Pipeline(p, forebay.Python(lambda s: {"n": np.frombuffer(s["t"], np.float32)[:1].copy()},
+                                                           columns=["t"])),
 }
 OUT = {"image": "image", "tensor": "t", "audio": "audio", "python": "n"}
 
 
 def _epochs(uri, tuning, n=3, lane="image", window=None):
     plan = forebay.Plan(forebay.Dataset(uri, endpoint=EP), global_batch_size=20, seed=0, window=window)
-    pipe = LANES[lane](forebay.Pipeline(plan)).tuned(tuning)
+    pipe = LANES[lane](plan).tuned(tuning)
     out, fetched = [], []
     for e in range(n):
         p = pipe.to_numpy()
@@ -211,8 +213,9 @@ def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
     clips have been read, the pieces they need are on disk."""
 
     def run(tuning, n=4):
-        pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(remote_video, endpoint=EP), global_batch_size=3, seed=0))
-        pipe = pipe.video(frames=4).transform(forebay.Resize((32, 32))).tuned(tuning)
+        plan = forebay.Plan(forebay.Dataset(remote_video, endpoint=EP), global_batch_size=3, seed=0,
+                            units=forebay.Clips(frames=4))
+        pipe = forebay.Pipeline(plan, forebay.Video()).transform(forebay.Resize((32, 32))).tuned(tuning)
         out, fetched = [], []
         for e in range(n):
             p = pipe.to_numpy()

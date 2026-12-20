@@ -50,8 +50,8 @@ CLEAN = [4, 5, 6, 7, 8, 3, 2, 0]
 def _joined(ds: str, order: list[int], prefetch: int | None = None) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, order=forebay.Order(order))
     tuning = None if prefetch is None else forebay.Tuning(loader=forebay.tuning.Loader(prefetch=prefetch))
-    return (forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12)))
-            .tensor("raw", forebay.DType.INT32, (1,)).to_numpy(tuning=tuning))
+    return (forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,)))
+            .transform(forebay.Resize((12, 12))).to_numpy(tuning=tuning))
 
 
 @pytest.mark.parametrize("order", ORDERS)
@@ -121,7 +121,7 @@ def test_a_failed_tensor_alone_is_still_replaced_whole(rows: str) -> None:
 def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
     """Without a join, an unreadable image is skipped for the next item and a checkpoint resumes after it."""
     plan = forebay.Plan(forebay.Dataset(rows), global_batch_size=4, order=forebay.Order(ORDERS["distinct"]))
-    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12))).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((12, 12))).to_numpy()
     forebay._forebay.inject_failures(io_rows=[1])
     try:
         it = pipe.steps()
@@ -129,7 +129,7 @@ def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
         state = pipe.state_dict()
         _, b1 = next(it)
         it.close()
-        again = forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12))).to_numpy()
+        again = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((12, 12))).to_numpy()
         again.load_state_dict(state)
         it2 = again.steps()
         _, r1 = next(it2)
@@ -149,8 +149,9 @@ def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
         import forebay
         def pipe(order):
             plan = forebay.Plan(forebay.Dataset({rows!r}), global_batch_size=4, order=forebay.Order(order))
-            return (forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12)))
-                    .tensor("raw", forebay.DType.INT32, (1,)).to_numpy())
+            return (forebay.Pipeline(plan, forebay.Image(),
+                                     forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,)))
+                    .transform(forebay.Resize((12, 12))).to_numpy())
         for _ in range(6):
             forebay._forebay.inject_failures(io_rows=[4, 5, 6])  # (with row 1's truncated tensor: all of step 0)
             try:
@@ -193,8 +194,9 @@ def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str)
     fails in that camera only, and the join replaces it, whole, by another clip of the step in both cameras, so the
     cameras never read different clips. Reference: the slot's every output is its donor's, and the failure counts
     once."""
-    plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 1, 2, 3, 4, 5]))
-    pipe = forebay.Pipeline(plan).video(frames=2).video(frames=2, column="side").to_numpy()
+    plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 1, 2, 3, 4, 5]),
+                        units=forebay.Clips(frames=2))
+    pipe = forebay.Pipeline(plan, forebay.Video(), forebay.Video("side")).to_numpy()
     steps = list(pipe.epoch(0))
     assert [s for s, _ in steps] == [0, 1]
     b = steps[0][1]
@@ -211,8 +213,9 @@ def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str)
 
 
 def test_cameras_without_failures_are_unchanged(cameras: str, tmp_path: Path) -> None:
-    plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 2, 3, 4, 5, 0]))
-    got = [b["row"].tolist() for _, b in forebay.Pipeline(plan).video(frames=2).video(frames=2, column="side")
+    plan = forebay.Plan(forebay.Dataset(cameras), global_batch_size=3, order=forebay.Order([0, 2, 3, 4, 5, 0]),
+                        units=forebay.Clips(frames=2))
+    got = [b["row"].tolist() for _, b in forebay.Pipeline(plan, forebay.Video(), forebay.Video("side"))
            .to_numpy().epoch(0)]
     assert got == [[0, 2, 3], [4, 5, 0]]
 
@@ -248,11 +251,11 @@ def _device(device: str) -> None:
 def _window_join(ds: str, device: str, image: bool = True, tensor: bool = True, **plan: Any) -> forebay.Pipeline:
     p = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=0,
                      window=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1), **plan)
-    pipe = forebay.Pipeline(p)
+    sources = ([forebay.Image()] if image else []) + \
+        ([forebay.Tensor("mask", dtype=forebay.DType.UINT8, shape=(MASK,))] if tensor else [])
+    pipe = forebay.Pipeline(p, *sources)
     if image:
-        pipe = pipe.image().transform(forebay.Resize((16, 16)))
-    if tensor:
-        pipe = pipe.tensor("mask", forebay.DType.UINT8, (MASK,))
+        pipe = pipe.transform(forebay.Resize((16, 16)))
     return pipe.to_torch("cuda:0") if device == "gpu" else pipe.to_numpy()
 
 
@@ -281,7 +284,7 @@ def test_a_windowed_join_delivers_its_preview(windowed: str, device: str) -> Non
     holds every row once; the image alone previews and delivers its own (image-sized) windows the same way."""
     _device(device)
     pipe = _window_join(windowed, device)
-    view = pipe.plan_view(steps=WINDOW_ROWS // 4).samples["row"].reshape(-1, 4).tolist()
+    view = pipe.plan.view(steps=WINDOW_ROWS // 4).samples["row"].reshape(-1, 4).tolist()
     got = []
     for _, b in pipe.epoch(0):
         _one_example_per_slot(b)
@@ -289,14 +292,14 @@ def test_a_windowed_join_delivers_its_preview(windowed: str, device: str) -> Non
         got.append(_host(b["row"]).tolist())
     assert got == view and sorted(r for rows in got for r in rows) == list(range(WINDOW_ROWS))
     alone = _window_join(windowed, device, tensor=False)
-    assert _rows(alone, 3) == alone.plan_view(steps=3).samples["row"].reshape(-1, 4).tolist()
+    assert _rows(alone, 3) == alone.plan.view(steps=3).samples["row"].reshape(-1, 4).tolist()
 
 
 def test_a_windowed_join_resumes_mid_window(windowed: str) -> None:
     """A checkpoint taken inside a window (its second step still to come) resumes that step and the rest as the
     uninterrupted run delivers them."""
     pipe = _window_join(windowed, "cpu")
-    windows = pipe.plan_view(steps=WINDOW_ROWS // 4).steps["window"].tolist()
+    windows = pipe.plan.view(steps=WINDOW_ROWS // 4).steps["window"].tolist()
     k = next(s for s in range(1, len(windows)) if windows[s] == windows[s - 1])  # (step k: its window's second)
     it = pipe.steps()
     try:
@@ -329,7 +332,7 @@ def test_a_failed_image_in_a_windowed_join_is_replaced_in_both_lanes(windowed: s
     """An unreadable image keeps its slot, and the join replaces the example, whole, in both lanes (counted once)."""
     _device(device)
     pipe = _window_join(windowed, device)
-    planned = pipe.plan_view(steps=2).samples["row"].reshape(-1, 4).tolist()
+    planned = pipe.plan.view(steps=2).samples["row"].reshape(-1, 4).tolist()
     bad = planned[0][2]
     forebay._forebay.inject_failures(io_rows=[bad])
     try:

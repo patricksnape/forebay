@@ -1,0 +1,603 @@
+"""What one sample of a plan is (`Plan(units=)`), and how samples are grouped into batches (`Plan(batching=)`).
+
+The plan owns each sample's address: its row, plus where in the row it is (a clip's frames, a span of audio, a box of
+an array, a token window). Every address is computed from the dataset's manifest and indexes alone (video durations
+and keyframes, volume label indexes, array shapes, document token counts), so a plan can be counted and inspected
+before any source exists:
+
+```python
+plan = forebay.Plan(ds, global_batch_size=8, seed=0, units=forebay.Clips(frames=16, fps=8))
+plan.samples(epoch=0), plan.steps(epoch=0)
+plan.view(steps=100).sql("SELECT row, COUNT(*) FROM samples GROUP BY row")
+```
+
+| `units=` | One sample is | Sources that read it |
+|---|---|---|
+| [`Rows`][forebay.Rows] (default) | a row, or a region of one | any |
+| [`Clips`][forebay.Clips] | a window along a row's time axis | `Video`, `Image` (frames stored as rows), `Tensor` |
+| [`Spans`][forebay.Spans] | a window of audio | `Audio` |
+| [`Boxes`][forebay.Boxes] | n-d boxes in a row's volume | `Tensor` |
+| [`TokenWindows`][forebay.TokenWindows] | a window of the token stream, or packed documents | `Tokens` |
+
+`batching=` takes [`Buckets`][forebay.Buckets] or a [`Budget`][forebay.Budget].
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import TYPE_CHECKING, Any, TypeAlias
+
+import numpy as np
+
+from forebay.options import Align, DocumentOrder, DocumentPacking, Short, check_option
+
+if TYPE_CHECKING:
+    from forebay._typing import NDArray
+
+#: The four columns of a box named `crop`, in order: x0, y0, x1, y1 (source pixels).
+BOX_AXES = ("x0", "y0", "x1", "y1")
+
+
+def box_columns(crop: str) -> tuple[str, ...]:
+    """The four columns of box `crop`: `<crop>_x0`, `<crop>_y0`, `<crop>_x1`, `<crop>_y1`."""
+    return tuple(f"{crop}_{a}" for a in BOX_AXES)
+
+
+@dataclass(frozen=True)
+class ThreeCrop:
+    """Three square views per clip, for `Clips(views=)`.
+
+    Each is the size of the short side after scaling it to `short`: the first, last and centre positions along the
+    long side (mmaction2's `ThreeCrop` after `Resize(-1, short)`).
+
+    Args:
+        short: The short side the views are measured at."""
+
+    short: int
+
+
+@dataclass(frozen=True)
+class CentreCrop:
+    """One square view per clip, for `Clips(views=)`: the centre, the size of the short side scaled to `short`.
+
+    Args:
+        short: The short side the view is measured at."""
+
+    short: int
+
+
+@dataclass(frozen=True)
+class Tile:
+    """Cut each row, or each span of `within=`, into windows of equal length, for `Clips(tile=)`.
+
+    ```python
+    # 2-second windows of every video, back to back.
+    plan = forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=16, tile=forebay.Tile(2.0)))
+    ```
+
+    Long videos then give more samples per epoch than short ones. A row or span shorter than `seconds` is one window.
+
+    Args:
+        seconds: The length of a window, in seconds.
+        stride: The time between the starts of two windows, in seconds. `None` places them back to back.
+        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window ends at the end of
+            the row or span. `None` means half of `seconds`.
+
+    Raises:
+        ValueError: A length is not positive."""
+
+    seconds: float
+    stride: float | None = None
+    min_tail: float | None = None
+
+    def __post_init__(self) -> None:
+        if not self.seconds > 0 or (self.stride is not None and not self.stride > 0):
+            raise ValueError(f"Tile(seconds={self.seconds}, stride={self.stride}): lengths are positive")
+
+
+@dataclass(frozen=True)
+class RowOffsets:
+    """Read a column at each sample's neighbour rows: `deltas` rows from its own, within its `group`.
+
+    ```python
+    # The state at the previous and current frame, and the next 16 actions, within each episode.
+    forebay.Fields("observation.state", rows=forebay.RowOffsets([-1, 0], group="episode_index"))
+    ```
+
+    Neighbours are taken in logical episode order: the rows of each group in the order of the column `order`, or in
+    the dataset's row order without it (each group's rows must then be contiguous). A neighbour past either end of its
+    group repeats the group's edge row and is marked in `batch[forebay.keys.is_pad_of(name)]`. This reproduces
+    LeRobot's `delta_timestamps`.
+
+    Args:
+        deltas: The rows to take, relative to the sample's.
+        group: The column grouping rows into episodes.
+        order: The column ordering each group's rows. `None` keeps the dataset's row order.
+
+    Raises:
+        ValueError: No delta is given."""
+
+    deltas: tuple[int, ...]
+    group: str
+    order: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "deltas", tuple(int(d) for d in self.deltas))
+        if not self.deltas:
+            raise ValueError("RowOffsets: give at least one delta")
+
+
+@dataclass(frozen=True)
+class Rows:
+    """One sample per row, or per region of an annotation set (the default unit).
+
+    ```python
+    plan = forebay.Plan(ds, global_batch_size=256)                              # one sample per row
+    plan = forebay.Plan(ds, global_batch_size=32,
+                        units=forebay.Rows(within="faces", crop="box"))         # one per face, cropped to it
+    ```
+
+    Args:
+        within: An annotation set of regions (`Annotator.from_table(box=)`): one sample per region instead of per
+            row. A region inherits its row's columns.
+        crop: A box, as four numeric columns `<crop>_x0`, `<crop>_y0`, `<crop>_x1`, `<crop>_y1` in source pixels
+            (of the region set with `within=`, else of the dataset): an `Image` source decodes only the box.
+        jitter: With `crop=`, a random change of each box: `(scale, shift)`, the largest relative change of its
+            size and of its centre, drawn per sample.
+
+    Raises:
+        ValueError: `within=` without `crop=`, or a jitter below 0."""
+
+    within: str | None = None
+    crop: str | None = None
+    jitter: tuple[float, float] = (0.0, 0.0)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "jitter", (float(self.jitter[0]), float(self.jitter[1])))
+        if self.within is not None and self.crop is None:
+            raise ValueError(f"Rows(within={self.within!r}): regions are boxes: give crop= too")
+        if min(self.jitter) < 0 or (self.crop is None and self.jitter != (0.0, 0.0)):
+            raise ValueError("Rows(jitter=): (scale, shift) of at least 0, with crop=")
+
+
+@dataclass(frozen=True)
+class Clips:
+    """Windows along a row's time axis: clips of video frames, or of frames stored as image rows.
+
+    ```python
+    # 16 frames at 8 fps from a random point in each video.
+    plan = forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=16, fps=8))
+    # Two clips per annotated action, evenly placed (test-time evaluation), three spatial views each.
+    plan = forebay.Plan(ds, global_batch_size=6, shuffle=forebay.Shuffle.NONE,
+                        units=forebay.Clips(frames=16, per_row=2, align=forebay.Align.EVEN, within="actions",
+                                            views=forebay.ThreeCrop(224)))
+    ```
+
+    By default a clip is `frames` consecutive frames from a random start. Choose other frames with one of `stride`,
+    `fps`, `offsets`, `spread` or `whole`. Which part of a row a clip may come from is `within=` (an annotation set
+    of spans), `tile=` (windows of equal length) or `cover=` (every frame once). A source decodes exactly the clip
+    the plan names, seeking to the nearest keyframe.
+
+    Frames stored as image rows (one row per frame, with a column naming each row's video or track) are clips over
+    runs of rows: `Clips(frames=8, group="track", crop="box")`.
+
+    Args:
+        frames: The frames per clip. A tuple of counts makes frame-count tiers: each video's clip takes the longest
+            tier its frames hold, a video shorter than every tier is not used, and an image row is a one-frame clip
+            (joint image and video training; batch them with `Buckets(batch=)`).
+        stride: Take every `stride`-th source frame.
+        fps: Take frames at this rate, whatever the video's own. Not with `stride`.
+        offsets: The frames' times from the clip's start (or from `at`), in seconds: one per frame.
+        spread: Spread the frames evenly over this many seconds.
+        whole: Read every frame of the row or span.
+        align: Where clips start. `Align.RANDOM` anywhere, `KEYFRAME` on keyframes, and `EVEN` at the centres of
+            `per_row` equal parts of the span (test-time evaluation).
+        short: What to do with a video shorter than the clip: `Short.PAD` repeats the last frame, `SKIP` takes the
+            next sample instead.
+        per_row: Clips per row or span, each its own sample.
+        within: An annotation set of spans (`Annotator.from_table(start=, end=)`): clips of the spans instead of the
+            whole rows. A span inherits its row's columns.
+        tile: Cut each row or span into windows of equal length ([`Tile`][forebay.Tile]), each a sample.
+        cover: Cut each video into back-to-back clips of `frames` frames that cover every frame exactly once, read
+            whole (evaluation over whole videos; a video's last clip is padded, marked -1 in `batch["frame"]`).
+            With `group=`, each run of frame rows is cut into back-to-back clips of `frames` rows (a remainder of
+            at least half a clip gets a last clip that ends at the run's end).
+        crop: A box, as four numeric columns `<crop>_x0` .. `<crop>_y1` in source pixels (of the span set with
+            `within=`, else of the dataset): each clip is cropped to it.
+        views: Spatial views ([`ThreeCrop`][forebay.ThreeCrop] or [`CentreCrop`][forebay.CentreCrop]): each clip
+            becomes one sample per view.
+        jitter: With `crop=`, a random change of each box: `(scale, shift)`, drawn per sample.
+        at: A column of each row's time in its video, in seconds: one clip per row, its frames at `at + offsets`.
+            Rows of one video are its frames, each naming the shared video (LeRobot).
+        clamp: With `at=`, a column grouping rows into episodes: a frame before the episode's first row or after its
+            last repeats that edge frame and is marked -1 in `batch["frame"]`.
+        group: For frames stored as image rows: the column that names each row's video or track. Each run of
+            consecutive rows with one value is a unit that clips are drawn from.
+        column: The video column whose frame counts, rates and sizes place the clips.
+
+    Raises:
+        ValueError: A count is below 1, or options that exclude each other are combined."""
+
+    frames: int | tuple[int, ...] = 16
+    stride: int | None = None
+    fps: float | None = None
+    offsets: tuple[float, ...] | None = None
+    spread: float | None = None
+    whole: bool = False
+    align: Align = Align.RANDOM
+    short: Short = Short.PAD
+    per_row: int = 1
+    within: str | None = None
+    tile: Tile | None = None
+    cover: bool = False
+    crop: str | None = None
+    views: ThreeCrop | CentreCrop | None = None
+    jitter: tuple[float, float] = (0.0, 0.0)
+    at: str | None = None
+    clamp: str | None = None
+    group: str | None = None
+    column: str = "media"
+
+    def __post_init__(self) -> None:
+        s = object.__setattr__
+        if isinstance(self.frames, (list, tuple)):
+            s(self, "frames", tuple(int(f) for f in self.frames))
+        s(self, "align", Align.of(self.align, "Clips(align=)"))
+        s(self, "short", Short.of(self.short, "Clips(short=)"))
+        s(self, "jitter", (float(self.jitter[0]), float(self.jitter[1])))
+        if self.offsets is not None:
+            s(self, "offsets", tuple(float(x) for x in self.offsets))
+        check_option(self.tile, (Tile, type(None)), "Clips(tile=)")
+        check_option(self.views, (ThreeCrop, CentreCrop, type(None)), "Clips(views=)")
+        if min(self.tiers) < 1 or (self.stride is not None and self.stride < 1) or self.per_row < 1:
+            raise ValueError(f"Clips(frames={self.frames}, stride={self.stride}, per_row={self.per_row}): at least 1")
+        if self.stride is not None and self.fps is not None:
+            raise ValueError("Clips: give stride= or fps=, not both")
+        if self.fps is not None and not self.fps > 0:
+            raise ValueError(f"Clips(fps={self.fps}): a positive rate")
+        if self.offsets is not None and (len(self.tiers) > 1 or len(self.offsets) != self.tiers[0]):
+            raise ValueError(f"Clips(offsets=): one offset per frame ({self.frames} frames)")
+        if self.at is not None and (self.offsets is None or self.within is not None or self.per_row != 1
+                                    or self.views is not None or self.tile is not None):
+            raise ValueError("Clips(at=): anchors one clip per row at offsets= (no within=, tile=, per_row= or views=)")
+        if self.clamp is not None and self.at is None:
+            raise ValueError("Clips(clamp=): clamps the episodes of anchored clips: give at= too")
+        if self.crop is not None and self.views is not None:
+            raise ValueError("Clips: give crop= (a box per span) or views= (boxes per clip), not both")
+        if min(self.jitter) < 0 or (self.crop is None and self.group is None and self.jitter != (0.0, 0.0)):
+            raise ValueError("Clips(jitter=): (scale, shift) of at least 0, with crop=")
+        froms = [n for n, v in (("within", self.within), ("tile", self.tile), ("cover", self.cover or None),
+                                ("at", self.at)) if v is not None]
+        if len(froms) > 1 and froms != ["within", "tile"]:
+            raise ValueError(f"Clips: {' and '.join(froms)} both say which part of a row clips come from")
+        if self.align is Align.EVEN and (self.at is not None or self.cover):
+            raise ValueError("Clips(align=forebay.Align.EVEN) places per_row clips in each span: not with at= or cover=")
+        if self.group is not None and (self.within is not None or self.tile is not None
+                                       or self.at is not None or self.views is not None):
+            raise ValueError("Clips(group=): clips of image rows come from runs of the group column (cover= cuts "
+                             "each run into back-to-back clips)")
+
+    @property
+    def tiers(self) -> tuple[int, ...]:
+        """The clip's frame counts, longest first (one for a fixed count)."""
+        f = self.frames
+        return tuple(sorted(set(f), reverse=True)) if isinstance(f, tuple) else (f,)
+
+    @property
+    def tiered(self) -> bool:
+        """Whether `frames` gives frame-count tiers (a media plan of image and video rows)."""
+        return isinstance(self.frames, tuple)
+
+    def frames_held(self, frames: Any, fps: Any) -> NDArray:
+        """The frames a clip at this spacing can take from videos of `frames` frames at `fps` (arrays).
+
+        A clip of `n` frames fits when its last frame falls on or before the video's: `(n - 1) * stride <=
+        frames - 1`, or `(n - 1) / self.fps <= (frames - 1) / fps` (the video engine's rule)."""
+        f = np.nan_to_num(np.asarray(frames, np.float64))
+        if self.fps is None:
+            held = np.floor((f - 1) / (self.stride or 1)) + 1
+        else:
+            rate = np.maximum(np.nan_to_num(np.asarray(fps, np.float64)), 1e-9)
+            held = np.floor((f - 1) * self.fps / rate + 1e-9) + 1
+        out: NDArray = np.where(f >= 1, held, 0).astype(np.int64)
+        return out
+
+
+@dataclass(frozen=True)
+class Spans:
+    """Windows along a row's audio.
+
+    ```python
+    plan = forebay.Plan(ds, global_batch_size=32, units=forebay.Spans(seconds=4.0))  # a random 4 s of each row
+    plan = forebay.Plan(ds, global_batch_size=32, units=forebay.Spans(max_seconds=20.0),
+                        batching=forebay.Buckets(seconds=[5, 10, 20]))               # whole rows, by duration
+    ```
+
+    Args:
+        seconds: The length of each span, from a random start. `None` reads whole rows, padded to the batch's
+            longest.
+        max_seconds: The longest whole row read; longer ones are cut.
+
+    Raises:
+        ValueError: A length is not positive."""
+
+    seconds: float | None = None
+    max_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        if (self.seconds is not None and not self.seconds > 0) or not self.max_seconds > 0:
+            raise ValueError(f"Spans(seconds={self.seconds}, max_seconds={self.max_seconds}): positive lengths")
+
+
+@dataclass(frozen=True)
+class Anywhere:
+    """Centre each box on a uniform random voxel, for `Boxes(centre=)` (the default)."""
+
+
+@dataclass(frozen=True)
+class Foreground:
+    """Centre a share of the boxes on the foreground of a label column, for `Boxes(centre=)`.
+
+    `fraction` of the boxes are centred on a voxel whose label is above 0 and the rest on background (MONAI's
+    `RandCropByPosNegLabel`: its `pos=1, neg=1` is `fraction=0.5`). The centres are drawn from the label index
+    written at ingest, so no volume is read to place them.
+
+    Args:
+        column: The label column.
+        fraction: The share of boxes centred on foreground.
+
+    Raises:
+        ValueError: `fraction` is outside `[0, 1]`."""
+
+    column: str = "label"
+    fraction: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.fraction <= 1.0:
+            raise ValueError(f"Foreground(fraction={self.fraction}): a share in [0, 1]")
+
+
+@dataclass(frozen=True)
+class ByClass:
+    """Centre boxes on the classes of a label column, drawn with weights, for `Boxes(centre=)`.
+
+    A class is drawn with `weights`, indexed by label value (0 = background), then a voxel of that class (MONAI's
+    `RandCropByLabelClasses` with `ratios=`). Classes a volume lacks are left out.
+
+    Args:
+        column: The label column.
+        weights: One weight per label value, from 0.
+
+    Raises:
+        ValueError: No weight is given, or one is negative."""
+
+    column: str = "label"
+    weights: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "weights", tuple(float(w) for w in self.weights))
+        if not self.weights or min(self.weights) < 0:
+            raise ValueError("ByClass(weights=): one weight of at least 0 per label value")
+
+
+Centre: TypeAlias = "Anywhere | Foreground | ByClass"
+
+
+@dataclass(frozen=True)
+class Boxes:
+    """Boxes cut from each row's volume: `per_row` boxes of `size` voxels.
+
+    ```python
+    plan = forebay.Plan(ds, global_batch_size=8, seed=0,
+                        units=forebay.Boxes(size=(96, 96, 96), per_row=4,
+                                            centre=forebay.Foreground("label", fraction=0.5)))
+    plan.view(steps=10).sql("SELECT row, centre_d, centre_h, centre_w, class FROM samples")
+    ```
+
+    Each box is a sample. Its centre is drawn when planning, from the label index written at ingest, so `plan.view()`
+    lists every box before any volume is read. Every `Tensor` of the pipeline is cut by the same box, decoding only
+    the chunks the box touches.
+
+    Args:
+        size: The box, one entry per axis in the order of the volume's shape (depth, height, width), or one number
+            for a cube.
+        per_row: Boxes per row in each epoch.
+        centre: Where boxes are centred: [`Anywhere`][forebay.Anywhere], [`Foreground`][forebay.Foreground] or
+            [`ByClass`][forebay.ByClass].
+
+    Raises:
+        ValueError: The size does not have 3 entries, or a count is below 1."""
+
+    size: tuple[int, ...] | int = (96, 96, 96)
+    per_row: int = 4
+    centre: Anywhere | Foreground | ByClass = field(default_factory=Anywhere)
+
+    def __post_init__(self) -> None:
+        sz = (self.size,) * 3 if isinstance(self.size, int) else tuple(int(x) for x in self.size)
+        object.__setattr__(self, "size", sz)
+        check_option(self.centre, (Anywhere, Foreground, ByClass), "Boxes(centre=)")
+        if len(sz) != 3 or min(sz) < 1 or self.per_row < 1:
+            raise ValueError(f"Boxes(size={self.size}, per_row={self.per_row}): three sizes and a count, at least 1")
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        """The box, `(depth, height, width)`."""
+        d, h, w = self.size if isinstance(self.size, tuple) else (self.size,) * 3
+        return int(d), int(h), int(w)
+
+
+@dataclass(frozen=True)
+class TokenWindows:
+    """Windows of `n` tokens of the dataset's token stream, or of whole documents packed into `n` tokens.
+
+    ```python
+    plan = forebay.Plan(ds, global_batch_size=8, seed=0, units=forebay.TokenWindows(1024))
+    plan = forebay.Plan(ds, global_batch_size=8, seed=0,
+                        units=forebay.TokenWindows(2048, packing=forebay.DocumentPacking(pad_id=0)))
+    ```
+
+    Each window holds `n + 1` ids: the inputs are `tokens[:, :-1]` and the targets `tokens[:, 1:]`. Which documents
+    go into each window, and where it is cut, is the plan; what to deliver with the tokens is the `Tokens` source.
+    The packing pool is set by `Plan(shuffle=forebay.Blocks(...))`.
+
+    Args:
+        n: The tokens per window, the inputs' length.
+        packing: Fill each window with whole documents and pad the rest
+            ([`DocumentPacking`][forebay.DocumentPacking]), instead of cutting the stream.
+        order: The order of documents before they are cut into windows.
+        column: The column of token ids.
+
+    Raises:
+        ValueError: `n` is below 1, or packing is combined with shuffled documents."""
+
+    n: int
+    packing: DocumentPacking | None = None
+    order: DocumentOrder = DocumentOrder.STORAGE
+    column: str = "tokens"
+
+    def __post_init__(self) -> None:
+        check_option(self.packing, (DocumentPacking, type(None)), "TokenWindows(packing=)")
+        check_option(self.order, (DocumentOrder,), "TokenWindows(order=)")
+        if int(self.n) < 1:
+            raise ValueError(f"TokenWindows({self.n}): a positive number of tokens")
+        if self.packing is not None and self.order is DocumentOrder.SHUFFLED:
+            raise ValueError("TokenWindows: packing and DocumentOrder.SHUFFLED together: packing orders the documents")
+
+
+#: What `Plan(units=)` takes.
+Unit: TypeAlias = "Rows | Clips | Spans | Boxes | TokenWindows"
+
+
+class BucketMetric(Enum):
+    """How a sample's nearest bucket is chosen, for `Buckets(metric=)`."""
+
+    LOG_ASPECT = "log_aspect"
+    """The bucket whose aspect ratio is nearest on a log scale (equally far wider and narrower), the first of equals."""
+    ASPECT = "aspect"
+    """The bucket whose width over height is nearest, the narrower of equals (musubi-tuner's `BucketSelector`)."""
+
+
+@dataclass(frozen=True)
+class Buckets:
+    """Batch samples of similar shape or length together, each batch one bucket.
+
+    ```python
+    # Images: each batch one of three shapes, by the nearest aspect ratio.
+    forebay.Plan(ds, global_batch_size=32, batching=forebay.Buckets(sizes=[(256, 256), (192, 320), (320, 192)]))
+    # Audio: whole clips grouped by duration.
+    forebay.Plan(ds, global_batch_size=32, units=forebay.Spans(max_seconds=20.0),
+                 batching=forebay.Buckets(seconds=[5, 10, 20]))
+    # Images and videos (Wan): each key (frames, height, width) its own batch size per rank.
+    forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=(81, 49, 33, 17), fps=16),
+                 batching=forebay.Buckets(sizes=[(480, 832), (832, 480)],
+                                          batch={(81, 480, 832): 1, (1, 480, 832): 8, ...}))
+    ```
+
+    Start the transform chain with `forebay.Resize(None, fit=...)` to choose how a sample fits its bucket's size.
+
+    Args:
+        sizes: The `(height, width)` shapes, or `(frames, height, width)` for clips of several lengths. Each sample
+            takes the one nearest its aspect ratio (`metric=`), unless `of` assigns them.
+        seconds: Duration bounds for audio: each clip goes to the first bucket at least as long as it.
+        of: The bucket index of each row, as a sequence or the name of a column that holds it.
+        batch: With frame-count tiers (`Clips(frames=(...))`): the batch size per rank of every key
+            `(frames, height, width)` a sample can have (an image's frames is 1).
+        metric: How the nearest size is chosen.
+        column: The image or video column whose stored sizes place each row. `None`: the unit's (`Clips(column=)`),
+            or `"image"` for rows.
+
+    Raises:
+        ValueError: Neither or both of `sizes` and `seconds` are given, a size has the wrong length, or a batch
+            size is below 1."""
+
+    sizes: tuple[tuple[int, ...], ...] | None = None
+    seconds: tuple[float, ...] | None = None
+    of: Sequence[int] | str | None = None
+    batch: Mapping[tuple[int, int, int], int] | None = None
+    metric: BucketMetric = BucketMetric.LOG_ASPECT
+    column: str | None = None
+
+    def __post_init__(self) -> None:
+        s = object.__setattr__
+        if self.sizes is not None:
+            s(self, "sizes", tuple(tuple(int(x) for x in b) for b in self.sizes))
+        if self.seconds is not None:
+            s(self, "seconds", tuple(float(x) for x in self.seconds))
+        if self.of is not None and not isinstance(self.of, str):
+            s(self, "of", tuple(int(b) for b in self.of))
+        check_option(self.metric, (BucketMetric,), "Buckets(metric=)")
+        if (self.sizes is None) == (self.seconds is None):
+            raise ValueError("Buckets: give sizes= (images, video) or seconds= (audio)")
+        if self.sizes is not None and (not self.sizes or any(len(b) not in (2, 3) for b in self.sizes)):
+            raise ValueError("Buckets(sizes=): (height, width) or (frames, height, width) shapes")
+        if self.batch is not None:
+            sizes = self.sizes or ()
+            if any(len(b) != 2 for b in sizes):
+                raise ValueError("Buckets(batch=): spatial sizes= only, (height, width); the frames come from the unit")
+            for key, n in self.batch.items():
+                k: tuple[int, ...] = tuple(key)
+                if len(k) != 3 or (k[1], k[2]) not in sizes or n < 1:
+                    raise ValueError(f"Buckets(batch=): {k!r}: {n!r}: keys (frames, height, width) of the sizes, "
+                                     "batch sizes of at least 1")
+
+    @property
+    def spatial(self) -> tuple[tuple[int, int], ...]:
+        """The `(height, width)` of each size."""
+        assert self.sizes is not None
+        return tuple((b[-2], b[-1]) for b in self.sizes)
+
+
+@dataclass(frozen=True)
+class Budget:
+    """Fill each audio batch up to a number of seconds, instead of a fixed number of clips.
+
+    Clips are grouped by duration (`Buckets(seconds=)` on the same plan, or one group), and each batch takes as many
+    clips from one group as fit the budget. Short clips therefore make large batches, and long clips make small
+    ones, as with Lhotse's `DynamicBucketingSampler`.
+
+    ```python
+    plan = forebay.Plan(ds, global_batch_size=64, units=forebay.Spans(max_seconds=20.0),
+                        batching=forebay.Budget(seconds=12, buckets=[2, 4, 6]))
+    ```
+
+    The batch size differs between steps and between ranks, and never exceeds `Plan.local_batch_size`. Because
+    that limit depends on the number of ranks, a checkpoint resumes only on the world size it was saved on. The clips
+    left over at the end of an epoch carry into the next one; with `Plan(last=forebay.Last.PARTIAL)` they are
+    delivered as smaller batches instead, and a rank with no clips left gets an empty batch.
+
+    Args:
+        seconds: The budget of one batch, in seconds of audio.
+        buckets: The duration bounds of the groups, as `Buckets(seconds=)`. `None`: one group.
+        quadratic: Charge long clips more: with `quadratic=q`, a clip of `d` seconds counts as `d + d**2 / q`.
+            This suits models whose cost grows with the square of the length, such as attention.
+        bucket_seconds: A separate budget for each duration bucket, used instead of `seconds`.
+        padded: Count the padding. `True` charges a batch its number of clips times its longest clip, as
+            Lhotse's `TimeConstraint` does. `False` charges the sum of the clips' durations.
+
+    Raises:
+        ValueError: The budget is not positive."""
+
+    seconds: float
+    buckets: tuple[float, ...] | None = None
+    quadratic: float | None = None
+    bucket_seconds: tuple[float, ...] | None = None
+    padded: bool = True
+
+    def __post_init__(self) -> None:
+        if self.buckets is not None:
+            object.__setattr__(self, "buckets", tuple(float(b) for b in self.buckets))
+        if self.bucket_seconds is not None:
+            object.__setattr__(self, "bucket_seconds", tuple(float(b) for b in self.bucket_seconds))
+        if not self.seconds > 0:
+            raise ValueError(f"Budget(seconds={self.seconds}): a positive budget")
+
+
+#: What `Plan(batching=)` takes.
+Batching: TypeAlias = "Buckets | Budget"
+
+#: Every unit type, for checks.
+UNITS = (Rows, Clips, Spans, Boxes, TokenWindows)
+
+__all__ = ["Rows", "Clips", "Spans", "Boxes", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
+           "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Budget", "box_columns"]

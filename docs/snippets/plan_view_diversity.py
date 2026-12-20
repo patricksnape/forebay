@@ -9,10 +9,10 @@ for shuffle in (forebay.Shuffle.NONE, forebay.Shuffle.GLOBAL):
         seed=0,
         shuffle=shuffle,
     )
-    pipe = (
-        forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(64))
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.RandomResizedCrop(64)
     )
-    missing = pipe.plan_view(steps=2).summary()["labels_missing"]
+    missing = pipe.view(steps=2).summary()["labels_missing"]
     # (4 windows over 2 epochs, one across the boundary)
     d = pipe.diversity(windows=4, steps=2)
     low, mid, worst = (

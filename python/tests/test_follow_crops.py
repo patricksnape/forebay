@@ -43,15 +43,15 @@ def ds(tmp_path_factory):
     return fb.Dataset(out)
 
 
-def _pipe(ds, **transform):
-    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=0))
-         .image().image(column="mask_png")
-         .tensor("mask", fb.DType.UINT8, (S, S)).tensor("pts", fb.DType.FLOAT32, (4, 2))
-         .tensor("box", fb.DType.FLOAT32, (1, 4)))
-    return p.transform(fb.RandomResizedCrop(32, scale=(0.3, 1.0)), fb.HFlip(), **transform)
-
-
-TARGETS = {"mask": fb.Role.MASK, "mask_png": fb.Role.MASK, "pts": fb.Role.POINTS_INDEX, "box": fb.Role.BOXES}
+def _pipe(ds):
+    """The image, and its targets declared on their sources: they follow the image's crops."""
+    p = fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=0), fb.Image(),
+                    fb.Image("mask_png", role=fb.Role.MASK, belongs_to="image"),
+                    fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(S, S), role=fb.Role.MASK, belongs_to="image"),
+                    fb.Tensor("pts", dtype=fb.DType.FLOAT32, shape=(4, 2), role=fb.Role.POINTS_INDEX,
+                              belongs_to="image"),
+                    fb.Tensor("box", dtype=fb.DType.FLOAT32, shape=(1, 4), role=fb.Role.BOXES, belongs_to="image"))
+    return p.transform(fb.RandomResizedCrop(32, scale=(0.3, 1.0)), fb.HFlip())
 
 
 def _check(b):
@@ -80,23 +80,16 @@ def _check(b):
 
 
 def test_targets_follow_the_decoders_crops_on_the_cpu(ds):
-    for _, (_, b) in zip(range(3), _pipe(ds, targets=TARGETS).to_numpy()):
+    for _, (_, b) in zip(range(3), _pipe(ds).to_numpy()):
         _check(b)
 
 
-def test_targets_named_by_a_later_chain_follow(ds):
-    later = {k: r for k, r in TARGETS.items() if k != "mask_png"}  # (an image column follows only from the sizing chain)
-    p = _pipe(ds, targets=TARGETS)
-    q = _pipe(ds, targets={"mask_png": fb.Role.MASK}).transform(fb.HFlip(0.0), targets=later)
-    for (_, (_, a)), (_, (_, b)) in zip(zip(range(2), p.to_numpy()), zip(range(2), q.to_numpy())):
-        for k in ("image", "mask", "mask_png", "pts", "box"):
-            assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
-
-
 def test_a_mask_image_column_sized_as_a_photo_is_refused(ds):
-    p = _pipe(ds)  # (mask_png sized with the images, bilinear: no targets named)
+    # (mask_png read as a second image, sized with the photo, bilinear: then named a mask)
+    p = fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=0), fb.Image(), fb.Image("mask_png")).transform(
+        fb.RandomResizedCrop(32, scale=(0.3, 1.0)), fb.HFlip(), columns=("image", "mask_png"))
     with pytest.raises(ValueError, match=r"mask_png \(MASK\)"):
-        p.transform(fb.HFlip(0.0), targets={"mask_png": fb.Role.MASK})
+        p.transform(fb.HFlip(0.0), columns=("image",), targets={"mask_png": fb.Role.MASK})
 
 
 def test_a_mask_stored_at_another_size_is_refused(tmp_path):
@@ -110,16 +103,16 @@ def test_a_mask_stored_at_another_size_is_refused(tmp_path):
         masks.append(str(tmp_path / f"{i}_m.png"))
     root = str(tmp_path / "ds")
     fb.index.table(root, {"image": paths, "m": masks}, files={"image": fb.index.File(), "m": fb.index.File()})
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0)).image().image(column="m")
-         .transform(fb.RandomResizedCrop(8), targets={"m": fb.Role.MASK}))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0), fb.Image(),
+                    fb.Image("m", role=fb.Role.MASK, belongs_to="image")).transform(fb.RandomResizedCrop(8))
     with pytest.raises(ValueError, match="stored at the same size"):
         next(iter(p.to_numpy()))
 
 
 @gpu
 def test_targets_follow_on_the_gpu_as_on_the_cpu(ds):
-    cpu = [b for _, (_, b) in zip(range(3), _pipe(ds, targets=TARGETS).to_numpy())]
-    dev = [b for _, (_, b) in zip(range(3), _pipe(ds, targets=TARGETS).to_numpy(0))]
+    cpu = [b for _, (_, b) in zip(range(3), _pipe(ds).to_numpy())]
+    dev = [b for _, (_, b) in zip(range(3), _pipe(ds).to_numpy(0))]
     for a, b in zip(cpu, dev):
         _check(b)
         for k in ("mask", "mask_png"):

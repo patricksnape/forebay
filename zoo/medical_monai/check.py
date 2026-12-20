@@ -44,7 +44,7 @@ def stats(centres_per_case):
 
 
 def forebay_centres(uri, steps=200):
-    v = forebay_loader.pipeline(uri).plan_view(steps=steps)
+    v = forebay_loader.pipeline(uri).plan.view(steps=steps)
     sm = v.samples
     out = [[] for _ in vols]
     for row, sd, sh, sw in zip(sm["row"], sm["start_d"], sm["start_h"], sm["start_w"]):
@@ -56,7 +56,7 @@ def forebay_centres(uri, steps=200):
 
 
 mf, mair, mh = stats(mon)
-_v = forebay_loader.pipeline(os.path.join(data, "spleen8-thr")).plan_view(steps=200).samples
+_v = forebay_loader.pipeline(os.path.join(data, "spleen8-thr")).plan.view(steps=200).samples
 drawn_fg = float((_v["class"] > 0).mean())
 air_drawn = np.mean([vols[int(rw)][0][d, h, w] <= -57 for rw, d, h, w, c in
                      zip(_v["row"], _v["centre_d"], _v["centre_h"], _v["centre_w"], _v["class"]) if c == 0])

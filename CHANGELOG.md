@@ -271,6 +271,50 @@ All notable changes to forebay are recorded here. The format follows
 - The wheel builds every crate at full optimisation (opt-level 3) instead of building the libraries off the data
   path for size: audio decoding is about 16% faster (Ryzen 5 3600, RTX 2060 SUPER), and the wheel is larger
   (about 37 MB instead of 24 MB compressed, before its bundled libraries).
+- The plan owns the sample, and a pipeline is made from its plan and its sources:
+  `forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))`. Everything that decides which samples exist and
+  which piece of which row each one is moves into `forebay.Plan(dataset, ..., units=, batching=)`, and a source only
+  decodes the piece the plan names. Upgrading:
+  - Sources replace the builder methods: `.image()` -> `forebay.Image(column, ...)` (same decoder options,
+    `select=forebay.Tiles(side)` for a vision-language model's tiles), `.video()` -> `forebay.Video(column,
+    decode=, audio=forebay.ClipAudio(rate=, mono=, seconds=), manifest=)`, `.audio()` -> `forebay.Audio(column,
+    rate=, mono=)`, `.tokens()` -> `forebay.Tokens(dtype=, documents=, fim=, loss_mask=)`, `.tensor()` and
+    `.lane(forebay.Decoder(...))` -> `forebay.Tensor(column)` (its dtype and shape from the column's `Kind`; a column of
+    rows of different lengths arrives as values plus offsets, `pad=n` pads it; `decoder=forebay.Decoder(name,
+    options=)` for a format without a codec), `.patches()` and `.windows()` -> `forebay.Tensor` of a volume or Zarr
+    column, `.fields()` -> `forebay.Fields(*names)`, `.raw_bytes()` -> `forebay.Bytes(*columns)`, `.python()` ->
+    `forebay.Python(fn, ...)`, `.offsets()` -> `forebay.Fields(column, rows=forebay.RowOffsets(deltas, group=,
+    order=))` of a dataset column. A follower declares its image on its source: `forebay.Tensor("mask",
+    role=forebay.Role.MASK, belongs_to="image")`, and transforms move it without `targets=`. Each source checks the
+    plan's unit when the pipeline is made, and raises naming the `units=` it needs.
+  - `Plan(units=)` says what one sample is: `forebay.Rows(within=, crop=, jitter=)` (the default; `within=` a region
+    set, `crop=` a box as columns `<crop>_x0`, `_y0`, `_x1`, `_y1`), `forebay.Clips(frames, stride=, fps=, offsets=,
+    spread=, whole=, align=, short=, per_row=, within=, tile=, cover=, crop=, views=, jitter=, at=, clamp=, group=,
+    column=)` (the clip options of `.video()`, and frames stored as image rows with `group=`),
+    `forebay.Spans(seconds=, max_seconds=)` (the audio window), `forebay.Boxes(size=, per_row=, centre=)` with
+    `forebay.Anywhere()`, `forebay.Foreground(column, fraction=)` or `forebay.ByClass(column, weights=)` (for
+    `.patches(samples=, pos=, neg=, ratios=)`; `pos=1, neg=1` is `fraction=0.5`) and `forebay.TokenWindows(n,
+    packing=, order=)`. `forebay.Clips(within=)` replaces `Intervals`, `Clips(tile=forebay.Tile(seconds, stride,
+    min_tail))` replaces `Segments` and `TimeWindows`, `Clips(cover=True)` replaces `UnitTable.chunks`, and
+    `Clips(per_row=, align=forebay.Align.EVEN, views=forebay.ThreeCrop(short))` replaces `UnitTable.multiview`;
+    hand-built `UnitTable` and `ClipUnits` tables become annotation sets (`from_table(start=, end=)`, or `box=` for
+    regions) or columns of the dataset.
+  - `Plan(batching=)` groups samples into batches: `forebay.Buckets(sizes=, of=, metric=)` replaces `buckets=` and
+    `bucket_of=` of `.image()` and `.video()`, `forebay.Buckets(seconds=)` the audio duration buckets,
+    `forebay.Buckets(sizes=, batch=)` with `Clips(frames=(81, 49, ...))` batches images and clips of several frame
+    counts at a batch size per key, and `forebay.Budget(seconds, buckets=, ...)` replaces `.audio(budget=)`;
+    `Budget(flush_epochs=True)` is `Plan(last=forebay.Last.PARTIAL)`. `Buckets(metric=forebay.BucketMetric.ASPECT)`
+    picks the nearest width over height, as musubi-tuner does.
+  - The plan is inspected on its own: `plan.samples(epoch=)`, `plan.steps(epoch=)`, `plan.epoch_bounds()` and
+    `plan.view()` replace `pipe.steps_per_epoch()`, `pipe.epoch_bounds()` and `pipe.plan_view()`, for every unit,
+    image and video batches of several frame counts included (`pipe.positions_of` and `pipe.item_at` find their
+    samples too).
+  - `Plan.source` is `Plan.dataset`, and a pickled plan is format version 3. `forebay.StorageWindow(columns=)` names
+    the columns whose stored bytes size the windows; by default every stored column does, so a plan groups the same
+    rows whichever sources read it. `forebay.prime(sources=)` takes the pipeline's sources, so a resize reaches each
+    follower of an image. `Annotator.from_table(box=)` adds a set of regions of images. `Pipeline.unit_attributes`
+    is removed.
+
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it
   raised before), and counts once in `batch["failures"]`.

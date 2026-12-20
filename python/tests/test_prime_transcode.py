@@ -56,9 +56,9 @@ def test_a_prime_transcodes_avif_images(tmp_path):
     assert rep.verify["image"]["ok"], rep.verify
     # (the primed pixels are the source's, decoded as the image lanes decode it)
     lane = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4,
-                                         shuffle=forebay.Shuffle.NONE)).image()
+                                         shuffle=forebay.Shuffle.NONE), forebay.Image())
     primed = forebay.Pipeline(forebay.Plan(forebay.Dataset(rep.out), global_batch_size=4,
-                                           shuffle=forebay.Shuffle.NONE)).image()
+                                           shuffle=forebay.Shuffle.NONE), forebay.Image())
     (_, a), (_, b) = next(iter(lane.to_numpy())), next(iter(primed.to_numpy()))
     src = forebay.source_rows(primed)
     for r, x in zip(np.asarray(b["row"]).tolist(), np.asarray(b["image"])):

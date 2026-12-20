@@ -70,10 +70,8 @@ def uses(**plan_kw: Any) -> dict[str, int] | None:
     warnings.simplefilter("ignore")
     plan = forebay.Plan(ds, global_batch_size=64, seed=0, **plan_kw)
     pipe = (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("animal"))
         .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-        .fields("animal")
         .to_numpy(0)
     )
     counts = np.zeros(4, int)
@@ -99,10 +97,6 @@ print(
 # On a tags column, `'car' in objects` keeps the rows that carry the tag.
 # Each line prints the items per epoch (steps x batch of 8).
 for w in (None, "'car' in objects", "'car' in objects and quality > 0.5"):
-    pipe = (
-        forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0, where=w))
-        .image()
-        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    )
-    print(f"{str(w):38} {pipe.steps_per_epoch() * 8:4d} items per epoch")
+    plan = forebay.Plan(ds, global_batch_size=8, seed=0, where=w)
+    print(f"{str(w):38} {plan.steps() * 8:4d} items per epoch")
 # --8<-- [end:tags]

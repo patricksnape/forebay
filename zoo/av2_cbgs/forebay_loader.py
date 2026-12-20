@@ -6,7 +6,9 @@ frames. Sampling weights balance the sweeps over their categories as CBGS does,
 and an epoch has CBGS's length. The batch holds:
 
 - one image per camera, uncropped at 1/4 resolution;
-- `batch["sweeps"]`: the row ids of the previous 5 sweeps within the same log.
+- `batch["timestamp_ns"]`: int64 [B, 6], the lidar times of the previous 5
+  sweeps within the same log and the sweep's own, with
+  `batch["timestamp_ns_is_pad"]` marking the ones before the log's start.
 """
 
 from collections.abc import Sequence
@@ -42,11 +44,12 @@ def pipeline(
             # which is CBGS.
             weights=forebay.Balance("cats", multi=forebay.Multi.SUM),
             epoch_size=float(epoch),
-        )
+        ),
+        *[forebay.Image(c) for c in cameras],
+        forebay.Fields(
+            "timestamp_ns", rows=forebay.RowOffsets(range(-5, 1), group="log")
+        ),
     )
     for c in cameras:
-        p = p.image(column=c).transform(forebay.Resize(size), columns=[c])
-    logs = p.attributes()["log"]
-    return p.offsets(
-        np.arange(len(cats)), range(-5, 1), groups=logs, key="row", out="sweeps"
-    )
+        p = p.transform(forebay.Resize(size), columns=[c])
+    return p

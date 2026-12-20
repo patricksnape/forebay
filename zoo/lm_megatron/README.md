@@ -8,8 +8,8 @@ shuffles the samples. With `--reset-position-ids --eod-mask-loss` a sample's pos
 end-of-document id and the loss is 0 where the input is that id; `--no-create-attention-mask-in-dataloader` leaves
 the attention mask to the kernel. A torch DataLoader batches the samples.
 
-forebay: the same shard, read in place, and `Pipeline.tokens(seq_len=1024, loss_mask=True,
-documents=forebay.Documents(position_ids=True, eos=50256))`. The documents' ends come from the `.idx` and from the
+forebay: the same shard, read in place, and `forebay.Plan(units=forebay.TokenWindows(1024))` with
+`forebay.Tokens(loss_mask=True, documents=forebay.Documents(position_ids=True, eos=50256))`. The documents' ends come from the `.idx` and from the
 end-of-text id; `forebay_loader.megatron_batch` names the batch's views as Megatron does (`tokens`, `labels`,
 `loss_mask`, `position_ids`).
 
@@ -32,7 +32,7 @@ Throughput (`python zoo/lm_megatron/bench.py OUT`), B 8 x 1024 with position ids
 
 Gaps found:
 
-- forebay's loss mask needed mask files: `.tokens(loss_mask=True)` now counts every target without them, and with
+- forebay's loss mask needed mask files: `forebay.Tokens(loss_mask=True)` counts every target without them, and with
   `Documents(eos=)` gives 0 where the input is the end-of-document id, as `--eod-mask-loss` does.
 - Open: Megatron shuffles the documents before it cuts samples, so a sample's neighbouring documents change each
   epoch; forebay cuts windows from the stream as stored and shuffles the windows.

@@ -1,4 +1,4 @@
-"""Windows over a chunked array: `forebay.Window`, `forebay.index.zarr` and `Pipeline.windows`.
+"""Windows over a chunked array: `forebay.Window`, `forebay.index.zarr` and `forebay.Tensor(<array>)`.
 
 A Zarr v3 array is indexed in place: the index records its chunk grid, codecs and each chunk's byte range, and one
 dataset row per window, so a `forebay.Plan` over the rows shuffles, shards and resumes windows as it does any rows.
@@ -130,7 +130,7 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
 
 
 def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Indexed:
-    """Index a Zarr v3 array in place as windows: one dataset row per window, read with `Pipeline.windows`.
+    """Index a Zarr v3 array in place as windows: one dataset row per window, read with `forebay.Tensor(<array>)`.
 
     The index records the array's chunk grid, data type, codecs and each chunk's byte range beside the manifest,
     and copies nothing. Each row holds its window's origin along each dimension, as a column named after the
@@ -220,19 +220,19 @@ def sidecar(pipe: Pipeline) -> dict[str, Any]:
 
     Raises:
         ValueError: The dataset is not an index of `forebay.index.zarr`."""
-    uri = pipe.plan.source.uri
+    uri = pipe.plan.dataset.uri
     try:
         with open(os.path.join(uri, SIDECAR)) as f:
             side: dict[str, Any] = json.load(f)
     except FileNotFoundError:
-        raise ValueError(f"forebay: Pipeline.windows reads a dataset indexed by forebay.index.zarr ({uri} has no "
+        raise ValueError(f"forebay: forebay.Tensor of a Zarr array reads a dataset indexed by forebay.index.zarr ({uri} has no "
                          f"{SIDECAR})") from None
     return side
 
 
 @dataclass(frozen=True)
 class Windowed:
-    """The function of a pipeline whose lane is a window lane (`Pipeline.windows`): the engine reads, never called.
+    """The function of a pipeline whose lane is a window lane (`forebay.Tensor(<array>)`): the engine reads, never called.
 
     Attributes:
         name: The batch key of the windows.
@@ -257,7 +257,7 @@ class Windowed:
 
     def keys(self) -> dict[str, str]:
         """Every batch key the lane writes, with what writes it."""
-        return {self.name: f"the windows of array {self.name!r} (Pipeline.windows)"}
+        return {self.name: f"the windows of array {self.name!r} (forebay.Tensor of the array)"}
 
     def declarations(self) -> dict[str, Output]:
         """The declarations (`forebay._outputs`) of its batch keys."""
@@ -307,18 +307,18 @@ def window_lane(pipe: Pipeline, lanes: list[_Lane],
     threads, lookahead, _ = knobs(pipe)
     pools = pipe._tuning.pools if pipe._tuning is not None else None
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-                              io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
+                              io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
                               max_batches_out=pipe._max_batches_out, failed_step=pipe._failed_step.value,
                               decoded_pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
                               device=pipe._device)
     kw.update(pipe._spec_kw())
-    lens = np.load(os.path.join(p.source.uri, CHUNKS))
+    lens = np.load(os.path.join(p.dataset.uri, CHUNKS))
     array = (side["shape"], side["chunks"], np.dtype(side["dtype"]).itemsize, bool(side["big_endian"]),
              list(side["codecs"]), bytes.fromhex(side["fill"]), side["array"], side["key_encoding"],
              side["separator"], [int(x) for x in lens])
     window = (side["size"], [0] * len(side["size"]), side["stride"], side["counts"])
-    lane = _forebay.BoxLane.grid(p.source.uri, p.local_batch_size, array, window, fields=_lane_fields(pipe),
+    lane = _forebay.BoxLane.grid(p.dataset.uri, p.local_batch_size, array, window, fields=_lane_fields(pipe),
                                  report_failures=feed is not None, feed=feed, **kw)
     lanes.append(lane)
     lib = pipe._lib

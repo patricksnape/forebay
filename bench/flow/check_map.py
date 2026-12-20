@@ -4,7 +4,6 @@ follow the yielded batch. Needs the Sintel lance-png set.
 
     python bench/flow/check_map.py [SINTEL_DIR]
 """
-import json
 import os
 import sys
 
@@ -14,16 +13,14 @@ import torch
 import forebay as fb
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "loadbench"))
-from loadbench.loaders.flow import sintel_clips  # noqa: E402
+from loadbench.loaders.flow import sintel_pipeline  # noqa: E402
 from loadbench.loaders.flow_triton import gpu_augment_triton  # noqa: E402
 
 S = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.cache/claude-scratch/datasets/flow/sintel")
-u = json.load(open(os.path.join(S, "lance-png", "units.json")))
 
 
 def base():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(S, "lance-png")), global_batch_size=6))
-            .image(dct_scaling=False, clips=sintel_clips(u, fb.Codec.SHUFFLE_ZSTD)).transform(fb.Resize((436, 1024)))
+    return (sintel_pipeline(os.path.join(S, "lance-png"), 6).transform(fb.Resize((436, 1024)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))))
 
 

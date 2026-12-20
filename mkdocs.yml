@@ -121,7 +121,7 @@ nav:
       - Transforms: guides/augment.md
       - Custom kernels and .map: guides/kernels.md
       - Bring your own loader: guides/custom-loaders.md
-      - Writing a lane: guides/extension-lanes.md
+      - Custom formats: guides/extension-lanes.md
       - Raw pointers and streams: guides/dlpack.md
       - Multi-GPU: guides/multi-gpu.md
       - Training frameworks: guides/trainers.md
@@ -145,6 +145,7 @@ nav:
       - Pretrain a language model with nanoGPT batches: examples/lm_nanogpt.md
       - Align robot observations and actions: examples/lerobot_pusht.md
       - Align speech and video for TalkVerse: examples/s2v_talkverse.md
+      - Train Wan on images and videos: examples/t2v_wan.md
       - Sample 3D medical image patches: examples/medical_monai.md
       - Read CINIC-10 from Lance: examples/cinic10_lance.md
       - Convert MNIST with from_loader: examples/mnist_from_loader.md

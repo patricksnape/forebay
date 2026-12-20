@@ -6,8 +6,7 @@ newlines, the separator `Choice` and `Longest` split alternatives on.
 
 ```python
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     .text(
         "txt",

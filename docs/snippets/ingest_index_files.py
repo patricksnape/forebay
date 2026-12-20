@@ -22,9 +22,9 @@ pipe = (
     forebay.Pipeline(
         forebay.Plan(
             forebay.Dataset("data/ing_list"), global_batch_size=4, seed=0
-        )
+        ),
+        forebay.Image("photo"),
     )
-    .image(column="photo")
     .transform(
         forebay.RandomResizedCrop(64), forebay.HFlip(), columns=["photo"]
     )

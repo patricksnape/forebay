@@ -12,8 +12,7 @@ plan = forebay.Plan(
     last=forebay.Last.PARTIAL,
 )
 val = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.Resize(73), forebay.CenterCrop(64), forebay.Normalize(MEAN, STD)
     )
@@ -23,7 +22,7 @@ val = (
 rows = []
 for step, batch in val.epoch(0):  # one epoch: the loop ends
     rows += batch["row"].tolist()
-print("batches:", val.steps_per_epoch(0), "last:", len(batch["row"]))
+print("batches:", plan.steps(0), "last:", len(batch["row"]))
 every_row_once = sorted(rows) == list(range(len(dataset)))
 assert every_row_once
 print("every row once:", every_row_once)

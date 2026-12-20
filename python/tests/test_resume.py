@@ -22,8 +22,7 @@ def ds(tmp_path):
 
 
 def pipe(ds):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3))
-            .python(lambda s: {"row": np.int64(s["row"])}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3), fb.Python(lambda s: {"row": np.int64(s["row"])})).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
 
 
 def rows(p, n, it=None):
@@ -90,9 +89,9 @@ def test_state_checks_the_plan(ds, tmp_path):
     pipe(ds).load_state_dict(state)                          # the same plan
     moved = str(tmp_path.parent / (tmp_path.name + "-moved"))
     shutil.copytree(ds, moved)
-    q = fb.Pipeline(fb.Plan(fb.Dataset(moved), global_batch_size=4, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
+    q = fb.Pipeline(fb.Plan(fb.Dataset(moved), global_batch_size=4, seed=3), fb.Python(lambda s: {"v": np.zeros(1)})).to_numpy(None)
     q.load_state_dict(state)                                 # the same rows, elsewhere
-    other = fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
+    other = fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3), fb.Python(lambda s: {"v": np.zeros(1)})).to_numpy(None)
     with pytest.raises(ValueError, match=r"global_batch_size: 4 -> 8"):
         other.load_state_dict(state)
     other.load_state_dict({k: v for k, v in state.items() if k not in ("plan", "plan_fields")})   # explicit override
@@ -124,7 +123,7 @@ def test_a_state_names_the_data_its_iterator_read(tmp_path):
 
     def pipe():
         plan = fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=fb.Shuffle.NONE)
-        return fb.Pipeline(plan).image().to_numpy()
+        return fb.Pipeline(plan, fb.Image()).to_numpy()
 
     write(0)
     # (every public iterator: the step stream, a finite epoch, and the trainer-facing Epochs)
@@ -168,9 +167,9 @@ def clips(tmp_path):
 
 def budgeted(ds, world_size=1, rank=0, buckets=None, seconds=0.5):
     plan = fb.Plan(fb.Dataset(ds), global_batch_size=12, seed=1, world_size=world_size, rank=rank,
-                   shuffle=fb.Shuffle.NONE)
-    return fb.Pipeline(plan).audio(rate=8000, max_seconds=0.25, buckets=buckets,
-                                   budget=fb.Budget(seconds=seconds, flush_epochs=True)).to_numpy()
+                   shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL, units=fb.Spans(max_seconds=0.25),
+                   batching=fb.Budget(seconds=seconds, buckets=buckets))
+    return fb.Pipeline(plan, fb.Audio(rate=8000)).to_numpy()
 
 
 def test_a_budget_state_resumes_on_its_world_size_and_is_refused_on_another(clips):
@@ -186,11 +185,6 @@ def test_a_budget_state_resumes_on_its_world_size_and_is_refused_on_another(clip
     with pytest.raises(ValueError, match="saved at step 1 on 2 ranks"):
         one.load_state_dict(states[0])
     assert rows(one, 1) == [(0, [0, 1])]  # (a refused state leaves the pipeline as it was)
-    # (loaded before the lane is chosen: refused as the budget is added)
-    bare = fb.Pipeline(fb.Plan(fb.Dataset(clips), global_batch_size=12, seed=1, shuffle=fb.Shuffle.NONE))
-    bare.load_state_dict({k: v for k, v in states[0].items() if k != "plan"})  # (its plan has no audio lane yet)
-    with pytest.raises(ValueError, match="2 ranks"):
-        bare.audio(rate=8000, max_seconds=0.25, budget=fb.Budget(seconds=0.5, flush_epochs=True))
     for r in (0, 1):
         p = budgeted(clips, 2, r)
         p.load_state_dict(states[r])

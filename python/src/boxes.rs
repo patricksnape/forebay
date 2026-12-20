@@ -128,6 +128,7 @@ fn volume_boxes(
                 pos: kwarg(kw, "pos", 1.0)?,
                 neg: kwarg(kw, "neg", 1.0)?,
                 ratios: kwarg(kw, "ratios", None::<Vec<f64>>)?,
+                uniform: kwarg(kw, "uniform", false)?,
             },
         },
         kwarg(kw, "samples", 1u32)?,

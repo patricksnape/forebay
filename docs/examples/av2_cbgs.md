@@ -13,8 +13,8 @@ The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annot
 ```
 
 - [`forebay.Balance`][forebay.Balance] with summed shares gives each sample the sum of its classes' shares, which is the CBGS weighting. Untagged samples get weight 0. The epoch size is `C x int(D / C)`.
-- Each camera has its own [`Pipeline.image`][forebay.Pipeline.image] lane, which resizes the whole frame, uncropped, to 256 x 512.
-- [`Pipeline.offsets`][forebay.Pipeline.offsets] gathers the row ids of the previous 5 sweeps within the same log as `batch["sweeps"]`. At the start of a log the missing sweeps are flagged in `*_is_pad`.
+- Each camera has its own [`forebay.Image`][forebay.Image] source, which resizes the whole frame, uncropped, to 256 x 512.
+- [`forebay.Fields`][forebay.Fields] with [`forebay.RowOffsets`][forebay.RowOffsets] reads the timestamps of the previous 5 sweeps within the same log as `batch["timestamp_ns"]`. At the start of a log the missing sweeps are flagged in `batch[forebay.keys.is_pad_of("timestamp_ns")]`.
 
 ## Checked against the canonical loader
 `python zoo/av2_cbgs/check.py DATA` compares 40 forebay epochs with 40 CBGS draws.
@@ -34,7 +34,7 @@ The workload is AV2 val with the 7 ring cameras at 256 x 512, CBGS sampling and 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | mmdet3d path ported: CBGS + cv2 multi-view load (workers 12) | 70/s |  | 1.2 GB | 0.0 GB | 1.33 s |
-| forebay (7 image lanes, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
+| forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
 
 The loader is CPU-bound on the seven large camera JPEGs per sample (13 of 16 cores, the GPU 14% busy).
 

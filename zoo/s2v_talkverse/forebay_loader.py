@@ -23,43 +23,65 @@ FPS, FRAMES, MARGIN = 25, 73 + 72, 40
 DIM, MAX_TOKENS = 4096, 512
 
 
-def plan_inputs(
+def buckets(
     ds: forebay.Dataset, repo: str, size_bucket: str = "fasttalk-720"
-) -> tuple[
-    list[tuple[int, int, int]],
-    list[int],
-    list[tuple[float, float, float, float]],
-    forebay.UnitTable,
-]:
-    """Per video: (shape index, crop box) and the unit table of clip starts,
-    with TalkVerse's rules.
-
-    A video's bucket is the one TalkVerse picks from its aspect; its crop is the
-    centred region of the bucket's aspect (TalkVerse scales to cover, then
-    centre-crops). Clips start at frame 0 .. frames - 145 - 40 (TalkVerse keeps
-    40 frames free after the clip); shorter videos are left out, as TalkVerse
-    skips them."""
+) -> tuple[list[tuple[int, int, int]], list[int]]:
+    """The bucket shapes `(frames, height, width)` and each video's bucket: the
+    one TalkVerse picks from its aspect."""
     import reference as R
 
-    a = ds.sql("SELECT _row, width, height, frames FROM labels ORDER BY _row")
-    shapes, idx, boxes, video, start, end = [], [], [], [], [], []
+    a = ds.sql("SELECT width, height FROM labels ORDER BY _row")
+    shapes, idx = [], []
     for r in a:
-        w, h, n = int(r["width"]), int(r["height"]), int(r["frames"])
-        th, tw = R.bucket_hw(w, h, repo, size_bucket)
+        th, tw = R.bucket_hw(
+            int(r["width"]), int(r["height"]), repo, size_bucket
+        )
         if (FRAMES, th, tw) not in shapes:
             shapes.append((FRAMES, th, tw))
         idx.append(shapes.index((FRAMES, th, tw)))
+    return shapes, idx
+
+
+def annotate_clips(
+    uri: str, repo: str, size_bucket: str = "fasttalk-720"
+) -> str:
+    """Write the annotation set of the spans clips are drawn from, once, and
+    return its name.
+
+    Each video long enough for a clip has one span, its frames 0 .. frames - 40
+    (clips start at frame 0 .. frames - 145 - 40: TalkVerse keeps 40 frames free
+    after the clip; shorter videos are left out, as TalkVerse skips them), with
+    its crop box: the centred region of its bucket's aspect (TalkVerse scales to
+    cover, then centre-crops). The set is a new version of the dataset's
+    manifest; the videos are not touched."""
+    import reference as R
+
+    name = f"clips-{size_bucket}"
+    ds = forebay.Dataset(uri)
+    if name in forebay.attributes(ds).intervals:
+        return name
+    a = ds.sql("SELECT _row, width, height, frames FROM labels ORDER BY _row")
+    keys = forebay.row_keys(ds)
+    t: dict[str, list] = {
+        k: [] for k in ("key", "t0", "t1", *forebay.units.box_columns("box"))
+    }
+    for r in a:
+        w, h, n = int(r["width"]), int(r["height"]), int(r["frames"])
+        if n - FRAMES - MARGIN < 0:
+            continue
+        th, tw = R.bucket_hw(w, h, repo, size_bucket)
         s = max(tw / w, th / h)
         bw, bh = tw / s, th / s
-        boxes.append(((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2))
-        if n - FRAMES - MARGIN >= 0:
-            video.append(int(r["_row"]))
-            start.append(0.0)
-            end.append((n - MARGIN) / FPS)  # (the clip ends by frames - 40)
-    units = forebay.UnitTable(
-        video=tuple(video), start=tuple(start), end=tuple(end)
-    )
-    return shapes, idx, boxes, units
+        box = ((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2)
+        t["key"].append(keys[int(r["_row"])])
+        t["t0"].append(0.0)
+        t["t1"].append((n - MARGIN) / FPS)  # (the clip ends by frames - 40)
+        for c, v in zip(forebay.units.box_columns("box"), box):
+            t[c].append(v)
+    ann = forebay.annotations.annotate(ds, name)
+    ann.from_table(t, on="key", start="t0", end="t1")
+    ann.commit()
+    return name
 
 
 def pipeline(
@@ -77,23 +99,30 @@ def pipeline(
     A 145-frame clip at 720p occupies about 400 MB as uint8. To reduce decoder
     memory on a small GPU, select CPU decoding or limit NVDEC to one session
     with `forebay.tuning.Video(sessions=1)`."""
+    spans = annotate_clips(uri, repo, size_bucket)
     ds = forebay.Dataset(uri)
-    shapes, idx, boxes, units = plan_inputs(ds, repo, size_bucket)
-    plan = forebay.Plan(ds, global_batch_size=batch, seed=seed, units=units)
-    pipe = (
-        forebay.Pipeline(plan)
-        .video(
-            frames=FRAMES,
-            fps=FPS,
-            buckets=shapes,
-            bucket_of=idx,
-            crop=boxes,
+    shapes, idx = buckets(ds, repo, size_bucket)
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=batch,
+        seed=seed,
+        units=forebay.Clips(frames=FRAMES, fps=FPS, within=spans, crop="box"),
+        batching=forebay.Buckets(sizes=shapes, of=idx),
+    )
+    pipe = forebay.Pipeline(
+        plan,
+        forebay.Video(
             decode=decode,
-        )
-        .audio(rate=16000, mono=True, seconds=(FRAMES - 1) / FPS)
-        .tensor(
-            "context", forebay.DType.BFLOAT16, (MAX_TOKENS, DIM), ragged=True
-        )
+            audio=forebay.ClipAudio(
+                rate=16000, mono=True, seconds=(FRAMES - 1) / FPS
+            ),
+        ),
+        forebay.Tensor(
+            "context",
+            dtype=forebay.DType.BFLOAT16,
+            shape=(None, DIM),
+            pad=MAX_TOKENS,
+        ),
     )
     return pipe.tuned(tuning) if tuning is not None else pipe
 

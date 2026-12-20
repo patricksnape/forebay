@@ -13,12 +13,17 @@ def pipeline(
     """`data`: the dataset of the Megatron shard (`zoo/lm_nanogpt/prepare.py`'s
     `OUT/train`)."""
     plan = forebay.Plan(
-        forebay.Dataset(data), global_batch_size=batch, seed=seed
+        forebay.Dataset(data),
+        global_batch_size=batch,
+        seed=seed,
+        units=forebay.TokenWindows(seq),
     )
-    return forebay.Pipeline(plan).tokens(
-        seq_len=seq,
-        loss_mask=True,
-        documents=forebay.Documents(position_ids=True, eos=EOD),
+    return forebay.Pipeline(
+        plan,
+        forebay.Tokens(
+            loss_mask=True,
+            documents=forebay.Documents(position_ids=True, eos=EOD),
+        ),
     )
 
 

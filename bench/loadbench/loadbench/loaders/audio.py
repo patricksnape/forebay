@@ -111,7 +111,8 @@ def forebay(uri: str = LIBRI + "/lance-train-clean-100", batch: int = 32, thread
     """forebay's audio lane (FLAC decoded in Rust, pinned staging, padded on the GPU)."""
     import forebay as fb
 
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch))
-            .audio(rate=16000, buckets=buckets).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads))))
+    batching = fb.Buckets(seconds=buckets) if buckets else None
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=batch, batching=batching),
+                        fb.Audio(rate=16000)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads))))
     for _, b in pipe:
         yield _note(b["audio"], b["length"])

@@ -103,7 +103,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     ```
 
     The files stay where they are. Columns that are not files become attributes, for filters, weights and
-    [`Pipeline.fields`][forebay.Pipeline.fields]. Image sizes are read from the headers of local files. For videos,
+    [`Fields`][forebay.Fields]. Image sizes are read from the headers of local files. For videos,
     forebay also stores an index of the frames.
 
     Args:

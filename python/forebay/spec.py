@@ -793,7 +793,7 @@ class TimeWindows:
 class UnitAttributes:
     """The columns of each unit of a plan over videos, as NumPy arrays.
 
-    [`Pipeline.unit_attributes`][forebay.Pipeline.unit_attributes] returns it. It works like
+    the pipeline's units of spans returns it. It works like
     [`Attributes`][forebay.annotations.Attributes], with one entry per unit instead of per row.
 
     Args:

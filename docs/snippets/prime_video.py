@@ -7,9 +7,12 @@ forebay.index.files(
     path=forebay.index.PARENT,
 )
 src = forebay.Dataset("data/vid-src")
+clips = forebay.Clips(frames=8, column="video")
 pipe = (
-    forebay.Pipeline(forebay.Plan(src, global_batch_size=4, seed=0))
-    .video(frames=8, column="video")
+    forebay.Pipeline(
+        forebay.Plan(src, global_batch_size=4, seed=0, units=clips),
+        forebay.Video("video"),
+    )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
@@ -30,10 +33,13 @@ print(report.text())
 primed = (
     forebay.Pipeline(
         forebay.Plan(
-            forebay.Dataset("data/vid-primed"), global_batch_size=4, seed=0
-        )
+            forebay.Dataset("data/vid-primed"),
+            global_batch_size=4,
+            seed=0,
+            units=clips,
+        ),
+        forebay.Video("video"),
     )
-    .video(frames=8, column="video")
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )

@@ -39,7 +39,7 @@ once in pinned memory, decodes on the GPU where it can, and hands batches to PyT
   Hybrid modes run CPU decoders alongside the GPU's.
 - **Deterministic and resumable.** The same seed gives the same batches on any machine, with any thread count. A
   checkpoint taken on 8 GPUs resumes on 2.
-- **Inspectable before you pay.** `plan_view()` shows the rows, bytes and requests of any future step without reading
+- **Inspectable before you pay.** `plan.view()` shows the rows, bytes and requests of any future step without reading
   data or using a GPU, and `check()` finds plans the data cannot satisfy.
 - **Explains itself.** `explain()` says whether the training loop waited on the loader, which stage limited it, and
   what to change, with the measurement behind each finding.
@@ -97,7 +97,7 @@ import forebay
 forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)
 dataset = forebay.Dataset("data/ds")
 plan = forebay.Plan(dataset, global_batch_size=64, seed=0)
-pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()).to_numpy()
+pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()).to_numpy()
 
 for step, batch in pipe.epoch(0):
     images, labels = batch["image"], batch["label"]
@@ -110,7 +110,7 @@ On a GPU, deliver PyTorch tensors instead, decoded and augmented on the device:
 ```python
 import torch
 
-pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()).to_torch("cuda:0")
+pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()).to_torch("cuda:0")
 
 for step, batch in pipe:
     loss = torch.nn.functional.cross_entropy(model(batch["image"]), batch["label"])
@@ -119,7 +119,7 @@ for step, batch in pipe:
 Look before you train, and ask what limited the run afterwards:
 
 ```python
-print(pipe.plan_view(steps=200).summary())   # rows, bytes and requests per step, without reading data
+print(plan.view(steps=200).summary())        # rows, bytes and requests per step, without reading data
 pipe.explain()                               # after iterating: what limited the loader, and what to change
 ```
 
@@ -139,7 +139,7 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 
 def make() -> forebay.Pipeline:
     ops = (forebay.RandomResizedCrop(64), forebay.HFlip())
-    return forebay.Pipeline(plan).image().transform(*ops).to_numpy()
+    return forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_numpy()
 
 
 seen = {}  # an uninterrupted run: steps 0 to 2
@@ -183,7 +183,7 @@ resuming on another number of GPUs to rebuilding the batch behind a loss spike.
 | | |
 |---|---|
 | [Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/) | indexing files, shards, records, Lance datasets and videos in place |
-| [Images](https://forebay.readthedocs.io/en/latest/guides/images/), [Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), [Tensors](https://forebay.readthedocs.io/en/latest/guides/tensors/) | the lanes, and what each batch contains |
+| [Images](https://forebay.readthedocs.io/en/latest/guides/images/), [Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), [Tensors](https://forebay.readthedocs.io/en/latest/guides/tensors/) | the sources, and what each batch contains |
 | [Augmentation](https://forebay.readthedocs.io/en/latest/guides/augment/) | GPU-native augmentation and joint geometric transforms |
 | [Sampling and balance](https://forebay.readthedocs.io/en/latest/concepts/sampling/), [Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/) | weights, mixtures, rules, and what each order reads |
 | [Priming](https://forebay.readthedocs.io/en/latest/concepts/priming/), [Reuse and caching](https://forebay.readthedocs.io/en/latest/concepts/reuse/) | laying data out for the plan, and every level of reuse |
@@ -216,11 +216,11 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-io` | object-store transports and the read scheduler |
 | `crates/forebay-manifest`, `crates/forebay-index` | the manifest format, and the media index of video and audio packets |
 | `crates/forebay-runtime` | the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the debug switches |
-| `crates/forebay-image` | the image formats: the image lane and the `image_tiles` decoder |
-| `crates/forebay-video` | the video format: the video lane (clips decoded on NVDEC or libavcodec, with their audio) |
-| `crates/forebay-tensor` | the tensor formats: the tensor lane (precomputed tensors) and the `npy` decoder |
-| `crates/forebay-tokens` | the token format: the token lane (windows of token shards, packed documents) |
-| `crates/forebay-audio` | the audio format: the audio lane (audio clips as padded waveform batches) |
+| `crates/forebay-image` | the image formats: the image engine and the `image_tiles` decoder |
+| `crates/forebay-video` | the video format: the video engine (clips decoded on NVDEC or libavcodec, with their audio) |
+| `crates/forebay-tensor` | the tensor formats: the tensor engine (precomputed tensors) and the `npy` decoder |
+| `crates/forebay-tokens` | the token format: the token engine (windows of token shards, packed documents) |
+| `crates/forebay-audio` | the audio format: the audio engine (audio clips as padded waveform batches) |
 | `crates/forebay-boxes` | the box engine: boxes and grid windows cut from chunked arrays (3D patches of volumes, windows of Zarr v3 stores) |
 | `crates/forebay-pipeline` | the join of several engines over one plan, settling every step's failures once across them |
 | `crates/forebay-gpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes |

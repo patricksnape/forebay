@@ -20,7 +20,7 @@ import reference as R  # noqa: E402
 
 uri = sys.argv[1]
 r = Report("asr_lhotse")
-d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).audio().attributes().values["duration"])
+d = np.asarray(forebay.attributes(forebay.Dataset(uri))["duration"])
 n = len(d)
 edges = R.edges(d, 10)
 MAXD = 200.0
@@ -28,7 +28,7 @@ MAXD = 200.0
 
 def fb_epoch(pipe):
     """Epoch-0 batches of the plan (rows per step), and their epochs."""
-    v = pipe.plan_view(steps=int(d.sum() / MAXD * 3))
+    v = pipe.plan.view(steps=int(d.sum() / MAXD * 3))
     sm = v.samples
     out = []
     for s in np.unique(sm["step"]):
@@ -60,8 +60,8 @@ for q in (None, 30.0):
     fpipe = L.pipeline(uri, edges, MAXD, quadratic=q)
     fbb = fb_epoch(fpipe)
     # (the bounds a trainer's pipe.epoch(0) uses: the epoch's batches, all of them)
-    r.check(f"[{tag}] steps_per_epoch(0) == the epoch's batches", fpipe.steps_per_epoch(0) == len(fbb),
-            steps_per_epoch=fpipe.steps_per_epoch(0), batches=len(fbb))
+    r.check(f"[{tag}] steps_per_epoch(0) == the epoch's batches", fpipe.plan.steps(0) == len(fbb),
+            steps_per_epoch=fpipe.plan.steps(0), batches=len(fbb))
     for name, bs in (("lhotse", lb), ("forebay", fbb)):
         used = np.bincount(np.concatenate([np.asarray(b) for b in bs]), minlength=n)
         r.check(f"[{tag}] {name}: each utterance once per epoch", bool((used == 1).all()), batches=len(bs))
@@ -81,7 +81,7 @@ for q in (None, 30.0):
 
 # Delivered == planned; two ranks: each its own batch.
 pipe = L.pipeline(uri, edges, MAXD)
-v = pipe.plan_view(steps=6).samples
+v = pipe.plan.view(steps=6).samples
 it = iter(pipe.to_torch("cuda:0"))
 ok = True
 for k, (_, b) in enumerate(it):
@@ -90,7 +90,7 @@ for k, (_, b) in enumerate(it):
     if k == 5:
         break
 it.close()
-r.check("lane batches == plan_view (variable sizes)", bool(ok))
+r.check("lane batches == plan.view() (variable sizes)", bool(ok))
 r0 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=0))
 r1 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=1))
 both = np.concatenate([np.concatenate([np.asarray(b) for b in r0]), np.concatenate([np.asarray(b) for b in r1])])

@@ -14,7 +14,7 @@ Check (`python zoo/metric_learning/check.py <image lance with label>`; ImageNet 
 | batches exactly P x m | 100% | 99.6% |
 | repeated rows within a batch | 0 | 48 of 52,032 uses (0.09%) |
 | class frequency vs uniform (TV) | - | 0.023 (sampling noise 0.055) |
-| lane rows == plan_view | - | yes |
+| lane rows == plan.view() | - | yes |
 
 Gaps found and fixed in forebay (window composer, forebay-plan `window.rs`):
 - PerBatch / Homogeneous took the first k pending uses of a group, so two uses of one read

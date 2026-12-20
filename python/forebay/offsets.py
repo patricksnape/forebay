@@ -1,11 +1,11 @@
-"""Row-offset gathers (Pipeline.offsets).
+"""Row-offset gathers (Fields(rows=)).
 
 For each sample's anchor row, the rows anchor + delta for each delta, clamped to the anchor's group
 (an episode of contiguous rows), with a padding mask: LeRobot's delta_timestamps for non-video keys
 (states, action chunks), nuScenes / Argoverse sweeps.
 
-    pipe.offsets(state, deltas=[-1, 0], groups=episode_index, out="observation.state")
-    pipe.offsets(action, deltas=range(16), groups=episode_index, out="action")
+    forebay.Fields("observation.state", rows=forebay.RowOffsets([-1, 0], group="episode_index"))
+    forebay.Fields("action", rows=forebay.RowOffsets(range(16), group="episode_index"))
     # batch["action"] float32 [B, 16, D], batch["action_is_pad"] bool [B, 16]
 
 `values`: an [N, ...] array aligned with the anchors' index (`key`: "unit" for video units, "row"
@@ -91,7 +91,7 @@ def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int],
 
 
 class Offsets:
-    """Map stage behind `Pipeline.offsets`: add the rows around each sample's anchor.
+    """Map stage behind `Fields(rows=)`: add the rows around each sample's anchor.
 
     Adds `batch[out]` (`[B, K, ...]`, one entry per delta, in the batch's array library and on its
     device: NumPy on the CPU path) and

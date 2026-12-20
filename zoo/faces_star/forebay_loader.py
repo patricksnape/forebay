@@ -1,6 +1,7 @@
 """300VW face clips with STAR's augmentation, loaded with forebay.
 
-Each unit is a face track with its box, and the video lane crops each clip to
+Each sample is a clip of a face track: the tracks are an annotation set of spans
+with their face boxes (`prepare.py`), and the video source crops each clip to
 the box with jitter. A map stage gathers each frame's 68 landmarks into output
 pixels, and `.transform` applies STAR's geometric augmentation with one draw per
 clip, moving the landmarks with it. The batch holds:
@@ -9,7 +10,8 @@ clip, moving the landmarks with it. The batch holds:
 - `batch["lmk"]`: float32 [B, T, 68, 2], the landmarks in output pixels.
 
 `pipeline` reads the videos as they are. `pipeline_precrop` and
-`pipeline_frames` are two faster variants over other copies of the data.
+`pipeline_frames` are two faster variants over other copies of the data. Each
+reads a dataset `prepare.py` indexes.
 """
 
 import json
@@ -80,30 +82,22 @@ def pipeline(
     augment: bool = True,
     decode: forebay.VideoDecode = forebay.VideoDecode.NVDEC,
 ) -> forebay.Pipeline:
-    """Read the 300VW videos as they are, one unit per face track."""
-    units = json.load(open(os.path.join(meta, "units.json")))
-    table = forebay.UnitTable(
-        video=tuple(u[0] for u in units),
-        start=tuple(u[1] for u in units),
-        end=tuple(u[2] for u in units),
-        box=tuple(tuple(u[3]) for u in units),
-    )
-    p = (
-        forebay.Pipeline(
-            forebay.Plan(
-                forebay.Dataset(uri),
-                global_batch_size=batch,
-                seed=seed,
-                units=table,
-            )
-        )
-        .video(
+    """Read the 300VW videos as they are (`uri`: META/lance), one clip
+    per face track."""
+    plan = forebay.Plan(
+        forebay.Dataset(uri),
+        global_batch_size=batch,
+        seed=seed,
+        units=forebay.Clips(
             frames=frames,
             stride=1,
-            crop=forebay.VideoCrop.UNITS,
-            crop_jitter=tuple(jitter),
-            decode=decode,
-        )
+            within="tracks",
+            crop="box",
+            jitter=tuple(jitter),
+        ),
+    )
+    p = (
+        forebay.Pipeline(plan, forebay.Video(decode=decode))
         .transform(forebay.Resize((size, size)))
         .map(Landmarks(meta, size))
     )
@@ -174,26 +168,20 @@ def pipeline_precrop(
 
     bench/loadbench's precrop_300vw makes the primed dataset: the box x 1.2 at
     308^2, H.264, with a keyframe every 0.5 s. Decoding then reads about 13% of
-    the source frames' pixels. The face box is the centred square, jittered and
-    cropped as in `pipeline`.
+    the source frames' pixels. The face box (the centred square, a row
+    annotation `prepare.py` writes) is jittered and cropped as in `pipeline`.
+    `uri`: META/lance-precrop.
     """
-    side = json.load(open(os.path.join(meta, "precrop.json")))["side"]
-    b0 = side / 1.2
-    box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
-    n = len(json.load(open(os.path.join(meta, "precrop.json")))["units"])
+    plan = forebay.Plan(
+        forebay.Dataset(uri),
+        global_batch_size=batch,
+        seed=seed,
+        units=forebay.Clips(
+            frames=frames, stride=1, crop="box", jitter=tuple(jitter)
+        ),
+    )
     p = (
-        forebay.Pipeline(
-            forebay.Plan(
-                forebay.Dataset(uri), global_batch_size=batch, seed=seed
-            )
-        )
-        .video(
-            frames=frames,
-            stride=1,
-            crop=[box] * n,
-            crop_jitter=tuple(jitter),
-            decode=decode,
-        )
+        forebay.Pipeline(plan, forebay.Video(decode=decode))
         .transform(forebay.Resize((size, size)))
         .map(PrecropLandmarks(meta, size))
     )
@@ -250,23 +238,6 @@ class FrameLandmarks:
         return out
 
 
-def frame_units(meta: str) -> forebay.ClipUnits:
-    """Make the face tracks clip units over the frame-order JPEG ingest.
-
-    Each unit is its first row, its number of frames and its face box.
-    """
-    units = json.load(open(os.path.join(meta, "units.json")))
-    vids = [
-        os.path.basename(os.path.dirname(p))
-        for p in open(os.path.join(meta, "videos.txt")).read().split()
-    ]
-    counts = [len(os.listdir(os.path.join(meta, "frames", v))) for v in vids]
-    first = np.concatenate([[0], np.cumsum(counts)[:-1]])
-    f0 = [int(first[v] + round(t0 * 25)) for v, t0, _, _ in units]
-    n = [int(round(t1 * 25)) - int(round(t0 * 25)) for _, t0, t1, _ in units]
-    return forebay.ClipUnits(first=f0, rows=n, box=[box for *_, box in units])
-
-
 def pipeline_frames(
     uri: str,
     meta: str,
@@ -280,16 +251,21 @@ def pipeline_frames(
     """Read the canonical loader's own data: the pre-extracted JPEG frames,
     ingested in frame order.
 
-    The image lane reads them as clips and decodes only each face box (a
-    libjpeg-turbo region decode with DCT scaling).
+    Each frame row names its face track (`prepare.py`'s annotation set), and a
+    clip is a run of rows of one track. The image source decodes only each face
+    box (a libjpeg-turbo region decode with DCT scaling). `uri`:
+    META/lance-jpeg.
     """
+    plan = forebay.Plan(
+        forebay.Dataset(uri),
+        global_batch_size=batch,
+        seed=seed,
+        units=forebay.Clips(
+            frames=frames, group="track", crop="box", jitter=tuple(jitter)
+        ),
+    )
     p = (
-        forebay.Pipeline(
-            forebay.Plan(
-                forebay.Dataset(uri), global_batch_size=batch, seed=seed
-            )
-        )
-        .image(clips=forebay.Clips(frames, frame_units(meta), jitter=jitter))
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.Resize((size, size)))
         .map(FrameLandmarks(meta, size))
     )

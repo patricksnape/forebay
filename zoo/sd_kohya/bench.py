@@ -61,7 +61,7 @@ def collate(items):
 
 
 def canonical(workers):
-    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
+    a = forebay.attributes(forebay.Dataset(uri))
     kid = L.kohya_buckets(a.values)
     reps = [L.REPEATS[a.names["subset"][c]] for c in a.values["subset"]]
     paths = _bench.source_paths(uri)

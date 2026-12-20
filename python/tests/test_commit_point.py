@@ -40,13 +40,12 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
 
 
 def _tokens(uri: str) -> forebay.Pipeline:
-    return forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=8,
-                                         shuffle=forebay.Shuffle.NONE)).tokens(seq_len=64)
+    return forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=8, shuffle=forebay.Shuffle.NONE,
+                                         units=forebay.TokenWindows(64)), forebay.Tokens())
 
 
 def _images(ds: str) -> forebay.Pipeline:
-    return forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
-                            ).image().transform(forebay.Resize((12, 12)))
+    return forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=4, shuffle=forebay.Shuffle.NONE), forebay.Image()).transform(forebay.Resize((12, 12)))
 
 
 def _raise_on_step_1(batch: dict[str, Any]) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Audio on window plans and the spec: delivered rows match plan_view (also resumed), buckets become
+"""Audio on window plans and the spec: delivered rows match Plan.view (also resumed), buckets become
 a Homogeneous rule, where / weights apply, and padding. python bench/spec/check_audio_window.py URI"""
 import sys
 import time
@@ -12,13 +12,14 @@ B = (4, 8, 11, 13, 14, 15, 16, 18)
 
 
 def pipe(start=0, buckets=B, **plan):
-    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=32, **plan)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
+    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=32, batching=fb.Buckets(seconds=buckets), **plan),
+                    fb.Audio(rate=16000)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
     return (p.steps(start_step=start) if start else p), p
 
 
 def check(name, steps=40, **plan):
     it, p = pipe(**plan)
-    v = p.plan_view(steps=steps)
+    v = p.plan.view(steps=steps)
     rows, bks = [], []
     for i, (_, b) in enumerate(it):
         rows += b["row"].tolist(); bks += [b["bucket"]] * len(b["row"])

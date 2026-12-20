@@ -1,14 +1,9 @@
-import os
-
 import numpy as np
 import pytest
 
 import forebay as fb
 from forebay.annotations import Attributes
 from forebay.spec import Balance, Mixture, PerBatch, RepeatFactor, Weight, compile_weights, rule_groups, where_mask
-
-# A placeholder source: the checks here read no data.
-_UNREAD = fb.Dataset(os.path.dirname(os.path.abspath(__file__)))
 
 
 def attrs():
@@ -182,22 +177,21 @@ def test_unit_attributes():
 
 
 def test_clip_windows():
-    import forebay as fb
+    """The image engine's frame clips (`forebay.clips`, compiled from `Clips(group=)`) split into fixed windows."""
+    from forebay.clips import ClipExtra, ClipUnits, FrameClips
 
     box = (0.0, 0.0, 10.0, 10.0)
-    u = fb.ClipUnits(first=[0, 100, 200], rows=[50, 5, 20], box=[box] * 3, extra_row=[7, 8, 9])
-    cl = fb.Clips(8, u, window_stride=8).windowed()
+    u = ClipUnits(first=[0, 100, 200], rows=[50, 5, 20], box=[box] * 3, extra_row=[7, 8, 9])
+    cl = FrameClips(8, u, window_stride=8).windowed()
     # 50 rows: 0, 8, .. 40 (6 full; 2-row tail < 4: none); 5 rows: one short window; 20 rows: 0, 8 + tail 12.
     assert list(zip(cl.units.first, cl.units.rows)) == [(0, 8), (8, 8), (16, 8), (24, 8), (32, 8), (40, 8),
                                                         (100, 5), (200, 8), (208, 8), (212, 8)]
     assert cl.units.window_of == (0,) * 6 + (1, 2, 2, 2) and cl.units.extra_row == (7,) * 6 + (8, 9, 9, 9)
     assert cl.window_stride is None
-    assert len(fb.Clips(8, fb.ClipUnits([0], [50], [box]), window_stride=2).windowed().units) == 22
-    with pytest.raises(TypeError, match="forebay.ClipUnits"):
-        fb.Clips(8, [(0, 50, box)])
-    with pytest.raises(TypeError, match="forebay.Clips"):
-        fb.Pipeline(fb.Plan(_UNREAD)).image(clips={"frames": 8}).transform(fb.Resize((224, 224)))
+    assert len(FrameClips(8, ClipUnits([0], [50], [box]), window_stride=2).windowed().units) == 22
+    with pytest.raises(TypeError, match="ClipUnits"):
+        FrameClips(8, [(0, 50, box)])
     with pytest.raises(ValueError, match="one per unit"):
-        fb.ClipUnits([0, 1], [2, 2], [box, box], extra_row=[0])
+        ClipUnits([0, 1], [2, 2], [box, box], extra_row=[0])
     with pytest.raises(TypeError, match="forebay.DType.FLOAT32"):
-        fb.ClipExtra("flow", "float32", (2,))
+        ClipExtra("flow", "float32", (2,))

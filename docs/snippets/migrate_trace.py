@@ -64,10 +64,9 @@ def trace(
     """The rows of step 0 and the GET requests that read them."""
     plan = forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=shuffle)
     view = (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.Resize((128, 128)))
-        .plan_view(steps=2)
+        .view(steps=2)
     )
     rows = view.samples["row"][view.samples["step"] == 0].tolist()
     gets = int(view.steps["gets"][0])

@@ -53,8 +53,7 @@ def measure(kind: str, ds: str, out: str) -> dict:
 
     base = _rss_mb()
     t = time.perf_counter()
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=256, seed=0)).tensor("blob", forebay.DType.UINT8,
-                                                                                          (16,))
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=256, seed=0), forebay.Tensor("blob", dtype=forebay.DType.UINT8, shape=(16,)))
     if kind == "plan":
         forebay.prime(forebay.Dataset(ds), out, order=pipe, dry_run=True)
     elif kind == "shard":  # (1 MB shards: about 65,000 of these 16-byte rows each, many shards per run)

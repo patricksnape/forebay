@@ -22,18 +22,18 @@ cams = sorted(f[3:-4] for f in os.listdir(os.path.join(cap, "image")) if f.endsw
 ref = R.dataset(cap, cams)
 pipe = L.pipeline(uri, cap, cams, batch=16)
 n = pipe.attributes().rows
-v = pipe.plan_view(steps=-(-n // 16))
+v = pipe.plan.view(steps=-(-n // 16))
 r.check("every (frame, camera) once per epoch", len(np.unique(v.samples["row"][v.samples["epoch"] == 0])) == n, samples=n)
 it = iter(pipe.to_torch("cuda:0"))
 img_d, img_off, tex_d, vert_ok, geo_ok, k_ok = [], [], [], True, True, True
 for k, (_, b) in enumerate(it):
     for j in range(len(b["row"])):
         fr, ci = int(b["frame"][j].item()), int(b["camera"][j].item())
-        o = ref.fetch_data_from_disk(str(fr), cams[ci])
+        o = ref.official.fetch_data_from_disk(str(fr), cams[ci])
         d = np.abs(b["image"][j].cpu().numpy() - o["image"])
         img_d.append(d.mean())
         img_off.append((d > 1.01).mean())
-        tex_d.append(np.abs(b["avgtex"][j].cpu().numpy() - o["avgtex"]).max() * ref.texstd)
+        tex_d.append(np.abs(b["avgtex"][j].cpu().numpy() - o["avgtex"]).max() * ref.official.texstd)
         vert_ok &= np.allclose(b["verts"][j].cpu().numpy(), o["verts"], atol=1e-5)
         geo_ok &= (np.allclose(b["headpose"][j].cpu().numpy(), o["headpose"], atol=1e-5)
                    and np.allclose(b["camrot"][j].cpu().numpy(), o["camrot"], atol=1e-4)

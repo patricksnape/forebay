@@ -79,8 +79,9 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 
 def _pipe(ds: str, n: int, device: int | None = None, **kw: Any) -> Any:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=n, seed=1, shuffle=forebay.Shuffle.NONE)
-    p = forebay.Pipeline(plan).video(frames=6, fps=8, **kw).transform(forebay.Resize((H, W)))
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=n, seed=1, shuffle=forebay.Shuffle.NONE,
+                        units=forebay.Clips(frames=6, fps=8))
+    p = forebay.Pipeline(plan, forebay.Video(**kw)).transform(forebay.Resize((H, W)))
     return p.to_numpy() if device is None else p.to_numpy(device)
 
 

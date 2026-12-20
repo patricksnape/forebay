@@ -2,7 +2,8 @@
 
 Climate reanalyses, satellite stacks and imaging volumes are often one large array stored in chunks, such as a Zarr
 store. A model trains on windows of it: 24 hours of a 64 x 64 patch of the globe, say. `forebay.index.zarr` indexes
-the array in place with one dataset row per window, and `Pipeline.windows` reads the windows. Each step reads a
+the array in place with one dataset row per window, and a [`forebay.Tensor`][forebay.Tensor] source of the array
+reads the windows. Each step reads a
 chunk once however many of its windows overlap it, and a pool of decoded chunks serves later steps.
 
 ```python
@@ -22,7 +23,7 @@ dimension of `n` cells, the origins are `0, stride, 2 * stride, ...` while `orig
 
 `forebay.index.zarr(dataset, store, array, window)` writes the index into `dataset`: one row per window, in C order
 over the origins, each with its origin along each dimension in a column named after the dimension
-(`.fields("time", "lat", "lon")` delivers them). Beside the manifest it records the array's shape, chunk grid, data
+(`forebay.Fields("time", "lat", "lon")` delivers them). Beside the manifest it records the array's shape, chunk grid, data
 type, fill value, codecs and each chunk's stored size. It copies nothing. A `forebay.Plan` over the rows shuffles,
 shards across ranks, weights and resumes windows as it does any rows.
 
@@ -33,9 +34,9 @@ The store is a local Zarr v3 array with a regular chunk grid. Its codecs are `by
 with the reason: sharded arrays, `transpose`, `gzip`, `crc32c`, Blosc's BloscLZ, zlib and Snappy compressors, and bit
 shuffle. The data types are booleans, signed and unsigned integers of 8 to 64 bits, and floats of 16, 32 and 64 bits.
 
-## How the lane reads
+## How windows are read
 
-For each step, the window lane maps the step's windows to the chunks they overlap, and reads each of those chunks
+For each step, `forebay.Tensor` maps the step's windows to the chunks they overlap, and reads each of those chunks
 once with one ranged read, however many windows share it. The decode threads (`forebay.tuning.Python(threads=)`)
 decode the chunks and cut every window from them. A chunk the store does not hold is the array's fill value.
 
@@ -53,7 +54,7 @@ stored bytes read per byte of window delivered.
 
 ## Performance
 
-`bench/zarr/windows.py` compares the window lane with xarray and dask on the same windows in the same order: a
+`bench/zarr/windows.py` compares forebay's window reads with xarray and dask on the same windows in the same order: a
 synthetic store of one float32 variable, 2920 x 181 x 360 in chunks of 24 x 91 x 90, and windows of 24 x 64 x 64 at
 strides of 12 x 32 x 32, in batches of 32, delivered on the host from a warm page cache. xarray opens the store with
 dask arrays on its chunks, and each batch's windows are computed together with `dask.compute` on the threaded

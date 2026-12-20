@@ -48,17 +48,18 @@ def _buckets(ds: str) -> list[int]:
     return out
 
 
-def _plan(ds: str) -> forebay.Plan:
-    return forebay.Plan(forebay.Dataset(ds), global_batch_size=2, seed=1)
+def _plan(ds: str, of: list[int] | None = None) -> forebay.Plan:
+    return forebay.Plan(forebay.Dataset(ds), global_batch_size=2, seed=1, units=forebay.Clips(frames=4),
+                        batching=forebay.Buckets(sizes=BUCKETS, of=of))
 
 
 def test_cameras_share_the_first_cameras_bucket(cameras: str) -> None:
     ref = _buckets(cameras)
-    joined = (forebay.Pipeline(_plan(cameras)).video(frames=4, buckets=BUCKETS).video(frames=4, column="side")
+    joined = (forebay.Pipeline(_plan(cameras), forebay.Video("media"), forebay.Video("side"))
               .transform(forebay.Resize(None), columns=("media", "side")).to_numpy())
     got = list(joined.epoch(0))
     assert len(got) == 4
-    alone = {c: list(forebay.Pipeline(_plan(cameras)).video(frames=4, buckets=BUCKETS, bucket_of=ref, column=c)
+    alone = {c: list(forebay.Pipeline(_plan(cameras, ref), forebay.Video(c))
                      .transform(forebay.Resize(None), columns=(c,)).to_numpy().epoch(0)) for c in ("media", "side")}
     own = {forebay.keys.camera_key("media", "frame"): ("media", "frame"),
            forebay.keys.camera_key("side", "frame"): ("side", "frame")}
@@ -73,11 +74,3 @@ def test_cameras_share_the_first_cameras_bucket(cameras: str) -> None:
             np.testing.assert_array_equal(np.asarray(b[c]), np.asarray(a["video"]), err_msg=c)
         for key, (c, part) in own.items():
             np.testing.assert_array_equal(np.asarray(b[key]), np.asarray(alone[c][k][1][part]))
-
-
-def test_a_further_camera_takes_no_buckets_of_its_own(cameras: str) -> None:
-    p = forebay.Pipeline(_plan(cameras)).video(frames=4, buckets=BUCKETS)
-    with pytest.raises(ValueError, match="first camera's buckets"):
-        p.video(frames=4, column="side", buckets=((32, 32),))
-    with pytest.raises(ValueError, match="first camera's buckets"):
-        p.video(frames=4, column="side", bucket_of=[0] * 8)

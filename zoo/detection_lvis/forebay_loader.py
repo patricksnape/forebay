@@ -21,7 +21,9 @@ def pipeline(
         rule=forebay.Homogeneous("orient"),
         window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
-    return forebay.Pipeline(plan).image().transform(forebay.Resize((512, 512)))
+    return forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.Resize((512, 512))
+    )
 
 
 def train_pipeline(
@@ -42,15 +44,11 @@ def train_pipeline(
         rule=forebay.Homogeneous("orient"),
         window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
-    return (
-        forebay.Pipeline(plan)
-        .image()
-        .transform(
-            forebay.ResizeShortestEdge(
-                tuple(range(640, 801, 32)), max_size=1333, divisibility=32
-            ),
-            forebay.HFlip(),
-        )
+    return forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.ResizeShortestEdge(
+            tuple(range(640, 801, 32)), max_size=1333, divisibility=32
+        ),
+        forebay.HFlip(),
     )
 
 

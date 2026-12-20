@@ -1,5 +1,5 @@
 """Ragged tensor columns: rows with 0..10 boxes (4 float32 each) in one .bin, read as
-.tensor("boxes", fb.DType.FLOAT32, (10, 4), ragged=True): values exact up to each row's length, zeros
+fb.Tensor("boxes", dtype=fb.DType.FLOAT32, shape=(None, 4), pad=10): values exact up to each row's length, zeros
 after, boxes_len right; classic and window plans; an over-long item fails (zeros, counted).
 python bench/spec/check_ragged.py SCRATCH"""
 import os
@@ -26,8 +26,8 @@ with open(os.path.join(root, "boxes.bin"), "wb") as f:
 fb.index.table(root, {"boxes": [(os.path.join(root, "boxes.bin"), int(offs[i]), int(boxes[i].nbytes)) for i in range(n)],
                    "id": list(range(n))}, files={"boxes": fb.index.File()})
 for name, plan in (("classic", {}), ("window", {"window": fb.StorageWindow(reuse=1, pool_mb=4, block_mb=1)})):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=20, shuffle=fb.Shuffle.NONE if not plan else fb.Shuffle.GLOBAL, **plan))
-         .tensor("boxes", fb.DType.FLOAT32, (10, 4), ragged=True).to_torch("cuda:0"))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=20, shuffle=fb.Shuffle.NONE if not plan else fb.Shuffle.GLOBAL, **plan),
+                     fb.Tensor("boxes", dtype=fb.DType.FLOAT32, shape=(None, 4), pad=10)).to_torch("cuda:0"))
     seen = fails = 0
     for i, (_, b) in enumerate(p):
         x = b["boxes"].cpu().numpy()

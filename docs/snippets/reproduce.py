@@ -7,7 +7,7 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 
 def make() -> forebay.Pipeline:
     ops = (forebay.RandomResizedCrop(64), forebay.HFlip())
-    return forebay.Pipeline(plan).image().transform(*ops).to_numpy()
+    return forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_numpy()
 
 
 seen = {}  # an uninterrupted run: steps 0 to 2

@@ -4,9 +4,9 @@ import forebay
 
 pipe = (
     forebay.Pipeline(
-        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0),
+        forebay.Image(),
     )
-    .image()
     .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
     .to_torch(
         "cuda:0",

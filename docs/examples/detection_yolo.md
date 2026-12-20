@@ -12,7 +12,7 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 --8<-- "zoo/detection_yolo/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image] resizes each image with its long side at 640 and places it at the top left, as ultralytics' `load_image` does.
+- [`forebay.Image`][forebay.Image] with `ResizeShortestEdge` resizes each image with its long side at 640 and places it at the top left, as ultralytics' `load_image` does.
 - A [`Pipeline.map`][forebay.Pipeline.map] stage attaches each image's boxes, scaled to the resized image. It looks the boxes up by the source dataset's rows through [`forebay.source_rows`][forebay.source_rows], so it still works after a primed dataset renumbers the rows.
 - [`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`forebay.Mosaic`][forebay.Mosaic] composes the canvas on the GPU, warps with cv2's pixel convention and applies the same box rules. It also does RandomHSV, with OpenCV's 8-bit HSV conversion ported and per-image LUTs as in ultralytics, and the flip. Draws are keyed by seed and position, and mosaic partners come from the batch.
 
@@ -31,7 +31,7 @@ The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | ultralytics YOLODataset (workers 12) | 1,167/s |  | 2.4 GB | 0.0 GB | 0.92 s |
-| forebay (image lane + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
+| forebay (`forebay.Image` + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
 | forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
 
 As-is, neither the cores (6 of 16) nor the GPU (18%) is busy, so decode is not the limit; the limiting stage has not been identified. Primed, the GPU sets the pace (90% busy on mosaic and resize).

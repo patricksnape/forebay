@@ -51,14 +51,16 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
             forebay.CenterCrop(64),
             forebay.Normalize(*STATS),
         )
-    return forebay.Pipeline(plan).image().transform(*ops).to_torch(device)
+    return (
+        forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_torch(device)
+    )
 
 
 def batches(
     pipe: forebay.Pipeline, rows: list[np.ndarray]
 ) -> Iterator[tuple[Any, Any]]:
     """The pipeline as Keras's data: `(images, labels)`, NHWC as Keras's layers
-    take them, epoch after epoch (an epoch of fit() is `pipe.steps_per_epoch()`
+    take them, epoch after epoch (an epoch of fit() is `pipe.plan.steps()`
     of them)."""
     for _, b in pipe:
         rows.append(np.asarray(b["row"]))
@@ -110,7 +112,7 @@ train_pipe, val_pipe = (
     pipeline("data/ks_train", True),
     pipeline("data/ks_val", False),
 )
-steps, rows = train_pipe.steps_per_epoch(0), []
+steps, rows = train_pipe.plan.steps(0), []
 m = model()
 hist = m.fit(
     batches(train_pipe, rows),
@@ -119,7 +121,7 @@ hist = m.fit(
     verbose=0,
     shuffle=False,  # (forebay shuffles)
     validation_data=evaluation(val_pipe),
-    validation_steps=val_pipe.steps_per_epoch(0),
+    validation_steps=val_pipe.plan.steps(0),
     callbacks=[SaveAtEpochEnd(train_pipe, 1, "ckpt-keras-epoch1")],
 )
 print(

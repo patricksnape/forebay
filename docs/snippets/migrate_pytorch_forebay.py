@@ -1,4 +1,4 @@
-# The same recipe in forebay. The image lane decodes, then does the random
+# The same recipe in forebay. The Image source decodes, then does the random
 # resized crop and the flip, and one fused stage does the rest.
 import torch
 
@@ -9,8 +9,7 @@ MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 # path=forebay.index.IMAGE_FOLDER).
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.RandomResizedCrop(64),
         forebay.HFlip(),
@@ -21,7 +20,7 @@ pipe = (
 )
 
 print(
-    pipe.steps_per_epoch(0),
+    pipe.plan.steps(0),
     "steps per epoch;",
     pipe.attributes().names["class"],
 )

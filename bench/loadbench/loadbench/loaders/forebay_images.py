@@ -7,8 +7,8 @@ def _pipe(uri: str, batch: int, threads: int | None, resize_on: str = "auto", dc
     import forebay
 
     plan = forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=0)
-    image = forebay.Pipeline(plan).image(resize_on=forebay.ResizeOn(resize_on), dct_scaling=dct_scaling,
-                                             jpeg=forebay.Jpeg(jpeg), jpeg_share=jpeg_share)
+    image = forebay.Pipeline(plan, forebay.Image(resize_on=forebay.ResizeOn(resize_on), dct_scaling=dct_scaling,
+                                             jpeg=forebay.Jpeg(jpeg), jpeg_share=jpeg_share))
     pipe = image.transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     if threads:
         pipe = pipe.tuned(forebay.Tuning(loader=forebay.tuning.Loader(threads=threads)))

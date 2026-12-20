@@ -3,7 +3,8 @@ augment(HFlip with 300W pairs, normal RandomAffine) vs STAR's Flip / GetRandomGe
 Transform (ported). Draw distributions vs STAR's; mechanics: forebay's augmented clip == one cv2
 warp of its unaugmented clip by the same matrix (STAR's Transform), landmarks == the mapped points;
 semantics: the 300W pairs keep the subject's right eye corner (36) left of the left one (45).
-python zoo/faces_star/check.py VIDEO_LANCE META_DIR (bench/loadbench convert_300vw: w7/lance, w7)"""
+python zoo/faces_star/check.py VIDEO_LANCE META_DIR (bench/loadbench convert_300vw: w7/lance, w7; prepare.py's
+annotation sets are written first when absent)"""
 import math
 import os
 import sys
@@ -18,9 +19,11 @@ from _harness import Report  # noqa: E402
 
 import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
+import prepare  # noqa: E402
 import reference as R  # noqa: E402
 
 uri, meta = sys.argv[1:3]
+prepare.main(meta)
 r = Report("faces_star")
 S, N = 256, 20000
 
@@ -70,7 +73,8 @@ for i in range(len(draws)):
     for t in range(rb["video"].shape[1]):
         src = rb["video"][i, t].permute(1, 2, 0).cpu().numpy()
         ref = cv2.warpAffine(src, M, (S, S), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-        got = (ab["video"][i, t].permute(1, 2, 0).cpu().numpy() * 255.0)
+        got = ab["video"][i, t].permute(1, 2, 0).cpu().float().numpy()
+        got = got * 255.0 if ab["video"].is_floating_point() else got  # (a geometric-only chain keeps uint8)
         inner = np.zeros((S, S), bool)
         inner[2:-2, 2:-2] = True
         pix.append(np.abs(got - ref.astype(np.float32))[inner].mean())

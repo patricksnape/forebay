@@ -1,8 +1,9 @@
-# Writing a lane for a new data type
+# Custom formats
 
-A lane for a new data type is a decoder: Rust code that turns one row's bytes into that row's part of a batch. Forebay
-does the rest: it plans the steps, reads the bytes, runs the decoder on its threads, replaces a sample that fails to
-decode, and resumes and previews the batches as for every built-in lane. This page builds the point-cloud lane in
+A custom format is a decoder: Rust code that turns one row's bytes into that row's part of a batch. You do not write
+a source: a [`forebay.Tensor`][forebay.Tensor] source of the column names the decoder, and forebay does the rest: it
+plans the steps, reads the bytes, runs the decoder on its threads, replaces a sample that fails to decode, and
+resumes and previews the batches as for every built-in format. This page builds the point-cloud decoder in
 `crates/forebay-pointcloud` as the worked example.
 
 !!! warning "Unstable until forebay 0.1"
@@ -12,7 +13,8 @@ decode, and resumes and previews the batches as for every built-in lane. This pa
 
 ## Use a decoder from Python
 
-`forebay.Decoder` names a decoder of the build and the blob column it decodes. `Pipeline.lane` adds it to a pipeline:
+[`forebay.Decoder`][forebay.Decoder] names a decoder of the build and its options. A `forebay.Tensor` source of the
+blob column reads the column with it, `forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))`:
 
 ```python
 --8<-- "snippets/extension_pointcloud.py"
@@ -28,7 +30,9 @@ A ragged output holds every sample's rows end to end. Beside it, `batch[forebay.
 `batch[forebay.keys.length_of("points")]` has each sample's row count. A sample with no points has two equal
 offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows and offsets the same way.
 
-`forebay.Decoder.available()` lists the decoders of the build. The build has three:
+`forebay.Decoder.available()` lists the decoders of the build. The build has three. Two are what built-in sources
+use for formats a column's `Kind` names: `forebay.Tensor` reads a column of `.npy` rows with `npy`, and
+`forebay.Image(select=forebay.Tiles())` reads tiled images with `image_tiles`.
 
 | Name | Decodes | Outputs | Options |
 |---|---|---|---|
@@ -36,8 +40,8 @@ offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows
 | `npy` | raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` gives them: `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column | the column's name: the rows, ragged; null where a row has no bytes | none: the kind gives the dtype and row shape |
 | `image_tiles` | the images `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | the column's name: uint8 `(frames, 3, tile, tile)` per sample, ragged | `tile=` (default 512) |
 
-A decode lane runs alone, with `.fields(...)`, or beside image, tensor and raw byte columns of the same rows: a sample
-that fails in any of them is replaced, whole, in all of them. An unknown name or option fails when the pipeline is
+A decoded column is read alone, with `forebay.Fields(...)`, or beside `Image`, `Tensor` and `Bytes` sources of the
+same rows: a sample that fails in any of them is replaced, whole, in all of them. An unknown name or option fails when the pipeline is
 built, and the error lists the names or options there are.
 
 ## What a decoder provides
@@ -87,7 +91,7 @@ slots in `decode`:
 ## Failures and nulls
 
 `decode` and `measure` return `DecodeError::Corrupt` for an item that cannot decode: a truncated file, a wrong format.
-The engine replaces that sample, whole, with another sample of its batch, under the same policy as every lane: each
+The engine replaces that sample, whole, with another sample of its batch, under the same policy as every source: each
 output of the slot, its fields, `row`, `position` and draw key come from the substitute, and `batch["failures"]`
 counts it. A step whose every sample fails raises. `DecodeError::Fatal` stops the pipeline: use it for a decoder bug.
 

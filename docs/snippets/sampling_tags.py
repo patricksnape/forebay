@@ -8,15 +8,11 @@ ds = forebay.Dataset("data/imb")
 TAGS = ("cat", "dog", "fox", "owl", "ball", "bone")
 
 
-def tag_uses(label: str, **plan: Any) -> None:
+def tag_uses(label: str, **options: Any) -> None:
     """Print how often each tag is used in epoch 0 under the plan options
-    `plan`."""
-    pipe = (
-        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
-        .image()
-        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    )
-    v = pipe.plan_view(steps=pipe.steps_per_epoch(), columns=["objects"])
+    `options`."""
+    plan = forebay.Plan(ds, global_batch_size=40, seed=0, **options)
+    v = plan.view(steps=plan.steps(), columns=["objects"])
     # tags come as comma-joined codes, and names[code] is the tag
     names = v.names["objects"]
     objs = [

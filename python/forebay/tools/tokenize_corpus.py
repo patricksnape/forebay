@@ -6,9 +6,9 @@ in parallel in Rust with any Hugging Face tokenizer, in file order, and written 
 and a loss mask beside each shard (`.loss`, one byte per id) counts only the response's ids. With
 `column=forebay.index.Chat(...)`, each document is a conversation rendered through the tokenizer's chat template,
 and the loss mask counts only the assistant turns' ids. The result is indexed with `forebay.index.tokens`, ready for
-`Pipeline.tokens`. With `column=forebay.index.Preference(...)`, each record is a preference pair (a prompt, a chosen
+`Tokens`. With `column=forebay.index.Preference(...)`, each record is a preference pair (a prompt, a chosen
 and a rejected response, for DPO or ORPO), written as one row of a table: each side's ids and loss mask, read with
-`Pipeline.fields`.
+`Fields`.
 
 ```python
 import forebay
@@ -69,7 +69,7 @@ class Chat:
     model's processor (a transformers `AutoProcessor`, or its hub id or directory). Each placeholder becomes the
     ids the processor gives an image of that size, never supervised. The dataset written holds one row per
     conversation, so a conversation and its images are one example: its list columns `COLUMNS` (read with
-    `Pipeline.fields`) and its images in the blob column `IMAGES`, which
+    `Fields`) and its images in the blob column `IMAGES`, which
     `forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)` turns into the processor's pixels, uint8, on
     the engine's threads. The processor must resize to a longest edge and split into square tiles, as Idefics3's
     does (SmolVLM, Idefics3).
@@ -79,7 +79,7 @@ class Chat:
         template: A Jinja chat template to render with. `None` uses the tokenizer's own.
         images: The field holding each record's images: paths (relative to the record's file), bytes or
             `{"bytes": ..., "path": ...}` dicts. `None` means text conversations, written as token shards for
-            `Pipeline.tokens`.
+            `Tokens`.
         max_length: With `images`, the most ids a conversation keeps: it is cut there, or at the start of an image
             the cut would split, which is dropped with its pixels. `None` keeps whole conversations.
     """
@@ -104,7 +104,7 @@ class Preference:
     Each record is one pair, and the dataset written holds one row per pair, so a pair is one example: both sides
     are in the same slot of the same step, on one rank. The row's list columns `COLUMNS` hold each side's ids, the
     prompt followed by the response, and its loss mask, 1 on the response's ids and 0 on the prompt's. Read them with
-    `forebay.Pipeline(plan).fields(*forebay.index.Preference.COLUMNS)`: each arrives end to end, beside its
+    `forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))`: each arrives end to end, beside its
     offsets (`B + 1`, the side's `cu_seqlens`) and lengths.
 
     The ids are those TRL's `DPOTrainer` makes. Text records: the response ends with the tokenizer's end-of-sequence
@@ -409,7 +409,7 @@ def tokenize(dataset_uri: str, files: str | Sequence[str], tokenizer: object, co
 
             return tokenize_vision(dest, paths, tokenizer, column)
         if column.max_length is not None:
-            raise ValueError("forebay.index.Chat(max_length=) cuts conversations with images; Pipeline.tokens("
+            raise ValueError("forebay.index.Chat(max_length=) cuts conversations with images; Tokens("
                              "seq_len=) cuts text conversations")
         shards = _tokenize_chat(dest, paths, tokenizer, column, shard_mb)
         if not shards:

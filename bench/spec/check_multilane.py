@@ -1,6 +1,6 @@
 """Several lanes per pipeline: an index_table of frame pairs (img1 = file i, img2 = file i + 1:
-frames shared between rows) plus a 16-float vector per row in one shared .bin; .image("img1")
-.image("img2").tensor("vec").fields("label") == each column read alone, on classic and window plans.
+frames shared between rows) plus a 16-float vector per row in one shared .bin; fb.Image("img1"),
+fb.Image("img2"), fb.Tensor("vec"), fb.Fields("label") == each column read alone, on classic and window plans.
 python bench/spec/check_multilane.py FOLDER SCRATCH"""
 import glob
 import os
@@ -33,15 +33,15 @@ def take(p, k):
     return out
 
 
-def base():
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3))
+def base(*sources):
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3), *sources)
 
 
 SZ = (fb.Resize(110), fb.CenterCrop(96))
-multi = take(base().image(column="img1").transform(*SZ, columns=["img1"]).image(column="img2").transform(*SZ, columns=["img2"]).tensor("vec", fb.DType.FLOAT32, (16,))
-             .fields("label").to_torch("cuda:0"), 6)
-one1 = take(base().image(column="img1").transform(*SZ, columns=["img1"]).to_torch("cuda:0"), 6)
-one2 = take(base().image(column="img2").transform(*SZ, columns=["img2"]).to_torch("cuda:0"), 6)
+multi = take(base(fb.Image("img1"), fb.Image("img2"), fb.Tensor("vec", dtype=fb.DType.FLOAT32, shape=(16,)), fb.Fields("label"))
+             .transform(*SZ, columns=["img1"]).transform(*SZ, columns=["img2"]).to_torch("cuda:0"), 6)
+one1 = take(base(fb.Image("img1")).transform(*SZ, columns=["img1"]).to_torch("cuda:0"), 6)
+one2 = take(base(fb.Image("img2")).transform(*SZ, columns=["img2"]).to_torch("cuda:0"), 6)
 for m, a, b in zip(multi, one1, one2):
     assert torch.equal(m["img1"], a["img1"]) and torch.equal(m["img2"], b["img2"]), "lanes differ from alone"
     r = [int(x) for x in m["row"]]
@@ -49,17 +49,12 @@ for m, a, b in zip(multi, one1, one2):
     assert m["label"].tolist() == [rows[x]["label"] for x in r]
 print(f"multi-lane: keys {sorted(k for k in multi[0] if torch.is_tensor(multi[0][k]))}; img1 / img2 == alone, "
       f"vec exact, labels; shared frames: img2 of row r is img1 of row r + 1")
-# Window plans (reuse + a rule): every lane cuts window blocks by the rows' total bytes over all
-# lanes' columns, so they plan identical windows; each lane == that lane alone sized by the same columns.
-from dataclasses import replace  # noqa: E402
-
+# Window plans (reuse + a rule): windows are cut by the rows' total bytes over the stored columns, so every
+# source plans identical windows; each lane == that lane alone over the same plan.
 wplan = dict(global_batch_size=16, seed=3, window=fb.StorageWindow(reuse=2, pool_mb=2, block_mb=1), rule=fb.PerBatch("label", k=4))
-mp = (fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1").transform(*SZ, columns=["img1"]).image(column="img2").transform(*SZ, columns=["img2"])
-      .tensor("vec", fb.DType.FLOAT32, (16,)).fields("label").to_torch("cuda:0"))
-wc = ("img1", "img2", "vec")
+mp = (fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan), fb.Image(column="img1"), fb.Image(column="img2"), fb.Tensor("vec", dtype=fb.DType.FLOAT32, shape=(16,)), fb.Fields("label")).transform(*SZ, columns=["img1"]).transform(*SZ, columns=["img2"]).to_torch("cuda:0"))
 wm = take(mp, 12)
-w1 = take(replace(fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1").transform(*SZ, columns=["img1"]).to_torch("cuda:0"),
-                  _window_columns=wc), 12)
+w1 = take(fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan), fb.Image(column="img1")).transform(*SZ, columns=["img1"]).to_torch("cuda:0"), 12)
 uses = {}
 for m, a in zip(wm, w1):
     r = [int(x) for x in m["row"]]

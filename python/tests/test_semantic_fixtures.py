@@ -3,7 +3,7 @@
 Each case runs a small dataset through a pipeline and digests, step by step, every delivered key: logical rows and
 positions, draw keys, payload bytes, offsets (`cu_seqlens`), masks and failure counts, plus the checkpoint after a
 few steps. The digests are recorded in `GOLDEN`; a change to what any of these paths delivers changes a digest.
-The same cases check that previews (`item_at`, `batch_at`, `plan_view`) agree with delivery, tails included, that a
+The same cases check that previews (`item_at`, `batch_at`, `Plan.view`) agree with delivery, tails included, that a
 checkpoint resumes the same batches, and that the digests do not depend on runtime tuning (threads, look-ahead).
 
 `python test_semantic_fixtures.py` prints the digests of the installed build, to record them."""
@@ -175,33 +175,31 @@ _DOCS = forebay.Documents(cu_seqlens=True, segment_ids=True, position_ids=True)
 
 def token_pipe(ds: forebay.Dataset, shuffle: str, mode: str, last: str, world: int = 1, rank: int = 0,
                tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
+    units = (forebay.TokenWindows(16) if mode == "padded" else
+             forebay.TokenWindows(15, packing=forebay.DocumentPacking(pad_id=7)))
     plan = forebay.Plan(ds, global_batch_size=4 * world, seed=11, shuffle=TOKEN_SHUFFLES[shuffle](),
-                        last=LASTS[last], world_size=world, rank=rank)
-    p = forebay.Pipeline(plan)
-    if mode == "padded":
-        p = p.tokens(16, documents=_DOCS)
-    else:
-        p = p.tokens(15, documents=forebay.Documents(cu_seqlens=True),
-                     packing=forebay.DocumentPacking(pad_id=7), loss_mask=True)
-    return p.to_numpy(tuning=tuning)
+                        last=LASTS[last], world_size=world, rank=rank, units=units)
+    tokens = (forebay.Tokens(documents=_DOCS) if mode == "padded" else
+              forebay.Tokens(documents=forebay.Documents(cu_seqlens=True), loss_mask=True))
+    return forebay.Pipeline(plan, tokens).to_numpy(tuning=tuning)
 
 
 def tensor_pipe(ds: forebay.Dataset, shuffle: str, last: str, rag_rows: int = 5,
                 tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
     plan = forebay.Plan(ds, global_batch_size=6, seed=5, shuffle=TOKEN_SHUFFLES[shuffle](), last=LASTS[last])
-    return (forebay.Pipeline(plan).tensor("fixed", DType.FLOAT32, (4, 12))
-            .tensor("rag", DType.INT16, (rag_rows, 3), ragged=True).to_numpy(tuning=tuning))
+    return forebay.Pipeline(plan, forebay.Tensor("fixed", dtype=DType.FLOAT32, shape=(4, 12)),
+                            forebay.Tensor("rag", dtype=DType.INT16, shape=(None, 3), pad=rag_rows)).to_numpy(tuning=tuning)
 
 
 def fields_pipe(ds: forebay.Dataset, last: str) -> forebay.Pipeline:
     plan = forebay.Plan(ds, global_batch_size=4, seed=2, last=LASTS[last])
-    return forebay.Pipeline(plan).fields("id_", "small", "f32", "flag").to_numpy()
+    return forebay.Pipeline(plan, forebay.Fields("id_", "small", "f32", "flag")).to_numpy()
 
 
 def image_pipe(ds: forebay.Dataset, last: str, tuning: forebay.Tuning | None = None,
                device: str | None = None) -> forebay.Pipeline:
     plan = forebay.Plan(ds, global_batch_size=5, seed=9, last=LASTS[last])
-    p = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    p = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     return p.to_torch(device, tuning=tuning) if device else p.to_numpy(tuning=tuning)
 
 
@@ -314,7 +312,7 @@ def _same(a: dict[str, Any], b: dict[str, Any], keys: Any = None) -> None:
 def test_previews_agree_with_delivery_tails_included(data: Data, case: str) -> None:
     pipe = make(data, case)
     got = _run(pipe)
-    steps0 = pipe.steps_per_epoch(0)
+    steps0 = pipe.plan.steps(0)
     # batch_at: the first step and epoch 0's tail.
     for step in (0, steps0 - 1, steps0):
         _same(dict(got[step][1]), {k: _host(v) for k, v in pipe.batch_at(step).items()})
@@ -326,9 +324,9 @@ def test_previews_agree_with_delivery_tails_included(data: Data, case: str) -> N
         assert item["step"] == step
         want = pipe._sample_of(b, slot)
         _same(want, item, [k for k in want if k != "step"])
-    # plan_view: the rows and positions delivered, step by step (padding slots of a partial tail dropped).
+    # Plan.view: the rows and positions delivered, step by step (padding slots of a partial tail dropped).
     if not case.startswith("fields"):
-        view = pipe.plan_view(steps=len(got), start=0).samples
+        view = pipe.view(steps=len(got), start=0).samples
         rows = np.concatenate([b["row"] for _, b in got])
         pos = np.concatenate([b["position"] for _, b in got])
         if "valid" not in got[0][1] and case.endswith("partial"):

@@ -32,12 +32,8 @@ print(
 # function of the seed.
 def epoch_counts(**plan: Any) -> list[int]:
     """The class counts of epoch 0 under the plan options `plan`."""
-    pipe = (
-        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
-        .image()
-        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    )
-    s = pipe.plan_view(steps=pipe.steps_per_epoch()).samples
+    p = forebay.Plan(ds, global_batch_size=40, seed=0, **plan)
+    s = p.view(steps=p.steps()).samples
     return np.bincount(labels[s["row"][s["epoch"] == 0]], minlength=4).tolist()
 
 

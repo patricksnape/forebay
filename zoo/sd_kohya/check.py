@@ -22,7 +22,7 @@ from forebay import text as T  # noqa: E402
 uri = sys.argv[1]
 r = Report("sd_kohya")
 B = 8
-attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
+attrs = forebay.attributes(forebay.Dataset(uri))
 kid = L.kohya_buckets(attrs.values)
 native = np.asarray(L.pipeline(uri, B, native_buckets=True)._image_buckets())
 r.check("bucket assignment: forebay's native nearest (log aspect) vs kohya (linear)", (native == kid).mean() > 0.98,
@@ -33,7 +33,7 @@ r.check("bucket assignment with bucket_of = kohya's", bool((np.asarray(pipe._ima
 # Epoch structure.
 names = attrs.names["subset"]
 reps = np.asarray([L.REPEATS[names[c]] for c in attrs.values["subset"]])
-view = pipe.plan_view(steps=int(reps.sum() // B) + 200)
+view = pipe.plan.view(steps=int(reps.sum() // B) + 200)
 sm = view.samples
 rows, steps, ep = sm["row"], sm["step"], sm["epoch"]
 homog = all(len(set(kid[rows[steps == s]])) == 1 for s in np.unique(steps))
@@ -57,10 +57,10 @@ r.check("batches per bucket share (TV)", tv(kshare, fshare) < 0.05, tv=tv(kshare
 # Pixels: forebay's cover crop vs kohya's resize (cv2 area / PIL Lanczos) + centre trim.
 from PIL import Image  # noqa: E402
 
-it = iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=B, seed=0)).image(buckets=[(h, w) for w, h in L.RESOS], bucket_of=kid.tolist()).transform(forebay.Resize(None, fit=forebay.Fit.COVER)).to_torch("cuda:0"))
+it = iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=B, seed=0, batching=forebay.Buckets(sizes=[(h, w) for w, h in L.RESOS], of=kid.tolist())), forebay.Image()).transform(forebay.Resize(None, fit=forebay.Fit.COVER)).to_torch("cuda:0"))
 diffs = []
 paths = __import__("forebay.tools._manifest", fromlist=["read_rows"]).read_rows(os.path.join(uri, "_forebay"), None)
-src_col = paths.column("image.object").to_numpy() if "image.object" in paths.column_names else None
+src_col = np.asarray(paths["image.object"]) if "image.object" in paths else None
 import json  # noqa: E402
 
 import zipfile  # noqa: E402

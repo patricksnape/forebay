@@ -108,24 +108,11 @@ These are not part of a `transform` chain. Each has its own method: [`mixup`][fo
     options:
       heading_level: 3
 
-## Options of the image lane
+## Pixel types
 
-Pass these to [`Pipeline.image`][forebay.Pipeline.image], to read other pixel types, or images that are the frames of a
-video.
+Pass this as [`forebay.Image(pixels=)`][forebay.Image] to read other channels or data types than 8-bit RGB.
 
 ::: forebay.Pixels
-    options:
-      heading_level: 3
-
-::: forebay.Clips
-    options:
-      heading_level: 3
-
-::: forebay.ClipUnits
-    options:
-      heading_level: 3
-
-::: forebay.ClipExtra
     options:
       heading_level: 3
 

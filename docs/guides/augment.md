@@ -9,8 +9,7 @@ GPU, the same stages run natively on the CPU with the same draws ([On the CPU](#
 
 ```python
 train = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.RandomResizedCrop(224),
         forebay.HFlip(),
@@ -20,8 +19,7 @@ train = (
     )
 )
 val = (
-    forebay.Pipeline(val_plan)
-    .image()
+    forebay.Pipeline(val_plan, forebay.Image())
     .transform(
         forebay.Resize(256),
         forebay.CenterCrop(224),
@@ -57,13 +55,13 @@ This snippet makes the image. It needs the toy data described below.
 
 ```text
 original                 torch.uint8 (8, 3, 128, 128)
-RandomScaleCrop HFlip    torch.float32 (8, 3, 96, 96)
-RandomAffine             torch.float32 (8, 3, 128, 128)
+RandomScaleCrop HFlip    torch.uint8 (8, 3, 96, 96)
+RandomAffine             torch.uint8 (8, 3, 128, 128)
 ColorJitter Grayscale    torch.float32 (8, 3, 128, 128)
 RandAugment              torch.float32 (8, 3, 128, 128)
 Blur Noise               torch.float32 (8, 3, 128, 128)
 RandomErasing Occlude    torch.float32 (8, 3, 128, 128)
-Mixup / CutMix           torch.float32 (8, 3, 128, 128) target [0.0, 0.37288275361061096, 0.6271172761917114, 0.0]
+Mixup / CutMix           torch.float32 (8, 3, 128, 128) target [0.0, 0.9733003377914429, 0.02669966220855713, 0.0]
 Mosaic                   torch.uint8 (8, 3, 128, 128)
 ```
 
@@ -91,9 +89,11 @@ column, which writes `float32` in `[0, 1]`, or in the `Normalize` range, or anot
 | `INTRINSICS` | updating the `[B, 3, 3]` camera matrices to follow the image |
 | `NONE` | nothing: labels, embeddings and text are untouched |
 
-You can name the targets and their roles explicitly, as in `targets={"column": forebay.Role...}`.
-Otherwise they come from the dataset's column kinds ([`forebay.kinds.kinds`][forebay.kinds.kinds] and
-[`forebay.kinds.set_kinds`][forebay.kinds.set_kinds]), and a plain `image` column is an image.
+A target's role is declared on its source, as in
+`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`. Otherwise it comes from the dataset's
+column kinds ([`forebay.kinds.kinds`][forebay.kinds.kinds] and [`forebay.kinds.set_kinds`][forebay.kinds.set_kinds]),
+and a plain `image` column is an image. A key that a `.map` stage adds is named with
+`.transform(..., targets={"key": forebay.Role...})`.
 
 ```python
 --8<-- "snippets/augment_targets.py"
@@ -103,22 +103,22 @@ Otherwise they come from the dataset's column kinds ([`forebay.kinds.kinds`][for
 geometric: torch.uint8 (8, 3, 96, 96) | augment: torch.float32 (8, 3, 96, 96)
 mask torch.uint8 (8, 96, 96) boxes (8, 1, 4) points (8, 3, 2)
 same draws: True True
-0 box [-47.2, 64.6, 43.2, 111.2] mask extent [0, 65, 43, 96]
-1 box [-2.4, 46.6, 72.4, 94.0] mask extent [0, 47, 72, 94]
-2 box [-9.9, 4.5, 61.4, 71.5] mask extent [0, 4, 61, 71]
+0 box [4.2, 50.7, 86.3, 90.2] mask extent [4, 51, 86, 90]
+1 box [8.1, 47.6, 69.5, 93.2] mask extent [8, 48, 69, 93]
+2 box [14.0, 13.0, 70.0, 79.0] mask extent [14, 13, 70, 79]
 ```
 
 Things to know:
 
 - Points and boxes are **mapped, not clipped or dropped**. A box that leaves the crop keeps its mapped
-  coordinates; the first box above starts at x = -47. If the loss needs it, filter them in your own stage.
+  coordinates, which can fall outside the output. If the loss needs it, filter them in your own stage.
   The mask is resampled, so it is cut at the crop.
 - `HFlip(pairs=...)` swaps landmark indices on a flip, so that the left and right eyes stay left and right.
   Without the pairs, points are mirrored but not re-indexed.
-- All targets of a batch must have the same input size. Pass columns that are not images as targets. They
-  are transformed by their role and never by the photometric ops.
-- Photometric ops touch only the augmented columns. The default is `image`, or `video` after
-  [`.video()`][forebay.Pipeline.video], with one draw per clip. You can augment several image columns, such
+- All targets of a batch must have the same input size. Columns that are not images are transformed by their
+  role and never by the photometric ops.
+- Photometric ops touch only the augmented columns. The default is `image`, or `video` with a
+  [`forebay.Video`][forebay.Video] source, with one draw per clip. You can augment several image columns, such
   as `("img1", "img2")`, and give `ColorJitter` an independent jitter per column, as RAFT does.
 - The sizing transforms and an `HFlip` right after them run in the decoder. The targets follow them too, as
   described next.
@@ -129,7 +129,7 @@ The sizing transforms and an `HFlip` right after them crop, resize and mirror th
 before the batch exists. Forebay then applies each sample's crop box and flip to the other targets, as soon as
 the batch is decoded and before any other stage: masks, depth and flow are resampled to the images' size, and
 points, boxes and camera matrices are mapped. A mask read as an image column, with
-[`.image(column=...)`][forebay.Pipeline.image] and the role `MASK`, is sized by the decoder itself with
+[`forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`][forebay.Image], is sized by the decoder itself with
 nearest neighbour ([`Interpolation.NEAREST`][forebay.Interpolation]), so its labels are never blended.
 
 ```python
@@ -138,18 +138,17 @@ nearest neighbour ([`Interpolation.NEAREST`][forebay.Interpolation]), so its lab
 
 ```text
 image (8, 3, 96, 96) mask (8, 96, 96) labels [0, 1]
-0 flip corner ( 78.0,  39.6) mask extent [24, 39, 78, 71]
-1      corner ( 32.2,  14.3) mask extent [32, 14, 96, 82]
-2 flip corner ( 84.0,   5.8) mask extent [3, 5, 85, 75]
-3 flip corner (102.5,  -1.9) mask extent [58, 0, 96, 88]
+0      corner (  0.6,  59.8) mask extent [0, 59, 83, 96]
+1      corner ( 52.7,  16.2) mask extent [52, 16, 96, 71]
+2      corner (  5.5,  -3.0) mask extent [5, 0, 91, 77]
+3 flip corner ( 96.5,  17.2) mask extent [60, 17, 96, 90]
 ```
 
-- Name the targets in the chain that sizes the images, or in a later `.transform`, or declare them as column
-  kinds. A column read after the sizing chain, such as a `.tensor()` call that follows it, is refused when
-  the pipeline is built, because its targets would not be known when the batch is decoded.
+- Declare the targets on their sources (`role=`, `belongs_to=`) or as column kinds, so that they are known
+  when the batch is decoded.
 - A mask image column is sized with the image's crop only when both are stored at the same size; otherwise the
   pipeline raises at the first batch. Depth, flow and other non-mask targets are read with
-  [`.tensor()`][forebay.Pipeline.tensor], since the image decoder delivers 8-bit RGB.
+  [`forebay.Tensor`][forebay.Tensor], since the image decoder delivers 8-bit RGB.
 - A key that a `.map` stage adds is not moved: it is added after the crop. Such a stage can move source
   annotations itself with `batch["crop"]`, `batch["flip"]` and
   [`forebay.geometric.crop_points`][forebay.geometric.crop_points].
@@ -164,7 +163,7 @@ comparable op in that library that was not compared parameter by parameter.
 
 | op | what it does | same / closest |
 |---|---|---|
-| [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop] | scales by `2^U(lo, hi)`, with an optional per-axis stretch, then crops at random to the output size | RAFT `FlowAugmentor` spatial transform; no torchvision equivalent (`RandomResizedCrop` is in the image lane) |
+| [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop] | scales by `2^U(lo, hi)`, with an optional per-axis stretch, then crops at random to the output size | RAFT `FlowAugmentor` spatial transform; no torchvision equivalent (`RandomResizedCrop` runs in the image decoder) |
 | [`forebay.HFlip`][forebay.HFlip], [`forebay.VFlip`][forebay.VFlip] | flips with probability `p`, and can re-index landmarks | torchvision `RandomHorizontalFlip` / `RandomVerticalFlip`; albumentations `HorizontalFlip` / `VerticalFlip` (closest) |
 | [`forebay.RandomAffine`][forebay.RandomAffine] | rotates, translates, scales and shears about the centre; `forebay.Dist.NORMAL` draws from normals (STAR / RwSa alignment) | torchvision `RandomAffine` (same, uniform); albumentations `Affine` (closest) |
 | [`forebay.RandAugment`][forebay.RandAugment] | applies `n` ops per image from timm's 15 increasing-severity ops, with PIL arithmetic and `uint8` between ops | timm `rand-m9-mstd0.5-inc1` (same, except bilinear only; timm picks bilinear or bicubic) |
@@ -212,8 +211,7 @@ forebay.RandAugment(), ...)`.
 
 ```python
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     # in the decoder
     .transform(
         forebay.RandomResizedCrop(224),
@@ -259,14 +257,14 @@ probability picks between Mixup and CutMix.
 ```text
 mixup, one lambda per batch
   label  [0, 1, 2, 3] -> target (8, 4) rows sum to [1.0, 1.0]
-  sample 0: [0.362, 0.025, 0.025, 0.588]  partner (7): 3
+  sample 0: [0.777, 0.025, 0.025, 0.173]  partner (7): 3
 cutmix, one box per pair
   label  [0, 1, 2, 3] -> target (8, 4) rows sum to [1.0, 1.0]
-  sample 0: [0.448, 0.025, 0.025, 0.502]  partner (7): 3
+  sample 0: [0.695, 0.025, 0.025, 0.255]  partner (7): 3
 ```
 
 Sample 0, of class 0, is mixed with its partner, of class 3. With label smoothing 0.1, the two other
-classes keep `0.1 / 4 = 0.025`, so the first row reads `0.362 + 0.588 + 2 x 0.025 = 1`.
+classes keep `0.1 / 4 = 0.025`, so the first row reads `0.777 + 0.173 + 2 x 0.025 = 1`.
 
 ## Mosaic
 
@@ -278,8 +276,7 @@ images letterboxed by `ResizeShortestEdge` plus your per-image boxes and classes
 
 ```python
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
     # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
     .map(attach_boxes)
@@ -309,7 +306,7 @@ and STAR exactly, and it can stretch points along face contours into a ridge.
 
 ```text
 heatmap torch.float32 (8, 3, 32, 32)  points (8, 3, 2)
-peak - point, max over the batch (input pixels): 1.92
+peak - point, max over the batch (input pixels): 1.99
 ```
 
 Here the heatmap peaks sit within 2 input pixels, half a heatmap cell, of the transformed points.
@@ -394,12 +391,12 @@ or a CPU tensor returns one of the same kind.
 
 Two settings size a CPU pipeline's work, and both default to all cores:
 
-- `forebay.tuning.Loader` sets each lane's decode threads, including the video lane's decoders.
+- `forebay.tuning.Loader` sets each source's decode threads, including the video decoders.
 - `forebay.tuning.Stages` sets the size of the stages' worker pool. Each pipeline owns its own pool, so two
   pipelines in one process do not share workers. Direct calls of the functions outside a pipeline use one
   pool of all cores, shared by the process.
 
-The lanes decode the next batches while the stages run on this one, so the two pools run side by side.
+The sources decode the next batches while the stages run on this one, so the two pools run side by side.
 `pipe.explain()` prints both.
 
 The CPU stages make the same draws as the GPU stages, from the same function of draw key and op.
@@ -428,15 +425,19 @@ User kernels (`.kernel`) are Triton code and need a GPU. The throughputs below a
 | `.mosaic` 640 (+ perspective, HSV) | 49 | 380 | 15,400 |
 | `.heatmaps`, 17 points, 256 → 64 | 32,000 | 117,000 | 108,000 |
 
-## Patches (3D)
+## Boxes of volumes (3D)
 
-For volumes, [`Pipeline.patches`][forebay.Pipeline.patches] is a lane, not an augmentation. It samples
-patches the way MONAI's `RandCropByPosNegLabeld` does. With odds `pos : neg`, a patch is centred on a
-foreground voxel, and otherwise on a background voxel, then shifted to lie inside the volume. It can
-instead pick the centre's class from per-class ratios, as `RandCropByLabelClasses` does.
+For volumes, boxes are the plan's units, not an augmentation: `Plan(units=forebay.Boxes(size, per_row=n,
+centre=...))` samples boxes the way MONAI's `RandCropByPosNegLabeld` does. With
+`centre=forebay.Foreground("label", fraction=f)`, a share `f` of the boxes is centred on a foreground voxel and
+the rest on a background voxel, then shifted to lie inside the volume (`fraction=0.5` is MONAI's
+`pos=1, neg=1`). `centre=forebay.ByClass("label", weights=...)` picks the centre's class from per-class weights,
+as `RandCropByLabelClasses` does, and the default, `forebay.Anywhere()`, centres boxes on uniform random voxels.
+The volumes are `forebay.Tensor` sources: `forebay.Tensor("image", role=forebay.Role.IMAGE)` and
+`forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`, both cut by the same box.
 
-The centres are drawn **when planning**, so `plan_view()` lists every patch, with its row, class, centre
-and start, before a byte is read. A patch reads only the chunks it touches. Volumes come from
+The centres are drawn **when planning**, so `plan.view()` lists every box, with its row, class, centre
+and start, before a byte is read. A box reads only the chunks it touches. Volumes come from
 `forebay.tools.ingest_volumes`, and `docs/snippets/make_toy_volumes.py` makes six small ones.
 
 ```python
@@ -449,15 +450,15 @@ image torch.float32 (4, 1, 32, 32, 32)  label torch.uint8 (4, 1, 32, 32, 32)
 class [0, 1, 1, 0]  foreground share 0.00 0.13 0.25 0.04
 ```
 
-An intensity range `(a_min, a_max, b_min, b_max)` applies MONAI's `ScaleIntensityRange` and makes the image
-`float32`. Without it, the stored dtype is kept. `Plan(window=forebay.StorageWindow(reuse=samples))` reads a volume
-whole once and serves all its patches from it.
+An intensity range, `forebay.Tensor("image", intensity=(a_min, a_max, b_min, b_max))`, applies MONAI's
+`ScaleIntensityRange` and makes the image `float32`. Without it, the stored dtype is kept.
+`Plan(window=forebay.StorageWindow(reuse=n))` reads a volume whole once and serves all its `n` boxes from it.
 
-The zoo's `medical_monai` entry trains on MSD spleen with four `96^3` patches per volume and batch 8. As
-ingested, it runs at 1,227 patches/s on the benchmark box above, against 33/s for MONAI's `CacheDataset`
-with 4 workers. With nvCOMP, `Decompress.GPU` decompresses a batch's chunks in one call; `Pipeline.patches`
-documents the measured range and when it pays.
+The zoo's `medical_monai` entry trains on MSD spleen with four `96^3` boxes per volume and batch 8. As
+ingested, it runs at 1,227 boxes/s on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, against
+33/s for MONAI's `CacheDataset` with 4 workers. With nvCOMP, `forebay.Tensor(decompress=forebay.Decompress.GPU)`
+decompresses a batch's chunks in one call.
 
 There are **no 3D augmentation ops**. The ops above take 2D images and video clips (`[B, T, 3, H, W]`), not
-`[B, C, D, H, W]`. Put flips, rotations and intensity shifts of patches in a
+`[B, C, D, H, W]`. Put flips, rotations and intensity shifts of boxes in a
 [`.map`][forebay.Pipeline.map] stage or a [custom kernel](kernels.md).

@@ -89,18 +89,18 @@ and `prefetch_factor`, and remove the loop's own `.to(device)` calls (a trainer'
 nothing and can stay). A bare `to_torch("cuda")` built before `torch.cuda.set_device` puts every rank's pipeline on
 GPU 0.
 
-**Batch format.** A batch is a dict: the lanes' tensors on the device, and `row`, `position` and `epoch` as int64
+**Batch format.** A batch is a dict: the sources' tensors on the device, and `row`, `position` and `epoch` as int64
 NumPy arrays on the host, with `failures` and `skipped` as counts. Change the step to read keys
 (`batch["image"]`, `batch["label"]`). Do not change forebay to emit tuples. Trainers that pass the whole batch to
 the model (`model(**batch)`, the Transformers `Trainer`'s default `compute_loss`) need a `compute_loss` or step
 that picks the keys.
 
 **Epochs.** Remove `sampler.set_epoch(e)`. A plain loop either runs `pipe.epoch(e)` for each `e` or runs the
-endless stream and counts `pipe.steps_per_epoch(e)` steps per epoch. Step numbers are global: the step within
-epoch `e` is `step - pipe.epoch_bounds(e)[0]`. `forebay.Epochs` moves to the next epoch after each full pass, and
+endless stream and counts `plan.steps(e)` steps per epoch. Step numbers are global: the step within
+epoch `e` is `step - plan.epoch_bounds(e)[0]`. `forebay.Epochs` moves to the next epoch after each full pass, and
 it follows `set_epoch` when the trainer calls it. After a resume, `len(Epochs)` is the whole epoch by default
 (`EpochLength.WHOLE`, what Lightning expects). The Transformers `Trainer` runs `len()` more steps, so it needs
-`length=forebay.EpochLength.LEFT`. Schedules that use `len(loader)` get `pipe.steps_per_epoch(e)` or `len(Epochs)`.
+`length=forebay.EpochLength.LEFT`. Schedules that use `len(loader)` get `plan.steps(e)` or `len(Epochs)`.
 
 **Checkpoint and resume.** Save `pipe.state_dict()` (or `Epochs.state_dict()`) in the same checkpoint as the model
 and optimizer, at an optimizer step, and call `load_state_dict` before iterating again. The pipeline then
@@ -122,7 +122,7 @@ per-rank means. Under DDP, a rank with an empty batch still runs the forward pas
 ids. autocast and the trainer's precision setting cover the model. A "true half" precision mode casts floating
 inputs itself, on the device.
 
-**Language models.** `.tokens(seq_len=)` delivers `tokens` of shape `(B, seq_len + 1)`. The inputs are
+**Language models.** `Plan(units=forebay.TokenWindows(seq_len))` with a `forebay.Tokens()` source delivers `tokens` of shape `(B, seq_len + 1)`. The inputs are
 `tokens[:, :-1]` and the next-token targets are `tokens[:, 1:]`. `loss_mask`, `position_ids`, `segment_ids` and
 `cu_seqlens` are aligned with the inputs and targets, not with the whole window. Hugging Face causal LMs shift
 `labels` themselves. [reference/frameworks.md, "Causal language
@@ -142,7 +142,7 @@ multi-GPU guide's "Cores per rank" (https://forebay.readthedocs.io/en/latest/gui
 | Lightning Fabric | [frameworks.md, "Lightning Fabric"](reference/frameworks.md#lightning-fabric) | your loop over the pipeline; no `setup_dataloaders`; `fabric.save(path, {..., "pipe": pipe.state_dict()})` (the state dict, since `fabric.save` rebuilds dataclasses) |
 | Hugging Face Accelerate | [frameworks.md, "Hugging Face Accelerate"](reference/frameworks.md#hugging-face-accelerate) | `prepare` the model and optimizer only; `accelerator.register_for_checkpointing(pipe)` puts the position in `save_state`; count optimizer steps with `accelerator.sync_gradients` |
 | Transformers `Trainer` | [frameworks.md, "Transformers `Trainer`"](reference/frameworks.md#transformers-trainer) | a subclass whose `get_train_dataloader` returns `Epochs(pipe, length=forebay.EpochLength.LEFT)` and `get_eval_dataloader` returns `Epochs(val, advance=False)`; `compute_loss` reads forebay's keys; `label_names=["label"]`; `eval_dataset` set; a `TrainerCallback` saves the state next to each checkpoint and restores it in `on_train_begin`; `ignore_data_skip` (v4) or `get_resumed_dataloader` (v5) |
-| Keras 3 (PyTorch backend) | [frameworks.md, "Keras 3"](reference/frameworks.md#keras-3) | a generator for `fit` with `steps_per_epoch=pipe.steps_per_epoch(0)`; resume only at an epoch's start, so the position is saved at an epoch's end; one process |
+| Keras 3 (PyTorch backend) | [frameworks.md, "Keras 3"](reference/frameworks.md#keras-3) | a generator for `fit` with `steps_per_epoch=plan.steps(0)`; resume only at an epoch's start, so the position is saved at an epoch's end; one process |
 | JAX and Flax | [frameworks.md, "JAX and Flax"](reference/frameworks.md#jax-and-flax) | `Plan(world_size=jax.process_count(), rank=jax.process_index())`; `to_jax(device)`; `jax.make_array_from_process_local_data` joins the shares into one global array; `pipe.state_dict()` next to the model state (Orbax or your own) |
 | TRL `SFTTrainer` | [frameworks.md, "TRL's `SFTTrainer`"](reference/frameworks.md#trls-sfttrainer) | the `Trainer` subclass pattern on `SFTTrainer`; `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` and a one-row placeholder `train_dataset`; `compute_loss` passes `input_ids`, `position_ids`, `labels` and `shift_labels` to TRL's; other TRL trainers: [principles.md, "TRL"](reference/principles.md#trl) |
 | Hugging Face causal LMs in any loop | [frameworks.md, "Causal language models"](reference/frameworks.md#causal-language-models) (a plain loop and the `Trainer`) | `input_ids=tokens[:, :-1]`, `labels=shift_labels=` the targets with -100 where `loss_mask` is 0, `position_ids` and `use_cache=False` for packed documents; with the `Trainer`, a `.map` adds `labels` so `num_items_in_batch` counts them; rules: [principles.md](reference/principles.md#language-models-and-hugging-face-causal-lms) |
@@ -179,7 +179,7 @@ A check that fails is the finding. Fix the integration. Do not loosen the check.
 
 | Symptom | Likely cause | How to see it |
 |---|---|---|
-| Each rank trains on fewer rows per step than `global_batch_size // world_size`, or an epoch has fewer steps than `pipe.steps_per_epoch(0)` | double sharding: the plan has `rank`, and the trainer's sampler or `prepare` shards again | per-rank rows per epoch; `len(loader)` against `pipe.steps_per_epoch(0)` |
+| Each rank trains on fewer rows per step than `global_batch_size // world_size`, or an epoch has fewer steps than `plan.steps(0)` | double sharding: the plan has `rank`, and the trainer's sampler or `prepare` shards again | per-rank rows per epoch; `len(loader)` against `plan.steps(0)` |
 | Every rank trains on the same rows | plan built without `world_size` / `rank`, or with the rank before the trainer knew it (at import, before `launch`) | check 1: rows of rank 0 and rank 1 at one step are equal |
 | GPU 0 has N processes, the other GPUs idle on decode, OOM on GPU 0 | `to_torch("cuda")` before `torch.cuda.set_device`, or a hard-coded `cuda:0` | `nvidia-smi`; `batch["image"].device` per rank |
 | Resumed run repeats or skips some batches | pipeline state not saved or not loaded, saved at a micro-batch rather than an optimizer step, or the trainer skipping batches that the pipeline already skipped | check 3, with the offset printed |

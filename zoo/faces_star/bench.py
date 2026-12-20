@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
+import prepare  # noqa: E402
 import reference as R  # noqa: E402
 
 uri, meta = (sys.argv[1:3] + [None, None])[:2]
@@ -105,6 +106,7 @@ def forebay_run(pipe, column="video"):
 
 if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=20, warm=4)
+    prepare.main(meta)
     fbp = L.pipeline(uri, meta, batch=B, frames=T, size=S)
     hyb = L.pipeline(uri, meta, batch=B, frames=T, size=S, decode=forebay.VideoDecode.HYBRID)
     pre = L.pipeline_precrop(os.path.join(meta, "lance-precrop"), meta, batch=B, frames=T, size=S)

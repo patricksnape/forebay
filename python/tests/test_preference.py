@@ -94,7 +94,7 @@ def _sides(b: dict[str, Any]) -> list[dict[str, list[int]]]:
 def test_pairs_are_tokenized_as_trl_tokenizes_them(tmp_path: Path, conversational: bool) -> None:
     ds = _dataset(tmp_path, conversational)
     plan = forebay.Plan(ds, global_batch_size=len(TEXT), seed=0, shuffle=forebay.Shuffle.NONE)
-    (_, b), = list(forebay.Pipeline(plan).fields(*forebay.index.Preference.COLUMNS).to_numpy().epoch(0))
+    (_, b), = list(forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS)).to_numpy().epoch(0))
     assert b["chosen_ids"].dtype == np.int64 and b["chosen_loss_mask"].dtype == np.uint8
     assert _sides(b) == _trl_rows(conversational)
 
@@ -112,7 +112,7 @@ def test_a_batch_maps_to_trls_preference_collator(tmp_path: Path) -> None:
     spec.loader.exec_module(snippet)
     ds = _dataset(tmp_path, False, repeat=3)
     plan = forebay.Plan(ds, global_batch_size=4, seed=1)
-    for _, b in forebay.Pipeline(plan).fields(*forebay.index.Preference.COLUMNS).to_torch("cpu").epoch(0):
+    for _, b in forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS)).to_torch("cpu").epoch(0):
         got = snippet.dpo_inputs(b, pad_id=0)
         ref = dpo.DataCollatorForPreference(pad_token_id=0)(_sides({k: np.asarray(v) if hasattr(v, "numpy") else v
                                                                      for k, v in b.items()}))
@@ -124,12 +124,12 @@ def test_a_pair_is_one_example_on_one_rank(tmp_path: Path) -> None:
     """Both sides of a pair come from one row: over two ranks each pair is delivered once, whole, in one slot."""
     ds = _dataset(tmp_path, False, repeat=5)
     plan = forebay.Plan(ds, global_batch_size=len(TEXT), seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b0 = next(iter(forebay.Pipeline(plan).fields(*forebay.index.Preference.COLUMNS).to_numpy().epoch(0)))
+    _, b0 = next(iter(forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS)).to_numpy().epoch(0)))
     first = _sides(b0)  # (rows 0..3: the four pairs, as stored)
     seen: list[int] = []
     for rank in range(2):
         plan = forebay.Plan(ds, global_batch_size=6, seed=2, world_size=2, rank=rank, last=forebay.Last.PARTIAL)
-        pipe = forebay.Pipeline(plan).fields(*forebay.index.Preference.COLUMNS).to_numpy()
+        pipe = forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS)).to_numpy()
         for _, b in pipe.epoch(0):
             for i, pair in enumerate(_sides(b)):
                 r = int(b["row"][i])

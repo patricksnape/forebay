@@ -431,7 +431,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     lead_first = c["lead_in_first"] / fed
     engine_bound = decode_busy > 0.8 and (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) > 0.6 * c["decode_ns"]
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
-    uri = plan.source.uri.rstrip("/")
+    uri = plan.dataset.uri.rstrip("/")
     ingest = f"python -m forebay.tools.ingest_video {uri}-ds {uri}{flags}"
     # --- CPU decoders next to NVDEC. Per-clip CPU decode cost ~ fed frames x source pixels; the
     # constant is fitted on this machine class (Ryzen, K400 320p: 26.5 clips/s per thread at 34 fed
@@ -451,7 +451,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             f"NVDEC is the binding resource while the CPU is mostly idle; libavcodec workers add an estimated "
             f"{cpu_rate:.0f} clips/s ({per_clip_s * 1e3:.0f} ms of one core per clip) and batches stay "
             "byte-identical (conversion and resize still run on the GPU). Costs those cores",
-            f'.video(..., decode=forebay.VideoDecode.HYBRID) with forebay.Tuning(video=forebay.tuning.Video(cpu_decoders={threads}))', gain=gain))
+            f'forebay.Video(decode=forebay.VideoDecode.HYBRID) with forebay.Tuning(video=forebay.tuning.Video(cpu_decoders={threads}))', gain=gain))
     # --- Indexing on the fly (folder sources).
     if c["index_built"] or facts["source"] == "folder":
         built = c["index_built"]
@@ -496,7 +496,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             f"Use more NVDEC sessions (sessions={more})",
             f"the {vd_sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy but only "
             f"{100 * engine_share:.0f}% of that is waiting on the decoder engine; more sessions overlap the rest",
-            f".video(..., sessions={more})", gain=min(2.0, 1 / max(engine_share, 0.5))))
+            f"forebay.Tuning(video=forebay.tuning.Video(sessions={more}))", gain=min(2.0, 1 / max(engine_share, 0.5))))
     elif loader_bound and decode_busy > 0.8:
         r.summary.append(f"decoder engine: {100 * engine_share:.0f}% of session time waits on NVDEC (it is the "
                          "binding resource: decode fewer or smaller frames)")
@@ -508,7 +508,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             f"{100 * lead_first:.0f}% of decoded frames are lead-in before each clip's first frame (mean GOP "
             f"{gop:.2f} s); aligned starts decode none of it. Trade-off: starts fall on the GOP grid "
             f"(~{starts:.0f} start points per 10 s of video)",
-            '.video(..., align=forebay.Align.KEYFRAME)',
+            'Plan(units=forebay.Clips(..., align=forebay.Align.KEYFRAME))',
             gain=1 / max(1 - lead_first, 0.2) if loader_bound else 1.0))
     # --- GOP structure.
     if long_gop:
@@ -537,7 +537,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     # pre-cropped H.264 18-19k; crop regions as JPEG frames (region decode) 12.75k.
     boxes = None
     if vd.crop is VideoCrop.UNITS:
-        boxes = list(getattr(plan.units, "box", None) or [])
+        boxes = list(getattr(pipe._units, "box", None) or [])
     elif vd.crop is not None:
         boxes = list(vd.crop)
     if boxes:
@@ -550,16 +550,16 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 "video can't be region-decoded: every frame is decoded whole and the crop is cut after. "
                 "Re-encoding each video (or unit) cropped to its box (plus the jitter margin) decodes only "
                 "those pixels (300VW faces: 2.7k -> 18k frames/s); alternatively store the frames as JPEG "
-                "rows and use .image(clips=forebay.Clips(...)), which decodes only the region (12.75k frames/s)",
+                "rows read as forebay.Image under Clips(group=, crop=), which decodes only the region (12.75k frames/s)",
                 "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 -crf 18 out.mp4 per "
                 "box with margin, then shift the boxes by (X, Y)",
                 gain=gain))
     # --- Units sharing clips (multi-view crops of one clip, several boxes per clip): without the
     # decoded pool each unit decodes the clip again (K400 5 clips x 3 crops: 3 decodes per clip).
-    from forebay import UnitTable
+    from forebay import _UnitTable
 
-    units = plan.units
-    vids, unit_starts, unit_ends = (units.video, units.start, units.end) if isinstance(units, UnitTable) \
+    units = pipe._units
+    vids, unit_starts, unit_ends = (units.video, units.start, units.end) if isinstance(units, _UnitTable) \
         else (None, None, None)
     pool_on = bool(pipe._tuning is not None and pipe._tuning.video.gpu_pool_mb)
     if vids and unit_starts and unit_ends and not pool_on:
@@ -579,7 +579,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         f.append(Finding(
             f"{c['short']} clips were shorter than requested (last frame repeated)",
             f"{100 * c['short'] / n:.1f}% of clips cover less than {clip:.1f} s",
-            '.video(..., short=forebay.Short.SKIP) to drop them, fewer frames / a lower fps, or Segments units',
+            'Clips(short=forebay.Short.SKIP) to drop them, fewer frames / a lower fps, or Clips(tile=forebay.Tile(...))',
             kind=FindingKind.QUALITY))
     if c["skipped"] or c["decode_failed"]:
         f.append(Finding(
@@ -658,7 +658,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             "FBZC (forebay's chunked codec) is bit-exact, about PNG's size, and decompresses on the GPU "
             "(nvCOMP), so the CPU only copies compressed chunks and PCIe carries compressed bytes",
             "re-encode each frame with forebay.writer.encode_blob(rgb) (or _forebay.png_to_fbzc(png_bytes)), "
-            "pip install nvidia-libnvcomp-cu13, then .image(..., format=\"fbzc\")",
+            "pip install nvidia-libnvcomp-cu13, then forebay.Image(format=forebay.ImageFormat.FBZC)",
             gain=1.3))
     if loader_bound and busy > 0.8:
         from forebay.host import cores as _cores
@@ -713,7 +713,7 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     per = cur["gets"] / cur["samples"]
     mb = cur["fetched"] / cur["gets"] / 1e6
     rate = st["samples"] / wall * per
-    remote = "://" in pipe.plan.source.uri
+    remote = "://" in pipe.plan.dataset.uri
     merged = f", merged over {cur['window']} batches" if cur["window"] > 1 else ""
     primed = cur["baked_gets"] / cur["samples"]
     r.summary.append(
@@ -808,10 +808,10 @@ def _explain_audio(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     ]
     # Padding: predict the padding of quantile edges (or finer ones) from the plan itself.
     if pad > PAD_WORTH and au.window is None:
-        view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+        view = pipe._view(steps=AUDIO_PLAN_STEPS)
         edges = _duration_edges(view.samples["duration"], k=8 if not au.buckets else 2 * (len(au.buckets) + 1))
         if edges:
-            alt = replace(pipe, _audio=replace(au, buckets=edges)).plan_view(steps=AUDIO_PLAN_STEPS)
+            alt = replace(pipe, _audio=replace(au, buckets=edges))._view(steps=AUDIO_PLAN_STEPS)
             new_pad = alt.summary()["padded_fraction"]
             if new_pad < 0.7 * pad:
                 r.findings.append(Finding(
@@ -819,7 +819,7 @@ def _explain_audio(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                     f"batches are padded to their longest clip, so {100 * pad:.0f}% of the audio the model processes "
                     "is zeros: compute spent on nothing (the planner predicts the bucketed plan's padding from the "
                     "manifest durations, exactly as the lane would batch them)",
-                    f".audio(..., buckets={edges})", kind=FindingKind.COST))
+                    f"Plan(batching=forebay.Buckets(seconds={edges}))", kind=FindingKind.COST))
     if loader_bound and busy > 0.8:
         from forebay.host import cores as _cores
 
@@ -848,14 +848,14 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
     Also suggests shuffles / a primed dataset that issue fewer GETs (as _explain_reads does for images)."""
     import numpy as np
 
-    view = pipe.plan_view(steps=AUDIO_PLAN_STEPS, resolve=True) if pipe._video is not None else \
-        pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+    view = pipe._view(steps=AUDIO_PLAN_STEPS, resolve=True) if pipe._video is not None else \
+        pipe._view(steps=AUDIO_PLAN_STEPS)
     s = view.summary()
     if "gets_per_sample" not in s:
         return
     per, mb = s["gets_per_sample"], s["mb_per_get"]
     rate = st["samples"] / wall * per
-    remote = "://" in pipe.plan.source.uri
+    remote = "://" in pipe.plan.dataset.uri
     bytes_step = np.asarray(view.steps["bytes"], float)
     primed = float(np.maximum(1, np.ceil(bytes_step / (8 << 20))).sum()) / max(s["samples"], 1)
     r.summary.append(f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each) = {rate:.0f} GETs/s at this rate; "
@@ -865,7 +865,7 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
     alts = []
     for sh in (Runs(16), Blocks(16, 64)):
         if pipe._video is None and pipe.plan.local_batch_size % 16 == 0:
-            a = pipe.plan_view(steps=AUDIO_PLAN_STEPS, shuffle=sh).summary()
+            a = pipe._view(steps=AUDIO_PLAN_STEPS, shuffle=sh).summary()
             if a["gets_per_sample"] < 0.5 * per:
                 alts.append((sh, a))
     lines = [f"shuffle={sh!r}: {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
@@ -889,7 +889,7 @@ _DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 
 
 
 def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
-    """Explain a 3D patches pipeline (Pipeline.patches).
+    """Explain a 3D patches pipeline (Boxes).
 
     CPU workers decompress volume chunks and assemble patches (or stage them for nvCOMP + a GPU
     gather); the IO task reads the chunks a patch touches."""
@@ -937,7 +937,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         f.append(Finding(
             "Decompress on the GPU (or add workers)",
             f"the {workers} CPU workers are {100 * min(busy, 1):.0f}% busy decompressing chunks and assembling patches",
-            '.patches(..., decompress=forebay.Decompress.GPU) (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
+            'forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=forebay.Decompress.GPU) (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
             f"forebay.Tuning(loader=forebay.tuning.Loader(threads={2 * workers}))",
             gain=min(2.0, 1 / max(1 - busy, 0.5)), kind=FindingKind.SPEED))
     elif loader_bound and busy < 0.5 and not gpu:  # (GPU mode: idle workers say nothing about reads)
@@ -1014,7 +1014,7 @@ def _explain_tokens(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     assert tk is not None
     wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     rate = st["samples"] / wall
-    view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+    view = pipe._view(steps=AUDIO_PLAN_STEPS)
     s = view.summary()
     window_bytes = float(s["bytes_per_sample"][50])
     io = st["lanes"][0].io_stats() if st["lanes"] else ""
@@ -1041,7 +1041,7 @@ def _explain_tokens(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
 
 
 def _supervised_lines(pipe: Pipeline, st: _Stats) -> list[str]:
-    """The supervised targets delivered with `.tokens(loss_mask=True)`: in all, and per source of a mixture."""
+    """The supervised targets delivered with `forebay.Tokens(loss_mask=True)`: in all, and per source of a mixture."""
     if "supervised" not in st:
         return []
     counted, slots = st["supervised"], st["target_slots"]
@@ -1066,9 +1066,9 @@ def _explain_tensor(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     rate = st["samples"] / wall
     gbps = rate * per_item / 1e9
     h2d = _h2d_gbps()
-    view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+    view = pipe._view(steps=AUDIO_PLAN_STEPS)
     s = view.summary()
-    remote = "://" in pipe.plan.source.uri
+    remote = "://" in pipe.plan.dataset.uri
     io = st["lanes"][0].io_stats() if st["lanes"] else ""
     r = Report()
     r.summary += [

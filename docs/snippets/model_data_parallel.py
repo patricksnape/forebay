@@ -20,14 +20,7 @@ def worker(rank: int, world: int) -> None:
         world_size=size,
         rank=dp_rank,
     )
-    rows = (
-        forebay.Pipeline(plan)
-        .image()
-        .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
-        .plan_view(steps=1)
-        .samples["row"][:3]
-        .tolist()
-    )
+    rows = plan.view(steps=1).samples["row"][:3].tolist()
     out = [None] * world
     dist.all_gather_object(out, (rank, dp_rank, plan.local_batch_size, rows))
     if rank == 0:

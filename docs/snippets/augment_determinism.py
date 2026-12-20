@@ -28,9 +28,9 @@ def images(
                 seed=seed,
                 world_size=world_size,
                 rank=rank,
-            )
+            ),
+            forebay.Image(),
         )
-        .image()
         .transform(forebay.RandomResizedCrop(128), forebay.HFlip(), *OPS)
         .to_torch("cuda:0")
     )

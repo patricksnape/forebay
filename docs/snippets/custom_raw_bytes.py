@@ -26,11 +26,8 @@ def parse(batch: forebay.Batch) -> forebay.Batch:
     return batch
 
 
-pipe = (
-    forebay.Pipeline(plan)
-    .tensor("x", forebay.DType.FLOAT32, (4,))
-    .raw_bytes("note")
-    .map(parse)
+pipe = forebay.Pipeline(plan, forebay.Tensor("x"), forebay.Bytes("note")).map(
+    parse
 )
 step, batch = next(iter(pipe.to_numpy()))
 print(batch["x"][:, 0].tolist(), [len(b) for b in batch["boxes"]])

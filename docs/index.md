@@ -94,7 +94,7 @@ of the design follows from knowing the future.
 - **Work ahead of the model.** Reads, decode and transfers for the next batches run while the model trains
   on this one. [`pipe.explain()`](concepts/explain.md) reports whether training still waited for data, and
   [`forebay.tune`](concepts/tuning.md) sizes how far ahead to run for your machine.
-- **The sampling distribution, up front.** [`plan_view`](guides/plan-view.md) answers SQL questions about
+- **The sampling distribution, up front.** [`plan.view()`](guides/plan-view.md) answers SQL questions about
   any future step from the manifest and media indexes, without decoding a sample or touching a GPU. It
   covers class balance, repeats, curriculum, and the requests and bytes of every step. `check()` finds plans that the
   data cannot satisfy before a training run does.
@@ -102,7 +102,7 @@ of the design follows from knowing the future.
   `item_at(position)` shows that sample exactly as training will see it, crop and augmentation included, even in
   the last epoch. `batch_at(step)` rebuilds the batch a log names, on any machine
   ([Before you train](guides/before-training.md)).
-- **The memory, before the job starts.** `resources()` lists what every lane will hold in host, pinned and GPU
+- **The memory, before the job starts.** `resources()` lists what every source will hold in host, pinned and GPU
   memory against what the machine has free, and which setting shrinks each part.
 - **Exact resume and reproducibility.** To resume, ask for step `s`. The plan's global row sequence is the
   same on 1 or 64 GPUs, so a checkpoint resumes on another number of GPUs, except under an audio
@@ -126,10 +126,10 @@ training, consider priming before a long run. The [Priming guide](concepts/primi
 | goal | how |
 |---|---|
 | **Never block the training stream** | Native threads produce whole batches ahead of time. Your CUDA stream waits on each batch's ready event, never on the host. |
-| **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA. Batches are exported through DLPack without a copy, and host arrays are views of the lanes' memory. |
+| **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA. Batches are exported through DLPack without a copy, and host arrays are views of the pipeline's memory. |
 | **Sampling that permits block reads** | The shuffle modes (`Runs`, `Blocks` and window plans) trade per-sample randomness for fewer, larger reads. The cost of each choice is measured before training. |
 | **Compressed for as long as possible** | JPEG, video and compressed tensors stay compressed across the network, host memory and PCIe. NVDEC, nvJPEG and GPU kernels decode them on the device. A 2-second clip of a 2-hour video costs a byte range from the keyframe before it to its last frame. |
-| **No Python multiprocessing** | There are no worker processes and no pickling. Decode, augmentation and batching run in Rust, CUDA and Triton, and Python runs only where you ask for it, in `.map` and `.python`. |
+| **No Python multiprocessing** | There are no worker processes and no pickling. Decode, augmentation and batching run in Rust, CUDA and Triton, and Python runs only where you ask for it, in `.map` and `forebay.Python`. |
 | **Fast augmentation you can extend** | The built-in augmentations are Triton kernels over whole batches, shipped precompiled. [`Pipeline.kernel`][forebay.Pipeline.kernel] runs your own Triton kernels as pipeline stages, scheduled like the built-ins and with no Python per sample ([Custom kernels](guides/kernels.md)). |
 
 ## How fast

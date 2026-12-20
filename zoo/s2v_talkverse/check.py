@@ -69,7 +69,7 @@ class Forced:
 # (one decoder session: a 145-frame 720p clip is ~400 MB of VRAM, and the check runs on small GPUs too)
 pipe = L.pipeline(os.path.join(root, "forebay"), repo, batch=1, seed=0, decode=forebay.VideoDecode.NVDEC,
                   tuning=forebay.Tuning(video=forebay.tuning.Video(sessions=1)))
-frames = {int(x["_row"]): int(x["frames"]) for x in pipe.plan.source.sql("SELECT _row, frames FROM labels")}
+frames = {int(x["_row"]): int(x["frames"]) for x in pipe.plan.dataset.sql("SELECT _row, frames FROM labels")}
 if primed_dir is not None:
     from forebay.priming import prime_for, primed_pipeline
 

@@ -12,7 +12,7 @@ every zoo entry whose data is present. `capture` runs each case in a fresh proce
 (the build under test) and writes `DIR/<case>.jsonl`:
 
 - a header: the case, its group, the build, a hash of the case's definition, each epoch's step count, the planned
-  rows of the first steps (`plan_view`) and the identity of the case's data (`forebay._resume.data_identity`);
+  rows of the first steps (`Plan.view`) and the identity of the case's data (`forebay._resume.data_identity`);
 - one line per delivered step, for the first `--steps` steps of epochs 0 and 1 (every step of the epochs a case
   names, for the cases whose epochs are short), then for a resume: a pipeline built afresh loads the state saved
   halfway through epoch 0 and delivers the rest of those steps. A line holds the step and, per batch entry, its
@@ -216,7 +216,7 @@ def _conformance(name: str, device: str) -> Build:
         ds, make, _, batch = tc.EXECUTORS[name]
         plan = forebay.Plan(forebay.Dataset(conformance_dataset(p.fixtures / "conformance", ds)),
                             global_batch_size=batch * world, seed=3, last=forebay.Last.PARTIAL, world_size=world,
-                            rank=rank)
+                            rank=rank, units=tc.UNITS.get(name, forebay.Rows()))
         pipe = make(plan)
         return pipe.to_numpy() if device == "cpu" else pipe.to_torch("cuda:0")
 
@@ -278,10 +278,10 @@ def _window(joined: bool) -> Build:
         d = _made(p.fixtures / "probe-window", _window_data)
         plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=4 * world, seed=0, world_size=world,
                             rank=rank, window=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1))
-        pipe = forebay.Pipeline(plan).image()
+        sources: list[Any] = [forebay.Image()]
         if joined:
-            pipe = pipe.tensor("mask", forebay.DType.UINT8, (256 * 1024,))
-        return pipe.transform(forebay.Resize((16, 16))).to_numpy()
+            sources.append(forebay.Tensor("mask", dtype=forebay.DType.UINT8, shape=(256 * 1024,)))
+        return forebay.Pipeline(plan, *sources).transform(forebay.Resize((16, 16))).to_numpy()
 
     return build
 
@@ -312,9 +312,9 @@ def _packed(seed: int) -> Build:
 
         d = _made(p.fixtures / "probe-packed", _packed_data)
         plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=world, seed=seed, world_size=world,
-                            rank=rank, last=forebay.Last.PARTIAL, shuffle=forebay.Blocks(1, 2))
-        return (forebay.Pipeline(plan).tokens(9, packing=forebay.DocumentPacking(pad_id=99), loss_mask=True)
-                .to_numpy())
+                            rank=rank, last=forebay.Last.PARTIAL, shuffle=forebay.Blocks(1, 2),
+                            units=forebay.TokenWindows(9, packing=forebay.DocumentPacking(pad_id=99)))
+        return forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
 
     return build
 
@@ -346,9 +346,10 @@ def _audio_budget(p: Paths, world: int, rank: int) -> Any:
     import forebay
 
     d = _made(p.fixtures / "probe-audio", _audio_data)
-    plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=12, seed=1, world_size=world, rank=rank)
-    return (forebay.Pipeline(plan).audio(rate=8000, max_seconds=0.25,
-                                         budget=forebay.Budget(seconds=0.5, flush_epochs=True)).to_numpy())
+    plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=12, seed=1, world_size=world, rank=rank,
+                        units=forebay.Spans(max_seconds=0.25), batching=forebay.Budget(seconds=0.5),
+                        last=forebay.Last.PARTIAL)
+    return forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()
 
 
 def _audio_rank(rank: int) -> Build:
@@ -379,7 +380,7 @@ def _resume_ranks(p: Paths, world: int, rank: int) -> Any:
     # (a global batch of 8 whatever the world size: one rank's state loads onto two ranks of 4)
     d = _made(p.fixtures / "probe-noise", _noise_data)
     plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=8, seed=0, world_size=world, rank=rank)
-    return (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    return (forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
             .to_numpy())
 
 
@@ -431,7 +432,7 @@ ZOO: dict[str, Callable[[Any, list[str]], Any]] = {
     "medical_monai": lambda L, a: L.pipeline(os.path.join(a[1], "spleen8-thr"), batch=8),
     "video_multiview": lambda L, a: L.pipeline(a[1], 2),
     "faces_star": lambda L, a: L.pipeline(a[0], a[1], batch=8, frames=8, size=256),
-    "lerobot_pusht": lambda L, a: L.pipeline(a[1], __import__("reference").load(a[0]), batch=64),
+    "lerobot_pusht": lambda L, a: L.pipeline(a[1], batch=64),
     "s2v_talkverse": lambda L, a: _s2v(L, a),
     "asr_lhotse": lambda L, a: _asr(L, a),
     "av2_cbgs": lambda L, a: _av2(L, a),
@@ -457,7 +458,7 @@ def _metric_learning(uri: str) -> Any:
     plan = forebay.Plan(forebay.Dataset(uri), global_batch_size=256, seed=0, weights=forebay.Balance("label"),
                         rule=forebay.PerBatch("label", k=4), epoch_size=10**7,
                         window=forebay.StorageWindow(reuse=8, pool_mb=256, block_mb=16))
-    return (forebay.Pipeline(plan).image()
+    return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std)))
 
 
@@ -480,8 +481,8 @@ def _asr(L: Any, a: list[str]) -> Any:
     import reference
 
     # (Lhotse's duration bins of the dataset's durations, as check.py takes them)
-    d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(a[0]), global_batch_size=1)).audio().attributes()
-                   .values["duration"])
+    d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(a[0]), global_batch_size=1), forebay.Audio())
+                   .attributes().values["duration"])
     return L.pipeline(a[0], reference.edges(d, 10), 200.0)
 
 
@@ -661,7 +662,7 @@ def _exact_view(rec: dict[str, Any]) -> dict[str, Any]:
 
 def _preview(pipe: Any, first: int, steps: int) -> dict[str, Any]:
     try:
-        view = pipe.plan_view(steps=steps, start=first)
+        view = pipe.plan.view(steps=steps, start=first)
     except Exception as e:  # noqa: BLE001 (a pipeline without a preview: recorded as such)
         return {"error": f"{type(e).__name__}: {e}"[:300]}
     s = view.samples
@@ -677,7 +678,7 @@ def _counts(pipe: Any, epochs: Sequence[int]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for e in epochs:
         try:
-            out[str(e)] = list(pipe.epoch_bounds(e))
+            out[str(e)] = list(pipe.plan.epoch_bounds(e))
         except Exception as ex:  # noqa: BLE001 (a pipeline without epoch bounds)
             out[str(e)] = f"{type(ex).__name__}: {ex}"[:200]
     return out
@@ -687,7 +688,7 @@ def _data_identity(pipe: Any) -> dict[str, Any]:
     from forebay import _resume
 
     plan = pipe.plan
-    src = plan.source
+    src = plan.dataset
     uri = getattr(src, "uri", None) or getattr(src, "path", None)
     try:
         ident = _resume.data_identity(plan)

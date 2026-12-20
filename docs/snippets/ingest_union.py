@@ -19,10 +19,8 @@ plan = forebay.Plan(
     weights=forebay.Mixture("dataset", proportion={"cats": 0.75, "dogs": 0.25}),
 )
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("dataset"))
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
-    .fields("dataset")
     .to_numpy(0)
 )
 for step, batch in pipe:

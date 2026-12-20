@@ -9,10 +9,11 @@ scale sigma 0.1, shift sigma 0.05) @ GetCropMatrix (the tsv's centre and scale x
 bit-exact fast labels, `OLPCR_FAST_LABELS=1`, one OpenCV thread per worker).
 
 Data: WFLW images ingested as is (`forebay.tools.ingest_images`, 6,551 rows); `prepare.py`
-turns RwSa's train.tsv into 7,500 face units (image row, crop box, landmarks).
+turns RwSa's train.tsv into 7,500 faces (image row, crop box, landmarks) and `prepare.py --faces` writes them
+as the dataset's region set `faces` (a new manifest version; the images untouched).
 
-forebay (forebay_loader.py): one-frame image clips with the face box as the unit
-(`.image(clips=forebay.Clips(1, forebay.ClipUnits(...)))`: only the box is decoded), a `.map` putting the
+forebay (forebay_loader.py): one sample per face, `forebay.Plan(units=forebay.Rows(within="faces",
+crop="box"))` + `forebay.Image()` (only the box is decoded), a `.map` putting the
 landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`), then
 `.transform(HFlip(0.5, pairs=FLIP_WFLW), RandomAffine(18, scale=0.1, translate=(0.05, 0.05),
 dist=forebay.Dist.NORMAL), RandomGrayscale(0.2), RandomGamma(((0.25, 1), (1, 4)), 0.2), BoxBlur((0, 12.8),
@@ -37,7 +38,7 @@ Gaps found:
 - FIXED: pixel-index landmarks (`points_index`: 1 px off on flips as continuous points; the faces
   entry had it), heatmaps (`Pipeline.heatmaps`, one Triton kernel, RwSa-exact with `snap`),
   BoxBlur, RandomNoise, RandomGamma with ranges, Occlude with fractional / centred boxes and a
-  constant fill, Normalize(bgr=), image clips deliver `batch["unit"]`.
+  constant fill, Normalize(bgr=), face regions deliver `batch["unit"]`.
 - NOT DONE (by choice): edge maps. Contour heatmaps stretch each landmark along its face part
   (straight segments; RwSa fits splines): cosine 0.80 to RwSa's edge maps.
 - OPEN: texture op order (RwSa: occlusion, blur, gamma, noise, grayscale in uint8; forebay:

@@ -69,15 +69,10 @@ def pipeline(
     seed: int = 0,
     mosaic: bool = True,
 ) -> forebay.Pipeline:
-    p = (
-        forebay.Pipeline(
-            forebay.Plan(
-                forebay.Dataset(uri), global_batch_size=batch, seed=seed
-            )
-        )
-        .image()
-        .transform(forebay.ResizeShortestEdge(S, max_size=S, divisibility=S))
-    )
+    p = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed),
+        forebay.Image(),
+    ).transform(forebay.ResizeShortestEdge(S, max_size=S, divisibility=S))
     bx = Boxes(uri, lvis_json)
     bx.src = forebay.source_rows(p)
     p = p.map(bx)

@@ -28,7 +28,7 @@ parameters:
 
 `PER_EPOCH` oversamples a rare class without adding augmentation noise to its repeats. `PER_ROW` gives each row
 a fixed augmentation, as an augmented copy of the dataset made once would, without storing one. The rule covers
-the lanes' crops and flips, video clip starts and every built-in stage. Ops that combine samples, such as mixup,
+the sources' crops and flips, video clip starts and every built-in stage. Ops that combine samples, such as mixup,
 CutMix and mosaic, pair each sample with others in its batch, so their outputs differ between repeats. Exact
 repeats also let the video decoded pool keep the clips needed soonest
 ([Reuse](reuse.md#decoded-pools-one-decode-several-uses)).
@@ -55,7 +55,7 @@ Do not draw from `torch.rand`, `numpy.random` or `random` in a `.map`: those gen
 batch, so a resume, a different thread or `item_at` draws something else. A torchvision random transform applied
 to a whole batch has a second problem: it draws one set of parameters for every sample of the batch.
 
-In a `.python` function, the sample's key is `sample["draw"]`. In a [Triton kernel](../guides/kernels.md), the
+In a `forebay.Python` function, the sample's key is `sample["draw"]`. In a [Triton kernel](../guides/kernels.md), the
 keys arrive through `forebay.kernel.DRAWS`, and `forebay.kernels.rand.uniform(draw, op, k)` gives the same values
 as `forebay.random.uniform`. The built-in stages use op ids below 256 and `Random` uses ids from 65,536 up, so
 ids 256 to 65,535 are free for draws of your own.
@@ -83,11 +83,11 @@ the same draws on a second run: True
 
 An object that keeps its own generator, such as an Albumentations `Compose`, is reseeded for every sample, so
 threads must not share one: build one per worker thread with
-[`.python(worker_init=)`][forebay.Pipeline.python], and `fn` receives its thread's object.
+[`forebay.Python(worker_init=)`][forebay.Python], and `fn` receives its thread's object.
 
 `seeded()` seeds torch's generators (the CPU's, and every CUDA device's once CUDA is initialised), `numpy.random`'s
 and `random`'s from the sample's key, and restores them when the block ends. The global generators are shared by
-every thread, so the block holds a process-wide lock: on `.python`'s worker threads, seeded blocks run one at a
+every thread, so the block holds a process-wide lock: on `forebay.Python`'s worker threads, seeded blocks run one at a
 time while the rest of each sample's work runs in parallel. Code that keeps its own generator, or draws its
 parameters from `Random` and calls deterministic functions, needs no lock.
 

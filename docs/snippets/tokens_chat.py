@@ -54,14 +54,13 @@ indexed = forebay.index.tokenize(
     tokenizer,
     column=forebay.index.Chat("messages", template),
 )
-plan = forebay.Plan(indexed.dataset, global_batch_size=4, seed=0)
-pipe = (
-    forebay.Pipeline(plan)
-    .tokens(
-        seq_len=64, packing=forebay.DocumentPacking(pad_id=0), loss_mask=True
-    )
-    .to_numpy()
+plan = forebay.Plan(
+    indexed.dataset,
+    global_batch_size=4,
+    seed=0,
+    units=forebay.TokenWindows(64, packing=forebay.DocumentPacking(pad_id=0)),
 )
+pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
 pipe.check()
 step, batch = next(iter(pipe))
 targets, mask = batch["tokens"][:, 1:], batch["loss_mask"]
@@ -84,14 +83,13 @@ indexed = forebay.index.from_loader(
     rendered,
     {"input_ids": writer.Tokens(), "assistant_masks": writer.LossMask()},
 )
-plan = forebay.Plan(indexed.dataset, global_batch_size=4, seed=0)
-pipe = (
-    forebay.Pipeline(plan)
-    .tokens(
-        seq_len=64, packing=forebay.DocumentPacking(pad_id=0), loss_mask=True
-    )
-    .to_numpy()
+plan = forebay.Plan(
+    indexed.dataset,
+    global_batch_size=4,
+    seed=0,
+    units=forebay.TokenWindows(64, packing=forebay.DocumentPacking(pad_id=0)),
 )
+pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
 step, again = next(iter(pipe))
 same_targets = bool(np.array_equal(again["loss_mask"], mask))
 assert same_targets

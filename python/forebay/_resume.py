@@ -108,12 +108,12 @@ def _dataset_identity(plan: Plan) -> str:
     from forebay.annotations import _fingerprint
     from forebay.tools import _manifest as M
 
-    uri = getattr(plan.source, "uri", None)
+    uri = getattr(plan.dataset, "uri", None)
     if isinstance(uri, str):
         try:
-            recorded = M.read_meta(M.manifest_path(uri.rstrip("/") + "/_forebay", getattr(plan.source, "endpoint",
+            recorded = M.read_meta(M.manifest_path(uri.rstrip("/") + "/_forebay", getattr(plan.dataset, "endpoint",
                                                                                           None)),
-                                   getattr(plan.source, "endpoint", None)).get("row_keys")
+                                   getattr(plan.dataset, "endpoint", None)).get("row_keys")
         except (FileNotFoundError, OSError, ValueError):
             recorded = None
         if recorded:
@@ -124,9 +124,9 @@ def _dataset_identity(plan: Plan) -> str:
         if data is not None:
             return f"data:{data}"
     try:
-        keys = row_keys(plan.source)
+        keys = row_keys(plan.dataset)
     except Exception:  # noqa: BLE001 (a source without keys: its row count, at least)
-        return f"rows:{len(getattr(plan.source, 'rows', ()) or ())}:{type(plan.source).__name__}"
+        return f"rows:{len(getattr(plan.dataset, 'rows', ()) or ())}:{type(plan.dataset).__name__}"
     return f"{len(keys)} rows, keys {_fingerprint(keys)}"
 
 
@@ -182,7 +182,7 @@ def _sampling_identity(plan: Plan) -> str | None:
     from forebay.annotations import attributes
 
     try:
-        attrs = attributes(plan.source)
+        attrs = attributes(plan.dataset)
     except (FileNotFoundError, KeyError):  # (no attribute table: the sampling reads only the manifest's labels)
         return None
     h = hashlib.sha256()
@@ -218,7 +218,7 @@ def data_identity(plan: Plan) -> str | None:
     from forebay.options import SourceKind
     from forebay.tools import _manifest as M
 
-    src = plan.source
+    src = plan.dataset
     if not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):
         return None
     ep = src.endpoint
@@ -250,7 +250,7 @@ def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str
 
     values: dict[str, Any] = {}
     for f in dataclasses.fields(plan):
-        if f.name in ("source", "world_size", "rank"):
+        if f.name in ("dataset", "world_size", "rank"):
             continue
         v = getattr(plan, f.name)
         if f.name == "rows" and v is not None:  # (Arrow, NumPy or list: the same membership, the same fingerprint)

@@ -12,7 +12,7 @@ name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same key in two
 into the shards, so any lane reads them with ranged reads (local, s3:// or http(s):// once ROOT is
 uploaded or served as is; the object paths are rebased onto the dataset URI):
 - image members (--image-ext) -> blob column `image` (the image lane's), other binary members ->
-  a blob column per extension (e.g. `npy`, `seg.png`), readable by .python(columns=...) / tensors;
+  a blob column per extension (e.g. `npy`, `seg.png`), readable by forebay.Bytes / forebay.Python / forebay.Tensor;
 - `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members
   (--text-ext) -> string scalar columns named by extension; `key` = the sample key, `shard` = its shard and
   `source` = `<shard>#<key>`, unique across the dataset.

@@ -8,10 +8,10 @@ One draw per sample, applied consistently to every target column by its role (`f
 - points `[B, N, 2]` / boxes `[B, N, 4]` (x, y in source pixels; pixel `i` spans `[i, i + 1)`): mapped.
 
 ```python
-pipe = (forebay.Pipeline(plan).image(column="img1", ...).image(column="img2", ...)
-        .tensor("flow", "float32", (436, 1024, 2))
+pipe = (forebay.Pipeline(plan, forebay.Image("img1"), forebay.Image("img2"),
+                         forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1"))
         .transform(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), forebay.HFlip(0.5), forebay.VFlip(0.1),
-                   columns=["img1", "img2"], targets={"flow": forebay.Role.VECTOR_FIELD}))
+                   columns=["img1", "img2"]))
 ```
 
 Draws are a pure function of (the sample's draw key, op), and the draw key holds the plan seed and the

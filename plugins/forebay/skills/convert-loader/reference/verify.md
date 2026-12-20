@@ -92,7 +92,7 @@ real: a real one keeps failing, and its distance stays put as `n` grows while th
 
 ## 4. Shapes, dtypes, devices, keys
 
-Assert what the training loop reads: `batch["image"]` shape, dtype (`uint8` from the lane, `float32` after
+Assert what the training loop reads: `batch["image"]` shape, dtype (`uint8` from the source, `float32` after
 `.transform(... Normalize)`), device, and `batch["label"]` as `int64`. The batch is a dict: if the training loop
 unpacks a tuple, change the loop.
 

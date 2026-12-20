@@ -59,9 +59,9 @@ explains how a replaced dataset's earlier versions are kept and removed.
 
 ## How the batch is made
 
-The [plan][forebay.Plan] chooses 64 rows per step in a seeded order. The
-[image lane][forebay.Pipeline.image] takes a random crop of each image, resizes it to 224 × 224 pixels
-and can flip it horizontally. [`Normalize`][forebay.Normalize] converts the RGB channels to normalized
+The [plan][forebay.Plan] chooses 64 rows per step in a seeded order: each sample is one row. The
+[`Image`][forebay.Image] source reads the image column of each of those rows, and the transforms take a random
+crop of each image, resize it to 224 × 224 pixels and can flip it horizontally. [`Normalize`][forebay.Normalize] converts the RGB channels to normalized
 floating-point values. In the first batch, `images[0]` has shape `(3, 224, 224)`, `labels[0]` is its
 class code, and `batch["row"][0]` identifies the source row.
 

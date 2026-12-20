@@ -27,11 +27,11 @@ file, as they would be in a shard on S3, and each order plans the same 8 steps o
 
 ```text
 plan                  reads  MB read
-forebay.Shuffle.GLOBAL       162     2.07
-forebay.Runs(8)               30     1.54
-forebay.Blocks(16, 4)         14     1.54
-forebay.Shuffle.NONE           8     1.54
-forebay.StorageWindow(reuse=2)        1     1.54
+forebay.Shuffle.GLOBAL    162     2.07
+forebay.Runs(8)          30     1.54
+forebay.Blocks(16, 4)     14     1.54
+forebay.Shuffle.NONE      8     1.54
+forebay.StorageWindow(reuse=2)      1     1.54
 ```
 
 The global order touches 256 scattered images. The read scheduler merges ranges of one file at most 16 KiB
@@ -57,9 +57,9 @@ batch; wide-window blocks keep most of them:
 ```
 
 ```text
-forebay.Shuffle.GLOBAL  classes per batch: [4, 4, 4, 4, 4, 4, 4, 4]
-forebay.Runs(8)         classes per batch: [3, 3, 3, 2, 3, 3, 3, 3]
-forebay.Blocks(4, 16)   classes per batch: [4, 4, 3, 3, 4, 4, 4, 4]
+forebay.Shuffle.GLOBAL classes per batch: [4, 4, 4, 4, 4, 4, 4, 4]
+forebay.Runs(8)    classes per batch: [3, 3, 3, 2, 3, 3, 3, 3]
+forebay.Blocks(4, 16) classes per batch: [4, 4, 3, 3, 4, 4, 4, 4]
 ```
 
 [`Pipeline.tradeoffs()`][forebay.Pipeline.tradeoffs] runs this comparison for you. It plans a set of

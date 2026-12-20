@@ -5,14 +5,18 @@ import torch
 import forebay
 
 ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
-plan = forebay.Plan(ds, global_batch_size=4, seed=0)
+plan = forebay.Plan(
+    ds,
+    global_batch_size=4,
+    seed=0,
+    units=forebay.Clips(frames=8, align=forebay.Align.KEYFRAME),
+)
 
 
 def batches(decode: forebay.VideoDecode) -> list[torch.Tensor]:
     """Copies of the first 4 batches of clips, decoded with `decode`."""
     pipe = (
-        forebay.Pipeline(plan)
-        .video(frames=8, decode=decode, align=forebay.Align.KEYFRAME)
+        forebay.Pipeline(plan, forebay.Video(decode=decode))
         .transform(forebay.Resize((64, 64)))
         .to_torch("cuda:0")
     )

@@ -39,11 +39,9 @@ forebay.index.tokenize(
 plan = forebay.Plan(
     forebay.Dataset("data/prefs-tok"), global_batch_size=4, seed=0
 )
-pipe = (
-    forebay.Pipeline(plan)
-    .fields(*forebay.index.Preference.COLUMNS)
-    .to_torch("cpu")
-)
+pipe = forebay.Pipeline(
+    plan, forebay.Fields(*forebay.index.Preference.COLUMNS)
+).to_torch("cpu")
 for step, batch in pipe.epoch(0):
     inputs = dpo_inputs(batch, pad_id=tokenizer.pad_token_id)
 

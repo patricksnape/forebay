@@ -2,21 +2,21 @@
 
 A forebay plan is a function of its arguments and the step, and every random draw comes from the seed and the
 sample ([The model](../concepts/model.md#the-plan-is-a-function)). So the whole run is known before it starts:
-which rows each step reads, how each sample will be cropped and augmented, and what the lanes will hold. You can
+which rows each step reads, how each sample will be cropped and augmented, and what the pipeline will hold. You can
 ask about any of it, at any step, before the first one runs. None of these calls trains or reads more than the
 manifest and media indexes, except `item_at` and `batch_at`, which make the one batch you ask for.
 
 | question | call | what it reads |
 |---|---|---|
 | Can the data meet the plan? | [`Pipeline.check`][forebay.Pipeline.check] | the manifest |
-| What will each step read: labels, repeats, requests, bytes? | [`Pipeline.plan_view`][forebay.Pipeline.plan_view] | the manifest (video: and the media indexes) |
+| What will each step read: labels, repeats, requests, bytes? | [`Plan.view`][forebay.Plan.view] | the manifest (video: and the media indexes) |
 | What would another shuffle or window cost? | [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] | the manifest |
 | How much host, pinned and GPU memory will it hold, and is that more than the machine has? | [`Pipeline.resources`][forebay.Pipeline.resources] | the manifest |
 | Where will a given row be delivered? | [`Pipeline.positions_of`][forebay.Pipeline.positions_of] | nothing |
 | What will that sample look like there? | [`Pipeline.item_at`][forebay.Pipeline.item_at] | its batch |
 | What exactly was the batch at step `s`? | [`Pipeline.batch_at`][forebay.Pipeline.batch_at] | that batch |
 
-One pipeline, all of them:
+One plan and its pipeline, all of them:
 
 ```python
 --8<-- "snippets/before_training.py"
@@ -41,7 +41,7 @@ This is the toy data on a workstation with an RTX 2060 SUPER.
   on any machine, without replaying the run up to it.
 - **Size a container before the job queues.** `resources()` says which allocation takes the memory and which
   setting shrinks it, against what the machine has free.
-- **Compare sampling plans by their numbers.** `plan_view` and `tradeoffs` show class balance, repeats, requests
+- **Compare sampling plans by their numbers.** `plan.view` and `tradeoffs` show class balance, repeats, requests
   per sample and their cost for each candidate, before any of them reads a byte.
 - **Decide what repeats look like.** `Plan(draws=)` chooses whether a row's repeats are augmented afresh,
   exact within an epoch, or exact in every epoch ([Which uses look the same](../concepts/randomness.md#which-uses-look-the-same)).
@@ -56,9 +56,9 @@ without replaying the run. The example stands a batch's brightness in for its lo
 ```
 
 ```text
-step 6 loss 129.1 rebuilt: 129.1
-brightest sample: row 250 ['owl', '058.jpg'] flipped: True
-planned rows match: True bytes read: 386668
+step 9 loss 130.2 rebuilt: 130.2
+brightest sample: row 251 ['owl', '059.jpg'] flipped: False
+planned rows match: True bytes read: 382930
 ```
 
 1. `batch_at(step)` rebuilds the batch exactly as training received it: the same rows, and the same crops, flips
@@ -66,7 +66,7 @@ planned rows match: True bytes read: 386668
    before the spike to reproduce the loss.
 2. `batch["row"]` names each sample's dataset row, and `forebay.row_keys` maps a row to the file or URL it was
    indexed from. The batch also carries each sample's draws (`crop`, `flip`), so a bad crop shows as one.
-3. `plan_view(steps=1, start=step)` shows what the plan read for that step, from the manifest alone: its rows, and
+3. `plan.view(steps=1, start=step)` shows what the plan read for that step, from the manifest alone: its rows, and
    their bytes and requests. A spike from a slow or failing read shows in `batch["failures"]` and `explain()`.
 
 The toy data has no real losses; in a run, log the step next to the loss and keep the seed and the pipeline's
@@ -99,8 +99,8 @@ A sample is the same wherever you ask for it, with three exceptions:
   are made in turn until one holds the position.
 - **CPU and GPU decoding.** Pixels can differ slightly between them, so ask the pipeline that trains, with its
   output call.
-- **User randomness.** A `.map` or `.python` function that draws its own random numbers is outside the rule unless
+- **User randomness.** A `.map` or `forebay.Python` function that draws its own random numbers is outside the rule unless
   it draws them from the batch's `draw` keys.
 
-`item_at` and `batch_at` start the lanes for one batch, which costs a lane start-up. To look at many consecutive
+`item_at` and `batch_at` start the sources for one batch, which costs a start-up. To look at many consecutive
 steps, iterate `Pipeline.steps(start_step=)`.

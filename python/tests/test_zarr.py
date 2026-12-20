@@ -52,8 +52,8 @@ def _codecs() -> dict[str, Any]:
 
 def _pipe(ds: forebay.Dataset, batch: int = 8, pool_mb: int = 0, **plan: Any) -> forebay.Pipeline:
     tuning = forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb)) if pool_mb else None
-    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=batch, seed=0, **plan)).windows().fields(
-        "time", "lat", "lon")
+    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=batch, seed=0, **plan), forebay.Tensor("t2m"),
+                         forebay.Fields("time", "lat", "lon"))
     return p.to_numpy(tuning=tuning)
 
 
@@ -165,9 +165,9 @@ def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
     chunk.write_bytes(b"\0" * chunk.stat().st_size)  # (its windows are replaced whole)
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0)
-    cpu = list(forebay.Pipeline(plan).windows().to_numpy().epoch(0))
+    cpu = list(forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy().epoch(0))
     tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb))
-    gpu = list(forebay.Pipeline(plan).windows().to_torch("cuda:0", tuning=tuning).epoch(0))
+    gpu = list(forebay.Pipeline(plan, forebay.Tensor("t2m")).to_torch("cuda:0", tuning=tuning).epoch(0))
     assert len(gpu) == len(cpu)
     for (_, x), (_, y) in zip(cpu, gpu):
         assert y["t2m"].is_cuda and y["t2m"].dtype.itemsize == 4

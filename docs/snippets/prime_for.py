@@ -3,9 +3,9 @@ import forebay
 # The pipeline from "Your first pipeline", reading the indexed JPEGs in place.
 pipe = (
     forebay.Pipeline(
-        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0),
+        forebay.Image(),
     )
-    .image()
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     .to_torch("cuda:0")
 )
@@ -26,12 +26,12 @@ print(
     f"source {report.source_bytes / 1e6:.1f} MB -> primed {report.out_bytes / 1e6:.1f} MB"
 )
 
-# The GET requests and MB that one epoch (4 steps of 64) issues, as the lane
-# would read it.
+# The GET requests and MB that one epoch (4 steps of 64) issues, as the
+# pipeline would read it.
 sql = "SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps"
 fast = report.pipeline
 for name, p in (("in place", pipe), ("primed", fast)):
-    (row,) = p.plan_view(steps=4).sql(sql)
+    (row,) = p.view(steps=4).sql(sql)
     print(f"{name:9} {row['gets']:5.0f} GETs {row['mb']:5.2f} MB")
 
 # report.pipeline is the same pipeline reading the primed dataset.

@@ -123,6 +123,21 @@ def make_data(data: Path, images: Path) -> None:
                 yield {"latent": list(rng.standard_normal((group, 4, 64, 64), np.float32).astype(np.float16))}
 
         writer.write(str(data / "tensor-raw"), schema, raw(), group_rows=group)
+    if not (data / "tensor-offsets" / "_forebay").exists():
+        # (tensor-raw's latents with a float32 (7,) action per row, in a column named "offsets" (the batch key the
+        # gate's schedule records), and an episode of 128 rows)
+        schema = {"latent": writer.Tensor(forebay.DType.FLOAT16, (4, 64, 64)), "offsets": writer.List(np.float32),
+                  "episode": np.int64}
+        actions = np.random.default_rng(5).standard_normal((rows, 7)).astype(np.float32)
+
+        def acted() -> Iterator[dict[str, Any]]:
+            for g in range(rows // group):
+                rng = np.random.default_rng(g)
+                yield {"latent": list(rng.standard_normal((group, 4, 64, 64), np.float32).astype(np.float16)),
+                       "offsets": actions[g * group:(g + 1) * group].tolist(),
+                       "episode": (np.arange(g * group, (g + 1) * group) // 128).tolist()}
+
+        writer.write(str(data / "tensor-offsets"), schema, acted(), group_rows=group)
     if not (data / "tensor-fbzc" / "_forebay").exists():
         # (smooth float16 fields of 4 x 64 x 64, quantised: compress about 3x with the byte-shuffle filter)
         schema = {"latent": writer.Tensor(forebay.DType.FLOAT16, (4, 64, 64), forebay.Codec.FBZC)}
@@ -417,7 +432,7 @@ def _make_optional(data: Path, images: Path) -> None:
 #
 # Each workload's pipeline is a function of its own: its source's hash is part of the reference's fingerprint, so a
 # changed workload refuses comparison with numbers measured before the change. Every workload runs on the baseline
-# build too: use only API that the baseline (2723510) has.
+# build too: use only API that the baseline has.
 
 #: A workload's pipeline from its name, the data directory and the two token corpora.
 Builder = Callable[[str, Path, Path, Path], Any]
@@ -438,16 +453,18 @@ def _tokens(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     # (docs/guides/language-models.md's table: Shuffle.GLOBAL, seq_len 2048, batches of 32, int64 on the host)
-    plan = forebay.Plan(forebay.Dataset(str(tokens / "megatron")), global_batch_size=32, seed=0)
-    return forebay.Pipeline(plan).tokens(seq_len=2048).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(str(tokens / "megatron")), global_batch_size=32, seed=0,
+                        units=forebay.TokenWindows(2048))
+    return forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
 
 
 @_workload("tokens-packed")
 def _tokens_packed(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
-    plan = forebay.Plan(forebay.Dataset(str(tokens_small / "megatron")), global_batch_size=32, seed=0)
-    return forebay.Pipeline(plan).tokens(seq_len=1023, packing=forebay.DocumentPacking()).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(str(tokens_small / "megatron")), global_batch_size=32, seed=0,
+                        units=forebay.TokenWindows(1023, packing=forebay.DocumentPacking()))
+    return forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
 
 
 @_workload("tensor-raw", "tensor-fbzc")
@@ -455,7 +472,8 @@ def _tensor(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     plan = forebay.Plan(forebay.Dataset(str(data / name)), global_batch_size=256, seed=0)
-    return forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64)).to_torch("cuda:0")
+    return forebay.Pipeline(plan, forebay.Tensor("latent", dtype=forebay.DType.FLOAT16, shape=(4, 64, 64))).to_torch(
+        "cuda:0")
 
 
 @_workload("fields")
@@ -463,7 +481,7 @@ def _fields(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     plan = forebay.Plan(forebay.Dataset(str(data / "fields")), global_batch_size=8192, seed=0)
-    return forebay.Pipeline(plan).fields("uid", "label", "weight", "flag").to_numpy()
+    return forebay.Pipeline(plan, forebay.Fields("uid", "label", "weight", "flag")).to_numpy()
 
 
 @_workload("fields-lists")
@@ -472,7 +490,7 @@ def _fields_lists(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
 
     # (a list field beside a scalar one, fields alone)
     plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=8192, seed=0)
-    return forebay.Pipeline(plan).fields("uid", "hist").to_numpy()
+    return forebay.Pipeline(plan, forebay.Fields("uid", "hist")).to_numpy()
 
 
 @_workload("tensor-lists")
@@ -481,7 +499,8 @@ def _tensor_lists(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
 
     # (a list field placed by the tensor lane beside its tensor, on the GPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "lists")), global_batch_size=4096, seed=0)
-    return forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (16,)).fields("uid", "hist").to_torch("cuda:0")
+    return forebay.Pipeline(plan, forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(16,)),
+                            forebay.Fields("uid", "hist")).to_torch("cuda:0")
 
 
 @_workload("audio-budget", "audio-replace")
@@ -492,9 +511,10 @@ def _audio(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     # same plan over clips of which every 50th does not decode, each replaced, whole, in its batch, and a batch of
     # one failed clip delivered)
     ds = "audio" if name == "audio-budget" else "audio-replace"
-    plan = forebay.Plan(forebay.Dataset(str(data / ds / "ds")), global_batch_size=64, seed=0)
-    pipe = forebay.Pipeline(plan).audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6),
-                                        budget=forebay.Budget(seconds=60, flush_epochs=True))
+    plan = forebay.Plan(forebay.Dataset(str(data / ds / "ds")), global_batch_size=64, seed=0,
+                        units=forebay.Spans(max_seconds=8.0), batching=forebay.Budget(seconds=60, buckets=(2, 4, 6)),
+                        last=forebay.Last.PARTIAL)
+    pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000))
     if name == "audio-replace":
         return pipe.to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER)
     return pipe.to_torch("cuda:0")
@@ -507,8 +527,10 @@ def _patches(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     # (64^3 patches of 128^3 volumes, MONAI-style; patches-replace: the patches of every 8th volume fail, each
     # replaced, whole, in its batch)
     forebay._forebay.inject_failures(decode_rows=list(range(3, 32, 8)) if name == "patches-replace" else [])
-    plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0)
-    return (forebay.Pipeline(plan).patches(size=(64, 64, 64), samples=4)
+    plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0,
+                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", 0.5)))
+    return (forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
+                             forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))
             .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 
 
@@ -518,9 +540,8 @@ def _image_tensor(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
 
     # (the join of two lanes over one plan: images beside a tensor column)
     plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image()
-            .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-            .tensor("t", forebay.DType.FLOAT32, (16,)).to_torch("cuda:0"))
+    return (forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(16,)))
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch("cuda:0"))
 
 
 @_workload("zarr")
@@ -529,7 +550,7 @@ def _zarr(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (overlapping windows of a Zarr v3 array, the decoded pool at 256 MiB)
     plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "windows")), global_batch_size=32, seed=0)
-    return forebay.Pipeline(plan).windows().to_numpy(
+    return forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy(
         tuning=forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256)))
 
 
@@ -539,8 +560,8 @@ def _vlm(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (conversations with images: the image_tiles decoder beside the list fields, on the GPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "vlm" / "ds")), global_batch_size=8, seed=0)
-    return (forebay.Pipeline(plan).lane(forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES))
-            .fields(*forebay.index.Chat.COLUMNS).to_torch("cuda:0"))
+    return forebay.Pipeline(plan, forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles()),
+                            forebay.Fields(*forebay.index.Chat.COLUMNS)).to_torch("cuda:0")
 
 
 @_workload("npy")
@@ -549,8 +570,7 @@ def _npy(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (ragged float32 arrays through the npy decoder, beside a scalar field, on the GPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "npy-rows")), global_batch_size=256, seed=0)
-    dec = forebay.Decoder("npy", column="emb")
-    return forebay.Pipeline(plan).lane(dec).fields("label").to_torch("cuda:0")
+    return forebay.Pipeline(plan, forebay.Tensor("emb"), forebay.Fields("label")).to_torch("cuda:0")
 
 
 @_workload("pointcloud")
@@ -559,8 +579,8 @@ def _pointcloud(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (ragged points and intensities through the pointcloud decoder, beside a scalar field, on the GPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "pointcloud")), global_batch_size=32, seed=0)
-    dec = forebay.Decoder("pointcloud", column="cloud", options={"intensity": True})
-    return forebay.Pipeline(plan).lane(dec).fields("label").to_torch("cuda:0")
+    dec = forebay.Decoder("pointcloud", options={"intensity": True})
+    return forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=dec), forebay.Fields("label")).to_torch("cuda:0")
 
 
 @_workload("video")
@@ -568,8 +588,9 @@ def _video(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     # (clips of 16 consecutive frames at the stored size, decoded by NVDEC)
-    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0)
-    return forebay.Pipeline(plan).video(frames=16, decode=forebay.VideoDecode.NVDEC).to_torch("cuda:0")
+    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0,
+                        units=forebay.Clips(frames=16))
+    return forebay.Pipeline(plan, forebay.Video(decode=forebay.VideoDecode.NVDEC)).to_torch("cuda:0")
 
 
 @_workload("image", "image-fields")
@@ -579,9 +600,12 @@ def _image(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     # (image-fields: the image lane with dataset fields projected from its selection)
     mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
     plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
-    p = (forebay.Pipeline(plan).image()
-         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std)))
-    return (p.fields("class", "width", "height") if name == "image-fields" else p).to_torch("cuda:0")
+    sources: list[Any] = [forebay.Image()]
+    if name == "image-fields":
+        sources.append(forebay.Fields("class", "width", "height"))
+    return (forebay.Pipeline(plan, *sources)
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std))
+            .to_torch("cuda:0"))
 
 
 #: The image workloads' transform chain: sizing and flip in the decoder, then the augment stage's Normalize.
@@ -600,7 +624,7 @@ def _image_window(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
     else:
         plan = forebay.Plan(forebay.Dataset(str(data / "image-labelled")), global_batch_size=128, seed=0,
                             window=window, rule=forebay.PerBatch("label", k=16))
-    return (forebay.Pipeline(plan).image()
+    return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
             .to_torch("cuda:0", tuning=forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=256))))
 
@@ -611,7 +635,7 @@ def _image_augment(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
 
     # (every photometric kind of the augment stage after the decoder's crop and flip)
     plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image()
+    return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
                        forebay.GaussianBlur(23, (0.1, 2.0), 0.5), forebay.Normalize(MEAN, STD),
                        forebay.RandomErasing(0.25))
@@ -625,10 +649,11 @@ def _image_geometric(name: str, data: Path, tokens: Path, tokens_small: Path) ->
     # (geometric ops only: the geometric stage moves the image and a points target, the tensor column read as
     # 8 points per image, with the same draws)
     plan = forebay.Plan(forebay.Dataset(str(data / "image-tensor" / "ds")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image().transform(forebay.Resize((256, 256)))
-            .tensor("t", forebay.DType.FLOAT32, (8, 2))
-            .transform(forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.3)), forebay.HFlip(0.5),
-                       targets={"t": forebay.Role.POINTS})
+    return (forebay.Pipeline(plan, forebay.Image(),
+                             forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(8, 2), role=forebay.Role.POINTS,
+                                            belongs_to="image"))
+            .transform(forebay.Resize((256, 256)))
+            .transform(forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.3)), forebay.HFlip(0.5))
             .to_torch("cuda:0"))
 
 
@@ -639,21 +664,19 @@ def _image_kernel(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
 
     # (a user Triton kernel stage after a resize and centre crop)
     plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image().transform(forebay.Resize(256), forebay.CenterCrop(224))
+    return (forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize(256), forebay.CenterCrop(224))
             .kernel(gate_kernels.jitter()).to_torch("cuda:0"))
 
 
 @_workload("tensor-offsets")
 def _tensor_offsets(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
-    import numpy as np
 
     # (tensor-raw's latents with 16 future rows of a float32 (7,) action per sample, within episodes of 128 rows)
-    n = 16384
-    actions = np.random.default_rng(5).standard_normal((n, 7)).astype(np.float32)
-    plan = forebay.Plan(forebay.Dataset(str(data / "tensor-raw")), global_batch_size=256, seed=0)
-    return (forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64))
-            .offsets(actions, list(range(16)), groups=np.arange(n) // 128, key="row").to_torch("cuda:0"))
+    plan = forebay.Plan(forebay.Dataset(str(data / "tensor-offsets")), global_batch_size=256, seed=0)
+    actions = forebay.Fields("offsets", rows=forebay.RowOffsets(tuple(range(16)), group="episode"))
+    return forebay.Pipeline(plan, forebay.Tensor("latent", dtype=forebay.DType.FLOAT16, shape=(4, 64, 64)),
+                            actions).to_torch("cuda:0")
 
 
 @_workload("image-pack")
@@ -662,7 +685,7 @@ def _image_pack(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (the image folder as a local JPEG pack)
     plan = forebay.Plan(forebay.Pack(str(data / "pack")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image()
+    return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
             .to_torch("cuda:0"))
 
@@ -673,7 +696,7 @@ def _image_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (image's chain on a CPU pipeline: CPU decode, crop and resize, and the CPU augment stage)
     plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image()
+    return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
             .to_numpy())
 
@@ -684,7 +707,7 @@ def _tensor_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (tensor-fbzc on a CPU pipeline: the codec decoded on the CPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "tensor-fbzc")), global_batch_size=256, seed=0)
-    return forebay.Pipeline(plan).tensor("latent", forebay.DType.FLOAT16, (4, 64, 64)).to_numpy()
+    return forebay.Pipeline(plan, forebay.Tensor("latent", dtype=forebay.DType.FLOAT16, shape=(4, 64, 64))).to_numpy()
 
 
 @_workload("audio-cpu")
@@ -692,9 +715,10 @@ def _audio_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     # (audio-budget on a CPU pipeline)
-    plan = forebay.Plan(forebay.Dataset(str(data / "audio" / "ds")), global_batch_size=64, seed=0)
-    return (forebay.Pipeline(plan).audio(rate=16000, max_seconds=8.0, buckets=(2, 4, 6),
-                                         budget=forebay.Budget(seconds=60, flush_epochs=True)).to_numpy())
+    plan = forebay.Plan(forebay.Dataset(str(data / "audio" / "ds")), global_batch_size=64, seed=0,
+                        units=forebay.Spans(max_seconds=8.0), batching=forebay.Budget(seconds=60, buckets=(2, 4, 6)),
+                        last=forebay.Last.PARTIAL)
+    return forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_numpy()
 
 
 @_workload("patches-cpu")
@@ -703,8 +727,10 @@ def _patches_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any
 
     # (patches on a CPU pipeline)
     forebay._forebay.inject_failures(decode_rows=[])
-    plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0)
-    return forebay.Pipeline(plan).patches(size=(64, 64, 64), samples=4).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0,
+                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", 0.5)))
+    return forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
+                            forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")).to_numpy()
 
 
 @_workload("video-cpu")
@@ -712,8 +738,9 @@ def _video_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     # (video's clips decoded by libavcodec on a CPU pipeline)
-    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0)
-    return forebay.Pipeline(plan).video(frames=16, decode=forebay.VideoDecode.CPU).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0,
+                        units=forebay.Clips(frames=16))
+    return forebay.Pipeline(plan, forebay.Video(decode=forebay.VideoDecode.CPU)).to_numpy()
 
 
 @_workload("image-replace")
@@ -722,7 +749,7 @@ def _image_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
 
     # (image's chain over the table in which every 100th JPEG does not decode: each replaced, whole, in its batch)
     plan = forebay.Plan(forebay.Dataset(str(data / "image-replace" / "ds")), global_batch_size=128, seed=0)
-    return (forebay.Pipeline(plan).image()
+    return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
             .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 
@@ -733,7 +760,7 @@ def _tensor_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> 
 
     # (a tensor per file, every 100th file too short: each replaced, whole, in its batch)
     plan = forebay.Plan(forebay.Dataset(str(data / "tensor-replace" / "ds")), global_batch_size=256, seed=0)
-    return (forebay.Pipeline(plan).tensor("t", forebay.DType.FLOAT32, (16,))
+    return (forebay.Pipeline(plan, forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(16,)))
             .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 
 
@@ -743,8 +770,9 @@ def _video_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
 
     # (video with the decode of one clip in 100 failing (injected): each replaced, whole, in its batch)
     forebay._forebay.inject_failures(decode_rows=[37])
-    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0)
-    return (forebay.Pipeline(plan).video(frames=16, decode=forebay.VideoDecode.NVDEC)
+    plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0,
+                        units=forebay.Clips(frames=16))
+    return (forebay.Pipeline(plan, forebay.Video(decode=forebay.VideoDecode.NVDEC))
             .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 
 
@@ -754,8 +782,7 @@ def _npy_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any
 
     # (npy over rows of which every 100th blob is not whole rows: each replaced, whole, in its batch)
     plan = forebay.Plan(forebay.Dataset(str(data / "npy-rows-replace")), global_batch_size=256, seed=0)
-    dec = forebay.Decoder("npy", column="emb")
-    return (forebay.Pipeline(plan).lane(dec).fields("label")
+    return (forebay.Pipeline(plan, forebay.Tensor("emb"), forebay.Fields("label"))
             .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
 
 

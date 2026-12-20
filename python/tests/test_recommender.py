@@ -1,4 +1,4 @@
-"""A recommender's Parquet table, indexed in place with `forebay.index.table` and read with `.fields()`: int64 IDs
+"""A recommender's Parquet table, indexed in place with `forebay.index.table` and read with `forebay.Fields`: int64 IDs
 past 2**53, nullable integer, float and categorical features, and a ragged history list, exact through delivery,
 previews and resume."""
 from __future__ import annotations
@@ -62,7 +62,7 @@ def table(tmp_path_factory: pytest.TempPathFactory) -> forebay.Dataset:
 def _pipe(ds: forebay.Dataset, last: forebay.Last = forebay.Last.PARTIAL, world: int = 1,
           rank: int = 0) -> forebay.Pipeline:
     plan = forebay.Plan(ds, global_batch_size=8 * world, seed=2, last=last, world_size=world, rank=rank)
-    return forebay.Pipeline(plan).fields(*FIELDS).to_numpy()
+    return forebay.Pipeline(plan, forebay.Fields(*FIELDS)).to_numpy()
 
 
 def _check(b: dict[str, Any], countries: list[Any]) -> None:
@@ -137,6 +137,6 @@ def test_an_empty_int64_list_keeps_the_column_int64(tmp_path: Path) -> None:
     rows = {"x": [1, 2, 3], "ids": [[], [2**60 + 1], None]}
     ds = forebay.index.table(str(tmp_path), rows, files={}).dataset
     b = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0,
-                                      shuffle=forebay.Shuffle.NONE)).fields("ids").to_numpy().batch_at(0)
+                                      shuffle=forebay.Shuffle.NONE), forebay.Fields("ids")).to_numpy().batch_at(0)
     assert b["ids"].dtype == np.int64 and b["ids"].tolist() == [2**60 + 1]
     np.testing.assert_array_equal(b[offsets_of("ids")], [0, 0, 1, 1])

@@ -1,4 +1,4 @@
-"""Tensors on window plans: rows match plan_view (also resumed), weights with reuse.
+"""Tensors on window plans: rows match Plan.view (also resumed), weights with reuse.
 python bench/spec/check_tensor_window.py URI"""
 import sys
 import time
@@ -11,17 +11,16 @@ kw = dict(endpoint="http://localhost:9000") if uri.startswith("s3") else {}
 
 
 def pipe(start=0, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=8, **plan)).tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104))
-         .tensor("text", fb.DType.BFLOAT16, (512, 4096)).to_torch("cuda:0"))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=8, **plan), fb.Tensor("latent", dtype=fb.DType.BFLOAT16, shape=(16, 21, 60, 104)), fb.Tensor("text", dtype=fb.DType.BFLOAT16, shape=(512, 4096))).to_torch("cuda:0"))
     return (p.steps(start_step=start) if start else p), p
 
 
-n = pipe()[1].plan_view(steps=1).epoch_samples
+n = pipe()[1].plan.view(steps=1).epoch_samples
 w = tuple(np.where(np.arange(n) % 20 == 0, 10.0, 1.0))  # 5% of rows x10
 for name, plan in (("window reuse 1", {"window": fb.StorageWindow(reuse=1, pool_mb=512, block_mb=64)}),
                    ("5% x10, reuse 10", {"window": fb.StorageWindow(reuse=10, pool_mb=512, block_mb=64), "weights": w})):
     it, p = pipe(**plan)
-    v = p.plan_view(steps=40)
+    v = p.plan.view(steps=40)
     rows = []
     for i, (_, b) in enumerate(it):
         rows += b["row"].tolist()

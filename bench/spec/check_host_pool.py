@@ -1,6 +1,6 @@
 """Host decoded pools (Tuning(decoded_pool_mb)): audio (a row's decoded samples) and patches (a
 volume's decompressed chunks, CPU decompression). Batches with the pool == without, bit for bit;
-plan_view models the hits (pool_hit / pool_hits) and the lane's counter lands within the planned
+Plan.view models the hits (pool_hit / pool_hits) and the lane's counter lands within the planned
 count over the consumed steps .. plus its read-ahead; estimate() charges only the misses' decode.
 python bench/spec/check_host_pool.py LIBRISPEECH_LANCE VOLUME_LANCE"""
 import sys
@@ -41,13 +41,12 @@ def hits_in_range(view, counted, steps, ahead):
 
 # Audio: 2 s random windows, each row oversampled 4x (weights) and served 4 times per read (window
 # plan): the pool turns the repeat decodes into hits.
-W = tuple([4.0] * len(fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16)).audio().attributes()["duration"]))
+W = tuple([4.0] * len(fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16), fb.Audio()).attributes()["duration"]))
 
 
 def audio():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16, seed=3, window=fb.StorageWindow(reuse=4),
-                                weights=W))
-            .audio(rate=16000, seconds=2.0))
+    return fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16, seed=3, window=fb.StorageWindow(reuse=4),
+                               weights=W, units=fb.Spans(seconds=2.0)), fb.Audio(rate=16000))
 
 
 NA = 150  # repeats of a row land ~1,000 uses apart
@@ -55,8 +54,8 @@ _, a0 = run(audio, 0, NA)
 ha, a1 = run(audio, 2048, NA)
 same(a0, a1, ("audio", "length"))
 assert all(list(x["row"]) == list(y["row"]) for x, y in zip(a0, a1))
-v = audio().to_torch("cuda:0", tuning=fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))).plan_view(steps=NA + 40)
-v0 = audio().plan_view(steps=NA + 40)
+v = audio().to_torch("cuda:0", tuning=fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))).view(steps=NA + 40)
+v0 = audio().view(steps=NA + 40)
 share = v.steps["pool_hits"][:NA].sum() / v.steps["samples"][:NA].sum()
 print(f"audio: pooled == unpooled on {NA} batches; planned hits {share:.0%} of clips")
 assert share > 0.25
@@ -69,14 +68,16 @@ print("  lane hits:", ha, "plan", hits_in_range(v, ha, NA, 40))
 
 # Patches: 4 patches per volume per epoch, window reuse 4 (a volume read once), CPU decompression.
 def patches():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(vol_uri), global_batch_size=2, seed=5, window=fb.StorageWindow(reuse=4)))
-            .patches(size=(96, 96, 96), samples=4, decompress=fb.Decompress.CPU))
+    return fb.Pipeline(fb.Plan(fb.Dataset(vol_uri), global_batch_size=2, seed=5, window=fb.StorageWindow(reuse=4),
+                               units=fb.Boxes(size=(96, 96, 96), per_row=4, centre=fb.Foreground("label", 0.5))),
+                       fb.Tensor("image", role=fb.Role.IMAGE, decompress=fb.Decompress.CPU),
+                       fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
 
 
 _, p0 = run(patches, 0, N)
 hp, p1 = run(patches, 2048, N)
 same(p0, p1, ("image", "label"))
-vp = patches().to_torch("cuda:0", tuning=fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))).plan_view(steps=N + 40)
+vp = patches().to_torch("cuda:0", tuning=fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))).view(steps=N + 40)
 share = vp.steps["pool_hits"][:N].sum() / vp.steps["chunks"][:N].sum()
 print(f"patches: pooled == unpooled on {N} batches; planned hits {share:.0%} of chunks")
 assert share > 0.2

@@ -14,9 +14,11 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
+import prepare  # noqa: E402
 import reference as R  # noqa: E402
 
 uri, meta, repo, tsv, image_dir = sys.argv[1:6]
+prepare.faces(uri, meta)  # (the region set `faces`, written once)
 B = 32
 R.env()
 

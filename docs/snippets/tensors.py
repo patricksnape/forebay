@@ -9,10 +9,10 @@ with writer.Writer("data/vectors", {"embedding": writer.Blob()}) as output:
 
 ds = forebay.Dataset("data/vectors")
 plan = forebay.Plan(ds, global_batch_size=2, shuffle=forebay.Shuffle.NONE)
-pipe = (
-    forebay.Pipeline(plan)
-    .tensor("embedding", forebay.DType.FLOAT32, (3,))
-    .to_numpy()
-)
+pipe = forebay.Pipeline(
+    plan,
+    # raw bytes record no dtype or shape: give them
+    forebay.Tensor("embedding", dtype=forebay.DType.FLOAT32, shape=(3,)),
+).to_numpy()
 for step, batch in pipe.epoch(0):
     print(batch["embedding"].tolist())

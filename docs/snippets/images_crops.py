@@ -6,7 +6,7 @@ plan = forebay.Plan(
     seed=0,
     shuffle=forebay.Shuffle.NONE,
 )
-wh = forebay.Pipeline(plan).attributes()
+wh = forebay.attributes(plan.dataset)
 print("source of item 0:", int(wh["width"][0]), "x", int(wh["height"][0]))
 
 chains = {
@@ -23,7 +23,11 @@ chains = {
     "Resize CONTAIN": [forebay.Resize((96, 128), fit=forebay.Fit.CONTAIN)],
 }
 for name, ops in chains.items():
-    pipe = forebay.Pipeline(plan).image().transform(*ops).to_torch("cuda:0")
+    pipe = (
+        forebay.Pipeline(plan, forebay.Image())
+        .transform(*ops)
+        .to_torch("cuda:0")
+    )
     for step, batch in pipe:
         # box: x, y, w, h in the source image
         x, box = batch["image"], batch["crop"][0].tolist()

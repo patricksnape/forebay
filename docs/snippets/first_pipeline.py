@@ -6,8 +6,7 @@ forebay.index.files(
 dataset = forebay.Dataset("data/ds")
 plan = forebay.Plan(dataset, global_batch_size=64, seed=0)
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()
     )

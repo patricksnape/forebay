@@ -11,7 +11,7 @@ smooth field plus noise, about 760 MB raw), chunked 24 x 91 x 90 and compressed 
 `run` times delivery for `--seconds` after a warm-up, warm page cache, batches of 32 windows in the plan's shuffled
 order, on the host (NumPy):
 
-- forebay: `Pipeline.windows()`, with the decoded pool off and at `--pool-mb`. It prints windows/s, MB/s of
+- forebay: `forebay.Tensor("t2m")` over the indexed windows, with the decoded pool off and at `--pool-mb`. It prints windows/s, MB/s of
   windows, and the lane's counters per window: chunks the window overlaps, chunks read, pool hits, and stored bytes
   read per byte of window delivered;
 - xarray + dask: `xr.open_zarr(store, chunks={})` (dask arrays on the store's chunks); each batch's 32 windows are
@@ -69,7 +69,7 @@ def _forebay(data: Path, codec: str, seconds: float, pool_mb: int, threads: int)
     tuning = forebay.Tuning(python=forebay.tuning.Python(threads=threads, lookahead=8),
                             pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb))
     plan = forebay.Plan(forebay.Dataset(str(data / f"windows-{codec}")), global_batch_size=BATCH, seed=0)
-    pipe = forebay.Pipeline(plan).windows().to_numpy(tuning=tuning)
+    pipe = forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy(tuning=tuning)
     it = pipe.steps()
     for _ in range(10):
         next(it)
@@ -95,7 +95,7 @@ def _origins(data: Path, codec: str) -> list[list[tuple[int, int, int]]]:
     import forebay
 
     plan = forebay.Plan(forebay.Dataset(str(data / f"windows-{codec}")), global_batch_size=BATCH, seed=0)
-    pipe = forebay.Pipeline(plan).fields("time", "lat", "lon").to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Fields("time", "lat", "lon")).to_numpy()
     out = []
     for _, b in pipe.epoch(0):
         out.append(list(zip(b["time"].tolist(), b["lat"].tolist(), b["lon"].tolist())))
@@ -130,7 +130,7 @@ def _check(data: Path, codec: str) -> None:
 
     da = xr.open_zarr(str(data / f"era5-{codec}.zarr"), chunks={}, consolidated=False)["t2m"]
     plan = forebay.Plan(forebay.Dataset(str(data / f"windows-{codec}")), global_batch_size=BATCH, seed=0)
-    pipe = forebay.Pipeline(plan).windows().fields("time", "lat", "lon").to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Tensor("t2m"), forebay.Fields("time", "lat", "lon")).to_numpy()
     for _, (_, b) in zip(range(3), pipe.steps()):
         for i in range(len(b["row"])):
             t, a, o = int(b["time"][i]), int(b["lat"][i]), int(b["lon"][i])

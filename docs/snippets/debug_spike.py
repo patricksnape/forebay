@@ -4,8 +4,7 @@ import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_numpy()
 )
@@ -47,7 +46,7 @@ print(
 
 # 3. What the plan read for that step: its rows and bytes, from the manifest
 # alone.
-view = pipe.plan_view(steps=1, start=spike)
+view = pipe.view(steps=1, start=spike)
 rows_match = sorted(view.samples["row"].tolist()) == sorted(
     again["row"].tolist()
 )

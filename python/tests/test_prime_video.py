@@ -24,7 +24,8 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
                         "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
     fb.index.table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
                 files={"front": fb.index.File()})
-    p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=2, seed=0)).video(frames=4, column="front").transform(fb.Resize((64, 64)), columns=['front'])
+    p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=2, seed=0, units=fb.Clips(frames=4, column="front")),
+                    fb.Video("front")).transform(fb.Resize((64, 64)), columns=['front'])
     specs, _, _ = fb.priming.plan_prime(p)
     assert list(specs) == ["front"]
     r = fb.priming.prime_for(p, "primed", verify=0)  # (testsrc patterns fall under the PSNR floor)
@@ -56,7 +57,8 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
     r2 = fb.prime(fb.Dataset("ds"), "primed2", transcode={"video": fb.writer.Video(gop=gops)}, verify=3, file_mb=0,
                   group_rows=1, passes=2)
     assert all(v["ok"] for v in (r2.verify or {}).values())
-    p = fb.Pipeline(fb.Plan(fb.Dataset("primed"), global_batch_size=3, seed=0, shuffle=fb.Shuffle.NONE)).video(frames=4, column="video").transform(fb.Resize((64, 64)))
+    p = fb.Pipeline(fb.Plan(fb.Dataset("primed"), global_batch_size=3, seed=0, shuffle=fb.Shuffle.NONE,
+                            units=fb.Clips(frames=4, column="video")), fb.Video("video")).transform(fb.Resize((64, 64)))
     it = iter(p.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     _, b = next(it)
     it.close()
@@ -64,7 +66,7 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
 
 
 def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatch):
-    """A UnitTable, per-video crop boxes and per-video buckets are keyed by the source's rows and its pixels: on the
+    """Annotated spans with crop boxes, and per-video buckets are keyed by the source's rows and its pixels: on the
     primed dataset (rows reordered, videos downscaled to what the buckets need) they follow their videos, the boxes
     scaled, so the clips are the same clips."""
     import numpy as np
@@ -81,9 +83,18 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
                    files={"media": fb.index.File()})
     shapes, buckets = [(4, 48, 64), (4, 64, 48)], [0, 1, 0]
     boxes = [(16.0, 12.0, 144.0, 108.0), (0.0, 0.0, 96.0, 128.0), (8.0, 6.0, 120.0, 90.0)]
-    units = fb.UnitTable(video=(2, 0, 0, 1), start=(0.0, 0.5, 1.5, 0.25), end=(1.0, 1.5, 2.5, 1.25))
-    p = (fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=1, seed=3, units=units))
-         .video(frames=4, fps=8, buckets=shapes, bucket_of=buckets, crop=boxes))
+    vid = (2, 0, 0, 1)
+    ds = fb.Dataset("ds")
+    _, keys = fb.annotations.row_keys(ds)
+    ann = fb.annotations.annotate(ds, "spans")
+    ann.from_table({"key": [keys[v] for v in vid], "t0": [0.0, 0.5, 1.5, 0.25], "t1": [1.0, 1.5, 2.5, 1.25],
+                    **{c: [boxes[v][i] for v in vid] for i, c in enumerate(fb.units.box_columns("box"))}},
+                   on="key", start="t0", end="t1")
+    ann.commit()
+    plan = fb.Plan(fb.Dataset("ds"), global_batch_size=1, seed=3,
+                   units=fb.Clips(frames=4, fps=8, within="spans", crop="box"),
+                   batching=fb.Buckets(sizes=shapes, of=buckets))
+    p = fb.Pipeline(plan, fb.Video())
     specs, _, notes = fb.priming.plan_prime(p)
     assert specs["media"].short_side is not None and specs["media"].short_side < 96, notes  # (a downscale)
     r = fb.priming.prime_for(p, "primed")

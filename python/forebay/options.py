@@ -4,9 +4,7 @@ Every fixed set of choices is an enum here (re-exported as `fb.<Name>`), and par
 frozen specs (`forebay.Runs(64)`, `forebay.Blocks(8, 64)`).
 
 ```python
-forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64))).image(
-    jpeg=forebay.Jpeg.HARDWARE
-)
+forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64)), forebay.Image(jpeg=forebay.Jpeg.HARDWARE))
 ```
 
 Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `forebay.Shuffle.GLOBAL`. A member's
@@ -80,7 +78,7 @@ class Option(Enum):
 
         Args:
             v: The value a caller passed.
-            where: The parameter, for the message (e.g. `"Pipeline.image(jpeg=)"`).
+            where: The parameter, for the message (e.g. `"Image(jpeg=)"`).
 
         Returns:
             `v`, as a member of this enum.
@@ -253,14 +251,13 @@ class Blocks:
 
 @dataclass(frozen=True)
 class Documents:
-    """Deliver where documents start and end in each window of tokens, for `Pipeline.tokens(documents=)`.
+    """Deliver where documents start and end in each window of tokens, for `Tokens(documents=)`.
 
     Attention can then stay within a document. Choose the form your model takes:
 
     ```python
-    pipe = forebay.Pipeline(plan).tokens(
-        1024, documents=forebay.Documents(position_ids=True, eos=50256)
-    )
+    plan = forebay.Plan(ds, global_batch_size=8, units=forebay.TokenWindows(1024))
+    pipe = forebay.Pipeline(plan, forebay.Tokens(documents=forebay.Documents(position_ids=True, eos=50256)))
     for step, batch in pipe:
         logits = model(batch["tokens"][:, :-1], position_ids=batch["position_ids"])
     ```
@@ -293,7 +290,7 @@ class Documents:
 
 @dataclass(frozen=True)
 class FIM:
-    """`Pipeline.tokens` spec: fill-in-the-middle (Bavarian et al., 2022), as Megatron applies it.
+    """`Tokens` spec: fill-in-the-middle (Bavarian et al., 2022), as Megatron applies it.
 
     Each document segment of a window is, with probability `rate`, cut at two uniform points into prefix, middle
     and suffix, and rewritten as `prefix_id prefix suffix_id suffix middle_id middle` (PSM). With probability
@@ -326,7 +323,7 @@ class FIM:
 
 
 class DocumentOrder(Option):
-    """Choose the order of documents before they are cut into windows, for `Pipeline.tokens(document_order=)`."""
+    """Choose the order of documents before they are cut into windows, for `TokenWindows(order=)`."""
     STORAGE = "storage"
     """Keep the stored order. Documents that share a window share it in every epoch."""
     SHUFFLED = "shuffled"
@@ -336,17 +333,14 @@ class DocumentOrder(Option):
 
 @dataclass(frozen=True)
 class DocumentPacking:
-    """Fill each sample with whole documents and pad the rest, for `Pipeline.tokens(packing=)`.
+    """Fill each sample with whole documents and pad the rest, for `TokenWindows(packing=)`.
 
     This is the usual layout for supervised fine-tuning, where each document is a prompt and its response.
 
     ```python
-    pipe = forebay.Pipeline(plan).tokens(
-        2048,
-        packing=forebay.DocumentPacking(pad_id=0),
-        documents=forebay.Documents(cu_seqlens=True),
-        loss_mask=True,
-    )
+    plan = forebay.Plan(ds, global_batch_size=8,
+                        units=forebay.TokenWindows(2048, packing=forebay.DocumentPacking(pad_id=0)))
+    pipe = forebay.Pipeline(plan, forebay.Tokens(documents=forebay.Documents(cu_seqlens=True), loss_mask=True))
     ```
 
     Documents are packed longest first, each where it leaves the least space. Every document appears once per epoch. A
@@ -469,7 +463,7 @@ class Crop(Option):
 
 
 class ResizeOn(Option):
-    """Choose where images are resized, for `Pipeline.image(resize_on=)`."""
+    """Choose where images are resized, for `Image(resize_on=)`."""
     AUTO = "auto"
     """Resize on the output device: `GPU` for a CUDA output, otherwise `CPU`."""
     GPU = "gpu"
@@ -479,7 +473,7 @@ class ResizeOn(Option):
 
 
 class ImageFormat(Option):
-    """Say how images are stored, for `Pipeline.image(format=)`."""
+    """Say how images are stored, for `Image(format=)`."""
     AUTO = "auto"
     """Detect the format of each image: JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000."""
     FBZC = "fbzc"
@@ -497,7 +491,7 @@ class Decompress(Option):
 
 
 class Jpeg(Option):
-    """Choose the JPEG decoder, for `Pipeline.image(jpeg=)`."""
+    """Choose the JPEG decoder, for `Image(jpeg=)`."""
     CPU = "cpu"
     """Decode on the CPU threads, reading only the crop's region at close to the output resolution."""
     GPU = "gpu"
@@ -508,7 +502,7 @@ class Jpeg(Option):
 
 
 class Jpeg2000(Option):
-    """Choose the JPEG 2000 decoder, for `Pipeline.image(jpeg2000=)`.
+    """Choose the JPEG 2000 decoder, for `Image(jpeg2000=)`.
 
     `GPU` needs `pip install nvidia-nvjpeg2k-cu13`."""
     CPU = "cpu"
@@ -519,7 +513,7 @@ class Jpeg2000(Option):
 
 
 class Tiff(Option):
-    """Choose the TIFF decoder, for `Pipeline.image(tiff=)`.
+    """Choose the TIFF decoder, for `Image(tiff=)`.
 
     `GPU` needs `pip install nvidia-nvtiff-cu13 nvidia-libnvcomp-cu13`."""
     CPU = "cpu"
@@ -546,15 +540,18 @@ class Interpolation(Option):
 
 
 class Align(Option):
-    """Choose where clips may start, for `Pipeline.video(align=)`."""
+    """Choose where clips start, for `Clips(align=)`."""
     RANDOM = "random"
-    """Clips start anywhere in the video."""
+    """Clips start anywhere in the row or span."""
     KEYFRAME = "keyframe"
     """Clips start only on keyframes, which needs less decoding but gives fewer distinct clips."""
+    EVEN = "even"
+    """`Clips(per_row=)` clips at the centres of equal parts of each row or span, leaving room for the clip
+    (test-time evaluation, as mmaction2's `SampleFrames(test_mode=True)`)."""
 
 
 class Short(Option):
-    """Choose what to do with videos shorter than the clip, for `Pipeline.video(short=)`."""
+    """Choose what to do with videos shorter than the clip, for `Clips(short=)`."""
     PAD = "pad"
     """Repeat the last frame to fill the clip."""
     SKIP = "skip"
@@ -562,7 +559,7 @@ class Short(Option):
 
 
 class VideoDecode(Option):
-    """Choose the video decoder, for `Pipeline.video(decode=)`."""
+    """Choose the video decoder, for `Video(decode=)`."""
     AUTO = "auto"
     """`HYBRID` for a CUDA output, otherwise `CPU`."""
     NVDEC = "nvdec"
@@ -584,11 +581,11 @@ class Fit(Option):
 
 
 class VideoCrop(Option):
-    """Choose where crop boxes come from, for `Pipeline.video(crop=)`.
+    """Choose where crop boxes come from, for `Clips(crop=)`.
 
     The argument also accepts one box per video, or `None` for the whole frame."""
     UNITS = "units"
-    """Crop each clip to its unit's box, from `UnitTable(box=)`."""
+    """Crop each clip to its unit's box, from the plan's crop boxes (`Clips(crop=)`, `views=`)."""
 
 
 class VideoOutput(Option):
@@ -605,7 +602,7 @@ class VideoOutput(Option):
 
 
 class OnError(Option):
-    """Choose what happens when your function raises, for `Pipeline.python(on_error=)`."""
+    """Choose what happens when your function raises, for `Python(on_error=)`."""
     RAISE = "raise"
     """Stop the run with the function's error."""
     REPLACE = "replace"
@@ -626,7 +623,7 @@ class FailedStep(Option):
 
 
 class Blobs(Option):
-    """Choose how your function receives a column's bytes, for `Pipeline.python(blobs=)`."""
+    """Choose how your function receives a column's bytes, for `Python(blobs=)`."""
     VIEW = "view"
     """Read-only views, without a copy. They are valid only while your function handles the sample."""
     BYTES = "bytes"
@@ -756,7 +753,7 @@ class Coords(Option):
 class Codec(Option):
     """The format that a column's bytes are stored in."""
     OPAQUE = "opaque"
-    """Unknown data: bytes for `.python()`."""
+    """Unknown data: bytes for `forebay.Bytes` or `forebay.Python`."""
     AUTO = "auto"
     """Image bytes whose format is detected per image (JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000)."""
     JPEG = "jpeg"
@@ -794,9 +791,9 @@ class Codec(Option):
     """Byte-shuffled zstd (image-clip extras: e.g. float32 optical flow)."""
     VOLUME = "volume"
     """One array of a volume dataset (`forebay.tools.ingest_volumes`): 3-D chunks compressed one by one, located by
-    the row's chunk index. It is read box by box (`Pipeline.patches`), never whole."""
+    the row's chunk index. It is read box by box (`Boxes`), never whole."""
     ZARR = "zarr"
-    """A Zarr v3 array indexed in place (`forebay.index.zarr`): read window by window (`Pipeline.windows`), never
+    """A Zarr v3 array indexed in place (`forebay.index.zarr`): read window by window (`forebay.Tensor(<array>)`), never
     whole."""
 
 
@@ -963,19 +960,21 @@ class Match(Option):
 class Lane(Option):
     """The kind of data that a [`PlanView`][forebay.plan_view.PlanView] describes."""
     IMAGE = "image"
-    """The image lane (`Pipeline.image`)."""
+    """Rows of images (`forebay.Image`)."""
     VIDEO = "video"
-    """The video lane (`Pipeline.video`)."""
+    """Clips of videos (`forebay.Clips`)."""
     AUDIO = "audio"
-    """The audio lane (`Pipeline.audio`)."""
+    """Audio (`forebay.Spans`)."""
     TENSOR = "tensor"
-    """The tensor lane (`Pipeline.tensor`)."""
+    """Rows of tensors (`forebay.Tensor`)."""
     PATCHES = "patch"
-    """The patch lane (`Pipeline.patches`)."""
+    """Boxes of volumes (`forebay.Boxes`)."""
     TOKENS = "tokens"
-    """The token lane (`Pipeline.tokens`)."""
+    """Token windows (`forebay.TokenWindows`)."""
     ROWS = "rows"
-    """The Python stage over rows (`Pipeline.python`)."""
+    """Rows (`forebay.Rows`)."""
+    MEDIA = "media"
+    """Joint image and video rows (`Clips(frames=(...))` with `Buckets(batch=)`)."""
 
 
 class FindingKind(Option):

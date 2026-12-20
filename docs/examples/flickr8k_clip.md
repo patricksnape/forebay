@@ -18,7 +18,7 @@ shuffling.
 - forebay reads the same Lance dataset in place: its images are a plain binary column in Lance's legacy file
   format, so the [manifest](../concepts/manifest.md) records each JPEG as a byte range
   ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)).
-- [`Pipeline.image`][forebay.Pipeline.image] decodes each image at full size and resizes it on its CPU
+- [`forebay.Image`][forebay.Image] decodes each image at full size and resizes it on its CPU
   threads, whose filter is torchvision's antialiased bilinear, so the pixels match the recipe's.
 - [`Pipeline.text`][forebay.Pipeline.text] reads the list of captions, [`forebay.text.Longest`][forebay.text.Longest]
   takes the longest, and [`forebay.text.Tokenizer`][forebay.text.Tokenizer] tokenises it in Rust with the same

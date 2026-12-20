@@ -9,15 +9,11 @@ ds = forebay.Dataset("data/imb")
 quality = forebay.attributes(ds)["quality"]
 
 
-def mean_quality(label: str, **plan: Any) -> None:
+def mean_quality(label: str, **options: Any) -> None:
     """Print the uses, distinct rows and mean quality of epoch 0 under the plan
-    options `plan`."""
-    pipe = (
-        forebay.Pipeline(forebay.Plan(ds, global_batch_size=40, seed=0, **plan))
-        .image()
-        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-    )
-    s = pipe.plan_view(steps=pipe.steps_per_epoch()).samples
+    options `options`."""
+    plan = forebay.Plan(ds, global_batch_size=40, seed=0, **options)
+    s = plan.view(steps=plan.steps()).samples
     rows = s["row"][s["epoch"] == 0]
     print(
         f"{label:28}{len(rows):4d} uses, {len(np.unique(rows)):3d} different rows, mean quality {quality[rows].mean():.2f}"

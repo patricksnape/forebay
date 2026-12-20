@@ -22,9 +22,10 @@ train = (
             forebay.Dataset("data/imagenet-train"),
             global_batch_size=256,
             seed=0,
-        )
+        ),
+        forebay.Image(),
+        forebay.Fields("label"),
     )
-    .image()
     .transform(
         forebay.RandomResizedCrop(224, scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3)),
         forebay.HFlip(),
@@ -40,9 +41,10 @@ val = (
             global_batch_size=256,
             seed=0,
             last=forebay.Last.PARTIAL,
-        )
+        ),
+        forebay.Image(),
+        forebay.Fields("label"),
     )
-    .image()
     .transform(
         forebay.Resize(256),
         forebay.CenterCrop(224),

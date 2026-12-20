@@ -33,12 +33,12 @@ ENTRIES: dict[str, list[str]] = {
                       "{root}/datasets/lance-recipes/flickr8k/bake"],
     # GPU / PCIe group
     "flow_raft": ["{root}/datasets/flow/sintel", "{root}/roofline-sintel", "{root}/datasets/zoo/sintel-raft-primed2"],
-    "medical_monai": ["{root}/datasets/medical/Task09_Spleen", "{root}/datasets/zoo"],
+    "medical_monai": ["{root}/datasets/medical/Task09_Spleen", "{root}/datasets/zoo/spleen-m5"],
     # video
     "video_multiview": ["{root}/datasets/k400/val320g05", "{root}/datasets/zoo/k400-g05-index",
                         "{root}/datasets/k400/ingested/val320g05"],
     "faces_star": ["{root}/datasets/body/w7/lance", "{root}/datasets/body/w7"],
-    "lerobot_pusht": ["{root}/datasets/zoo/lerobot/pusht", "{root}/datasets/zoo/pusht-index"],
+    "lerobot_pusht": ["{root}/datasets/zoo/lerobot/pusht", "{root}/datasets/zoo/pusht-frames"],
     "s2v_talkverse": ["{root}/datasets/zoo/s2v_talkverse6", "{root}/ext/TalkVerse",
                       "{root}/datasets/zoo/s2v_talkverse6-primed"],
     "t2v_wan": ["{root}/datasets/zoo/t2v_wan", "{root}/mediabatch/kohya-ss_musubi-tuner"],

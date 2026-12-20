@@ -1,4 +1,5 @@
-"""Token pipelines: forebay.index.tokens over Megatron, NumPy, datatrove and raw files, and Pipeline.tokens."""
+"""Token pipelines: forebay.index.tokens over Megatron, NumPy, datatrove and raw files, and forebay.Tokens
+under forebay.TokenWindows."""
 
 from __future__ import annotations
 
@@ -24,6 +25,13 @@ def _megatron(path: Path, ids: np.ndarray, docs: list[int]) -> None:
     path.with_suffix(".idx").write_bytes(head + lens.tobytes() + ptrs.tobytes() + doc_idx.tobytes())
 
 
+def _tokens(plan: forebay.Plan, seq_len: int, packing: forebay.DocumentPacking | None = None,
+            document_order: forebay.DocumentOrder = forebay.DocumentOrder.STORAGE, **source: Any) -> forebay.Pipeline:
+    """`plan` cut into windows of `seq_len` tokens (`TokenWindows`), read by `forebay.Tokens(**source)`."""
+    units = forebay.TokenWindows(seq_len, packing=packing, order=document_order)
+    return forebay.Pipeline(dataclasses.replace(plan, units=units), forebay.Tokens(**source))
+
+
 def _stream(n: int, base: int) -> np.ndarray:
     return (base + np.arange(n)) % 60000
 
@@ -37,9 +45,9 @@ def test_megatron_windows_follow_the_plan_across_files(tmp_path: Path) -> None:
     ix = forebay.index.tokens(str(root), str(root / "*.bin"))
     assert ix.rows == 2
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=3)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=64).to_numpy()
+    pipe = _tokens(plan, seq_len=64).to_numpy()
     windows = (5000 - 1) // 64
-    assert pipe.steps_per_epoch(0) == -(-windows // 8)
+    assert pipe.plan.steps(0) == -(-windows // 8)
     seen = set()
     for step, b in pipe.epoch(0):
         t = np.asarray(b["tokens"])
@@ -66,7 +74,7 @@ def test_other_formats_index_in_place(tmp_path: Path, fmt: str) -> None:
         ix = forebay.index.tokens(str(tmp_path), str(tmp_path / name), dtype=forebay.DType.UINT32,
                                   format=None if fmt == "datatrove" else forebay.index.TokenFormat.RAW)
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).tokens(seq_len=10).to_numpy()))
+    _, b = next(iter(_tokens(plan, seq_len=10).to_numpy()))
     np.testing.assert_array_equal(np.asarray(b["tokens"]), np.stack([ids[i * 10:i * 10 + 11] for i in range(4)]))
 
 
@@ -76,7 +84,7 @@ def test_pieces_split_large_files_into_one_stream(tmp_path: Path) -> None:
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "big.npy"), piece_mb=1)
     assert ix.rows == 2
     plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=1000).to_numpy()
+    pipe = _tokens(plan, seq_len=1000).to_numpy()
     # The window that crosses the pieces (tokens 262000 .. 263000) is whole.
     step = 262 // 2
     for s, b in pipe.steps():
@@ -98,7 +106,7 @@ def test_mixture_blends_sources_by_proportion(tmp_path: Path) -> None:
     plan = forebay.Plan(ix.dataset, global_batch_size=64, seed=1,
                         weights=forebay.Mixture("corpus", proportion={"code": 0.25}),
                         shuffle=forebay.Blocks(8, 4))
-    pipe = forebay.Pipeline(plan).tokens(seq_len=32).to_numpy()
+    pipe = _tokens(plan, seq_len=32).to_numpy()
     code = forebay.attributes(ix.dataset).names["corpus"].index("code")
     counts = np.zeros(2)
     for step, b in pipe.steps():
@@ -116,7 +124,7 @@ def test_resume_continues_the_same_windows(tmp_path: Path) -> None:
     np.save(tmp_path / "x.npy", _stream(20_000, 0).astype(np.uint16))
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=5, shuffle=forebay.Blocks(16, 2))
-    pipe = forebay.Pipeline(plan).tokens(seq_len=50).to_numpy()
+    pipe = _tokens(plan, seq_len=50).to_numpy()
     full = []
     for step, b in pipe.steps():
         full.append(np.asarray(b["tokens"]).copy())
@@ -124,7 +132,7 @@ def test_resume_continues_the_same_windows(tmp_path: Path) -> None:
             state = pipe.state_dict()
         if step == 19:
             break
-    again = forebay.Pipeline(plan).tokens(seq_len=50).to_numpy()
+    again = _tokens(plan, seq_len=50).to_numpy()
     again.load_state_dict(state)
     for step, b in again.steps():
         np.testing.assert_array_equal(np.asarray(b["tokens"]), full[step])
@@ -136,10 +144,10 @@ def test_plan_settings_that_do_not_apply_raise(tmp_path: Path) -> None:
     np.save(tmp_path / "x.npy", _stream(2000, 0).astype(np.uint16))
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     with pytest.raises(ValueError, match="Runs"):
-        forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=4, shuffle=forebay.Runs(2))).tokens(8).to_numpy()
+        _tokens(forebay.Plan(ix.dataset, global_batch_size=4, shuffle=forebay.Runs(2)), 8).to_numpy()
     with pytest.raises(ValueError, match="Mixture"):
-        forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=4, weights=forebay.Weight("first_token"))
-                         ).tokens(8).to_numpy()
+        _tokens(forebay.Plan(ix.dataset, global_batch_size=4, weights=forebay.Weight("first_token"))
+                         , 8).to_numpy()
 
 
 def _starts(cu: np.ndarray, b: int, seq: int) -> list[int]:
@@ -161,7 +169,7 @@ def test_megatron_documents_give_cu_seqlens_segments_and_positions(tmp_path: Pat
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=4)
     docs = forebay.Documents(cu_seqlens=True, segment_ids=True, position_ids=True)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=128, documents=docs).to_numpy()
+    pipe = _tokens(plan, seq_len=128, documents=docs).to_numpy()
     ends = {300, 1200, 2000}
     for step, b in pipe.steps():
         cu = np.asarray(b["cu_seqlens"])
@@ -188,7 +196,7 @@ def test_datatrove_index_and_eos_give_document_ends(tmp_path: Path) -> None:
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     for eos, ends in ((None, {1000}), (0, {500, 1000, 1800})):
         docs = forebay.Documents(cu_seqlens=True, eos=eos)
-        pipe = forebay.Pipeline(plan).tokens(seq_len=100, documents=docs).to_numpy()
+        pipe = _tokens(plan, seq_len=100, documents=docs).to_numpy()
         for step, b in pipe.steps():
             cu = np.asarray(b["cu_seqlens"])
             for slot, w in enumerate(b["window"]):
@@ -206,7 +214,7 @@ def test_fim_rewrites_documents_deterministically(tmp_path: Path) -> None:
     fim = forebay.FIM(rate=0.5, prefix_id=10, middle_id=11, suffix_id=12, spm_rate=0.5, eos=1)
 
     def batches() -> list[np.ndarray]:
-        pipe = forebay.Pipeline(plan).tokens(seq_len=256, fim=fim).to_numpy()
+        pipe = _tokens(plan, seq_len=256, fim=fim).to_numpy()
         out = []
         for step, b in pipe.steps():
             out.append(np.asarray(b["tokens"]).copy())
@@ -251,7 +259,7 @@ def test_tokenize_writes_megatron_shards_with_documents(tmp_path: Path) -> None:
     stream = np.concatenate([np.append(d + 2, 1) for d in docs]).astype(np.int32)
     assert sorted(p.name for p in (tmp_path / "tok").glob("*.idx"))  # (Megatron shards)
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=50, documents=forebay.Documents(cu_seqlens=True)).to_numpy()
+    pipe = _tokens(plan, seq_len=50, documents=forebay.Documents(cu_seqlens=True)).to_numpy()
     ends = set(np.cumsum([len(d) + 1 for d in docs]).tolist())
     for step, b in pipe.steps():
         for slot, w in enumerate(b["window"]):
@@ -273,7 +281,7 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
     # Per document: prompt ids (masked), response ids and eos (counted).
     mask = np.concatenate([[0] * len(r["q"].split()) + [1] * (len(r["a"].split()) + 1) for r in rows])
     plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=1)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=16, loss_mask=True).to_numpy()
+    pipe = _tokens(plan, seq_len=16, loss_mask=True).to_numpy()
     for step, b in pipe.steps():
         lm = np.asarray(b["loss_mask"])
         assert lm.shape == (2, 16) and lm.dtype == np.float32
@@ -283,7 +291,7 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
         if step == 10:
             break
     with pytest.raises(ValueError, match="loss_mask and fim"):
-        forebay.Pipeline(plan).tokens(16, loss_mask=True, fim=forebay.FIM(0.5, 2, 3, 4))
+        _tokens(plan, 16, loss_mask=True, fim=forebay.FIM(0.5, 2, 3, 4))
 
 
 @pytest.mark.parametrize("shuffle", [forebay.Blocks(16, 4), forebay.Shuffle.GLOBAL, forebay.Shuffle.NONE])
@@ -299,7 +307,7 @@ def test_document_packing_packs_whole_documents(tmp_path: Path, shuffle: Any, ba
     first_ids = {int(ids[a]): k for k, a in enumerate(starts[:-1])}
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
     plan = forebay.Plan(ix.dataset, global_batch_size=batch, seed=1, shuffle=shuffle)
-    pipe = forebay.Pipeline(plan).tokens(
+    pipe = _tokens(plan,
         seq_len=255, packing=forebay.DocumentPacking(pad_id=7), loss_mask=True,
         documents=forebay.Documents(cu_seqlens=True)).to_numpy()
     seen: set[int] = set()
@@ -325,7 +333,7 @@ def test_document_packing_packs_whole_documents(tmp_path: Path, shuffle: Any, ba
 def test_packing_needs_a_document_index(tmp_path: Path) -> None:
     np.save(tmp_path / "x.npy", _stream(2000, 0).astype(np.uint16))
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
-    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=2)).tokens(
+    pipe = _tokens(forebay.Plan(ix.dataset, global_batch_size=2),
         16, packing=forebay.DocumentPacking()).to_numpy()
     with pytest.raises(ValueError, match="document index"):
         next(iter(pipe))
@@ -336,12 +344,12 @@ def test_int32_ids_on_request(tmp_path: Path) -> None:
     np.save(tmp_path / "x.npy", ids)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).tokens(16, dtype=forebay.DType.INT32).to_numpy()))
+    _, b = next(iter(_tokens(plan, 16, dtype=forebay.DType.INT32).to_numpy()))
     t = np.asarray(b["tokens"])
     assert t.dtype == np.int32
     np.testing.assert_array_equal(t, np.stack([ids[i * 16:i * 16 + 17] for i in range(4)]))
     with pytest.raises(ValueError, match="INT64 or"):
-        forebay.Pipeline(plan).tokens(16, dtype=forebay.DType.FLOAT32)
+        _tokens(plan, 16, dtype=forebay.DType.FLOAT32)
 
 
 def test_loss_mask_without_files_masks_targets_after_eos(tmp_path: Path) -> None:
@@ -351,7 +359,7 @@ def test_loss_mask_without_files_masks_targets_after_eos(tmp_path: Path) -> None
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=2)
     for docs, eos_masked in ((None, False), (forebay.Documents(position_ids=True, eos=0), True)):
-        pipe = forebay.Pipeline(plan).tokens(32, loss_mask=True, documents=docs).to_numpy()
+        pipe = _tokens(plan, 32, loss_mask=True, documents=docs).to_numpy()
         for step, b in pipe.steps():
             t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
             want = (t[:, :-1] != 0).astype(np.float32) if eos_masked else np.ones((4, 32), np.float32)
@@ -371,9 +379,9 @@ def test_rows_build_the_streams_from_the_named_rows_alone(tmp_path: Path) -> Non
     ix = _shards(tmp_path, [a, b, c])
     for rows, stream in (([0, 2], np.concatenate([a, c])), ([1], b), ([0], a)):
         plan = forebay.Plan(ix.dataset, global_batch_size=2, rows=rows, shuffle=forebay.Shuffle.NONE)
-        pipe = forebay.Pipeline(plan).tokens(seq_len=4, documents=forebay.Documents(cu_seqlens=True)).to_numpy()
+        pipe = _tokens(plan, seq_len=4, documents=forebay.Documents(cu_seqlens=True)).to_numpy()
         windows = (len(stream) - 1) // 4
-        assert pipe.steps_per_epoch(0) == -(-windows // 2)
+        assert pipe.plan.steps(0) == -(-windows // 2)
         for step, batch in pipe.epoch(0):
             t, cu = np.asarray(batch["tokens"]), np.asarray(batch["cu_seqlens"])
             for slot, w in enumerate(batch["window"]):
@@ -391,7 +399,7 @@ def test_partial_epochs_deliver_every_window_once(tmp_path: Path) -> None:
     windows = {}
     for last in (forebay.Last.PARTIAL, forebay.Last.DROP, forebay.Last.WRAP):
         plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE, last=last)
-        pipe = forebay.Pipeline(plan).tokens(4, loss_mask=True,
+        pipe = _tokens(plan, 4, loss_mask=True,
                                              documents=forebay.Documents(cu_seqlens=True, segment_ids=True)).to_numpy()
         got = []
         for e in (0, 1):
@@ -421,7 +429,7 @@ def test_partial_epochs_on_several_ranks_count_each_target_once(tmp_path: Path) 
     for rank in (0, 1):
         plan = forebay.Plan(ix.dataset, global_batch_size=4, world_size=2, rank=rank, shuffle=forebay.Shuffle.NONE,
                             last=forebay.Last.PARTIAL)
-        pipe = forebay.Pipeline(plan).tokens(8).to_numpy()
+        pipe = _tokens(plan, 8).to_numpy()
         for step, b in pipe.epoch(0):
             t = np.asarray(b["tokens"])
             sizes.append((rank, step, len(t)))
@@ -434,19 +442,19 @@ def test_partial_epochs_on_several_ranks_count_each_target_once(tmp_path: Path) 
 def test_resume_needs_the_same_token_settings(tmp_path: Path) -> None:
     ix = _shards(tmp_path, [np.arange(400)])
     plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=1)
-    pipe = forebay.Pipeline(plan).tokens(4).to_numpy()
+    pipe = _tokens(plan, 4).to_numpy()
     for step, _ in pipe.steps():
         if step == 2:
             break
     state = pipe.state_dict()
-    for other in (forebay.Pipeline(plan).tokens(2), forebay.Pipeline(plan).tokens(4, loss_mask=True),
-                  forebay.Pipeline(plan).tokens(4, documents=forebay.Documents(cu_seqlens=True)),
-                  forebay.Pipeline(plan).tokens(4, fim=forebay.FIM(0.5, 1, 2, 3))):
+    for other in (_tokens(plan, 2), _tokens(plan, 4, loss_mask=True),
+                  _tokens(plan, 4, documents=forebay.Documents(cu_seqlens=True)),
+                  _tokens(plan, 4, fim=forebay.FIM(0.5, 1, 2, 3))):
         with pytest.raises(ValueError, match="tokens"):
             other.to_numpy().load_state_dict(state)
     # The same settings resume, on another rank layout too (and with other id dtypes).
     two = dataclasses.replace(plan, world_size=2, rank=1)
-    forebay.Pipeline(two).tokens(4, dtype=forebay.DType.INT32).to_numpy().load_state_dict(state)
+    _tokens(two, 4, dtype=forebay.DType.INT32).to_numpy().load_state_dict(state)
 
 
 def test_tokenize_refuses_values_that_are_not_text(tmp_path: Path) -> None:
@@ -472,7 +480,7 @@ def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path:
     fresh = forebay.index.tokenize(str(tmp_path / "fresh"), str(tmp_path / "src.jsonl"), _words(), eos=1)
     for ix in (again, fresh):
         plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE)
-        _, b = next(iter(forebay.Pipeline(plan).tokens(8, loss_mask=True).to_numpy()))
+        _, b = next(iter(_tokens(plan, 8, loss_mask=True).to_numpy()))
         assert np.asarray(b["loss_mask"]).all()  # (pretraining text: every target counts)
 
 
@@ -483,7 +491,7 @@ def test_tokenize_widens_ids_for_a_large_eos(tmp_path: Path) -> None:
         f.writelines(json.dumps({"text": "w1 w2 w3"}) + "\n" for _ in range(20))
     ix = forebay.index.tokenize(str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), eos=70000)
     plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).tokens(8).to_numpy()))
+    _, b = next(iter(_tokens(plan, 8).to_numpy()))
     np.testing.assert_array_equal(np.asarray(b["tokens"])[0], [3, 4, 5, 70000, 3, 4, 5, 70000, 3])
     from forebay import _forebay
     from forebay.text import _tokenizer_json
@@ -500,7 +508,7 @@ def test_packed_chunks_stay_bounded_across_epochs_on_several_ranks(tmp_path: Pat
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
     for size in (1, 2):
         plan = forebay.Plan(ix.dataset, global_batch_size=4, world_size=size, rank=0, shuffle=forebay.Blocks(4, 1))
-        pipe = forebay.Pipeline(plan).tokens(63, packing=forebay.DocumentPacking()).to_numpy()
+        pipe = _tokens(plan, 63, packing=forebay.DocumentPacking()).to_numpy()
         args, kw = pipe._token_args()
         kw["device"] = None
         lane = _forebay.TokenLane(*args, **kw)
@@ -524,7 +532,7 @@ def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
     mix = forebay.Mixture("corpus", proportion={"code": 0.5})
     # Rows 0 and 3: the first file of each corpus (rows in path order: code/0 .. code/2, web/0 .. web/2).
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, weights=mix, rows=[0, 3])
-    pipe = forebay.Pipeline(plan).tokens(seq_len=16).to_numpy()
+    pipe = _tokens(plan, seq_len=16).to_numpy()
     for step, b in pipe.steps():
         t = np.asarray(b["tokens"])
         assert ((t < 3000) | ((t >= 100_000) & (t < 103_000))).all()
@@ -532,7 +540,7 @@ def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
         if step == 30:
             break
     with pytest.raises(ValueError, match="selects no rows of corpus"):
-        next(iter(forebay.Pipeline(dataclasses.replace(plan, rows=[3, 4, 5])).tokens(seq_len=16).to_numpy()))
+        next(iter(_tokens(dataclasses.replace(plan, rows=[3, 4, 5]), seq_len=16).to_numpy()))
 
 
 def _documents(tmp_path: Path, name: str, n_docs: int, seed: int, base: int = 0,
@@ -564,7 +572,7 @@ def test_shuffled_documents_cut_windows_from_whole_documents(tmp_path: Path, shu
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=4, shuffle=shuffle, last=forebay.Last.PARTIAL)
 
     def pipe() -> forebay.Pipeline:
-        return (forebay.Pipeline(plan).tokens(seq, documents=forebay.Documents(cu_seqlens=True),
+        return (_tokens(plan, seq, documents=forebay.Documents(cu_seqlens=True),
                                               document_order=forebay.DocumentOrder.SHUFFLED).to_numpy())
 
     first = set(starts.tolist())
@@ -621,7 +629,7 @@ def test_shuffled_documents_with_a_mixture_rows_and_ranks(tmp_path: Path) -> Non
     def batches(world: int, rank: int, last: forebay.Last) -> list[np.ndarray]:
         plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=7, weights=mix, rows=rows, world_size=world,
                             rank=rank, last=last, shuffle=forebay.Blocks(4, 2))
-        pipe = forebay.Pipeline(plan).tokens(16, document_order=forebay.DocumentOrder.SHUFFLED).to_numpy()
+        pipe = _tokens(plan, 16, document_order=forebay.DocumentOrder.SHUFFLED).to_numpy()
         out = []
         for step, b in pipe.steps():
             assert set(np.asarray(b["row"]).tolist()) <= set(rows)
@@ -642,14 +650,14 @@ def test_document_order_rules(tmp_path: Path) -> None:
     ix = forebay.index.tokens(str(tmp_path / "c"), str(tmp_path / "c" / "*.bin"))
     plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=1)
     with pytest.raises(ValueError, match="packing"):
-        forebay.Pipeline(plan).tokens(16, packing=forebay.DocumentPacking(0),
+        _tokens(plan, 16, packing=forebay.DocumentPacking(0),
                                       document_order=forebay.DocumentOrder.SHUFFLED)
-    pipe = forebay.Pipeline(plan).tokens(16, document_order=forebay.DocumentOrder.SHUFFLED).to_numpy()
+    pipe = _tokens(plan, 16, document_order=forebay.DocumentOrder.SHUFFLED).to_numpy()
     for step, _ in pipe.steps():
         if step == 2:
             break
     with pytest.raises(ValueError, match="tokens"):  # (another document order is another sequence of samples)
-        forebay.Pipeline(plan).tokens(16).to_numpy().load_state_dict(pipe.state_dict())
+        _tokens(plan, 16).to_numpy().load_state_dict(pipe.state_dict())
 
 
 def _sft_mixture(tmp_path: Path) -> tuple[Any, dict[str, np.ndarray]]:
@@ -665,7 +673,7 @@ def test_token_budget_previews_each_source(tmp_path: Path, last: forebay.Last) -
     ix, masks = _sft_mixture(tmp_path)
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=2, last=last,
                         weights=forebay.Mixture("corpus", proportion={"chat": 0.5}))
-    pipe = forebay.Pipeline(plan).tokens(16, loss_mask=True).to_numpy()
+    pipe = _tokens(plan, 16, loss_mask=True).to_numpy()
     budget = pipe.token_budget(100_000)
     assert budget.steps == -(-100_000 // (8 * 16))
     names = forebay.attributes(ix.dataset).names["corpus"]
@@ -704,7 +712,7 @@ def test_explain_counts_supervised_targets(tmp_path: Path) -> None:
     ix, _ = _sft_mixture(tmp_path)
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=2,
                         weights=forebay.Mixture("corpus", proportion={"chat": 0.5}))
-    pipe = forebay.Pipeline(plan).tokens(16, loss_mask=True).to_numpy()
+    pipe = _tokens(plan, 16, loss_mask=True).to_numpy()
     names = forebay.attributes(ix.dataset).names["corpus"]
     counted, slots = np.zeros(2), np.zeros(2)
     for step, b in pipe.steps():
@@ -721,7 +729,7 @@ def test_explain_counts_supervised_targets(tmp_path: Path) -> None:
         line = next(x for x in lines if x.strip().startswith(f"{name}:"))
         assert f"{counted[i]:.0f} supervised" in line and f"of its {slots[i]:.0f} slots" in line
     # Without a loss mask there is nothing to count.
-    plain = forebay.Pipeline(plan).tokens(16).to_numpy()
+    plain = _tokens(plan, 16).to_numpy()
     for step, _ in plain.steps():
         if step == 5:
             break
@@ -733,7 +741,7 @@ def _packed(tmp_path: Path, lens: list[int], seq: int, batch: int, shuffle: Any,
     _megatron(tmp_path / "a", ids, lens)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
     plan = forebay.Plan(ix.dataset, global_batch_size=batch, seed=2, shuffle=shuffle)
-    return forebay.Pipeline(plan).tokens(
+    return _tokens(plan,
         seq, packing=forebay.DocumentPacking(pad_id=7), loss_mask=loss_mask,
         documents=forebay.Documents(cu_seqlens=True, segment_ids=True, position_ids=True)).to_numpy()
 
@@ -792,7 +800,7 @@ def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(tmp_path: Path,
     PARTIAL's epoch ends with one, so it takes a fourth step, into epoch 1: 7 samples, 28 tokens."""
     _megatron(tmp_path / "a", np.arange(21, dtype=np.uint16), [21])
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
-    pipe = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=2, seed=0, last=last)).tokens(4).to_numpy()
+    pipe = _tokens(forebay.Plan(ix.dataset, global_batch_size=2, seed=0, last=last), 4).to_numpy()
     want = {forebay.Last.WRAP: (3, 6), forebay.Last.DROP: (3, 6), forebay.Last.PARTIAL: (4, 7)}[last]
     for asked in (1, 8, 9, 20, 24, 40, 41, 100):
         budget = pipe.token_budget(asked)
@@ -810,7 +818,7 @@ def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(tmp_path: Path,
     if last is forebay.Last.WRAP:
         assert one == budget.__class__(24, 3, 1.0, one.sources) and one.shortfall == 0
     else:
-        assert one.steps == pipe.steps_per_epoch(0) and one.shortfall == 24 - one.tokens > 0
+        assert one.steps == pipe.plan.steps(0) and one.shortfall == 24 - one.tokens > 0
         assert "short by" in one.text()
     assert pipe.token_budget(8, epochs=1).shortfall == 0
     with pytest.raises(ValueError, match="epochs"):
@@ -822,7 +830,7 @@ def test_a_mixtures_token_budget_matches_its_batches(tmp_path: Path, last: foreb
     ix, _ = _sft_mixture(tmp_path)
     plan = forebay.Plan(ix.dataset, global_batch_size=6, seed=2, last=last,
                         weights=forebay.Mixture("corpus", proportion={"chat": 0.3}))
-    pipe = forebay.Pipeline(plan).tokens(16).to_numpy()
+    pipe = _tokens(plan, 16).to_numpy()
     for asked in (16, 5_000, 40_000):
         budget = pipe.token_budget(asked)
         delivered = _delivered(pipe, budget.steps, 2)

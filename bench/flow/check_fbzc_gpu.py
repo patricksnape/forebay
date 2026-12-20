@@ -3,7 +3,6 @@
 
     python bench/flow/check_fbzc_gpu.py [SINTEL_DIR] [batches]
 """
-import json
 import os
 import sys
 
@@ -12,16 +11,14 @@ import torch
 import forebay as fb
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "loadbench"))
-from loadbench.loaders.flow import sintel_clips  # noqa: E402
+from loadbench.loaders.flow import sintel_pipeline  # noqa: E402
 
 S = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.cache/claude-scratch/datasets/flow/sintel")
 N = int(sys.argv[2]) if len(sys.argv) > 2 else 20
-u = json.load(open(os.path.join(S, "lance-png", "units.json")))
 
 
 def pipe(name, fmt, codec, dec):
-    return iter(fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(S, name)), global_batch_size=6))
-                .image(dct_scaling=False, format=fmt, decompress=dec, clips=sintel_clips(u, codec)).transform(fb.Resize((436, 1024)))
+    return iter(sintel_pipeline(os.path.join(S, name), 6, fmt, dec).transform(fb.Resize((436, 1024)))
                 .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))))
 
 

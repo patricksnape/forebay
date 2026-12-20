@@ -1,12 +1,90 @@
 # Plan and sampling
 
-A [`Plan`][forebay.Plan] decides which samples each step gets. Its arguments take the types on this page. The concepts
-are explained in [Shuffling and IO cost](../concepts/shuffle.md) and
+A [`Plan`][forebay.Plan] decides what one sample is, which samples each step gets, and how they are grouped into
+batches. Its arguments take the types on this page. The concepts are explained in [Shuffling and IO cost](../concepts/shuffle.md) and
 [Sampling and balance](../concepts/sampling.md).
 
 ## The plan
 
 ::: forebay.Plan
+    options:
+      heading_level: 3
+
+## Units { #forebay.units }
+
+Pass one of these as `Plan(units=)` to say what one sample is.
+
+::: forebay.units
+    options:
+      members: false
+      show_root_heading: false
+      show_root_toc_entry: false
+
+::: forebay.Rows
+    options:
+      heading_level: 3
+
+::: forebay.Clips
+    options:
+      heading_level: 3
+
+::: forebay.Tile
+    options:
+      heading_level: 3
+
+::: forebay.ThreeCrop
+    options:
+      heading_level: 3
+
+::: forebay.CentreCrop
+    options:
+      heading_level: 3
+
+::: forebay.Spans
+    options:
+      heading_level: 3
+
+::: forebay.Boxes
+    options:
+      heading_level: 3
+
+::: forebay.Anywhere
+    options:
+      heading_level: 3
+
+::: forebay.Foreground
+    options:
+      heading_level: 3
+
+::: forebay.ByClass
+    options:
+      heading_level: 3
+
+::: forebay.TokenWindows
+    options:
+      heading_level: 3
+
+::: forebay.DocumentPacking
+    options:
+      heading_level: 3
+
+::: forebay.DocumentOrder
+    options:
+      heading_level: 3
+
+## Batching
+
+Pass one of these as `Plan(batching=)` to group samples of similar shape or length into batches.
+
+::: forebay.Buckets
+    options:
+      heading_level: 3
+
+::: forebay.BucketMetric
+    options:
+      heading_level: 3
+
+::: forebay.Budget
     options:
       heading_level: 3
 

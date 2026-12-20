@@ -2,9 +2,9 @@
 
 Each is an image, a follower of one, or a companion of a follower.
 
-Private until the API switch, where `forebay.Image(...)` and `forebay.Tensor(..., role=, belongs_to=)` carry them.
+`forebay.Image(...)` and `forebay.Tensor(..., role=, belongs_to=)` carry them (`forebay.sources.declared`).
 They need no pipeline: training reads them as its targets ([`targets`][forebay._declare.targets]) and priming takes
-the same ones (`forebay.prime(..., _sources=)`), so a resize at prime time reaches every follower of an image exactly
+the same ones (`forebay.prime(..., sources=)`), so a resize at prime time reaches every follower of an image exactly
 once, in its image's frame.
 
 A companion (`Role.NONE` with `belongs_to=` a follower, such as the classes of the boxes) has one element per element

@@ -16,8 +16,7 @@ def first(
     """Return the first batch of images, as float, decoded with the options
     `kw`."""
     pipe = (
-        forebay.Pipeline(plan)
-        .image(**kw)
+        forebay.Pipeline(plan, forebay.Image(**kw))
         .transform(
             forebay.Resize(73, interpolation=interpolation),
             forebay.CenterCrop(64),

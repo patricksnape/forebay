@@ -1,4 +1,4 @@
-"""`_units.Clips(at=, clamp=, offsets=)`: one clip per row, anchored at the row's time in a shared video and kept
+"""`forebay.Clips(at=, clamp=, offsets=)`: one clip per row, anchored at the row's time in a shared video and kept
 inside its episode, as LeRobot reads video frames for `delta_timestamps`.
 
 The dataset is LeRobot's layout with one row per frame: every row names the one video holding all episodes back to
@@ -76,10 +76,18 @@ def _per_frame(video: str, tmp_path: Path) -> forebay.Dataset:
     return forebay.Dataset(out)
 
 
-def _batches(ds: forebay.Dataset, units: forebay.UnitTable, mode: str = "cpu") -> list[dict[str, Any]]:
+CLIPS = forebay.Clips(len(OFFSETS), offsets=OFFSETS, at="video_time", clamp="episode")
+
+
+def _batches(ds: forebay.Dataset, units: forebay._UnitTable | None = None, mode: str = "cpu") -> list[dict[str, Any]]:
+    """The batches of the public pipeline over CLIPS, or (`units`) of the video engine reading a hand-built table."""
     decode, device = MODES[mode]
-    plan = forebay.Plan(ds, global_batch_size=4, seed=5, units=units, last=forebay.Last.PARTIAL)
-    pipe = forebay.Pipeline(plan).video(frames=len(OFFSETS), offsets=OFFSETS, decode=decode)
+    plan = forebay.Plan(ds, global_batch_size=4, seed=5, last=forebay.Last.PARTIAL,
+                        units=CLIPS if units is None else forebay.Clips(len(OFFSETS), offsets=OFFSETS))
+    if units is None:
+        pipe = forebay.Pipeline(plan, forebay.Video(decode=decode))
+    else:
+        pipe = forebay.Pipeline(plan, _units=units)._add_video(frames=len(OFFSETS), offsets=OFFSETS, decode=decode)
     out = pipe.to_numpy() if device is None else pipe.to_torch(device)
     return [{k: np.asarray(v.cpu() if hasattr(v, "cpu") else v) for k, v in b.items()
              if k in ("video", "frame", "unit")} for _, b in out.epoch(0)]
@@ -88,9 +96,8 @@ def _batches(ds: forebay.Dataset, units: forebay.UnitTable, mode: str = "cpu") -
 @pytest.mark.parametrize("mode", ["cpu", pytest.param("cpu-to-cuda", marks=gpu), pytest.param("nvdec", marks=gpu)])
 def test_anchored_clips_match_lerobot(video: str, tmp_path: Path, mode: str) -> None:
     ds = _per_frame(video, tmp_path)
-    units = _units.unit_table(ds, _units.Clips(len(OFFSETS), offsets=OFFSETS, at="video_time", clamp="episode"))
     seen = 0
-    for b in _batches(ds, units, mode):
+    for b in _batches(ds, mode=mode):
         for i, u in enumerate(b["unit"].tolist()):
             frames, pad = _lerobot(u)
             luma = b["video"][i].reshape(len(OFFSETS), -1).astype(np.float64).mean(1)  # (T, ...) grey frames
@@ -106,14 +113,14 @@ def test_anchored_clips_are_lerobot_pushts_unit_table(video: str, tmp_path: Path
     """The compiled units equal lerobot_pusht's hand-built table (per frame: its anchor plus the first offset to a
     hair over the last frame, clamped to its episode), and both deliver the same frames."""
     ds = _per_frame(video, tmp_path)
-    got = _units.unit_table(ds, _units.Clips(len(OFFSETS), offsets=OFFSETS, at="video_time", clamp="episode"))
+    got = _units.unit_table(ds, CLIPS)
     ep, ts, from_ts = _episodes()
     period = 1.0 / FPS
     n_of = {e: n for e, n in enumerate(LENGTHS)}
     to_ts = np.asarray([from_ts[i] + n_of[int(ep[i])] * period for i in range(len(ep))])
     start = from_ts + ts + OFFSETS[0]
     end = start + (OFFSETS[-1] - OFFSETS[0]) + period * 1.001
-    ref = forebay.UnitTable(video=(0,) * len(ep), start=tuple(start), end=tuple(end),
+    ref = forebay._UnitTable(video=(0,) * len(ep), start=tuple(start), end=tuple(end),
                             clamp=tuple(zip(from_ts.tolist(), to_ts.tolist())))
     np.testing.assert_allclose(got.start, ref.start, atol=1e-9)
     np.testing.assert_allclose(got.end, ref.end, atol=1e-9)
@@ -122,7 +129,7 @@ def test_anchored_clips_are_lerobot_pushts_unit_table(video: str, tmp_path: Path
     assert got.video == tuple(range(len(ep)))
     one = str(tmp_path / "one")
     forebay.index.files(one, [video], column="media")
-    a, b = _batches(ds, got), _batches(forebay.Dataset(one), ref)
+    a, b = _batches(ds), _batches(forebay.Dataset(one), ref)
     assert len(a) == len(b)
     for x, y in zip(a, b):
         for k in ("video", "frame", "unit"):
@@ -131,8 +138,8 @@ def test_anchored_clips_are_lerobot_pushts_unit_table(video: str, tmp_path: Path
 
 def test_refusals() -> None:
     with pytest.raises(ValueError, match="one offset per frame"):
-        _units.Clips(3, offsets=(0.0, 0.1))
+        forebay.Clips(3, offsets=(0.0, 0.1))
     with pytest.raises(ValueError, match="anchors one clip per row"):
-        _units.Clips(2, at="t")
+        forebay.Clips(2, at="t")
     with pytest.raises(ValueError, match="give at= too"):
-        _units.Clips(2, offsets=(0.0, 0.1), clamp="episode")
+        forebay.Clips(2, offsets=(0.0, 0.1), clamp="episode")

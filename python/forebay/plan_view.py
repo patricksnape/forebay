@@ -1,12 +1,12 @@
 """What a pipeline will read, as columns: for plots, comparisons and throughput estimates.
 
-    view = pipe.plan_view(steps=500)              # inspect the plan on the CPU
+    view = plan.view(steps=500)                 # inspect the plan on the CPU
     view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
     view.save("plan")                             # Parquet: samples, steps, meta (+ estimate)
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
-    pipe.plan_view(shuffle=forebay.Runs(64)).summary()   # compare another plan
+    plan.view(shuffle=forebay.Runs(64)).summary()      # compare another plan
 
 Columns by pipeline (view.kind, a forebay.options.Lane):
 - IMAGE. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
@@ -110,10 +110,10 @@ class EstimateKw(TypedDict, total=False):
 
 
 class PlanView:
-    """The samples and steps of a plan, as tables. [`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns it.
+    """The samples and steps of a plan, as tables. [`Plan.view`][forebay.Plan.view] returns it.
 
     ```python
-    view = pipe.plan_view(steps=500)
+    view = plan.view(steps=500)
     view.summary()  # label counts, requests, bytes
     view.steps["gets"]  # a column, as a NumPy array
     view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label")
@@ -148,7 +148,7 @@ class PlanView:
         self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
         self.epoch_samples = epoch_samples
         self.ceiling = ceiling
-        #: The plan's intended uses per label (`Pipeline.plan_view` sets it), for `labels_missing`.
+        #: The plan's intended uses per label (`Plan.view` sets it), for `labels_missing`.
         self.intended: Callable[[], NDArray | None] | None = None
 
     def __repr__(self) -> str:
@@ -326,8 +326,9 @@ class PlanView:
                 files.
             decode_ms_per_sample: The time one thread takes to decode a sample.
             decode_threads: The number of decode threads.
-            step_ms: The time of a training step. `None` uses the result of
-                [`Pipeline.ceiling`][forebay.Pipeline.ceiling], or 0 if it was not measured.
+            step_ms: The time of a training step, such as `pipe.ceiling(train_step)["step_ms"]`
+                ([`Pipeline.ceiling`][forebay.Pipeline.ceiling]). `None` uses the view's `ceiling` when one is
+                set, else 0.
             decode_ms_per_audio_second: The time one thread takes to decode a second of audio.
             h2d_gbps: The bandwidth from host to GPU, in GB/s. `None` uses this machine's calibration, or 12.
 

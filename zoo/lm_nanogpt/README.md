@@ -7,7 +7,8 @@ document). Each batch draws `batch_size` offsets uniformly, with replacement, fr
 `block_size + 1` ids from each as int64 inputs and targets, and copies them to the GPU from pinned memory on the
 training thread.
 
-forebay: the same `train.bin`, read in place (`forebay.index.tokens`), and `Pipeline.tokens(seq_len=1024)`.
+forebay: the same `train.bin`, read in place (`forebay.index.tokens`), and `forebay.Plan(units=forebay.TokenWindows(1024))` with
+`forebay.Tokens()`.
 Windows start at multiples of `block_size`, and every epoch reads each one once in a fresh order
 (`Shuffle.GLOBAL`), or shuffles them within 1 MiB blocks (`Blocks`). The inputs and targets are views of one int64
 batch on the GPU.

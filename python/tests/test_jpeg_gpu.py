@@ -1,4 +1,4 @@
-""".image(jpeg=fb.Jpeg.HARDWARE): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
+"""forebay.Image(jpeg=forebay.Jpeg.HARDWARE): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
 without one) sharing the decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 
@@ -17,9 +17,9 @@ _UNREAD = fb.Dataset(os.path.dirname(os.path.abspath(__file__)))
 
 def test_hardware_needs_gpu_resize():
     with pytest.raises(ValueError, match="resize"):
-        fb.Pipeline(fb.Plan(_UNREAD)).image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(64), fb.HFlip())
+        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU)).transform(fb.RandomResizedCrop(64), fb.HFlip())
     with pytest.raises(TypeError, match="forebay.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
-        fb.Pipeline(fb.Plan(_UNREAD)).image(jpeg="nvjpeg").transform(fb.RandomResizedCrop(64), fb.HFlip())
+        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg="nvjpeg")).transform(fb.RandomResizedCrop(64), fb.HFlip())
 
 
 def _folder(tmp_path, n=48):
@@ -51,8 +51,7 @@ def _batches(root, jpeg, steps=3, share=0.25, image=None):
     import torch
 
     tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2), image=image or fb.tuning.Image())
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3, shuffle=fb.Shuffle.NONE))
-         .image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=tuning))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3, shuffle=fb.Shuffle.NONE), fb.Image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU)).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=tuning))
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):

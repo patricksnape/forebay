@@ -53,8 +53,8 @@ class Resize:
     Args:
         size: One number resizes the short side to it and keeps the aspect ratio, as in torchvision. Follow it with
             `CenterCrop`, because the images still differ in shape. `(height, width)` gives exactly that size.
-            `None` uses the shape of each batch's bucket, with `Pipeline.image(buckets=)` or
-            `Pipeline.video(buckets=)`.
+            `None` uses the shape of each batch's bucket, with `Buckets(sizes=)` or
+            `Buckets(sizes=)`.
         fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it, and `COVER`
             crops it.
         interpolation: The resampling filter.
@@ -92,7 +92,7 @@ class RandomResizedCrop:
     """Crop a random area and aspect ratio of each image and resize it to `size`, as torchvision's `RandomResizedCrop`.
 
     Args:
-        size: The output size: an int for a square, or `(height, width)`. `None` with `Pipeline.image(buckets=)`: each
+        size: The output size: an int for a square, or `(height, width)`. `None` with `Buckets(sizes=)`: each
             batch's bucket shape.
         scale: The range of the crop's area, as a fraction of the image's.
         ratio: The range of the crop's aspect ratio (width / height).
@@ -137,7 +137,7 @@ SIZING = (Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge)
 
 @dataclass(frozen=True)
 class Fused:
-    """A chain's opening run, as the image decoder's crop settings (`Pipeline.image`'s internal spec fields).
+    """A chain's opening run, as the image decoder's crop settings (`Image`'s internal spec fields).
 
     `size` None: the images' stored size, or each batch's bucket shape. `crop_resize` None with `stored_crop`: a
     centre crop of images stored at one size."""
@@ -220,7 +220,7 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
                                  f"(height, width) size")
             return Fused(Crop.CENTER, out, crop_resize=(int(a.size),), interpolation=a.interpolation, ops=head)
         if a.size is None:
-            raise ValueError(f"transform: {names}: Resize(None) is for Pipeline.image(buckets=)")
+            raise ValueError(f"transform: {names}: Resize(None) is for Buckets(sizes=)")
         rs = _hw(a.size, "Resize")
         if a.fit is Fit.COVER:
             raise ValueError(f"transform: {names}: Resize(fit=Fit.COVER) already crops to its size")

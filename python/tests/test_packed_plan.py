@@ -38,8 +38,9 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 def _pipe(ds: str, seed: int) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=1, seed=seed, last=forebay.Last.PARTIAL,
-                        shuffle=forebay.Blocks(1, 2))
-    return forebay.Pipeline(plan).tokens(SEQ, packing=forebay.DocumentPacking(pad_id=PAD), loss_mask=True).to_numpy()
+                        shuffle=forebay.Blocks(1, 2),
+                        units=forebay.TokenWindows(SEQ, packing=forebay.DocumentPacking(pad_id=PAD)))
+    return forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
 
 
 def _bounds() -> list[tuple[int, int]]:
@@ -96,7 +97,7 @@ def test_preview_delivery_and_resume_agree_on_one_packing(corpus: str, seed: int
     way through an epoch delivers the rest."""
     pipe = _pipe(corpus, seed)
     shared = pipe._shared_token_plan()
-    n = pipe.steps_per_epoch(0)
+    n = pipe.plan.steps(0)
     view = pipe._packed_view(steps=2 * n, start=0)
     it = pipe.steps()
     next(it)
@@ -108,7 +109,7 @@ def test_preview_delivery_and_resume_agree_on_one_packing(corpus: str, seed: int
         assert (int(b["epoch"][0]), int(b["source_epoch"][0]), int(b["window"][0]), int(b["position"][0])) == \
             (int(view["epoch"][i]), int(view["source_epoch"][i]), int(view["bin"][i]), int(view["position"][i]))
     # A resume onto a fresh pipeline, half way through epoch 1.
-    a, b = pipe.epoch_bounds(1)
+    a, b = pipe.plan.epoch_bounds(1)
     half = a + (b - a) // 2
     it = pipe.epoch(1)
     for _, batch in it:
@@ -138,13 +139,13 @@ def test_each_source_epoch_is_packed_once(tmp_path: Path) -> None:
     pipe = _pipe(str(tmp_path / "ds"), 1)
     shared = pipe._shared_token_plan()
     assert shared.packs == 1  # (the first pass fixes a training epoch's length)
-    n = pipe.steps_per_epoch(0)
+    n = pipe._steps(0)
     assert n > 200
-    pipe.plan_view(steps=2 * n)
+    pipe.view(steps=2 * n)
     view = pipe._packed_view(steps=2 * n, start=0)
     assert shared.packs == len(set(view["source_epoch"].tolist())) == 3  # (training epoch 1 reaches source epoch 2)
     for e in range(2):
-        pipe.epoch_bounds(e)
+        pipe._epoch_bounds(e)
         _epoch(pipe, e)
     packs = shared.packs
     assert packs <= 4 and shared.repacks == 0
@@ -153,6 +154,6 @@ def test_each_source_epoch_is_packed_once(tmp_path: Path) -> None:
 
 
 def test_a_view_needs_packing(corpus: str) -> None:
-    plan = forebay.Plan(forebay.Dataset(corpus), global_batch_size=1, seed=0)
+    plan = forebay.Plan(forebay.Dataset(corpus), global_batch_size=1, seed=0, units=forebay.TokenWindows(SEQ))
     with pytest.raises(ValueError, match="packed documents"):
-        forebay.Pipeline(plan).tokens(SEQ).to_numpy()._packed_view(steps=1)
+        forebay.Pipeline(plan, forebay.Tokens()).to_numpy()._packed_view(steps=1)

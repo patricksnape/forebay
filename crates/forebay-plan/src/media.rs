@@ -67,6 +67,9 @@ pub struct MediaConfig {
     pub tiers: Vec<u32>,
     /// The buckets' spatial sizes, (height, width).
     pub buckets: Vec<(u32, u32)>,
+    /// Per row: its bucket, when given (`Buckets(of=)`, or a metric other than the nearest log aspect ratio);
+    /// `None`: the nearest by log aspect ratio ([`nearest_bucket`]).
+    pub assigned: Option<Vec<u32>>,
     /// Each key's batch size per rank (images: frames 1). Every key a used row falls in needs one.
     pub batch: Vec<(Key, u32)>,
     /// The epoch's end.
@@ -175,10 +178,16 @@ impl MediaPlan {
             return Err("media plan: batch sizes of at least 1".into());
         }
         let mut weights = cfg.weights.clone();
+        if let Some(a) = &cfg.assigned
+            && (a.len() != cfg.sizes.len() || a.iter().any(|&b| b as usize >= cfg.buckets.len()))
+        {
+            return Err("media plan: one bucket per row, each one of the buckets".into());
+        }
         let keys: Vec<Option<Key>> = weights
             .iter_mut()
             .zip(cfg.frames.iter().zip(&cfg.sizes))
-            .map(|(w, (&frames, &size))| {
+            .enumerate()
+            .map(|(row, (w, (&frames, &size)))| {
                 let frames = if frames <= 1 {
                     1
                 } else {
@@ -193,7 +202,10 @@ impl MediaPlan {
                 };
                 (*w > 0.0).then(|| Key {
                     frames,
-                    bucket: nearest_bucket(size, &cfg.buckets),
+                    bucket: match &cfg.assigned {
+                        Some(a) => a[row],
+                        None => nearest_bucket(size, &cfg.buckets),
+                    },
                 })
             })
             .collect();
@@ -541,6 +553,7 @@ mod tests {
             weights: vec![1.0; n],
             tiers: TIERS.to_vec(),
             buckets: vec![(480, 832), (832, 480)],
+            assigned: None,
             batch,
             last,
             world,

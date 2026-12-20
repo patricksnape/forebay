@@ -4,9 +4,9 @@ import forebay
 
 pipe = (
     forebay.Pipeline(
-        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+        forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0),
+        forebay.Image(),
     )
-    .image()
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     .to_torch("cuda:0")
 )
@@ -29,7 +29,7 @@ for step, batch in pipe:
     if step == 30:
         break
 
-# Once measured, the ceiling shows in explain() and plan_view().
+# Once measured, the ceiling shows in explain() and in the pipeline's view.
 print(
     [
         line
@@ -37,8 +37,8 @@ print(
         if line.startswith("ceiling")
     ]
 )
-view = pipe.plan_view(steps=8)
+view = pipe.view(steps=8)
 print(
     round(view.ceiling["step_ms"], 2),
-    "ms per step in the plan view; estimate() trains at that step time by default",
+    "ms per step in the view; estimate() trains at that step time by default",
 )

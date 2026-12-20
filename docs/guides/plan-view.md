@@ -6,10 +6,11 @@ information before decoding any samples.
 
 - **Images and tensors** — source rows, labels and bytes per planned step.
 - **Audio** — source rows, duration buckets, clip lengths and padding per batch.
-- **Video** — source videos, units, buckets and clip selections. Set `resolve=True` to consult
+- **Video** — source videos, spans, buckets and clip selections. Set `resolve=True` to consult
   the media indexes for clip start times, decode work and read requests.
 
-[`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns a [`PlanView`][forebay.plan_view.PlanView]. You
+[`Plan.view`][forebay.Plan.view] returns a [`PlanView`][forebay.plan_view.PlanView]. It needs no pipeline: the
+plan's units say what each sample is, and every address comes from the dataset's manifest and indexes. You
 can query it with SQL, or read it as NumPy or pandas columns:
 
 ```python
@@ -19,7 +20,7 @@ can query it with SQL, or read it as NumPy or pandas columns:
 ```text
 PlanView(image: data/ds, shuffle=forebay.Shuffle.GLOBAL, 16 steps x 32: 1.00 GETs / sample, 0.01 MB / GET)
 [{'label': 0, 'n': 128}, {'label': 1, 'n': 128}, {'label': 2, 'n': 128}, {'label': 3, 'n': 128}]
-{'steps': 16, 'samples': 512, 'epochs': [0, 1], 'epoch_fraction': 2.0, 'distinct_units': 256, 'labels': 4, 'label_entropy_bits': 2.0, 'labels_per_batch_mean': 4.0, 'gets_per_step': 32.0, 'gets_per_sample': 1.0, 'mb_per_get': 0.006, 'over_read': 0.0}
+{'steps': 16, 'samples': 512, 'epochs': [0, 1], 'epoch_fraction': 2.0, 'distinct_units': 256, 'labels': 4, 'label_entropy_bits': 2.0, 'labels_per_batch_mean': 4.0, 'labels_missing': 0, 'gets_per_step': 32.0, 'gets_per_sample': 1.0, 'mb_per_get': 0.006, 'over_read': 0.0}
 io 533 {'io': '533', 'decode': '25000', 'train': 'inf', 'h2d': 'inf'}
 1.0
 ```
@@ -32,7 +33,7 @@ IO is the binding stage. `train` and `h2d` are `inf` because no training step or
 ## Tables and columns
 
 ```python
-view = pipe.plan_view(steps=500)
+view = plan.view(steps=500)
 view.sql(
     "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC LIMIT 10"
 )
@@ -40,7 +41,7 @@ view.sql(
     "SELECT step, gets, fetched / 1e6 AS mb FROM steps ORDER BY gets DESC LIMIT 5"
 )
 # plan/samples.parquet, steps, meta, estimate
-view.save("plan", estimate=view.estimate())
+view.save("plan", estimate=view.estimate(step_ms=100))
 ```
 
 Queries run on DataFusion, whose SQL is close to PostgreSQL's. The `meta` table has one row: kind, source,
@@ -51,21 +52,13 @@ table holds each step's times. The saved Parquet files open in any Parquet reade
 or Polars.
 
 ```python
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(
-            forebay.Dataset("s3://bucket/imagenet"),
-            global_batch_size=128,
-            shuffle=forebay.Shuffle.GLOBAL,
-        )
-    )
-    .image()
-    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-    .to_torch("cuda:0")
-    .map(normalise)
+plan = forebay.Plan(
+    forebay.Dataset("s3://bucket/imagenet"),
+    global_batch_size=128,
+    shuffle=forebay.Shuffle.GLOBAL,
 )
 
-view = pipe.plan_view(steps=500)  # PlanView: numpy columns
+view = plan.view(steps=500)  # PlanView: numpy columns
 # per image / clip: step, slot, position, epoch, unit, row, rows, label, bytes
 view.samples
 view.steps  # per step: step, merge_group, samples, reads, bytes, gets, fetched
@@ -73,18 +66,18 @@ view.steps  # per step: step, merge_group, samples, reads, bytes, gets, fetched
 view.summary()
 samples, steps = view.to_pandas()  # for plotting
 
-# compare another plan without changing the pipeline
-pipe.plan_view(shuffle=forebay.Runs(64)).summary()
+# compare another shuffle without building another plan
+plan.view(shuffle=forebay.Runs(64)).summary()
 ```
 
 Passing another
-shuffle to `plan_view` compares other plans for any pipeline, and this is checked against pipelines built
-with that shuffle.
+shuffle to `plan.view` compares other plans, and this is checked against plans built with that shuffle.
 
-### The columns of each lane
+### The columns of each kind of sample
 
 `samples` has one entry per planned sample and `steps` one per step. Every sample has a `step`, a `slot` (its
-place in the batch), a `position` and an `epoch`. The other columns depend on the lane, which `view.kind` names.
+place in the batch), a `position` and an `epoch`. The other columns depend on what a sample is, which `view.kind` (a [`forebay.options.Lane`][forebay.options.Lane])
+names.
 
 #### Image (`forebay.options.Lane.IMAGE`)
 
@@ -117,7 +110,7 @@ place in the batch), a `position` and an `epoch`. The other columns depend on th
 | `batch_seconds` | the length `T` of the `[B, C, T]` batch, in seconds |
 | `audio_seconds`, `padded_seconds` | the seconds of audio, and of padding, in the batch |
 | `pool_hits` | the uses served by the host decoded pool (`Tuning(decoded_pool_mb=)`) |
-| `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the lane decodes a file whole before cutting its window |
+| `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the decoder reads a file whole before cutting its window |
 
 #### Tensor (`forebay.options.Lane.TENSOR`)
 
@@ -130,7 +123,7 @@ place in the batch), a `position` and an `epoch`. The other columns depend on th
 | steps | meaning |
 |---|---|
 | `samples`, `reads`, `bytes`, `fetched` | as for images |
-| `gets` | one GET request per `part_size` segment of each tensor, because the lane streams tensors one at a time |
+| `gets` | one GET request per `part_size` segment of each tensor, because tensors are streamed one at a time |
 
 #### Tokens (`forebay.options.Lane.TOKENS`)
 
@@ -156,7 +149,7 @@ place in the batch), a `position` and an `epoch`. The other columns depend on th
 | `draw` | the clip's draw, in `[0, 1)` |
 | `duration`, `width`, `height` | the video's |
 | `ok`, `t0`, `span` | with `resolve=True`: whether the clip can be planned, its start and its span, in seconds |
-| `frames`, `decoded`, `decoded_upper` | with `resolve=True`: the frames shown, the frames the lane decodes, and every packet of the clip's GOP groups as an upper bound. `decoded` is exact where `decoded_exact` is set, from the clip's media, and scaled from that sample elsewhere |
+| `frames`, `decoded`, `decoded_upper` | with `resolve=True`: the frames shown, the frames the decoder decodes, and every packet of the clip's GOP groups as an upper bound. `decoded` is exact where `decoded_exact` is set, from the clip's media, and scaled from that sample elsewhere |
 | `gets`, `bytes`, `aligned`, `short` | with `resolve=True`: GET requests, bytes, whether the clip starts on a keyframe, and whether the video is shorter than the clip |
 
 | steps | meaning |
@@ -201,12 +194,12 @@ defaults.
 ```python
 # IO-free limit: one cached batch, .map + your step, repeated
 pipe.ceiling(train_step)
-# now carries the ceiling: view.ceiling["step_ms"], ["samples_per_s"]
-view = pipe.plan_view()
+view = plan.view()
 # per-step io_ms / decode_ms / bound_ms, samples_per_s, binding stage
-view.estimate()
+step_ms = 30.0  # the ceiling's step_ms, or your own measurement
+view.estimate(step_ms=step_ms)
 view.estimate(
-    latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, decode_threads=10
+    latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, decode_threads=10, step_ms=step_ms
 )
 
 for _ in pipe:
@@ -223,13 +216,14 @@ described in [Explain and check](../concepts/explain.md#the-ceiling), which show
 - IO: the step's GETs spread over `concurrency` streams, each paying `latency_ms`, plus its fetched bytes
   at `bandwidth_gbps`;
 - decode, which is optional: the step's samples times `decode_ms_per_sample`, divided by `decode_threads`;
-- training: `step_ms`, which by default is the measured `ceiling()`.
+- training: `step_ms`, which you pass: the `step_ms` that `pipe.ceiling()` measured, or your own step time.
+  Without it, training is left out.
 
 For object storage, the defaults are 25 ms latency, 1 GB/s and 64 streams. For local files, they are 0.1 ms,
 3 GB/s and 16 streams. `stage_samples_per_s` gives each stage's own rate, so a plot can show where speeding
 up a stage stops paying.
 
-The model was checked on an RTX 2060 SUPER with ImageNet val from S3 (rustfs plus 20 ms), ResNet-18 at 128
+The model was checked on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, with ImageNet val from S3 (rustfs plus 20 ms), ResNet-18 at 128
 px and batch 128:
 
 | plan | ceiling | estimate | measured |
@@ -239,7 +233,7 @@ px and batch 128:
 
 ## Decode costs
 
-- **Video** costs the frames decoded times the NVDEC time per frame. The lane skips non-reference pictures
+- **Video** costs the frames decoded times the NVDEC time per frame. The decoder skips non-reference pictures
   that it does not show, and only the media bytes reveal which those are. With `resolve=True`, the view
   therefore reads the media of `media_sample` clips (32 by default) for exact counts (`decoded_exact`) and
   scales the rest. The time per frame comes from `python -m forebay.tools.calibrate --video <your files>`,

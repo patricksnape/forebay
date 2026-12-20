@@ -40,13 +40,8 @@ for name, kw in plans.items():
     plan = forebay.Plan(
         ds, global_batch_size=50, seed=0, weights=more_owls, **kw
     )
-    pipe = (
-        forebay.Pipeline(plan)
-        .image()
-        .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
-    )
     # the plan's first 20 steps, with no IO and no GPU
-    view = pipe.plan_view(steps=20)
+    view = plan.view(steps=20)
     (s,) = view.sql(
         "SELECT COUNT(*) AS uses, COUNT(DISTINCT row) AS rows FROM samples"
     )

@@ -65,7 +65,7 @@ def _dataset(tmp_path, images, ext, write):
 
 def _batch(root, device, pixels, *ops, n=4):
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=n, shuffle=forebay.Shuffle.NONE, seed=3)
-    pipe = forebay.Pipeline(plan).image(pixels=pixels).transform(*ops)
+    pipe = forebay.Pipeline(plan, forebay.Image(pixels=pixels)).transform(*ops)
     out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
     _, b = next(iter(out))
     x = b["image"]
@@ -151,11 +151,11 @@ def test_other_transforms_and_decoders_are_refused(tmp_path):
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=1)
     px = forebay.Pixels(channels=1)
     with pytest.raises(ValueError, match="ColorJitter"):
-        forebay.Pipeline(plan).image(pixels=px).transform(forebay.Resize((8, 8)), forebay.ColorJitter(0.2))
+        forebay.Pipeline(plan, forebay.Image(pixels=px)).transform(forebay.Resize((8, 8)), forebay.ColorJitter(0.2))
     with pytest.raises(ValueError, match="1 means"):
-        forebay.Pipeline(plan).image(pixels=px).transform(forebay.Resize((8, 8)), forebay.Normalize())
+        forebay.Pipeline(plan, forebay.Image(pixels=px)).transform(forebay.Resize((8, 8)), forebay.Normalize())
     with pytest.raises(ValueError, match="8-bit RGB only"):
-        forebay.Pipeline(plan).image(pixels=px, jpeg=forebay.Jpeg.GPU)
+        forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg=forebay.Jpeg.GPU))
     with pytest.raises(ValueError, match="UINT8, UINT16 or FLOAT32"):
         forebay.Pixels(dtype=forebay.DType.INT32)
 
@@ -163,7 +163,7 @@ def test_other_transforms_and_decoders_are_refused(tmp_path):
 def test_a_colour_image_does_not_become_grey(tmp_path):
     root = _dataset(tmp_path, [RNG.integers(0, 256, (8, 8, 3), dtype=np.uint8) for _ in range(2)], "png", _png)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=2)
-    pipe = forebay.Pipeline(plan).image(pixels=forebay.Pixels(channels=1)).transform(forebay.Resize((8, 8)))
+    pipe = forebay.Pipeline(plan, forebay.Image(pixels=forebay.Pixels(channels=1))).transform(forebay.Resize((8, 8)))
     # (every image of the step fails, so none can replace them: the step fails)
     with pytest.raises(RuntimeError, match="every example of step 0 failed"):
         next(iter(pipe.to_numpy()))
@@ -187,7 +187,7 @@ def test_gpu_jpeg2000_matches_the_cpu_decoder(tmp_path, kind):
 
     def run(j2k, *ops):
         plan = forebay.Plan(forebay.Dataset(root), global_batch_size=6, shuffle=forebay.Shuffle.NONE, seed=3)
-        pipe = forebay.Pipeline(plan).image(pixels=px, jpeg2000=j2k).transform(*ops).to_torch("cuda:0")
+        pipe = forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg2000=j2k)).transform(*ops).to_torch("cuda:0")
         it = iter(pipe)
         _, b = next(it)
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
@@ -210,7 +210,7 @@ def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
     grey = [RNG.integers(0, 256, (40, 40), dtype=np.uint8) for _ in range(4)]
     root = _dataset(tmp_path, grey, "jp2", _jp2)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
-    pipe = (forebay.Pipeline(plan).image(jpeg2000=forebay.Jpeg2000.GPU).transform(forebay.Resize((40, 40)))
+    pipe = (forebay.Pipeline(plan, forebay.Image(jpeg2000=forebay.Jpeg2000.GPU)).transform(forebay.Resize((40, 40)))
             .to_torch("cuda:0"))  # (an RGB lane: grey JPEG 2000 is repeated into RGB on the CPU)
     _, b = next(iter(pipe))
     x = b["image"].cpu().numpy()
@@ -229,7 +229,7 @@ def test_gpu_tiff_matches_the_cpu_decoder(tmp_path, bands):
 
     def run(tiff, *ops):
         plan = forebay.Plan(forebay.Dataset(root), global_batch_size=6, shuffle=forebay.Shuffle.NONE, seed=3)
-        pipe = forebay.Pipeline(plan).image(pixels=px, tiff=tiff).transform(*ops).to_torch("cuda:0")
+        pipe = forebay.Pipeline(plan, forebay.Image(pixels=px, tiff=tiff)).transform(*ops).to_torch("cuda:0")
         _, b = next(iter(pipe))
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
         return b["image"].cpu().numpy().astype(np.int64), gpu

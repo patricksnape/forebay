@@ -26,8 +26,7 @@ plan = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
 )
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize((128, 128)))
     .map(Points())
     .transform(

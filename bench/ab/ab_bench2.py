@@ -29,15 +29,16 @@ def patches():
 
 
 def audio():
-    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(f"{D}/librispeech/lance-train-clean-100"), global_batch_size=64, seed=0))
-            .audio(rate=16000, seconds=10.0).to_torch("cuda:0"))
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(f"{D}/librispeech/lance-train-clean-100"), global_batch_size=64, seed=0,
+                                          units=forebay.Spans(seconds=10.0)), forebay.Audio(rate=16000)).to_torch("cuda:0"))
 
 
 def audio_budget():
     edges = [float(e) for e in range(2, 32, 2)]
-    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(f"{D}/librispeech/lance-train-clean-100"), global_batch_size=256, seed=0))
-            .audio(rate=16000, max_seconds=30.0, buckets=edges, budget=forebay.Budget(seconds=200.0, flush_epochs=True))
-            .to_torch("cuda:0"))
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(f"{D}/librispeech/lance-train-clean-100"), global_batch_size=256, seed=0,
+                                          units=forebay.Spans(max_seconds=30.0),
+                                          batching=forebay.Budget(seconds=200.0, buckets=edges), last=forebay.Last.PARTIAL),
+                             forebay.Audio(rate=16000)).to_torch("cuda:0"))
 
 
 out = {}

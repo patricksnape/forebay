@@ -15,20 +15,23 @@ docs = [
 np.save("data/docs/000.npy", np.concatenate(docs).astype(np.uint16))
 
 indexed = forebay.index.tokens("data/docs", "data/docs/*.npy")
-plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0)
-pipe = (
-    forebay.Pipeline(plan)
-    .tokens(
-        seq_len=512,
+plan = forebay.Plan(
+    indexed.dataset,
+    global_batch_size=8,
+    seed=0,
+    units=forebay.TokenWindows(512),
+)
+pipe = forebay.Pipeline(
+    plan,
+    forebay.Tokens(
         documents=forebay.Documents(
             cu_seqlens=True, position_ids=True, eos=EOS
         ),
         fim=forebay.FIM(
             rate=0.5, prefix_id=1, middle_id=2, suffix_id=3, eos=EOS
         ),
-    )
-    .to_torch("cuda")
-)
+    ),
+).to_torch("cuda")
 step, batch = next(iter(pipe))
 inputs = batch["tokens"][:, :-1]
 print(tuple(inputs.shape), tuple(batch["position_ids"].shape))

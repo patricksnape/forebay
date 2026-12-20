@@ -53,7 +53,7 @@ def pipeline() -> forebay.Pipeline:
         world_size=jax.process_count(),
         rank=jax.process_index(),
     )
-    pipe = forebay.Pipeline(plan).image()
+    pipe = forebay.Pipeline(plan, forebay.Image())
     pipe = pipe.transform(
         forebay.RandomResizedCrop(64),
         forebay.HFlip(),

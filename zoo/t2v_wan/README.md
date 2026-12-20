@@ -8,12 +8,13 @@ fixed area (480p: 832 x 480) nearest its aspect ratio, every side a multiple of 
 4k + 1 frames at 16 fps; an image is a one-frame clip. musubi caches each sample's VAE latent and T5 embedding
 once and trains on the cache in per-(frames, height, width) batches.
 
-forebay (`forebay_loader.py`): one media plan over the dataset's manifest plans both paths. A video row is one
+forebay (`forebay_loader.py`): one plan over the dataset's manifest plans both paths, `forebay.Plan(units=
+forebay.Clips(frames=(81, 49, 33, 17), fps=16), batching=forebay.Buckets(sizes=, batch=))`. A video row is one
 clip of the longest of (81, 49, 33, 17) frames it holds at 16 fps (a shorter video is not used), an image row a
 one-frame clip; each sample takes the nearest bucket, so its key is (frames, height, width), and a batch is one
 key at that key's batch size (here musubi's per-dataset sizes: images 4, clips 1). Each step is all images or all
 clips across ranks.
-- Pixel path (`pixel_pipeline`): the image engine reads the image steps and the video engine the clip steps,
+- Pixel path (`pixel_pipeline`, `forebay.Image("image")` and `forebay.Video("video")`): the image engine reads the image steps and the video engine the clip steps,
   each sample resized to cover its bucket and centre cropped on the GPU: `[B, frames, 3, H, W]` uint8.
 - Cache step (`cache_latents`): one epoch of the pixel path in plan order, each sample's latent and text
   embedding written as a row (`forebay.writer`), with its key and latent lengths. The latent comes from
@@ -21,7 +22,8 @@ clips across ranks.
   run of four, `[16, F', H', W']` bf16: Wan's shape and strides), and the text embedding from `stand_in_text`
   (`[words, 4096]` bf16, seeded): the real encoders (Wan2.1_VAE, umT5-XXL) do not fit next to the loader on an
   8 GB GPU, and the entry checks the loader, not the models.
-- Latent path (`latent_pipeline`): the cached rows, planned by the same media plan from their recorded key; the
+- Latent path (`latent_pipeline`, `forebay.Tensor("latent", shape=(16, None, None, None), sizes=(...))` and
+  `forebay.Tensor("t5", pad=512)`): the cached rows, planned by the same plan from their recorded key; the
   tensor engine reads each step's latents at its key's shape, `[B, 16, F', H', W']` (three axes vary with the
   key, fixed within it), and the text embeddings `[B, 512, 4096]` with their lengths.
 
@@ -35,11 +37,11 @@ Check (`python zoo/t2v_wan/check.py OUT_DIR MUSUBI_REPO`; musubi-tuner f8a1b03):
 | | result |
 |---|---|
 | bucket sizes = musubi's `BucketSelector((832, 480), "wan")` | 42 / 42 |
-| each sample's bucket = musubi's | 714 / 720; the other 6 sit between two buckets (gap in log aspect below 0.001; 1 exact square) |
+| each sample's bucket = musubi's (`Buckets(metric=forebay.BucketMetric.ASPECT)`) | 716 / 720; the other 4 are primed images whose source aspect sits between two buckets (gap below 0.0012; 1 exact square) |
 | each video's tier = musubi's longest target frame count at 16 fps | 120 / 120 |
 | epoch 0 (`Last.PARTIAL`): every sample once, each step one key at its batch size and shape | 720 samples, 35 keys, 282 steps |
 | images vs `resize_image_to_bucket` (LANCZOS up / INTER_AREA down, then crop; forebay: GPU bilinear) | median 1.28, worst 6.60 levels mean abs |
-| clip frames vs `load_video` at the bucket, frame for frame | median 1.33, worst 3.71 levels mean abs |
+| clip frames vs `load_video` at the bucket, frame for frame | median 1.35, worst 4.74 levels mean abs |
 | latents: each step's rows one key by their own columns, `[B, 16, F', H', W']` of it, each slot's sum its row's | 282 / 282 steps |
 | latents: every cached row once per epoch, keys as plain Python groups them; rank 1 of 2 from step 3 | ok |
 
@@ -56,13 +58,8 @@ resizes each frame with PIL / OpenCV); its training then reads the per-item `.sa
 entry does not write, so only forebay's latent read is measured.
 
 Gaps:
-- OPEN (API switch): the media plan and the tensor spec whose shape varies with the key are private
-  (`forebay._media.MediaPlan`, `Buckets`, `Tensor`, `pipeline`; `forebay._units.Clips(frames=tiers, fps=)`). The
-  switch makes them `forebay.Plan(units=forebay.Clips(frames=...), batching=forebay.Buckets(sizes=, batch=))` with
-  `forebay.Video` / `forebay.Image` and `forebay.Tensor` sources, and this entry's loader follows.
-- OPEN: a sample between two buckets: musubi takes the nearest in linear width / height, forebay in log aspect
-  (and, for a primed image, the source's aspect, which the resize rounds): 6 of 720 here. `Buckets(metric=)` at
-  the switch would make them agree.
+- OPEN (small): a primed image's manifest keeps its source size, whose aspect its resize rounds; musubi sizes the
+  stored file. Both take the nearest bucket in width / height (`Buckets(metric=forebay.BucketMetric.ASPECT)`).
 - OPEN: the written latent is stored flat (`writer.Tensor(shape=(None,))`) with its lengths in three columns: a
   `Kind` shape may vary only on its first axis. The switch records a varying shape and its lengths when the
   writer writes it.

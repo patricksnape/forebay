@@ -12,7 +12,7 @@ inputs and targets, and copies them from pinned memory to the GPU on the trainin
 ```
 
 - [`forebay.index.tokens`][forebay.index.tokens] reads nanoGPT's `train.bin` as it is, and
-  [`Pipeline.tokens`][forebay.Pipeline.tokens] cuts windows of `block_size + 1` ids from it.
+  `Plan(units=forebay.TokenWindows(block_size))` cuts windows of `block_size + 1` ids from it, and [`forebay.Tokens`][forebay.Tokens] delivers them.
 - Windows start at multiples of `block_size`. Every epoch reads each window once in a fresh order
   (`Shuffle.GLOBAL`), or shuffles them within 1 MiB blocks ([`Blocks`][forebay.Blocks]) for larger reads.
 - The inputs and targets are views of one int64 batch on the GPU.

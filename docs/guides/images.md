@@ -1,6 +1,6 @@
 # Images
 
-[`Pipeline.image`][forebay.Pipeline.image] reads a blob column of encoded images and delivers
+The [`forebay.Image`][forebay.Image] source reads a blob column of encoded images and delivers
 `batch["image"]` as `uint8 [B, 3, H, W]` on the GPU. It reads only the byte ranges of the encoded files, you
 choose how decoding is split between CPU threads and the GPU, and no Python runs per image.
 
@@ -42,7 +42,7 @@ such as masks and points, follow them ([Transforms](augment.md#targets-through-t
 
 ```text
 source of item 0: 312 x 364
-RandomResizedCrop  (8, 3, 96, 128)    torch.uint8  source box of item 0: [12, 69, 200, 153]
+RandomResizedCrop  (8, 3, 96, 128)    torch.uint8  source box of item 0: [54, 32, 194, 180]
 Resize, CenterCrop (8, 3, 96, 128)    torch.uint8  source box of item 0: [19, 79, 274, 205]
 Resize COVER       (8, 3, 96, 128)    torch.uint8  source box of item 0: [0, 64, 312, 235]
 Resize             (8, 3, 96, 128)    torch.uint8  source box of item 0: [0, 0, 312, 364]
@@ -62,7 +62,7 @@ the image on both sides, with a negative `x`, and that extra width is the black 
   with `Resize(224), CenterCrop(224)`.
 - `fit=Fit.COVER` is the aspect-bucket resize and trim of kohya's sd-scripts (see [buckets](#aspect-buckets)).
 - `Resize((h, w))` alone does not crop, so a later stage can crop the whole image jointly with other columns
-  (see [pairs](#several-image-lanes)). With `fit=Fit.CONTAIN` it letterboxes, as FFmpeg's
+  (see [pairs](#several-image-columns)). With `fit=Fit.CONTAIN` it letterboxes, as FFmpeg's
   `scale ... decrease` followed by `pad` does, which SPDL's `load_image_batch` uses. With aspect buckets,
   `Resize(None)` fits each image to its bucket.
 - `ResizeShortestEdge` is described under [detection](#detection-canvases).
@@ -87,11 +87,11 @@ small amount.
 | | `GPU` | nvJPEG: the GPU runs the IDCT and colour conversion, of only the crop's region with `RandomResizedCrop` and of the whole image otherwise. The decode threads run the Huffman decode, and the GPU runs it too for images above `forebay.tuning.Image(gpu_huffman_px=)` (default 1,000,000 pixels). CMYK images, and images nvJPEG cannot decode, fall back to the CPU |
 | | `HARDWARE` | a fixed share of the items (`jpeg_share`, chosen by a hash of their stream position) goes to batched nvJPEG workers, which use the JPEG engine on A100, A30, H100 and L4-class GPUs and nvJPEG's GPU-hybrid decode elsewhere; the rest decode on the CPU as with `CPU`. Progressive, 4:1:0, 4:1:1 and 12-bit JPEGs go to the CPU |
 | `jpeg2000=` ([`forebay.Jpeg2000`][forebay.Jpeg2000]) | `CPU` (default) | the decode threads decode each JPEG 2000 image whole with openjp2 |
-| | `GPU` | nvJPEG2000 (in the `forebay[cu12]` and `forebay[cu13]` extras): the decode threads parse each image and the GPU decodes it, only a random resized crop's region, straight into the lane's [pixels](#bit-depth-and-channels). Images it cannot write in those pixels (another channel count or depth, subsampled or signed components) are decoded on the CPU |
+| | `GPU` | nvJPEG2000 (in the `forebay[cu12]` and `forebay[cu13]` extras): the decode threads parse each image and the GPU decodes it, only a random resized crop's region, straight into the source's [pixels](#bit-depth-and-channels). Images it cannot write in those pixels (another channel count or depth, subsampled or signed components) are decoded on the CPU |
 | `tiff=` ([`forebay.Tiff`][forebay.Tiff]) | `CPU` (default) | the decode threads decode each TIFF image whole |
 | | `GPU` | nvTIFF (in the `forebay[cu12]` and `forebay[cu13]` extras) for LZW, deflate, PackBits and uncompressed images, with the same region decode and fallback as `jpeg2000=forebay.Jpeg2000.GPU` |
 | `resize_on=` ([`forebay.ResizeOn`][forebay.ResizeOn]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
-| | `GPU` | the decode threads decode only the crop, and a kernel resizes it on the lane's stream |
+| | `GPU` | the decode threads decode only the crop, and a kernel resizes it on the source's stream |
 | | `CPU` | the decode threads also resize, flip and lay out the image, and the GPU receives a copy (on the CPU path there is no copy). Every sizing chain works: letterbox bars and `ResizeShortestEdge` canvases are black where the box leaves the image, with its edge pixels weighted as the GPU kernel weighs them, and clip boxes past the frame repeat its edge |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
 | `interpolation=` of the sizing transform ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
@@ -115,7 +115,7 @@ The example compares every variant against the defaults on one batch:
 ```text
 variant                    max |diff|  mean |diff|   (levels of 255, against the defaults)
 jpeg=GPU (nvJPEG)                   2        0.183
-jpeg=HARDWARE, share 0.5            2        0.083
+jpeg=HARDWARE, share 0.5            2        0.114
 resize_on=CPU                       1        0.179
 dct_scaling=False                   2        0.178
 BICUBIC                             1        0.094
@@ -139,7 +139,7 @@ the bottleneck.
 The format of each encoded image is detected per image. The default, `forebay.ImageFormat.AUTO`, accepts
 JPEG, PNG, AVIF, WebP, TIFF and JPEG 2000 in any mix within a column. Every format but JPEG is decoded whole on
 the decode threads, and the crop and resize run after it, on the GPU or on the CPU as for JPEG; `ava256` reads
-its camera AVIFs through this lane. TIFF files give their first image, and JPEG 2000 comes as a JP2 file or a
+its camera AVIFs through `forebay.Image`. TIFF files give their first image, and JPEG 2000 comes as a JP2 file or a
 raw codestream. By default, as with PNG, the image arrives as 8-bit RGB: 16-bit samples keep their high byte,
 alpha is dropped and grey is repeated in each channel; [Bit depth and channels](#bit-depth-and-channels) keeps
 them. `ImageFormat.FBZC` is for columns of FBZC blobs written with
@@ -165,8 +165,8 @@ not installed on the machine these examples ran on, so the FBZC decode here ran 
 
 ## Bit depth and channels
 
-By default the lane delivers 8-bit RGB. Scans, microscopy and satellite images often store 16-bit or float
-samples, one band or several. `.image(pixels=forebay.Pixels(channels=, dtype=))` keeps them: `dtype` is
+By default `forebay.Image` delivers 8-bit RGB. Scans, microscopy and satellite images often store 16-bit or float
+samples, one band or several. `forebay.Image(pixels=forebay.Pixels(channels=, dtype=))` keeps them: `dtype` is
 `forebay.DType.UINT8`, `UINT16` or `FLOAT32`, and `channels=None` takes the number the images store, read from
 the first image's header when the pipeline is built. The batch is then `[B, C, H, W]` of that dtype.
 
@@ -176,7 +176,7 @@ the first image's header when the pipeline is built. The batch is then `[B, C, H
 
 ```text
 raw: (16, 1, 64, 64) uint16
-normalised: (16, 1, 64, 64) float32 mean -0.00, std 0.60
+normalised: (16, 1, 64, 64) float32 mean -0.00, std 0.58
 ```
 
 Each image is decoded whole on the decode threads at the requested layout, then cropped and resized on the GPU
@@ -197,8 +197,8 @@ standard deviation per channel on the `[0, 1]` scale (samples divided by 255 for
 ## Aspect buckets
 
 Variable-size training batches, as in Stable Diffusion fine-tuning or detection with padded inputs, group
-images of similar shape so that no batch wastes pixels on padding. You give a list of bucket sizes
-`(h, w)`. Each image goes to the bucket nearest its aspect ratio, computed from the `width` and `height`
+images of similar shape so that no batch wastes pixels on padding. You give the plan a list of bucket sizes
+`(h, w)`: `Plan(batching=forebay.Buckets(sizes=[(h, w), ...]))`. Each image goes to the bucket nearest its aspect ratio, computed from the `width` and `height`
 attributes. Every batch holds a single bucket, and `batch["image"]` is `[B, 3, h, w]` for that bucket. The
 crop mode applies per bucket, and `COVER` reproduces kohya. `batch["bucket"]` is the index of the batch's
 bucket. Internally the plan becomes a window plan with a strict [`Homogeneous`][forebay.Homogeneous] rule,
@@ -211,16 +211,18 @@ so the plan needs no extra arguments.
 ```text
 batches per shape over 24 steps: {(8, 3, 96, 96): 16, (8, 3, 64, 128): 5, (8, 3, 128, 64): 3}
 bucket_of=...: (8, 3, 128, 64) bucket 2
-SHORT_EDGE: (8, 3, 192, 192) image_size (h, w): [[147, 128], [96, 162], [105, 96]]
+SHORT_EDGE: (8, 3, 192, 192) image_size (h, w): [[110, 96], [96, 162], [105, 96]]
 ```
 
-`bucket_of=` replaces the nearest-aspect choice with your own assignment, either a bucket index per row or
+`Buckets(of=)` replaces the nearest-aspect choice with your own assignment, either a bucket index per row or
 the name of an attribute. `sd_kohya` passes kohya's own assignment. forebay's nearest-aspect rule agrees
-with kohya's on 99.2% of images, and with `bucket_of` the agreement is 100%.
+with kohya's on 99.2% of images, and with `of=` the agreement is 100%. The nearest bucket is by log aspect
+ratio by default; `Buckets(metric=forebay.BucketMetric.ASPECT)` takes the nearest width over height instead, as
+musubi-tuner does.
 
 The share of each bucket follows the data's aspect distribution (the toy images are random), so a batch
 of a rare bucket takes longer to fill. Epochs are unaffected. Without `width` and `height` attributes and
-without `bucket_of`, `.image(buckets=...)` raises when the pipeline is iterated.
+without `of=`, a plan with `Buckets(sizes=)` raises when the pipeline is iterated.
 
 ## Detection canvases
 
@@ -239,12 +241,13 @@ window plans with `Homogeneous("orient")` to get tight canvases.
 seed, for moving boxes in a `.map` stage. `detection_yolo` sets `sizes`, `max_size` and `divisibility` all
 to 640 to get letterboxed 640 images for its mosaic.
 
-## Several image lanes
+## Several image columns
 
-Calling `.image()` again with another column adds a second lane over the same plan. Each lane decodes its
-own column, and the batch holds both. Use this for frame pairs in optical flow, stereo, multi-camera rigs,
-or an image and its mask. A second lane's keys are its column name (`other`) and its crop box
-(`other.crop`).
+A second `forebay.Image` source with another column, `forebay.Pipeline(plan, forebay.Image(), forebay.Image("other"))`,
+reads it over the same plan. Each source decodes its own column, and the batch holds both. Use this for frame pairs in optical flow, stereo, multi-camera rigs,
+or an image and its mask. A second image's keys are its column name (`other`) and its crop box
+(`other.crop`). A mask is an image with a role: `forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`
+follows the image's crops and flips, resized by nearest neighbour.
 
 ```python
 --8<-- "snippets/images_pairs.py"
@@ -255,25 +258,25 @@ or an image and its mask. A second lane's keys are its column name (`other`) and
 same crop box: True ; same pixels: True
 ```
 
-Each lane has its own format and its own sizing chain (`.transform(..., columns=["other"])`). Random draws
-are keyed by seed and stream position, so two lanes make the *same* draws for an item, and images of the
+Each image has its own format and its own sizing chain (`.transform(..., columns=["other"])`). Random draws
+are keyed by seed and stream position, so two images make the *same* draws for an item, and images of the
 same size get the same crop and flip. Some pairs must be transformed jointly; in optical flow, for example,
-a flip negates the flow's x component. Size both lanes with a plain `Resize((h, w))`, and let a geometric
-transform later in the chain, [`.transform(..., columns=(...), targets={...})`](augment.md), move all of them
-together by [`Role`][forebay.Role]. `flow_raft` does this with
-`img1`, `img2` and a `flow` tensor. `av2_cbgs` runs seven lanes, one per camera, and `ava256` runs two, an
+a flip negates the flow's x component. Size both images with a plain `Resize((h, w))`, and declare each follower on its source, as
+`forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1")`, and a geometric transform in the
+chain ([Transforms](augment.md)) moves all of them together by [`Role`][forebay.Role]. `flow_raft` does this with
+`img1`, `img2` and a `flow` tensor. `av2_cbgs` reads seven image columns, one per camera, and `ava256` two, an
 image and an average texture.
 
-Lanes run concurrently, each with its own decode threads, so a pipeline with many lanes costs the sum of
-its lanes.
+Sources run concurrently, each with its own decode threads, so a pipeline with many image columns costs the sum
+of its columns.
 
 ## Limits
 
-- The image lane yields channels first: `uint8` `[B, 3, H, W]` RGB by default, or the `[B, C, H, W]` of
+- `forebay.Image` yields channels first: `uint8` `[B, 3, H, W]` RGB by default, or the `[B, C, H, W]` of
   [`Pixels`](#bit-depth-and-channels). Normalisation comes from `.transform(forebay.Normalize(...))`, other
   layouts from `.map`.
 - Greyscale images and images with alpha are delivered as 3 channels unless `pixels` asks for their own
   channels ([Bit depth and channels](#bit-depth-and-channels)). Formats other than those above are not decoded.
 - The `GPU` and `HARDWARE` JPEG decoders require `resize_on=GPU`.
-- Video frames stored as JPEG rows are read as clips (see [Clips](clips.md)). The plan's items are then
-  units, not images.
+- Video frames stored as JPEG rows are read as clips (see [Clips](clips.md)). The plan's samples are then
+  runs of rows, not images.

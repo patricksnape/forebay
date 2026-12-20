@@ -22,9 +22,11 @@ from _harness import Report  # noqa: E402
 
 import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
+import prepare  # noqa: E402
 import reference as R  # noqa: E402
 
 uri, meta, repo, tsv, image_dir = sys.argv[1:6]
+prepare.faces(uri, meta)  # (the region set `faces`, written once)
 r = Report("landmarks_rwsa")
 S, N = R.SIZE, 20000
 R.env()

@@ -14,12 +14,12 @@ a release candidate. Omit `--pre` when installing a final release. The base pack
 | macOS arm64 | every CPU path, since macOS has no NVIDIA driver |
 
 forebay loads CUDA lazily. The first time a pipeline uses a GPU, it loads the NVIDIA driver for CUDA 12
-or 13, and no CUDA toolkit is needed. Where there is no driver, the same wheel runs every lane on pure Rust
+or 13, and no CUDA toolkit is needed. Where there is no driver, the same wheel runs every source and stage on pure Rust
 CPU paths that work anywhere, at CPU speed ([Without a GPU](outputs.md#without-a-gpu)). There are no
 separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
 
 Free-threaded CPython (3.14t, 3.15t) has its own wheels, and forebay keeps the GIL off. Per-sample Python in
-[`.python`][forebay.Pipeline.python] then runs on all of the lane's threads at once instead of one at a time:
+[`forebay.Python`][forebay.Python] then runs on all of its threads at once instead of one at a time:
 a pure-Python function ran 5.6x faster and a small-array NumPy function 3x faster at 12 threads than at their
 best with the GIL (RTX 2060 SUPER machine, 12 logical cores). The built-in stages run at the same speed either
 way, because they never hold the GIL.
@@ -90,7 +90,7 @@ with `forebay.writer.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
 
 The container needs the NVIDIA Container Toolkit on the host, and it needs **the `video` driver
 capability** for NVDEC. By default the toolkit mounts only the compute libraries. Without `libnvcuvid` the
-video lanes cannot use the GPU, and `forebay.capabilities()` reports NVDEC as missing. No CUDA base image is
+`forebay.Video` sources cannot use the GPU, and `forebay.capabilities()` reports NVDEC as missing. No CUDA base image is
 needed, because the driver comes from the host.
 
 ```dockerfile

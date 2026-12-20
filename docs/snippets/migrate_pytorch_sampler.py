@@ -1,5 +1,5 @@
 # The DataLoader's sampler, shuffle, set_epoch, DistributedSampler and
-# drop_last, as forebay plans. Nothing is read, because plan_view only plans.
+# drop_last, as forebay plans. Nothing is read, because plan.view() only plans.
 from typing import Any
 
 from numpy.typing import NDArray
@@ -11,14 +11,8 @@ ds = forebay.Dataset("data/ds")  # 256 rows
 
 def planned(steps: int, batch: int = 64, **plan: Any) -> dict[str, NDArray]:
     """The planned samples of the first `steps` steps, as numpy columns."""
-    pipe = (
-        forebay.Pipeline(
-            forebay.Plan(ds, global_batch_size=batch, seed=0, **plan)
-        )
-        .image()
-        .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
-    )
-    return pipe.plan_view(steps=steps).samples
+    p = forebay.Plan(ds, global_batch_size=batch, seed=0, **plan)
+    return p.view(steps=steps).samples
 
 
 # shuffle=True with sampler.set_epoch(e): each epoch gets a fresh permutation, a

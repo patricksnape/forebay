@@ -2,7 +2,7 @@
 
 A forebay source is a **manifest**: a few Arrow tables in one file under `<dataset>/_forebay/`. For every row, the
 manifest records where the row's bytes are (object, offset and length) and holds its scalar columns, such
-as labels, sizes and captions. Every lane reads those byte ranges directly. Most indexers write only the
+as labels, sizes and captions. Every source reads those byte ranges directly. Most indexers write only the
 manifest and leave your files where they are, while the ingesters write a new dataset of packed media files. This
 page covers every way to make a manifest. [Your first pipeline](../getting-started/first-pipeline.md) uses
 the first one.
@@ -51,11 +51,11 @@ canvases plan from them, and a pipeline that keeps the images' stored size check
 ['class', 'height', 'label', 'width'] 256 rows
 {'image': Kind(codec=forebay.Codec.JPEG, role=forebay.Role.IMAGE, dtype=None, shape=None)}
 cat <- name of the first row's class
-0 (4, 3, 64, 64) ['crop', 'epoch', 'failures', 'flip', 'label', 'photo', 'position', 'row', 'skipped']
+0 (4, 3, 64, 64) ['crop', 'draw', 'epoch', 'failures', 'flip', 'label', 'photo', 'position', 'row', 'skipped']
 ```
 
 The column argument names the blob column. The same name is the batch key, and it is the column that
-`Pipeline.image` reads.
+`forebay.Image("photo")` reads.
 
 !!! warning "Relative file paths resolve against the dataset directory"
     A relative path listed as a file, in a list passed to `index_files` or in a `File()` column of
@@ -120,11 +120,11 @@ labelled by its folder", for example:
 ```
 
 ```text
-['pass'] 8 rows
+['pass', 'scene'] 8 rows
 torch.Size([4, 4, 4]) [0.0, 0.0, 10.0, 10.0] [0.0, 0.0, 1.0, 1.0]
 ```
 
-Every column that is not a file becomes a scalar column, which filters, weights, rules and `.fields()` can
+Every column that is not a file becomes a scalar column, which filters, weights, rules and `forebay.Fields` can
 use ([Annotations](annotations.md)). Columns of strings more than half of which are distinct, such as `scene`
 here, are stored as text rather than as attributes. The rows can also be given as a path to a `.csv`, `.parquet` or `.jsonl`
 file.
@@ -145,7 +145,7 @@ manifest points into the shards, so nothing is extracted or copied.
 ```
 
 ```text
-['label'] 16 rows
+['label', 'shard'] 16 rows
 (8, 3, 32, 32) [0 1 1 1 0 0 0 0]
 ```
 
@@ -165,10 +165,10 @@ bytes are. The `features` mapping says what each feature key becomes:
 | `Bytes(name)` | a blob column of zero-copy bytes inside the record, such as an encoded image |
 | `Int(name)` / `Float(name)` | a scalar column; a missing value is `-1` or NaN |
 | `Str(name)` | a string scalar column |
-| `FloatList(name, shape=)` | a blob of packed `float32`, read with `.tensor(name, ...)`. Without a shape the list is ragged, and `name_len` holds each record's count |
+| `FloatList(name, shape=)` | a blob of packed `float32`, read with `forebay.Tensor(name, dtype=forebay.DType.FLOAT32, shape=...)`. Without a shape the list is ragged, and `name_len` holds each record's count |
 
 Without a features mapping (`features=None`), whole records are indexed as a `record` blob of serialized
-`Example` bytes, for `.python()`. Compressed TFRecords (GZIP or ZLIB) cannot be read as byte ranges, so
+`Example` bytes, for a `forebay.Python` source. Compressed TFRecords (GZIP or ZLIB) cannot be read as byte ranges, so
 they are refused.
 
 ```python
@@ -217,8 +217,7 @@ python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob ima
 ```python
 ds = forebay.Dataset("data/pq_ds")
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0))
-    .image()
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Image())
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     .to_numpy(0)
 )
@@ -279,9 +278,9 @@ with writer.Writer("data/ds", schema) as w:
     )
 ```
 
-A number column keeps the dtype it was written with, which `.fields()` delivers. A
+A number column keeps the dtype it was written with, which `forebay.Fields` delivers. A
 [`writer.Category()`][forebay.writer.Category] column is an attribute however many of its values differ, so
-filters, weights and `.fields()` can use a speaker or source name that most rows do not share. A
+filters, weights and `forebay.Fields` can use a speaker or source name that most rows do not share. A
 [`writer.Text()`][forebay.writer.Text] column is free text, read by `Pipeline.text`, however often its values
 repeat. A plain `str` column is a category when at most half its values differ, and text otherwise.
 
@@ -290,7 +289,7 @@ Array columns are encoded on the way in: [`writer.Image`][forebay.writer.Image] 
 the GPU) and [`writer.Audio`][forebay.writer.Audio] for waveforms. The writer also records the size of each
 image and video. A schema with one PNG, JPEG or FBZC image column or one video column gets `width` and `height`,
 as `forebay.index.files` writes them. A schema with several, such as an image column beside a video column,
-gets `<column>_width` and `<column>_height` for each. Each lane looks for its column's own pair first, then for
+gets `<column>_width` and `<column>_height` for each. Each source looks for its column's own pair first, then for
 `width` and `height`, so every column is read with its own sizes.
 
 These tools read real media folders and take a while, so they are not part of the docs' tested snippets.
@@ -323,23 +322,23 @@ as the Medical Segmentation Decathlon. From the command line, run
 `ingest(out, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through `nibabel`) or numpy
 arrays.
 
-Each volume is stored as a grid of independently compressed FBZC chunks, so
-[`Pipeline.patches`][forebay.Pipeline.patches] reads only the chunks a patch touches. The ingest also
-stores a per-label voxel index, so that patch centres are drawn at planning time. Orientation, resampling
+Each volume is stored as a grid of independently compressed FBZC chunks, so a
+[`forebay.Tensor`][forebay.Tensor] source under `Plan(units=forebay.Boxes(...))` reads only the chunks a box
+touches. The ingest also stores a per-label voxel index, so that box centres are drawn at planning time. Orientation, resampling
 and intensity windows belong in the preprocess function, which primes them in once. See
 [`zoo/medical_monai`](../examples/medical_monai.md).
 
 The chunks' compression frame size, `frame_kb`, decides where they are best decoded. Small frames give the GPU
-decoder enough independent work. On the spleen task with an RTX 2060 SUPER, 8 KiB frames decoded on the GPU
-delivered 1,106 to 1,721 patches/s, against about 550 on the CPU, while using a third of the CPU time. With
-64 KiB frames, GPU decoding was slower at batch 2. `decompress=forebay.Decompress.AUTO` therefore picks the GPU
+decoder enough independent work. On the spleen task on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, 8 KiB frames decoded on the GPU
+delivered 1,106 to 1,721 boxes/s, against about 550 on the CPU, while using a third of the CPU time. With
+64 KiB frames, GPU decoding was slower at batch 2. `forebay.Tensor(decompress=forebay.Decompress.AUTO)` therefore picks the GPU
 only for frames of at most 16 KiB.
 
 ## Union of datasets
 
 [`union`][forebay.tools.union.union] writes a manifest whose rows are the rows of several datasets, in
 order, with a `dataset` category column. It writes only a manifest and copies nothing. Mixtures, filters,
-rules, resume and `plan_view` work across the parts as they do within one dataset. The blob and scalar
+rules, resume and `plan.view` work across the parts as they do within one dataset. The blob and scalar
 columns are the union of the parts' columns, and missing values are empty blobs or nulls. A number or bool
 column keeps the dtype the parts wrote it with. Where the parts wrote it in different dtypes, it takes NumPy's
 `result_type` of them (int32 and int16 give int32). int64 and uint64 give int64 when every value fits, and a
@@ -352,7 +351,7 @@ that is text in every part that has it stays text. All the parts and the output 
 ```
 
 ```text
-128 rows; ['dataset'] ['cats', 'dogs']
+128 rows; ['dataset', 'height', 'width'] ['cats', 'dogs']
 0 share of cats: 0.65625
 1 share of cats: 0.65625
 2 share of cats: 0.8125
@@ -381,7 +380,7 @@ folder: (4, 8, 3, 64, 64) torch.uint8 [0, 1, 0, 1]
 indexed: (4, 8, 3, 64, 64) [0, 1, 0, 1]
 ```
 
-See [Video](video.md) for the video lane.
+See [Video](video.md) for reading clips.
 
 ## Image packs
 
@@ -397,12 +396,12 @@ shuffle reads.
 ```text
 256 images packed
 80 reads, 1.01 MB for 4 steps of 32 images
-(32, 3, 64, 64) [0 3 3 1 3 2 0 2] [22. 34. 81. 62.]
+(32, 3, 64, 64) [0 3 3 1 3 2 0 2] [91. 14. 88. 82.]
 ```
 
 A pack has no manifest and no attribute table, so the only label source is the ImageFolder directories, in
 `batch["label"]`. Use a pack to study what each
-shuffle reads with `plan_view`. For training, index the files or write a packed dataset.
+shuffle reads with `plan.view`. For training, index the files or write a packed dataset.
 
 ## Object stores
 
@@ -431,7 +430,7 @@ Credentials come from the usual AWS environment. This example needs a bucket, so
 
 ## Blobs, codecs and kinds
 
-A blob column holds bytes that the lanes decode according to its **kind**. A [`forebay.kinds.Kind`][forebay.kinds.Kind]
+A blob column holds bytes that the sources decode according to its **kind**. A [`forebay.kinds.Kind`][forebay.kinds.Kind]
 has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `TIFF`, `JPEG2000`, `FBZC`, `RAW`, `NPY`, `H264`,
 `HEVC`, `FLAC`, `WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
 transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors also carry a `dtype` and a
@@ -443,14 +442,14 @@ offset 12 is a raw `float32` vector field, and a `.npy` file is raw rows of its 
 each header once and records the range of the array's data, with the kind `(None, *row)`. A `.npy` file of
 another dtype or row shape than the column's first, in Fortran order or big-endian, is refused, and the error names it. `.mp4` and
 `.flac` are recognised too. Anything
-unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds.kinds(ds)`][forebay.kinds.kinds] reads the
+unknown is `OPAQUE` and is handed to `forebay.Bytes` or `forebay.Python` as bytes. [`forebay.kinds.kinds(ds)`][forebay.kinds.kinds] reads the
 kinds, and [`forebay.kinds.set_kinds(ds, {...})`][forebay.kinds.set_kinds] records corrections as a new manifest version,
 which later versions keep.
 
 [`forebay.writer.encode_blob`][forebay.writer.encode_blob] and [`forebay.writer.decode_blob`][forebay.writer.decode_blob] write and
 read FBZC, forebay's own exact, chunked compression. The chunks decompress on the GPU with nvCOMP, so PCIe
 carries compressed bytes. FBZC suits what JPEG cannot hold: lossless images (`uint8 [H, W, 3]`, read with
-`.image(format=forebay.ImageFormat.FBZC)`), float32 optical flow and masks. Level 3 encodes fast, and level
+`forebay.Image(format=forebay.ImageFormat.FBZC)`), float32 optical flow and masks. Level 3 encodes fast, and level
 19 is about 10% smaller for images but much slower.
 
 ```python

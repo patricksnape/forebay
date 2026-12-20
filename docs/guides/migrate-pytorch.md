@@ -62,10 +62,10 @@ step. Stop when the model stays fed: a faster loader does not make a GPU-bound s
 
 | Starting point | Smallest useful change | Evidence for the next decision |
 |---|---|---|
-| Files, shards or a table you already have | Index them in place with [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] or [`forebay.index.shards`][forebay.index.shards], keeping stable source IDs. Keep custom per-sample logic in [`.python`][forebay.Pipeline.python] and batch post-processing in [`.map`][forebay.Pipeline.map]. | Compare IDs, labels, shapes, the last batch of an epoch and a resume with the current loader. Run [`explain()`](../concepts/explain.md) during real training. Stop if the model already stays fed. |
+| Files, shards or a table you already have | Index them in place with [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] or [`forebay.index.shards`][forebay.index.shards], keeping stable source IDs. Keep custom per-sample logic in a [`forebay.Python`][forebay.Python] source and batch post-processing in [`.map`][forebay.Pipeline.map]. | Compare IDs, labels, shapes, the last batch of an epoch and a resume with the current loader. Run [`explain()`](../concepts/explain.md) during real training. Stop if the model already stays fed. |
 | A trusted `Dataset` that builds deterministic samples | Convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)). Move random augmentation out of `__getitem__` first. Budget disk for the written copy. | Compare samples by source ID. The randomness check reads only the first samples twice, so test later records as well. Do not write shuffled batches, and do not freeze a random crop into the data. |
 | Expensive Python work per sample | Replace one measured bottleneck at a time with a native stage. Keep the other stages and the trainer fixed. | Compare CPU time, samples per second through the model, and the wait `explain()` reports. Deterministic outputs must be equal; random ones must match in distribution within stated tolerances. |
-| Many small reads, or the same media decoded every epoch | Inspect the plan with [`plan_view`](plan-view.md), estimate the storage, then try [priming](../concepts/priming.md) on a representative subset. | Check the mapping back to source rows and the fidelity of the primed copy. Report changes to order or augmentation separately. Retune only after measuring the layout change by itself. |
+| Many small reads, or the same media decoded every epoch | Inspect the plan with [`plan.view`](plan-view.md), estimate the storage, then try [priming](../concepts/priming.md) on a representative subset. | Check the mapping back to source rows and the fidelity of the primed copy. Report changes to order or augmentation separately. Retune only after measuring the layout change by itself. |
 | Samples chosen by the model within an epoch (online hard example mining, curriculum by loss) | Keep the current loader for that workload. | Revisit when the choice can be made between epochs ([Sampling steered by training](../concepts/sampling.md#sampling-steered-by-training)). |
 
 ### Does a conversion pay for itself?
@@ -301,14 +301,14 @@ In the image comparison, three choices explain why forebay takes a different rou
   for each sample use, including for [custom Python stages](#dataset-and-__getitem__).
 
 Keep the parts of the existing loader you trust. [Convert deterministic samples once](custom-loaders.md#convert-an-existing-loader)
-or index the original files in place. Run custom work in `.python` or `.map`, then
+or index the original files in place. Run custom work in a `forebay.Python` source or `.map`, then
 [replace one measured bottleneck at a time](#where-to-start-and-when-to-stop).
 
 ## What corresponds to what
 
 | torch | forebay |
 |---|---|
-| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`Pipeline.python`][forebay.Pipeline.python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
+| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`forebay.Python`][forebay.Python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
 | `ImageFolder(root)`, classes from folder names | `forebay.index.files(ds, "root/**/*.jpg", path=forebay.index.IMAGE_FOLDER)` (the same classes and codes); other layouts, such as class / session / frame: [`forebay.index.Template`](ingest.md#fields-from-paths) |
 | `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
@@ -346,9 +346,9 @@ names, as `ImageFolder` does:
 
 ```text
 4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
-epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.19 std 1.18 labels [64, 64, 64, 64]
-epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.15 std 1.22 labels [64, 64, 64, 64]
-batch keys: ['crop', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
+epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.17 std 1.11 labels [64, 64, 64, 64]
+epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.05 std 1.13 labels [64, 64, 64, 64]
+batch keys: ['crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
 ```
 
 What corresponds to what:
@@ -362,7 +362,7 @@ What corresponds to what:
   forebay draws each sample's crop and jitter from the seed and the sample's position in the stream. A seed
   gives the same augmented batches in every run, on any machine and thread count, but not the batches torch
   would give for that seed.
-- There is no epoch loop. `pipe.steps_per_epoch(e)` is the number of steps in epoch `e`, and `pipe.epoch(e)` iterates one
+- There is no epoch loop. `plan.steps(e)` is the number of steps in epoch `e`, and `pipe.epoch(e)` iterates one
   epoch's steps. The plan's `last=` setting replaces `drop_last` ([below](#samplers-shuffling-epochs)).
 - A batch is a `dict`, not a tuple. It holds `batch["image"]` and `batch["label"]`, both already on the
   device and ready on your current CUDA stream. It also holds `row`, the dataset row of each sample, which
@@ -371,21 +371,21 @@ What corresponds to what:
   `for images, labels in loader` becomes `for step, batch in pipe.epoch(e)` with
   `images, labels = batch["image"], batch["label"]` as its first line.
 - There is no `.cuda(non_blocking=True)`, because the batch is made on the GPU. `pin_memory` has no
-  counterpart because there is no host batch to pin; the lanes stage into their own pinned buffers.
+  counterpart because there is no host batch to pin; the sources stage into their own pinned buffers.
 
 ## DataLoader arguments
 
 | `DataLoader(...)` | forebay | notes |
 |---|---|---|
-| `dataset` | `Plan(source)` | a [`Dataset`][forebay.Dataset] (manifest, Lance, S3) or [`Pack`][forebay.Pack] |
+| `dataset` | `Plan(dataset)` | a [`Dataset`][forebay.Dataset] (manifest, Lance, S3) or [`Pack`][forebay.Pack] |
 | `batch_size` | `Plan(global_batch_size=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
 | `shuffle=True` | `Plan(shuffle=forebay.Shuffle.GLOBAL)` (default) | `shuffle=False` is `forebay.Shuffle.NONE`; the others trade randomness for fewer reads ([Shuffling and IO cost](../concepts/shuffle.md)) |
 | `sampler`, `batch_sampler` | `Plan(where=, weights=, rule=, window=, units=, epoch_size=)` | declarative, not a Python object: see [Sampling and balance](../concepts/sampling.md) |
 | `num_workers` | `forebay.tuning.Loader(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
 | `prefetch_factor` | `forebay.tuning.Loader(lookahead=, max_batches_out=)` | `lookahead`: batches planned and read ahead; `max_batches_out`: finished batches held |
 | `pin_memory` | (always, internally) | |
-| `persistent_workers` | (nothing to persist) | lanes start when iteration starts; see [epochs](#samplers-shuffling-epochs) |
-| `collate_fn` | the lane's batch layout; `.map`; `.python(collate=)` | [Batches and collate](#batches-and-collate) |
+| `persistent_workers` | (nothing to persist) | sources start when iteration starts; see [epochs](#samplers-shuffling-epochs) |
+| `collate_fn` | the sources' batch layout; `.map`; `forebay.Python(collate=)` | [Batches and collate](#batches-and-collate) |
 | `drop_last` | `Plan(last=)` | `forebay.Last.DROP` is `drop_last=True`, `forebay.Last.PARTIAL` is `drop_last=False`; the default `forebay.Last.WRAP` fills the last batch from the next epoch ([Samplers, shuffling, epochs](#samplers-shuffling-epochs)) |
 | `generator`, `worker_init_fn`, `multiprocessing_context` | `Plan(seed=)` | no processes; no worker state to seed |
 | `timeout` | none | |
@@ -394,22 +394,22 @@ What corresponds to what:
 
 A map-style `Dataset` is a Python object that knows how to build sample `i`. forebay has no such object.
 A dataset is a *manifest* that records where each sample's bytes are (file, offset and length) and holds its
-scalar columns, such as labels, sizes, captions and attributes. The lanes read and decode those bytes. What
+scalar columns, such as labels, sizes, captions and attributes. The pipeline's sources read and decode those bytes. What
 replaces `__getitem__` depends on what it did:
 
 | `__getitem__` does | in forebay |
 |---|---|
-| opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then `.image(...)` (the lane decodes, on native threads) |
-| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, files=...)`: columns of the manifest, usable in `where=`, weights, `.fields(...)` ([Getting data in](ingest.md)) |
-| reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one lane per column |
+| opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then a `forebay.Image()` source (it decodes, on native threads) |
+| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, files=...)`: columns of the manifest, usable in `where=`, weights, `forebay.Fields(...)` ([Getting data in](ingest.md)) |
+| reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one source per column |
 | builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | [`forebay.index.from_loader`][forebay.index.from_loader] writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
-| reads video clips, audio, tensors, 3D patches | the matching lane ([Video](video.md), [Audio](audio.md), `.tensor`, `.patches`) |
-| calls a library on bytes or anything else | [`Pipeline.python(fn)`][forebay.Pipeline.python]: `fn(sample)` per sample on forebay's threads |
+| reads video clips, audio, tensors, 3D patches | the plan's units and the matching source ([Video](video.md), [Audio](audio.md), `forebay.Tensor`, `forebay.Boxes`) |
+| calls a library on bytes or anything else | [`forebay.Python(fn)`][forebay.Python]: `fn(sample)` per sample on forebay's threads |
 
-`.python` keeps your function and moves everything around it into forebay. forebay plans the step,
+`forebay.Python` keeps your function and moves everything around it into forebay. forebay plans the step,
 including the shuffle, ranks, weights and resume. It reads each row's bytes ahead with ranged, coalesced IO,
 hands `fn` a dict with the bytes as zero-copy views, and collates the results. Here is a torch `Dataset`
-over the toy files, and the same function as a `.python` stage:
+over the toy files, and the same function as a `forebay.Python` source:
 
 ```python
 --8<-- "snippets/migrate_pytorch_dataset.py"
@@ -428,17 +428,17 @@ Differences to know:
   during the call instead of the global RNG; there is no `worker_init_fn`.
 - The function runs in threads, not processes, so pure-Python work serialises on the GIL. Libraries that
   release the GIL, such as PIL decoding, OpenCV and NumPy, scale with the thread count set in
-  `forebay.tuning.Python`. `explain()` says when the function's threads are the limit. The built-in lanes
-  have no such limit, and that is where the speed-ups in the [zoo](../examples/index.md) come from. `.python`
+  `forebay.tuning.Python`. `explain()` says when the function's threads are the limit. The built-in sources
+  have no such limit, and that is where the speed-ups in the [zoo](../examples/index.md) come from. `forebay.Python`
   is the escape hatch, not the fast path ([Custom kernels and .map](kernels.md#which-to-use)).
 - The returned batch stays on the host unless you give a device.
-- Dataset columns named with `.fields(...)` are keys of the sample dict. The collated batch holds them as
-  arrays, with categories as `int64` and numbers in the dtype they were written with, as the built-in lanes deliver
-  them.
+- Dataset columns named with a `forebay.Fields(...)` source are keys of the sample dict. The collated batch holds
+  them as arrays, with categories as `int64` and numbers in the dtype they were written with, as the built-in
+  sources deliver them.
 
 Some existing `Dataset` classes cannot be turned into a manifest, such as one over a database cursor or an
 in-memory structure. To keep using one, index its sample ids as a table, and look each sample up inside
-`.python(fn)` by `sample["row"]`. The plan, ranks and resume then work on the ids.
+`forebay.Python(fn)` by `sample["row"]`. The plan, ranks and resume then work on the ids.
 
 ## Samplers, shuffling, epochs
 
@@ -453,7 +453,7 @@ correspondence is:
 | `DistributedSampler(num_replicas, rank)` | `Plan(world_size=size, rank=rank)`; each rank reads a contiguous `global_batch_size // world_size` slice of every global batch ([Multi-GPU](multi-gpu.md)) |
 | `Subset`, `random_split`, filtering | `Plan(where="split == 'train'")` over a column, or index separate datasets |
 | a seeded `Generator` | `Plan(seed=)` |
-| `len(loader)` | `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)`; `len(forebay.Epochs(pipe))` |
+| `len(loader)` | `plan.steps(e)`, `plan.epoch_bounds(e)`; `len(forebay.Epochs(pipe))` |
 | one pass over the data | `for step, batch in pipe.epoch(e)` |
 | `for images, labels in loader` | `for step, batch in pipe.epoch(e)`, then `batch["image"]`, `batch["label"]` |
 | `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |
@@ -471,14 +471,14 @@ forebay.Last.DROP: step sizes [100, 100, 100, 100] | epochs of step 2 [1]
 forebay.Last.PARTIAL: step sizes [100, 100, 56, 100] | epochs of step 2 [0]
 ```
 
-The snippet only plans. [`plan_view`][forebay.Pipeline.plan_view] shows what a pipeline will read without
+The snippet only plans. [`plan.view`][forebay.Plan.view] shows what a plan will read without
 a GPU or any IO, and it is also how to compare shuffles before training
 ([Querying the plan](plan-view.md)).
 
 **`DistributedSampler`.** torch hands rank `r` the indices `r, r + n, r + 2n, ...`. Unless `drop_last` is
 set, it pads the epoch with repeated samples so that every rank has the same count. forebay's ranks read
 slices of one global batch. The sequence of global batches is therefore the same for 1, 2 or 8 GPUs, and the
-run can resume on a different number of GPUs, except under an audio `forebay.Budget` ([Resume](#resume)). Nothing is padded: the stream is continuous, and every rank
+run can resume on a different number of GPUs, except under `batching=forebay.Budget(...)` ([Resume](#resume)). Nothing is padded: the stream is continuous, and every rank
 runs the same number of steps. The global batch must divide by the world size, and otherwise forebay raises
 `ValueError`.
 
@@ -490,9 +490,9 @@ sample is used once per epoch. `forebay.Last.DROP` is `drop_last=True`. `forebay
 exactly once. Unlike `DistributedSampler`, `PARTIAL` does not pad the ranks to equal counts. The last
 step's items go to the first ranks, and the others get fewer items or none.
 
-**Epoch loops.** `for step, batch in pipe` is one iteration that never ends, so the lanes are started
+**Epoch loops.** `for step, batch in pipe` is one iteration that never ends, so the sources are started
 once, and you run validation when `step` reaches an epoch bound. `pipe.epoch(e)` is a fresh iteration of
-exactly that epoch's steps. It pays the lane start-up again, and `explain()` prints the time to the first
+exactly that epoch's steps. It pays the start-up again, and `explain()` prints the time to the first
 batch. Each iteration starts at the pipeline's resume point, which is step 0 unless you loaded a state.
 
 ### `WeightedRandomSampler`
@@ -527,15 +527,15 @@ pool ([Sampling and balance](../concepts/sampling.md)).
 
 ## Batches and collate
 
-`collate_fn` stacks samples into a batch. A forebay lane makes the batch directly, so the built-in lanes
+`collate_fn` stacks samples into a batch. A forebay source makes the batch directly, so the built-in sources
 have nothing to collate. `batch["image"]` is `uint8 [B, 3, H, W]`, or the `.transform` output, and
 `batch["label"]` is `int64 [B]`. The dataset columns you ask for with
-[`Pipeline.fields`][forebay.Pipeline.fields] come along.
+[`forebay.Fields`][forebay.Fields] come along.
 
 The sizing transforms make variable-size images fixed-size, with a crop and resize, letterboxing, aspect
 buckets, or short-edge detection canvases ([Images](images.md#sizing-and-cropping)). Audio can instead be batched by a budget
-(`forebay.Budget`). Where torch code post-processes a batch, use `.map(fn)`, which runs `fn(batch) -> batch`
-on the batch dict with its GPU work overlapped on a side stream. A `.python` lane takes `collate=` for a
+(`Plan(batching=forebay.Budget(...))`). Where torch code post-processes a batch, use `.map(fn)`, which runs `fn(batch) -> batch`
+on the batch dict with its GPU work overlapped on a side stream. A `forebay.Python` source takes `collate=` for a
 custom collate of your function's results.
 
 !!! warning "torchvision v2 transforms on a batch"
@@ -561,7 +561,7 @@ changing thread and prefetch settings preserves both rows and pixels.
 ```
 
 ```text
-threads=2 lookahead=2 vs threads=8 lookahead=8: True
+3 steps: the same rows and pixels with threads=2 lookahead=2 and threads=8 lookahead=8
 Tuning(loader.threads=4, loader.lookahead=6, image.staging_buffers=8)
 ```
 
@@ -621,9 +621,9 @@ resume replays that scan from step 0 to the saved step. The replay is planning o
 time grows with the step.
 
 The batches repeat exactly only as far as their draws come from forebay. Built-in transforms draw from each
-sample's draw key. A `.python(fn)` or `.map(fn)` that draws from Python's `random`, NumPy's or torch's global
+sample's draw key. A `forebay.Python(fn)` source or `.map(fn)` that draws from Python's `random`, NumPy's or torch's global
 generator, or from state kept between calls (a counter, a cache, an RNG held by the function), gets other
-draws after a resume, and other draws on another thread count, because forebay runs `.python` on several
+draws after a resume, and other draws on another thread count, because forebay runs a `forebay.Python` source on several
 threads in no fixed order. Draw from `sample["draw"]` or `batch["draw"]` with `forebay.random.uniform(draw,
 op, k)` and keep the function free of state that carries from one call to the next.
 
@@ -652,7 +652,7 @@ RNG. The parameters are in the [API reference](../reference/augment.md).
 | v2 `MixUp`, `CutMix` | [`.mixup(forebay.Mixup(...))`][forebay.Pipeline.mixup] | timm's `Mixup` semantics (Beta draws, soft `batch["target"]`), not v2's `MixUp` / `CutMix` classes; the local batch must be even |
 | `RandomAdjustSharpness`, `RandomPosterize`, `RandomSolarize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
 | `RandAugment` (torchvision) | `forebay.RandAugment` | timm's `rand-m9-mstd0.5-inc1`, not torchvision's op set |
-| `AutoAugment`, `TrivialAugmentWide`, `AugMix` | none | `.map`, a kernel, or `.python` with the torchvision transform on CPU |
+| `AutoAugment`, `TrivialAugmentWide`, `AugMix` | none | `.map`, a kernel, or a `forebay.Python` source with the torchvision transform on CPU |
 | `RandomCrop`, `Pad`, `RandomPerspective`, `ElasticTransform`, `RandomIoUCrop`, `SanitizeBoundingBoxes` | none | `RandomScaleCrop` is scale-then-crop (RAFT's), not `RandomCrop`; boxes and points follow the geometry but are not clipped or dropped |
 | `Lambda`, custom `nn.Module` transform | [`.map`][forebay.Pipeline.map] (batch, torch) or [`.kernel`][forebay.Pipeline.kernel] (Triton) | [Custom kernels and .map](kernels.md) |
 | timm `RandAugment('rand-m9-mstd0.5-inc1')` | `forebay.RandAugment(m=9, mstd=0.5)` | same, except bilinear only (timm picks bilinear or bicubic per op) |
@@ -671,12 +671,12 @@ pipelines are checked to deliver the same batches as their canonical loaders.
 
 - **A `Dataset` object you index in Python at run time.** `ds[i]` on a `forebay.Dataset` returns the row's
   manifest record, not decoded data. There is no `random_split` over objects, and no `ConcatDataset` of
-  arbitrary classes. A dataset is a manifest built once. `.python` calls
+  arbitrary classes. A dataset is a manifest built once. `forebay.Python` calls
   your code per sample, but each sample must be addressable by a row of the manifest.
 - **`IterableDataset` and unbounded streams.** The plan needs the sample count and positions, so a source
   is indexed first. WebDataset shards, TFRecord files and JSONL files are indexed in place
   ([Getting data in](ingest.md)). A generator that produces samples on the fly, or a stream of unknown
-  length, has no lane.
+  length, has no source.
 - **Custom Python samplers and `batch_sampler`.** The order comes from the plan's arguments: the shuffle
   mode, filters, weights, rules, units and windows. The plan is fixed ahead of the step, so a sampler that
   needs state from the training loop, such as online hard example mining or curriculum learning by loss,
@@ -685,14 +685,14 @@ pipelines are checked to deliver the same batches as their canonical loaders.
   has a working example), or update a filter or weights over [annotations](annotations.md) between runs.
 - **`drop_last`.** Use `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`. The default carries the
   last step into the next epoch ([above](#samplers-shuffling-epochs)).
-- **Per-batch collate functions for built-in lanes**, `worker_init_fn`, `get_worker_info`, `timeout` and
+- **Per-batch collate functions for built-in sources**, `worker_init_fn`, `get_worker_info`, `timeout` and
   `multiprocessing_context`. There are no worker processes.
 - **Ops not in the table.** These include `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical
-  distortions, and 3D augmentation ops. Volumes come through [`.patches`](augment.md#patches-3d) without
+  distortions, and 3D augmentation ops. Volumes come through [`forebay.Boxes`](augment.md#boxes-of-volumes-3d) without
   them.
-- **Arbitrary decoders.** The lanes decode JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC, H.264, HEVC, AV1, VP9,
+- **Arbitrary decoders.** The sources decode JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC, H.264, HEVC, AV1, VP9,
   VP8, MPEG-4 Part 2, FLAC, WAV, AAC and raw tensors ([Getting data in](ingest.md#blobs-codecs-and-kinds)). Other formats are `OPAQUE` bytes for
-  `.python`.
+  `forebay.Bytes` or `forebay.Python`.
 - **Sharing a loaded dataset between runs.** Pipelines share nothing in memory, so two pipelines over one
   dataset each read and decode it
   ([Choosing settings](../concepts/performance.md#several-models-or-experiments-per-gpu)).

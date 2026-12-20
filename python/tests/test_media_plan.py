@@ -13,11 +13,13 @@ import math
 from pathlib import Path
 from typing import Any
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 import forebay
-from forebay import _media, _units
+from forebay import _bind, _media
 
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 
@@ -54,7 +56,8 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
 def _plan(ds: str, world: int = 2, last: forebay.Last = forebay.Last.PARTIAL, **kw: Any) -> _media.MediaPlan:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=16, world_size=world, seed=kw.pop("seed", 5),
                         last=last, **kw)
-    return _media.MediaPlan(plan, _units.Clips(frames=TIERS), _media.Buckets(SIZES, BATCH))
+    return _bind.media_plan(replace(plan, units=forebay.Clips(frames=TIERS),
+                                    batching=forebay.Buckets(sizes=SIZES, batch=BATCH)))
 
 
 # ------------------------------------------------------------------------------------- the independent reference
@@ -270,23 +273,23 @@ def test_tiers_and_keys_come_from_the_manifest(ds: str) -> None:
 def test_tiers_held_at_a_frame_rate() -> None:
     """At `fps`, a clip of n frames fits a video whose last frame is no earlier than the clip's: (n - 1) / fps <=
     (frames - 1) / video_fps."""
-    c = _units.Clips(frames=(81, 49), fps=16.0)
+    c = forebay.Clips(frames=(81, 49), fps=16.0)
     assert c.tiers == (81, 49)
     held = c.frames_held(np.asarray([126, 125, 1, 200]), np.asarray([25.0, 25.0, 0.0, 30.0]))
     assert held.tolist() == [81, 80, 1, 107]
-    with pytest.raises(ValueError, match="without stride"):
-        _units.Clips(frames=81, stride=2, fps=16.0)
+    with pytest.raises(ValueError, match="not both"):
+        forebay.Clips(frames=81, stride=2, fps=16.0)
 
 
 def test_a_key_without_a_batch_size_raises(ds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=16, world_size=2)
     table = {k: n for k, n in BATCH.items() if k[0] != 49}
     with pytest.raises(ValueError, match=r"no batch size for the keys .*\(49, "):
-        _media.MediaPlan(plan, _units.Clips(frames=TIERS), _media.Buckets(SIZES, table))
+        replace(plan, units=forebay.Clips(frames=TIERS), batching=forebay.Buckets(sizes=SIZES, batch=table)).steps()
     with pytest.raises(ValueError, match="spatial"):
-        _media.Buckets(((81, 480, 832),))  # type: ignore[arg-type]
+        forebay.Buckets(sizes=((81, 480, 832),), batch=BATCH)
     with pytest.raises(ValueError, match="keys"):
-        _media.Buckets(SIZES, {(81, 100, 100): 2})
+        forebay.Buckets(sizes=SIZES, batch={(81, 100, 100): 2})
 
 
 def test_without_sizes_the_plan_raises(tmp_path: Path) -> None:
@@ -295,4 +298,4 @@ def test_without_sizes_the_plan_raises(tmp_path: Path) -> None:
                         files={"media": forebay.index.File()})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2)
     with pytest.raises(ValueError, match="records no sizes"):
-        _media.MediaPlan(plan, _units.Clips(frames=TIERS), _media.Buckets(SIZES, BATCH))
+        replace(plan, units=forebay.Clips(frames=TIERS), batching=forebay.Buckets(sizes=SIZES, batch=BATCH)).steps()

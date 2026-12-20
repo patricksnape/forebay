@@ -186,8 +186,8 @@ def from_loader(dataset_uri: str, loader: Any, schema: Mapping[str, Any], names:
             [`forebay.writer.Writer`][forebay.writer.Writer]). Values that do not fit their column raise, naming the
             sample. Two schemas write other layouts: an `image`
             `writer.Volume()` and a `label` `writer.Volume(label=True)` write a volume dataset for
-            `Pipeline.patches`, and a `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a
-            document of Megatron shards for `Pipeline.tokens`.
+            `Boxes`, and a `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a
+            document of Megatron shards for `Tokens`.
         names: The columns of a tuple or list sample, in order.
         key: A column whose values name the samples: the rows' keys, and how two passes over an iterable are
             matched in the check.

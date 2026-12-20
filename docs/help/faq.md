@@ -10,7 +10,7 @@ Every wheel loads the NVIDIA driver at run time. `import forebay` therefore work
 error comes from the first call that needs a GPU. Either the machine has no NVIDIA driver, or the container
 cannot see it, or the pipeline asked for a GPU it does not have. Run `nvidia-smi` in the same shell to
 check. Install the driver (not the CUDA toolkit), or run on the CPU. `.to_numpy()`, `.to_torch("cpu")` and
-`.to_dlpack(None)` run every lane and built-in stage without CUDA
+`.to_dlpack(None)` run every source and built-in stage without CUDA
 ([Without a GPU](../getting-started/outputs.md#without-a-gpu)).
 `forebay._forebay.cuda_driver_present()` checks for the driver without side effects.
 
@@ -46,11 +46,11 @@ libraries are loaded at run time. [Building from source](../development/building
 ### macOS
 
 The macOS arm64 wheel is the same build as the others. macOS has no NVIDIA driver, so pipelines deliver
-with `to_numpy()` or `to_torch("cpu")` and run decode, augmentation and every lane on the CPU.
+with `to_numpy()` or `to_torch("cpu")` and run decode, augmentation and every source on the CPU.
 
 ## Common errors
 
-### `TypeError: Pipeline.image(resize_on=): strings are not accepted, pass forebay.ResizeOn.CPU (got 'cpu')`
+### `TypeError: Image(resize_on=): strings are not accepted, pass forebay.ResizeOn.CPU (got 'cpu')`
 
 Option arguments are enum members such as `forebay.Shuffle.GLOBAL`, `forebay.ResizeOn.CPU` and
 `forebay.Jpeg.GPU`, never strings. The error names the argument and a valid member. For example,
@@ -86,7 +86,7 @@ against the current directory. Indexing `data/images/cat/001.jpg` into `data/tra
 `data/train_ds/data/images/cat/001.jpg`. When the files live elsewhere, pass absolute paths (from
 `os.path.abspath`) or URIs, as the [training example](../examples/train.md) does.
 
-### `RuntimeError: forebay: Pipeline.image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
+### `RuntimeError: forebay: Image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
 
 A pipeline runs on the CPU when it ends in `to_numpy()` or `to_torch("cpu")`, or has no `to_*()` call. A
 GPU-only option on such a pipeline raises an error that names the option and the way out. forebay never
@@ -206,7 +206,7 @@ There are three levels ([Custom kernels and .map](../guides/kernels.md)).
 - [`.map`][forebay.Pipeline.map] calls your function on every batch, on the GPU tensors, and returns the
   new batch. To overlap with the training step, the function should queue only GPU work and avoid calls
   such as `.item()`.
-- [`.python`][forebay.Pipeline.python] is a lane that calls your function on each row, in threads. It is
+- [`forebay.Python`][forebay.Python] is a source that calls your function on each row, in threads. It is
   for formats forebay does not decode, such as those read with OpenCV or `pydicom`, and keeps forebay's
   planning, IO and resume.
 - [`.kernel`][forebay.Pipeline.kernel] runs your own Triton kernel. It is the fastest, and runs on the GPU
@@ -218,12 +218,12 @@ not.
 ### Can I add a column / label from my own table?
 
 `batch["row"]` is the dataset row of each sample, so you can index your own side table with it.
-`Pipeline.fields` adds columns of the dataset itself to the batch
+A [`forebay.Fields`][forebay.Fields] source adds columns of the dataset itself to the batch
 ([Dataset, Plan, Pipeline](../concepts/model.md#what-a-batch-contains)).
 
 ## Debugging a batch
 
-- **What will it read?** [`pipe.plan_view`][forebay.Pipeline.plan_view] lists the rows, labels, bytes and
+- **What will it read?** [`plan.view`][forebay.Plan.view] lists the rows, labels, bytes and
   requests for each step from dataset metadata on the CPU. You query it with SQL
   ([Querying the plan](../guides/plan-view.md)). `pipe.check()` finds specs the data cannot meet before the
   first read.
@@ -231,7 +231,7 @@ not.
   `batch["failures"]` and `batch["skipped"]` count them. The output's `max_failures` and `max_failure_rate`
   limits stop a run that is consuming bad data. `forebay.debug(no_skip=True)` and `verify=True` are for
   video decode problems.
-- **Where does the time go?** `with forebay.trace("run.json"):` records per-item decode, the lanes'
+- **Where does the time go?** `with forebay.trace("run.json"):` records per-item decode, the sources'
   waits and your step as a Chrome trace, which you open in ui.perfetto.dev. Under Nsight Systems the same spans appear as NVTX
   ranges ([Explain and check](../concepts/explain.md#trace-and-debug)).
 - **What did my augmentation do to a sample?** `forebay.augment.params(ops, draw_keys, H, W)` returns

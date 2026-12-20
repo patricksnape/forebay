@@ -30,8 +30,9 @@ ds = forebay.Dataset(root)
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0))
-    .image()
+    forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()
+    )
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     .to_numpy(0)
 )

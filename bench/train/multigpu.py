@@ -174,8 +174,7 @@ def _forebay_pipeline(a: argparse.Namespace, world_size: int, rank: int):
     import forebay
 
     return (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0,
-                                          world_size=world_size, rank=rank))
-            .image(jpeg=forebay.Jpeg(a.jpeg)).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
+                                          world_size=world_size, rank=rank), forebay.Image(jpeg=forebay.Jpeg(a.jpeg))).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
                                                        forebay.HFlip()))
 
 
@@ -368,7 +367,7 @@ def report_dirs(dirs: list[str]) -> list[dict]:
 # --- rank correctness (no GPU)
 
 def check(a: argparse.Namespace) -> int:
-    """The ranks' slices concatenate to the 1-rank global batch for N = 1, 2, 4, 8 (plan_view, no IO), and a run
+    """The ranks' slices concatenate to the 1-rank global batch for N = 1, 2, 4, 8 (Plan.view, no IO), and a run
     checkpointed on 4 ranks resumes on 2 with the uninterrupted global batches (iteration on the CPU)."""
     import dataclasses
 
@@ -379,8 +378,8 @@ def check(a: argparse.Namespace) -> int:
     plan = forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0)
 
     def view(n, r, steps):
-        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r)).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip())
-        sm = p.plan_view(steps=steps).samples
+        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image()).transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+        sm = p.plan.view(steps=steps).samples
         return [sm["row"][sm["step"] == s].tolist() for s in range(steps)]
 
     ok = True
@@ -392,7 +391,7 @@ def check(a: argparse.Namespace) -> int:
         ok &= same
 
     def rows(n, r, k, state=None):
-        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
+        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image()).transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
         if state is not None:
             p.load_state_dict(state)
         it = iter(p)

@@ -10,7 +10,7 @@
 --8<-- "zoo/medical_monai/forebay_loader.py"
 ```
 
-[`Pipeline.patches`][forebay.Pipeline.patches] cuts a number of fixed-size patches from each volume in a batch item. It draws a class by the positive and negative weights. It applies the intensity window `(-57, 164, 0, 1)`, clipped, on the GPU.
+`Plan(units=forebay.Boxes(size=(96, 96, 96), per_row=4, centre=forebay.Foreground("label", fraction=0.5)))` cuts four fixed-size boxes from each volume, half centred on foreground and half on background, as MONAI's `pos=1, neg=1`. [`forebay.Tensor`][forebay.Tensor] sources read the image and its label map, cut by the same box; the image's applies the intensity window `(-57, 164, 0, 1)`, clipped, on the GPU.
 
 ## Checked against the canonical loader
 `python zoo/medical_monai/check.py Task09_Spleen OUT` runs the check.

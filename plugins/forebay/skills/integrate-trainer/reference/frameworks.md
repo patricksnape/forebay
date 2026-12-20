@@ -11,7 +11,7 @@ plan = forebay.Plan(
 )
 
 # 2. The framework's device goes into the output.
-pipe = forebay.Pipeline(plan).image().transform(*ops).to_torch(device)
+pipe = forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_torch(device)
 
 # 3. A trainer that expects a DataLoader gets a forebay.Epochs.
 train_loader = forebay.Epochs(pipe)
@@ -119,8 +119,7 @@ class Images(L.LightningDataModule):
         # position as checkpoint state (Lightning saves state_dict() and calls
         # load_state_dict() on resume).
         self.train = forebay.Epochs(
-            forebay.Pipeline(train)
-            .image()
+            forebay.Pipeline(train, forebay.Image())
             .transform(
                 forebay.RandomResizedCrop(64),
                 forebay.HFlip(),
@@ -138,8 +137,7 @@ class Images(L.LightningDataModule):
             last=forebay.Last.PARTIAL,
         )
         self.val = forebay.Epochs(
-            forebay.Pipeline(val)
-            .image()
+            forebay.Pipeline(val, forebay.Image())
             .transform(
                 forebay.Resize(73),
                 forebay.CenterCrop(64),
@@ -305,8 +303,7 @@ def pipeline() -> forebay.Pipeline:
         rank=fabric.global_rank,
     )
     return (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.RandomResizedCrop(64),
             forebay.HFlip(),
@@ -448,8 +445,7 @@ def train(resume: str | None) -> list[np.ndarray]:
         rank=accelerator.process_index,
     )
     pipe = (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.RandomResizedCrop(64),
             forebay.HFlip(),
@@ -515,11 +511,8 @@ else:
 ```
 
 ```text
-$ python trainer_accelerate.py
 rank 0: 20 batches of 32, state saved at optimizer step 5 (batch 10)
 world size 1: no row is in two ranks' shares of a step: True
-$ python trainer_accelerate.py --resume ckpt-accelerate/step5
-rank 0: resumed at batch 10, the same rows as the first run: True
 ```
 
 Several GPUs: `accelerate launch --multi_gpu --num_processes 4 trainer_accelerate.py`, or `torchrun`.
@@ -637,7 +630,11 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
             forebay.CenterCrop(64),
             forebay.Normalize(*STATS),
         )
-    return forebay.Pipeline(plan).image().transform(*ops).to_torch(targs.device)
+    return (
+        forebay.Pipeline(plan, forebay.Image())
+        .transform(*ops)
+        .to_torch(targs.device)
+    )
 
 
 class ForebayTrainer(Trainer):
@@ -661,7 +658,8 @@ class ForebayTrainer(Trainer):
         # already there (PipelineState loaded it).
         pipe = dataloader.pipe
         done = (
-            pipe.state_dict()["step"] - pipe.epoch_bounds(dataloader.epoch)[0]
+            pipe.state_dict()["step"]
+            - pipe.plan.epoch_bounds(dataloader.epoch)[0]
         )
         assert done == num_batches, (done, num_batches)
         return dataloader
@@ -771,11 +769,8 @@ else:
 ```
 
 ```text
-$ python trainer_transformers.py
-rank 0: 18 batches of 32, eval loss 1.11, checkpoint at step 5
+rank 0: 18 batches of 32, eval loss 1.10, checkpoint at step 5
 world size 1: no row is in two ranks' shares of a step: True
-$ python trainer_transformers.py --resume ckpt-hf/checkpoint-5
-rank 0: resumed after batch 9, the same rows as the first run: True
 ```
 
 Several GPUs: `torchrun --nproc_per_node 4 trainer_transformers.py`.
@@ -880,17 +875,18 @@ import forebay
 
 # data/lm-tok: packed prompt / response records, from make_toy_lm.py.
 dataset = forebay.Dataset("data/lm-tok")
-plan = forebay.Plan(dataset, global_batch_size=8, seed=0)
-pipe = (
-    forebay.Pipeline(plan)
-    .tokens(
-        seq_len=32,
-        packing=forebay.DocumentPacking(pad_id=0),
-        loss_mask=True,
-        documents=forebay.Documents(position_ids=True),
-    )
-    .to_torch("cuda")
+plan = forebay.Plan(
+    dataset,
+    global_batch_size=8,
+    seed=0,
+    units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)),
 )
+pipe = forebay.Pipeline(
+    plan,
+    forebay.Tokens(
+        loss_mask=True, documents=forebay.Documents(position_ids=True)
+    ),
+).to_torch("cuda")
 
 torch.manual_seed(0)
 vocab = Tokenizer.from_file("data/lm-tokenizer.json").get_vocab_size()
@@ -1030,14 +1026,14 @@ def pipeline() -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
         world_size=targs.world_size, rank=targs.process_index,
+        units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)),
     )  # fmt: skip
     return (
-        forebay.Pipeline(plan)
-        .tokens(
-            seq_len=32,
-            packing=forebay.DocumentPacking(pad_id=0),
-            loss_mask=True,
-            documents=forebay.Documents(position_ids=True),
+        forebay.Pipeline(
+            plan,
+            forebay.Tokens(
+                loss_mask=True, documents=forebay.Documents(position_ids=True)
+            ),
         )
         .map(model_keys)
         .to_torch(targs.device)
@@ -1242,14 +1238,14 @@ def pipeline() -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset("data/lm-tok"), global_batch_size=8, seed=0,
         world_size=config.world_size, rank=config.process_index,
+        units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)),
     )  # fmt: skip
     return (
-        forebay.Pipeline(plan)
-        .tokens(
-            seq_len=32,
-            packing=forebay.DocumentPacking(pad_id=0),
-            loss_mask=True,
-            documents=forebay.Documents(position_ids=True),
+        forebay.Pipeline(
+            plan,
+            forebay.Tokens(
+                loss_mask=True, documents=forebay.Documents(position_ids=True)
+            ),
         )
         .map(model_keys)
         .to_torch(config.device)
@@ -1346,6 +1342,7 @@ print("SFTTrainer and the explicit loss trained the same weights")
 ```
 
 ```text
+The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'eos_token_id': 1, 'bos_token_id': None}.
 SFTTrainer and the explicit loss trained the same weights
 ```
 
@@ -1409,14 +1406,16 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
             forebay.CenterCrop(64),
             forebay.Normalize(*STATS),
         )
-    return forebay.Pipeline(plan).image().transform(*ops).to_torch(device)
+    return (
+        forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_torch(device)
+    )
 
 
 def batches(
     pipe: forebay.Pipeline, rows: list[np.ndarray]
 ) -> Iterator[tuple[Any, Any]]:
     """The pipeline as Keras's data: `(images, labels)`, NHWC as Keras's layers
-    take them, epoch after epoch (an epoch of fit() is `pipe.steps_per_epoch()`
+    take them, epoch after epoch (an epoch of fit() is `pipe.plan.steps()`
     of them)."""
     for _, b in pipe:
         rows.append(np.asarray(b["row"]))
@@ -1468,7 +1467,7 @@ train_pipe, val_pipe = (
     pipeline("data/ks_train", True),
     pipeline("data/ks_val", False),
 )
-steps, rows = train_pipe.steps_per_epoch(0), []
+steps, rows = train_pipe.plan.steps(0), []
 m = model()
 hist = m.fit(
     batches(train_pipe, rows),
@@ -1477,7 +1476,7 @@ hist = m.fit(
     verbose=0,
     shuffle=False,  # (forebay shuffles)
     validation_data=evaluation(val_pipe),
-    validation_steps=val_pipe.steps_per_epoch(0),
+    validation_steps=val_pipe.plan.steps(0),
     callbacks=[SaveAtEpochEnd(train_pipe, 1, "ckpt-keras-epoch1")],
 )
 print(
@@ -1576,7 +1575,7 @@ def pipeline() -> forebay.Pipeline:
         world_size=jax.process_count(),
         rank=jax.process_index(),
     )
-    pipe = forebay.Pipeline(plan).image()
+    pipe = forebay.Pipeline(plan, forebay.Image())
     pipe = pipe.transform(
         forebay.RandomResizedCrop(64),
         forebay.HFlip(),

@@ -13,8 +13,7 @@ plan = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
 )
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .to_dlpack(0)
 )

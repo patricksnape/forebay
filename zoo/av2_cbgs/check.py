@@ -27,7 +27,7 @@ N = len(cats)
 exp, epoch = R.expected_uses(cats, C)
 pipe = L.pipeline(uri, cats, C, batch=4)
 E = 40
-v = pipe.plan_view(steps=E * epoch // 4)
+v = pipe.plan.view(steps=E * epoch // 4)
 rows = v.samples["row"]
 f_uses = np.bincount(rows, minlength=N) / E
 rng = np.random.RandomState(0)
@@ -68,21 +68,25 @@ objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_
 opaths = objs.column(objs.column_names[0]).to_pylist()
 it = iter(pipe.to_torch("cuda:0"))
 diffs, sweeps_ok, padded = [], True, 0
-logs = pipe.attributes()["log"]
+attrs = forebay.attributes(forebay.Dataset(uri))
+logs = np.asarray(attrs["log"])
+# (the stored int64 times: attrs.values holds them as float64, which rounds nanoseconds)
+row_of = {(int(lg), int(t)): i for i, (lg, t) in enumerate(zip(logs, np.asarray(attrs.stored["timestamp_ns"])))}
 for k, (_, b) in enumerate(it):
     rws = b["row"]
     for c in CAMS:
         for j, row in enumerate(rws):
-            p_ = opaths[int(mrows.column(f"{c}.object").to_numpy()[row])]
+            p_ = opaths[int(np.asarray(mrows[f"{c}.object"])[row])]
             p_ = p_ if os.path.isabs(p_) else "/" + p_
             ref = np.asarray(Image.open(p_).convert("RGB").resize((512, 256), Image.BILINEAR)).astype(np.float32)
             diffs.append(np.abs(b[c][j].permute(1, 2, 0).cpu().numpy().astype(np.float32) - ref).mean())
-    sw, pad = b["sweeps"].cpu().numpy(), b["sweeps_is_pad"].cpu().numpy()
+    ts, pad = b["timestamp_ns"].cpu().numpy(), b[forebay.keys.is_pad_of("timestamp_ns")].cpu().numpy()
     for j, row in enumerate(rws):
-        sweeps_ok &= bool((logs[sw[j]] == logs[row]).all()) and sw[j][-1] == row
+        sw = np.asarray([row_of.get((int(logs[row]), int(t)), -1) for t in ts[j]])  # the sweeps' rows
+        sweeps_ok &= bool((sw >= 0).all()) and sw[-1] == row
         q = row + np.arange(-5, 1)
         valid = (q >= 0) & (logs[np.clip(q, 0, N - 1)] == logs[row])
-        sweeps_ok &= bool((pad[j] == ~valid).all())
+        sweeps_ok &= bool((pad[j] == ~valid).all()) and bool((sw[valid] == q[valid]).all())
         padded += int(pad[j].any())
     if k == 10:
         break
@@ -93,7 +97,7 @@ r.check("previous sweeps: rows of the same log, the current last, padded at log 
         samples_padded=padded)
 r.gap("mmdet3d draws the CBGS list once and reuses it every epoch; forebay rounds expected uses per epoch "
       "(same expectation, fresh draws)")
-r.gap("sweep point clouds: forebay gathers the sweep rows; reading / ego-motion-compensating the lidar feather "
+r.gap("sweep point clouds: forebay gathers the sweeps' lidar times; reading / ego-motion-compensating the lidar feather "
       "files (LoadPointsFromMultiSweeps) is not a forebay op (a .python() stage)")
 r.gap("mmdet3d uses fewer sweeps at a log start (no padding); forebay repeats the first with *_is_pad")
 r.done()

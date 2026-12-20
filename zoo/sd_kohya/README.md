@@ -10,14 +10,14 @@ process_caption (caption_dropout, keep_tokens, shuffle_caption, caption_tag_drop
 Data: `prepare.py`: COCO val2017 (4,752 images with LVIS labels) indexed in place, a tag caption
 per image ("zoo_style, " + its LVIS categories), subsets focus (num_repeats 3) / base (1).
 
-forebay: integer `weights` (repeats), `.image(buckets=kohya's resolutions, bucket_of=kohya's assignment)`,
+forebay: integer `weights` (repeats), `Plan(batching=forebay.Buckets(sizes=kohya's resolutions, of=kohya's assignment))`, `forebay.Image()`,
 `.transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())`, `.text("caption", CaptionDropout(0.05),
 TagShuffle(keep=1), TagDropout(0.1, keep=1))`.
 
 Check (`python zoo/sd_kohya/check.py DATA`):
 | | kohya | forebay |
 |---|---|---|
-| bucket assignment | | 99.2% native (log aspect), 100% with bucket_of |
+| bucket assignment | | 99.2% native (log aspect), 100% with `Buckets(of=)` |
 | batches single-bucket | yes | yes |
 | uses per epoch | num_repeats | num_repeats; each bucket's last uses mod B (46) wait for the next epoch |
 | batches / epoch | 988 (11 partial) | 977 (all full) |
@@ -35,4 +35,4 @@ Gaps found:
 - OPEN (gap A): kohya emits each bucket's last partial batch; forebay keeps batches full and
   carries the leftovers into the next epoch.
 - OPEN (small): forebay's native bucket choice uses log aspect distance (kohya linear): pass
-  bucket_of for exact. Enlarging uses bilinear (kohya Lanczos). No random trim (random_crop).
+  `Buckets(of=)` for exact. Enlarging uses bilinear (kohya Lanczos). No random trim (random_crop).

@@ -4,7 +4,7 @@ per sample the delta_timestamps query rows from the in-memory table (reference.i
 frames by LeRobot's decode_video_frames_torchvision with the pyav backend: open the episode mp4,
 seek to the first query timestamp, decode forward to the last, keep the closest frame of each
 (tolerance 1e-4 s) - in a torch DataLoader (best num_workers), vs forebay on the dataset as-is (the
-AV1 mp4 in place, CPU libdav1d decode, offsets for the state / action chunks). Both deliver the two
+AV1 mp4 in place, one row per frame, CPU libdav1d decode, neighbour rows for the state / action chunks). Both deliver the two
 96^2 frames, 2 states and a 16-step action chunk per sample on the GPU.
 python zoo/lerobot_pusht/bench.py PUSHT_ROOT INDEX_DIR"""
 import os
@@ -90,9 +90,10 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":
     d = R.load(root)
+    L.index(root, index)
     _bench.warm(root, index)
     w, _ = _bench.best_workers(lambda w: canonical(w, d), options=(4, 8, 12), batches=10, warm=3)
-    fbp = L.pipeline(index, d, batch=B)
+    fbp = L.pipeline(index, batch=B)
     tuned = _bench.tuned(fbp)
     _bench.compare("lerobot_pusht", {f"LeRobot __getitem__ path, ported (workers {w})": lambda: canonical(w, d),
                                      "forebay (AV1 in place, CPU decode, offsets)": forebay_run(fbp),

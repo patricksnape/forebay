@@ -1,4 +1,4 @@
-"""`_units.RowOffsets`: a dataset column read at each sample's neighbour rows, in logical episode order.
+"""`forebay.RowOffsets` (`forebay.Fields(rows=)`): a dataset column read at each sample's neighbour rows, in logical episode order.
 
 The reference is LeRobot's `delta_timestamps` for non-video keys (lerobot `datasets/utils.delta_window` and the
 dataset reader's query indices), written out per sample here: in the episode-sorted table, the rows `idx + delta`
@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 import forebay
-from forebay import _units, writer
+from forebay import writer
 from forebay.keys import is_pad_of
 
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
@@ -57,10 +57,10 @@ def _write(path: str, perm: np.ndarray) -> str:
 
 
 def _pipe(ds: forebay.Dataset, order: str | None, device: str) -> forebay.Pipeline:
-    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0, last=forebay.Last.PARTIAL)).fields(
-        "episode", "frame_index")
-    for col, deltas in (("state", STATE), ("action", ACTION)):
-        p = p.map(_units.row_offsets(ds, col, _units.RowOffsets(deltas, group="episode", order=order)))
+    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0, last=forebay.Last.PARTIAL),
+                         forebay.Fields("episode", "frame_index"),
+                         *(forebay.Fields(col, rows=forebay.RowOffsets(deltas, group="episode", order=order))
+                           for col, deltas in (("state", STATE), ("action", ACTION))))
     return p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
 
 
@@ -100,14 +100,15 @@ def test_permuted_layout_reads_logical_order(tmp_path: Path, device: str) -> Non
     ds = forebay.Dataset(_write(str(tmp_path / "d"), perm))
     assert _check(_pipe(ds, "frame_index", device)) == sum(LENGTHS)
     with pytest.raises(ValueError, match="not contiguous"):
-        _units.row_offsets(ds, "state", _units.RowOffsets(STATE, group="episode"))
+        forebay.Pipeline(forebay.Plan(ds), forebay.Fields("state", rows=forebay.RowOffsets(STATE, group="episode")))
 
 
 def test_refusals(tmp_path: Path) -> None:
     ds = forebay.Dataset(_write(str(tmp_path / "d"), np.arange(sum(LENGTHS))))
     with pytest.raises(ValueError, match="no column 'nope'"):
-        _units.row_offsets(ds, "nope", _units.RowOffsets(STATE, group="episode"))
+        forebay.Pipeline(forebay.Plan(ds), forebay.Fields("nope", rows=forebay.RowOffsets(STATE, group="episode")))
     with pytest.raises(ValueError, match="share an order value"):
-        _units.row_offsets(ds, "state", _units.RowOffsets(STATE, group="episode", order="episode"))
+        forebay.Pipeline(forebay.Plan(ds), forebay.Fields("state", rows=forebay.RowOffsets(STATE, group="episode",
+                                                                                          order="episode")))
     with pytest.raises(ValueError, match="at least one delta"):
-        _units.RowOffsets((), group="episode")
+        forebay.RowOffsets((), group="episode")

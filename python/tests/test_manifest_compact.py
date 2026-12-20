@@ -29,7 +29,7 @@ def test_files_in_place_store_only_their_lengths(tmp_path):
 
 def test_the_engine_reads_compact_locations(tmp_path):
     out = _images(tmp_path)
-    pipe = forebay.Pipeline(forebay.Plan(out.dataset, global_batch_size=12, shuffle=forebay.Shuffle.NONE)).image()
+    pipe = forebay.Pipeline(forebay.Plan(out.dataset, global_batch_size=12, shuffle=forebay.Shuffle.NONE), forebay.Image())
     it = pipe.to_numpy().steps()
     _, b = next(it)
     it.close()

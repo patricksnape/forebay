@@ -42,17 +42,18 @@ indexed = forebay.index.tokenize(
     prompt="prompt",
     eos=1,
 )
-plan = forebay.Plan(indexed.dataset, global_batch_size=4, seed=0)
-pipe = (
-    forebay.Pipeline(plan)
-    .tokens(
-        seq_len=64,
-        packing=forebay.DocumentPacking(pad_id=0),
-        loss_mask=True,
-        documents=forebay.Documents(cu_seqlens=True),
-    )
-    .to_torch("cuda")
+plan = forebay.Plan(
+    indexed.dataset,
+    global_batch_size=4,
+    seed=0,
+    units=forebay.TokenWindows(64, packing=forebay.DocumentPacking(pad_id=0)),
 )
+pipe = forebay.Pipeline(
+    plan,
+    forebay.Tokens(
+        loss_mask=True, documents=forebay.Documents(cu_seqlens=True)
+    ),
+).to_torch("cuda")
 step, batch = next(iter(pipe))
 inputs, targets, mask = (
     batch["tokens"][:, :-1],

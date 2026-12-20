@@ -13,7 +13,7 @@ B = 64
 
 
 def pipe(**plan):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, where="label < 20", **plan)).image().transform(fb.RandomResizedCrop(128), fb.HFlip())
+    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=B, where="label < 20", **plan), fb.Image()).transform(fb.RandomResizedCrop(128), fb.HFlip())
             .to_torch("cuda:0"))
 
 
@@ -21,12 +21,12 @@ for name, plan in (("classic", {}), ("window", {"window": fb.StorageWindow(reuse
                    ("weighted window", {"window": fb.StorageWindow(reuse=4, pool_mb=64, block_mb=4),
                                         "weights": fb.Mixture("label", repeat={0: 3})})):
     p = pipe(**plan)
-    a0, b0 = p.epoch_bounds(0)
-    a1, b1 = p.epoch_bounds(1)
-    assert a0 == 0 and b0 == a1 and len(p) == b0
+    a0, b0 = p.plan.epoch_bounds(0)
+    a1, b1 = p.plan.epoch_bounds(1)
+    assert a0 == 0 and b0 == a1 and p.plan.steps(0) == b0
     if name == "classic":
         assert b0 == math.ceil(1000 / B) and b1 == math.ceil(2000 / B), (b0, b1)
-    v = p.plan_view(steps=b1 + 2)
+    v = p.plan.view(steps=b1 + 2)
     sm = v.samples
     first = {int(s): int(e) for s, e in zip(sm["step"], sm["epoch"]) if True}
     first = {}
@@ -37,7 +37,7 @@ for name, plan in (("classic", {}), ("window", {"window": fb.StorageWindow(reuse
     assert len(rows) == b1 - a1
     want = [sm["row"][sm["step"] == s].tolist() for s in range(a1, b1)]
     assert rows == want, f"{name}: pipe.epoch(1) differs from the stream"
-    print(f"{name}: len {len(p)}, epoch 1 = steps [{a1}, {b1}); epoch(1) == stream")
+    print(f"{name}: len {p.plan.steps(0)}, epoch 1 = steps [{a1}, {b1}); epoch(1) == stream")
 
 # Failure budget.
 kept = np.flatnonzero(fb.attributes(fb.Dataset(uri))["label"] < 20)

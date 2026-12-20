@@ -2,14 +2,12 @@
 that writes each sample's latent and text embedding once, and the cached rows read back in buckets (the latent
 path).
 
-Both paths are planned by one media plan over the dataset's manifest: a video row is one clip of the longest
-frame-count tier its frames hold at 16 fps (shorter videos are not used), an image row is a one-frame clip, and
-each sample takes the 480p-area bucket nearest its aspect ratio. A batch is one key (frames, height, width), of
-that key's batch size: musubi-tuner's per-dataset batch sizes (images 4, clips 1).
-
-The media plan is private until the API switch (`forebay._media`); there it becomes
-`forebay.Plan(ds, units=forebay.Clips(frames=TIERS, fps=FPS), batching=forebay.Buckets(sizes=..., batch=...))` with
-`forebay.Video` (pixels) or `forebay.Tensor` (cached latents) sources.
+Both paths are planned by one plan over the dataset's manifest, `forebay.Clips(frames=TIERS, fps=FPS)` with
+`forebay.Buckets(sizes=..., batch=...)`: a video row is one clip of the longest frame-count tier its frames hold at
+16 fps (shorter videos are not used), an image row is a one-frame clip, and each sample takes the 480p-area bucket
+nearest its width / height, as musubi-tuner's `BucketSelector` does. A batch is one key (frames, height, width), of that key's batch size: musubi-tuner's
+per-dataset batch sizes (images 4, clips 1). The pixel path reads it with `forebay.Image` and `forebay.Video`, the
+latent path with `forebay.Tensor`.
 """
 
 from __future__ import annotations
@@ -20,7 +18,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 import forebay
-from forebay import _media, _units
 
 if TYPE_CHECKING:
     import torch
@@ -64,31 +61,34 @@ def batch_table(
     }
 
 
-def media_plan(
+def plan(
     dataset_dir: str,
     seed: int = 0,
     world: int = 1,
     rank: int = 0,
     last: forebay.Last = forebay.Last.WRAP,
-    size_column: str = "video",
-    fps: float | None = FPS,
-) -> _media.MediaPlan:
-    """The plan of image and clip samples over a dataset of image and video rows, or of cached rows (`fps=None`:
-    their frames are a tier already, their size a bucket's)."""
+    cached: bool = False,
+) -> forebay.Plan:
+    """The plan of image and clip samples over a dataset of image and video rows, or of cached rows (`cached`:
+    their frames are a tier already, their size a bucket's, recorded by the latent column)."""
     sizes = buckets()
-    plan = forebay.Plan(
+    return forebay.Plan(
         forebay.Dataset(dataset_dir),
         global_batch_size=8 * world,
         world_size=world,
         rank=rank,
         seed=seed,
         last=last,
-    )
-    return _media.MediaPlan(
-        plan,
-        _units.Clips(frames=TIERS, fps=fps),
-        _media.Buckets(sizes, batch_table(sizes)),
-        size_column=size_column,
+        units=forebay.Clips(
+            frames=TIERS, fps=None if cached else FPS, column="video"
+        ),
+        batching=forebay.Buckets(
+            sizes=sizes,
+            batch=batch_table(sizes),
+            # musubi-tuner's BucketSelector: the nearest width / height.
+            metric=forebay.BucketMetric.ASPECT,
+            column="latent" if cached else None,
+        ),
     )
 
 
@@ -101,10 +101,10 @@ def pixel_pipeline(
 ) -> forebay.Pipeline:
     """Images and clips at their bucket's size (resized to cover it, centre cropped): `batch["video"]` is
     `[B, frames, 3, H, W]` uint8, an image step's frames 1."""
-    return _media.pipeline(
-        media_plan(dataset_dir, seed, world, rank, last),
-        image="image",
-        video="video",
+    return forebay.Pipeline(
+        plan(dataset_dir, seed, world, rank, last),
+        forebay.Image("image"),
+        forebay.Video("video"),
     )
 
 
@@ -116,14 +116,17 @@ def latent_lengths(
 
 
 #: The cached rows' latent and text embedding: the latent's frames, height and width vary with the key.
-LATENT = _media.Tensor(
+LATENT = forebay.Tensor(
     "latent",
-    forebay.DType.BFLOAT16,
-    (CHANNELS, None, None, None),
+    dtype=forebay.DType.BFLOAT16,
+    shape=(CHANNELS, None, None, None),
     sizes=("lat_f", "lat_h", "lat_w"),
 )
-TEXT = _media.Tensor(
-    "t5", forebay.DType.BFLOAT16, (TEXT_MAX, TEXT_DIM), ragged=True
+TEXT = forebay.Tensor(
+    "t5",
+    dtype=forebay.DType.BFLOAT16,
+    shape=(TEXT_MAX, TEXT_DIM),
+    pad=TEXT_MAX,
 )
 
 
@@ -136,10 +139,9 @@ def latent_pipeline(
 ) -> forebay.Pipeline:
     """The cached rows in buckets: `batch["latent"]` is `[B, 16, F', H', W']` bf16 of the step's key, `batch["t5"]`
     `[B, 512, 4096]` bf16 with `batch["t5_len"]`."""
-    mp = media_plan(
-        cache_dir, seed, world, rank, last, size_column="latent", fps=None
+    return forebay.Pipeline(
+        plan(cache_dir, seed, world, rank, last, cached=True), LATENT, TEXT
     )
-    return _media.pipeline(mp, tensors=(LATENT, TEXT))
 
 
 def stand_in_vae(clip: torch.Tensor) -> torch.Tensor:

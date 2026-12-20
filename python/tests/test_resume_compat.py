@@ -67,15 +67,16 @@ def _python(ds: str, seed: int = 3, last: forebay.Last = forebay.Last.WRAP, batc
             on_error: forebay.OnError = forebay.OnError.RAISE, shuffle: Any = forebay.Shuffle.GLOBAL,
             tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=seed, last=last, shuffle=shuffle)
-    p = forebay.Pipeline(plan).python(lambda s: {"row": np.int64(s["row"])}, on_error=on_error)
+    p = forebay.Pipeline(plan, forebay.Python(lambda s: {"row": np.int64(s["row"])}, on_error=on_error))
     return p.tuned(tuning) if tuning is not None else p
 
 
 def _audio(ds: str, buckets: tuple[float, ...] | None = (0.3,), seconds: float = 1.0,
            max_seconds: float = 0.5) -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=1, shuffle=forebay.Shuffle.NONE)
-    return forebay.Pipeline(plan).audio(rate=8000, max_seconds=max_seconds, buckets=None if buckets is None
-                                        else list(buckets), budget=forebay.Budget(seconds=seconds)).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=1, shuffle=forebay.Shuffle.NONE,
+                        units=forebay.Spans(max_seconds=max_seconds),
+                        batching=forebay.Budget(seconds=seconds, buckets=None if buckets is None else list(buckets)))
+    return forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()
 
 
 def _refused(state: dict[str, Any], other: forebay.Pipeline, part: Part, field: str) -> None:

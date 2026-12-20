@@ -17,8 +17,20 @@ W, H = np.asarray(attrs["width"]), np.asarray(attrs["height"])
 PAD = (10, 20, 30)
 
 
-def take(n=6, fit=fb.Fit.SQUASH, pad=None, **kw):
-    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=3)).video(frames=4, stride=4, **kw)
+def boxed(boxes):
+    """The box of each row as the columns box_x0 .. box_y1 of the annotation set "check_fit_pad", written once."""
+    if "box_x0" not in fb.attributes(ds):
+        b = np.asarray(boxes, float)
+        ann = fb.annotations.annotate(ds, "check_fit_pad")
+        ann.from_table({"key": list(paths), **{f"box_{a}": b[:, i].tolist() for i, a in enumerate(("x0", "y0", "x1", "y1"))}},
+                       on="key")
+        ann.commit()
+    return "box"
+
+
+def take(n=6, fit=fb.Fit.SQUASH, pad=None, decode=fb.VideoDecode.AUTO, crop=None):
+    p = (fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=3, units=fb.Clips(frames=4, stride=4, crop=crop)),
+                     fb.Video(decode=decode))
          .transform(fb.Resize((224, 224), fit=fit, fill=pad)).to_torch("cuda:0"))
     out, it = [], iter(p)
     for i, (_, b) in enumerate(it):
@@ -73,8 +85,8 @@ assert all(torch.equal(a["video"], b["video"]) for a, b in zip(sq, sqp)), "pad c
 print("squash: pad has no effect without crops or contain")
 # Crop boxes reaching past the frame: the right half of each box is outside the frame.
 boxes = tuple((float(w) * 0.6, 0.0, float(w) * 1.4, float(h)) for w, h in zip(W, H))
-cp = take(crop=boxes, pad=PAD)
-ce = take(crop=boxes)
+cp = take(crop=boxed(boxes), pad=PAD)
+ce = take(crop=boxed(boxes))
 right = [b["video"][:, :, :, :, 150:] for b in cp]
 assert all((x.permute(0, 1, 3, 4, 2).reshape(-1, 3).cpu().numpy() == np.array(PAD, np.uint8)).all() for x in right), \
     "crop past the frame: not padded"

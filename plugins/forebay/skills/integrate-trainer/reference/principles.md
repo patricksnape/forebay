@@ -12,7 +12,7 @@ changing it. Trainer internals change between versions, so confirm every hook na
 What forebay delivers (the language-models guide,
 https://forebay.readthedocs.io/en/latest/guides/language-models/):
 
-- `batch["tokens"]` is `(B, seq_len + 1)`, int64 unless `.tokens(dtype=)` says otherwise. The inputs are
+- `batch["tokens"]` is `(B, seq_len + 1)`, int64 unless `forebay.Tokens(dtype=)` says otherwise. The inputs are
   `tokens[:, :-1]` and the next-token targets are `tokens[:, 1:]`. Both are views of one tensor, and neither is
   shifted for you.
 - `batch["loss_mask"]` (with `loss_mask=True`) is float32 `(B, seq_len)`, aligned with the **targets**
@@ -93,7 +93,7 @@ The tested example (`docs/snippets/multigpu_mesh.py`) runs a 2 x 2 mesh on the C
 In the codebase, find:
 
 - where the trainer builds its data loader, and the data-parallel size and rank it passes. Use the same values for
-  `Plan(world_size=, rank=)`. Tokenization and packing move into the forebay pipeline (`.tokens(...)`).
+  `Plan(world_size=, rank=)`. Tokenization and packing move into the forebay plan and pipeline (`forebay.TokenWindows(...)`, `forebay.Tokens(...)`).
 - what object the checkpointer saves as the data loader's state. It expects `state_dict` / `load_state_dict`, which
   a pipeline has. If it saves a state per data-parallel rank, that works, because each rank's state resumes its
   own share.
@@ -124,7 +124,7 @@ In Megatron-LM's training loop (checked against megatron-core 0.20.1's `megatron
   (micro_batch_size * data_parallel_size))`. The step resume is exact only when no read failed before the
   checkpoint (`batch["failures"] == 0` throughout).
 - Validation runs a fixed number of iterations (`--eval-iters`). For a full pass, use a `Last.PARTIAL` plan and
-  count its steps with `pipe.steps_per_epoch(0)`.
+  count its steps with `plan.steps(0)`.
 
 ## A trainer that only saves a step count
 

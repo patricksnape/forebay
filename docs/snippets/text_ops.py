@@ -55,8 +55,9 @@ words = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
 words.pre_tokenizer = pre_tokenizers.Whitespace()
 
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0))
-    .image()
+    forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Image()
+    )
     .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     .text(
         "caption", *ops, tokenizer=forebay.text.Tokenizer(words, max_length=10)

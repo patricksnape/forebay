@@ -1,12 +1,12 @@
 """Joint image and clip batches planned from a dataset's manifest (Wan-style training on images and videos).
 
-Private until the API switch, where they become `Plan(units=forebay.Clips(frames=(81, 49, 33, 17)),
-batching=forebay.Buckets(sizes=[...], batch={...}))`. A video row is one clip of the longest frame-count tier its
-frames hold at the clip's spacing (a video shorter than every tier is not used); an image row (a frame count of at
-most one) is a one-frame clip. Each sample takes the spatial bucket nearest its aspect ratio, so its key is
-`(frames, height, width)`, and a rank's batch is one key, of that key's batch size in the table. Every rank's part
-of a step is the same medium. A mixture counts samples (`Mixture(proportion=)` is a share of the epoch's samples),
-and [`MediaPlan.shares`][forebay._media.MediaPlan.shares] reports both the sample share and the step share.
+`Plan(units=forebay.Clips(frames=(81, 49, 33, 17)), batching=forebay.Buckets(sizes=[...], batch={...}))`. A video
+row is one clip of the longest frame-count tier its frames hold at the clip's spacing (a video shorter than every
+tier is not used); an image row (a frame count of at most one) is a one-frame clip. Each sample takes the spatial
+bucket nearest its aspect ratio, so its key is `(frames, height, width)`, and a rank's batch is one key, of that
+key's batch size in the table. Every rank's part of a step is the same medium. A mixture counts samples
+(`Mixture(proportion=)` is a share of the epoch's samples), and [`MediaPlan.shares`][forebay._media.MediaPlan.shares]
+reports both the sample share and the step share.
 
 An epoch's end follows `Plan(last=)`: `Last.WRAP` carries each key's leftover samples into the next epoch (no
 fillers), `Last.PARTIAL` completes the last batches with fillers (weight 0), and `Last.DROP` drops them. Each real
@@ -21,13 +21,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from forebay._typing import NDArray
 
 from forebay import Dataset, Plan, _forebay
-from forebay._units import Clips
+from forebay.units import Buckets, Clips
 from forebay._working import selection
 from forebay.annotations import attributes
 from forebay.options import Decompress, DType, dtype_of, shuffle_of
@@ -57,28 +57,6 @@ class MediaKey(StrEnum):
     """Each slot that is not a filler (bool)."""
     WEIGHT = "weight"
     """Each slot's loss weight: one over the step's real samples over every rank, 0 for a filler (float64)."""
-
-
-@dataclass(frozen=True)
-class Buckets:
-    """The spatial sizes, `(height, width)`, samples are batched at, and each key's batch size per rank.
-
-    Each sample takes the size nearest its aspect ratio. `batch` maps every key `(frames, height, width)` a sample
-    can have (images: frames 1) to its batch size per rank.
-
-    Raises:
-        ValueError: A size is not `(height, width)`, a batch size is below 1, or a key names another size."""
-
-    sizes: tuple[tuple[int, int], ...]
-    batch: Mapping[tuple[int, int, int], int] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if not self.sizes or any(len(s) != 2 for s in self.sizes):
-            raise ValueError("Buckets(sizes=): spatial sizes only, (height, width); the frames come from the unit")
-        for k, n in self.batch.items():
-            if (k[1], k[2]) not in self.sizes or n < 1:
-                raise ValueError(f"Buckets(batch=): {k!r}: {n!r}: keys (frames, height, width) of the sizes, "
-                                 "batch sizes of at least 1")
 
 
 @dataclass(frozen=True)
@@ -141,9 +119,9 @@ class MediaPlan:
 
     def __init__(self, plan: Plan, units: Clips, batching: Buckets, size_column: str = "media",
                  frames: str = "frames", fps: str = "fps") -> None:
-        if not isinstance(plan.source, Dataset):
+        if not isinstance(plan.dataset, Dataset):
             raise ValueError("MediaPlan: a forebay.Dataset (its manifest records the sizes)")
-        attrs = attributes(plan.source)
+        attrs = attributes(plan.dataset)
         names = _forebay.size_columns(size_column, list(attrs.keys()))
         if names is None or frames not in attrs:
             raise ValueError(f"MediaPlan: the dataset records no sizes of {size_column!r} or no {frames!r} column")
@@ -157,18 +135,34 @@ class MediaPlan:
         stored = np.asarray(attrs[frames], np.int64)
         held = units.frames_held(stored, attrs[fps] if fps in attrs else np.ones(len(stored)))
         held = np.where(stored <= 1, stored.clip(0, 1), held)  # (an image row: one frame)
-        sizes = [(int(h), int(w)) for h, w in batching.sizes]
+        sizes = [(int(h), int(w)) for h, w in batching.spatial]
+        assert batching.batch is not None
         table = [(f, sizes.index((h, w)), n) for (f, h, w), n in batching.batch.items()]
         self.plan = plan
         self.units = units
         self.batching = batching
         self._heights = np.ascontiguousarray(attrs[names[1]], np.uint32)
         self._widths = np.ascontiguousarray(attrs[names[0]], np.uint32)
+        assigned = self._assigned(attrs, names, batching)
         self._native = _forebay.MediaPlanner(
             self._heights, self._widths, np.ascontiguousarray(held, np.uint32), np.ascontiguousarray(weights, np.float64),
             list(units.tiers), sizes, table, plan.global_batch_size,
             world=plan.world_size, seed=plan.seed, shuffle=shuffle_of(plan.shuffle).value, draws=plan.draws.value,
-            last=plan.last.value)
+            last=plan.last.value, **({} if assigned is None else {"assigned": assigned}))
+
+    @staticmethod
+    def _assigned(attrs: Any, names: Sequence[str], batching: Buckets) -> list[int] | None:
+        """Each row's bucket when `Buckets` assigns them (`of=`, or a metric the planner lacks), else None."""
+        from forebay._bind import nearest
+        from forebay.units import BucketMetric
+
+        if isinstance(batching.of, str):
+            return [int(b) for b in np.asarray(attrs[batching.of], np.int64)]
+        if batching.of is not None:
+            return [int(b) for b in batching.of]
+        if batching.metric is BucketMetric.LOG_ASPECT:
+            return None
+        return [int(b) for b in nearest(attrs[names[0]], attrs[names[1]], batching.spatial, batching.metric)]
 
     def steps(self, epoch: int = 0) -> int:
         """The steps of training epoch `epoch` (they vary from epoch to epoch)."""
@@ -188,7 +182,7 @@ class MediaPlan:
     def keys(self) -> list[tuple[int, int, int]]:
         """Each row's key `(frames, height, width)`; `(0, 0, 0)` for a row never used."""
         f, b = self._native.keys()
-        sizes = self.batching.sizes
+        sizes = self.batching.spatial
         return [(int(x), *sizes[int(k)]) if x else (0, 0, 0) for x, k in zip(f, b)]
 
     def view(self, steps: int = 200, start: int = 0) -> dict[str, NDArray]:
@@ -275,11 +269,11 @@ def pipeline(mp: MediaPlan, image: str | None = None, video: str | None = None,
     if missing:
         raise ValueError(f"_media.pipeline: the plan has {' and '.join(missing)} rows: name their column")
     u = mp.units
-    sizes = mp.batching.sizes
+    sizes = mp.batching.spatial
     im = None if image is None else _Image(size=sizes[0], crop=Crop.COVER, flip=False, column=image, sized=True,
                                            sized_by="the media plan")
     vd = None if video is None else _Video(
-        frames=u.tiers[0], stride=None if u.stride == 1 else u.stride, fps=u.fps, size=sizes[0],
+        frames=u.tiers[0], stride=u.stride, fps=u.fps, size=sizes[0],
         crop=[tuple(map(float, b)) for b in mp.cover_boxes()], sized=True, column=video)
     return replace(forebay.Pipeline(mp.plan), _image=im, _video=vd, _media=mp)
 
@@ -292,7 +286,7 @@ def _shapes(mp: MediaPlan, tensors: Sequence[Tensor]) -> list[tuple[tuple[int, .
     Raises:
         ValueError: A sizing column is missing, or two rows of one key have different lengths (the bucket key must
             fix the shape)."""
-    attrs = attributes(mp.plan.source)
+    attrs = attributes(mp.plan.dataset)
     frames, buckets = (np.asarray(x, np.int64) for x in mp._native.keys())
     used = mp._native.used_keys()
     index = {(int(f), int(b)): i for i, (f, b, _) in enumerate(used)}
@@ -311,16 +305,16 @@ def _shapes(mp: MediaPlan, tensors: Sequence[Tensor]) -> list[tuple[tuple[int, .
             if len(got) > 1:
                 r = rows[mine]
                 a, z = (int(r[np.flatnonzero((lengths[mine] == g).all(1))[0]]) for g in got[:2])
-                key = (f, *mp.batching.sizes[b])
+                key = (f, *mp.batching.spatial[b])
                 raise ValueError(f"_media.Tensor({t.column!r}): key {key} holds rows of lengths "
                                  f"{tuple(got[0].tolist())} (row {a}) and {tuple(got[1].tolist())} (row {z}) on its "
                                  "varying axes: the key must fix the shape")
             it = iter(got[0].tolist() if len(got) else [1] * len(t.sizes))
             shape = tuple(int(next(it)) if d is None else d for d in t.shape)
             if min(shape, default=1) < 1:
-                raise ValueError(f"_media.Tensor({t.column!r}): key {(f, *mp.batching.sizes[b])} has shape {shape}")
+                raise ValueError(f"_media.Tensor({t.column!r}): key {(f, *mp.batching.spatial[b])} has shape {shape}")
             out[i].append(shape)
     return [tuple(s) for s in out]
 
 
-__all__ = ["Medium", "MediaKey", "Buckets", "Tensor", "MediaPlan", "pipeline"]
+__all__ = ["Medium", "MediaKey", "Tensor", "MediaPlan", "pipeline"]

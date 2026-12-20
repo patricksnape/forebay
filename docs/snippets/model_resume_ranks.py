@@ -10,8 +10,7 @@ def make_pipeline(world_size: int, rank: int) -> forebay.Pipeline:
         rank=rank,
     )
     return (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_numpy()
     )

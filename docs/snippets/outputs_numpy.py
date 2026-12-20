@@ -8,8 +8,7 @@ plan = forebay.Plan(
 )
 # No torch and no JAX are needed.
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize(146), forebay.CenterCrop(128))
     .to_numpy(0)
 )

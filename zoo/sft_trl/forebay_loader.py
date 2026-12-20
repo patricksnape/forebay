@@ -24,10 +24,14 @@ def pipeline(
         global_batch_size=batch,
         seed=seed,
         shuffle=shuffle,
+        units=forebay.TokenWindows(
+            max_length - 1, packing=forebay.DocumentPacking(pad_id=PAD)
+        ),
     )
-    return forebay.Pipeline(plan).tokens(
-        seq_len=max_length - 1,
-        packing=forebay.DocumentPacking(pad_id=PAD),
-        loss_mask=True,
-        documents=forebay.Documents(cu_seqlens=True, position_ids=True),
+    return forebay.Pipeline(
+        plan,
+        forebay.Tokens(
+            loss_mask=True,
+            documents=forebay.Documents(cu_seqlens=True, position_ids=True),
+        ),
     )

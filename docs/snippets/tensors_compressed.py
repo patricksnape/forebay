@@ -16,10 +16,6 @@ plan = forebay.Plan(
     global_batch_size=4,
     shuffle=forebay.Shuffle.NONE,
 )
-pipe = (
-    forebay.Pipeline(plan)
-    .tensor("mask", forebay.DType.FLOAT32, (64, 64))
-    .to_numpy()
-)
+pipe = forebay.Pipeline(plan, forebay.Tensor("mask")).to_numpy()
 for step, batch in pipe.epoch(0):
     print(batch["mask"].shape, float(batch["mask"].sum()))

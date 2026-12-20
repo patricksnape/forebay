@@ -9,7 +9,7 @@ A forebay pipeline holds memory in five places:
 - the batches your training loop keeps.
 
 A few knobs size all of them, and the defaults fit a workstation. This page shows what each place costs, so
-you can size a container and know which knob to turn when memory runs short or a lane starves.
+you can size a container and know which knob to turn when memory runs short or a source starves.
 
 ## Where the memory goes
 
@@ -20,7 +20,7 @@ you can size a container and know which knob to turn when memory runs short or a
 | host, decoded pool | optional: decoded audio or decompressed volume chunks (`forebay.tuning.Pools(decoded_pool_mb=)`) | what you set | when the pipeline is closed |
 | local disk or host, cache | optional: a remote dataset's items (`forebay.tuning.IO(cache_mb=)`), on disk or in host memory (`cache_store`) | what you set | on disk: kept for later runs; in memory: when the process ends |
 | GPU, output pools | one buffer per batch in flight, per output column | batch bytes x `max_batches_out`, or the batches your loop keeps if more | when the pipeline is closed |
-| GPU, device staging | the lane's upload target, the same size as one staging region | batch bytes | when the pipeline is closed |
+| GPU, device staging | the source's upload target, the same size as one staging region | batch bytes | when the pipeline is closed |
 | GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`) | what you set | when the pipeline is closed |
 | page cache | every file the pipeline read, for as long as the kernel keeps it | the data read | by the kernel, under pressure |
 | page cache, manifest | the rows' locations and labels, decompressed once per machine into `~/.cache/forebay/manifests` and memory-mapped: shared by every process on the machine, not copied into each ([The manifest](manifest.md#how-a-job-reads-the-manifest)) | rows, about 24 bytes each on disk | by the kernel, under pressure |
@@ -34,37 +34,37 @@ uses fewer buffers than the cap.
 
 **Read arena.** Reads land in an arena of host memory, and the decode threads read from it. For image and
 audio pipelines on local files, the arena is sized from the work in flight as
-`2 x batch x (lookahead + 2) x mean item bytes`, within 32 to 256 MiB. Remote stores, clips, the other lanes
+`2 x batch x (lookahead + 2) x mean item bytes`, within 32 to 256 MiB. Remote stores, clips, the other sources
 and window plans use 256 MiB or more (the Python stage 512 MiB); a window plan's arena is
-`4 x (pool + block) + 2 x block`, as described below. On a GPU the tensor lane's arena is pinned.
-`forebay.tuning.IO(read_arena_mb=)` overrides the size for every lane. The arena is touched when the lane starts, so
+`4 x (pool + block) + 2 x block`, as described below. On a GPU the tensor source's arena is pinned.
+`forebay.tuning.IO(read_arena_mb=)` overrides the size for every source. The arena is touched when the source starts, so
 its full size shows in the resident set at once.
 
 Reads in flight from remote stores are capped separately by `forebay.tuning.IO(max_inflight_mb=)`. The cap
 is 512 MiB by default and should be about bandwidth x round-trip time.
 
-**Staging regions.** The image lane decodes into `image.staging_buffers` regions, 6 by default. Each region
+**Staging regions.** The image source decodes into `image.staging_buffers` regions, 6 by default. Each region
 is at least one batch of output bytes and at least 16 MiB. A region grows to the largest batch it has had
 to hold, so bucketed or short-edge pipelines settle at their biggest canvas. Items that do not fit are
 decoded into pageable memory and copied, and `explain()` counts them in its "spilled" line.
 `forebay.tuning.Image(staging_mb=)` sets the starting size.
 
-On the CPU path the regions are the batches themselves. The lane adds `max_batches_out` more regions, one
+On the CPU path the regions are the batches themselves. The source adds `max_batches_out` more regions, one
 for each batch your loop may hold, and each is one batch: `3 x B x H x W` bytes plus a small header. A loop
-that keeps more batches makes the lane add more ([What holding batches costs](#what-holding-batches-costs)).
+that keeps more batches makes the source add more ([What holding batches costs](#what-holding-batches-costs)).
 
-The other lanes keep pinned regions too:
+The other sources keep pinned regions too:
 
 - audio keeps `lookahead + 2` regions of one `float32 [B, C, T]` batch, which is the budget's bound with
   [`Budget`][forebay.Budget];
-- patches and windows (`Pipeline.windows`) keep `lookahead + 2` regions of one batch of patches and labels, or of
-  windows (`loader.lookahead` for patches, `python.lookahead` for windows), and more with GPU decompression, which
+- boxes of volumes and windows of arrays (a `forebay.Tensor` over a windowed index) keep `lookahead + 2` regions of one batch of boxes and labels, or of
+  windows (`loader.lookahead` for boxes, `python.lookahead` for windows), and more with GPU decompression, which
   stages compressed chunks;
-- video keeps 3 audio regions when `.audio` is on;
-- the tensor lane stages `tensor.local_staged_mb` (8 MiB) or `tensor.remote_staged_mb` (64 MiB) of chunks
+- video keeps 3 audio regions when `Video(audio=)` is on;
+- the tensor source stages `tensor.local_staged_mb` (8 MiB) or `tensor.remote_staged_mb` (64 MiB) of chunks
   in flight, not whole batches, and decompresses FBZC items on the CPU into pinned regions on a GPU, up to
   `tensor.pinned_mb` (256 MiB);
-- decode lanes (`Pipeline.lane`) decode into pinned regions on a GPU and
+- decoders (`forebay.Tensor(decoder=)`) decode into pinned regions on a GPU and
   upload each step ahead of the loop, so the steps held ahead also hold device memory (a step's outputs each). The
   pinned regions are sized to the steps held: `(python.lookahead + python.steps_in_flight + 2)` times the largest
   step's bytes so far, or `python.pinned_mb` when set. A step past it is decoded into pageable memory and copied
@@ -72,28 +72,28 @@ The other lanes keep pinned regions too:
 
 !!! note "Pinned memory is counted when it is touched"
     A pinned region is page-locked, so the kernel will not swap it, but the resident set counts its pages
-    only once the lane has written to them. On the toy data (10 KB images), the default six regions show a
+    only once the source has written to them. On the toy data (10 KB images), the default six regions show a
     few MB in `VmRSS`, as `RssShmem` (the driver's mapping), while `staging_buffers=40` shows 660 MB. On
-    real data the lane touches what it decodes. Budget with the full size,
+    real data the source touches what it decodes. Budget with the full size,
     `staging_buffers x max(batch bytes, 16 MiB)`, not with what a freshly started pipeline shows.
 
-**Decoded pools.** `forebay.tuning.Pools(decoded_pool_mb=)`, for audio, patches and windows, is off by default and
+**Decoded pools.** `forebay.tuning.Pools(decoded_pool_mb=)`, for audio, boxes and windows, is off by default and
 takes its full size in host memory when on. What it holds and when it pays is in
 [Reuse and caching](reuse.md#decoded-pools-one-decode-several-uses).
 
 ## GPU memory
 
 - **Output pools.** Each output column has one device buffer per batch in flight, each the size of one
-  batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor, patch and window lanes
-  each have their own pools, and a tensor lane has one per tensor column. With `loader.prefetch` (2 by
+  batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor, box and window sources
+  each have their own pools, and a tensor source has one per tensor column. With `loader.prefetch` (2 by
   default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
   10. Batches waiting in the helper queues count, not only the ones your loop holds. A loop that keeps more
-  batches grows the pool beyond the cap ([What holding batches costs](#what-holding-batches-costs)). Stages after the lane,
+  batches grows the pool beyond the cap ([What holding batches costs](#what-holding-batches-costs)). Stages after the source,
   such as `.transform` and `Normalize`, write new arrays outside these pools. A float32 batch after
   `Normalize` is four times the size of the uint8 one.
-- **Device staging.** The lane's upload target is the size of one staging region.
-- **Video.** The video lane keeps a pool of `max_batches_out` decoded batches. Hybrid decode adds up to
-  `video.hybrid_extra_mb` (1024 MiB) of extra buffers, and `.audio` adds audio buffers. A batch is
+- **Device staging.** The source's upload target is the size of one staging region.
+- **Video.** The video source keeps a pool of `max_batches_out` decoded batches. Hybrid decode adds up to
+  `video.hybrid_extra_mb` (1024 MiB) of extra buffers, and `Video(audio=)` adds audio buffers. A batch is
   `B x T x 3 x H x W` bytes, so clips of 16 frames at 224 x 224 are 2.4 MB each.
 - **Decoded pools.** `forebay.tuning.Video(gpu_pool_mb=)` and `forebay.tuning.Image(gpu_pool_mb=)` (for
   window plans) are in MiB of VRAM and off by default
@@ -104,15 +104,15 @@ takes its full size in host memory when on. What it holds and when it pays is in
 
 ## What holding batches costs
 
-Each batch your loop receives is a view of a pool buffer for as long as you hold it. The lane cannot reuse
+Each batch your loop receives is a view of a pool buffer for as long as you hold it. The source cannot reuse
 that buffer until you drop the last reference. The batch returns to the pool when the tensor is
 garbage-collected or, for DLPack and `export()`, when the consumer releases it.
 
 A loop that lets each batch go out of scope costs nothing extra. Code that keeps batches, such as a trainer
 that holds an optimizer step's micro-batches for gradient accumulation, a list of the last N images, a replay
-buffer or a logged example, keeps pool buffers. The lane makes up to `max_batches_out` buffers (plus those for
+buffer or a logged example, keeps pool buffers. The source makes up to `max_batches_out` buffers (plus those for
 prefetched batches) and then reuses the ones you released. When your loop holds every buffer and asks for the
-next batch, no buffer can come back first, so the lane makes one more and keeps it for later batches. Keeping
+next batch, no buffer can come back first, so the source makes one more and keeps it for later batches. Keeping
 batches never stalls the pipeline; it costs one batch of memory (on the device, or on the host on the CPU) for
 each batch kept beyond the pool, for as long as the pipeline lives.
 
@@ -122,12 +122,12 @@ To keep that memory out of the pipeline:
 - or raise `loader.max_batches_out` by the number of batches you keep, which makes the same buffers from the
   start.
 
-Only the lane's own output is pooled. An array made by a stage such as `.transform` or `.map` is not, so
-keeping it does not stall the lane. It is still your memory, and it grows with what you keep.
+Only the source's own output is pooled. An array made by a stage such as `.transform` or `.map` is not, so
+keeping it does not stall the source. It is still your memory, and it grows with what you keep.
 
 `loader.lookahead`, the number of batches planned and read ahead (default 4), does not hold GPU memory
-itself. It sizes the read arena (above) and the number of staging regions that the audio, patches and video
-lanes keep (`lookahead + 2`). With hybrid video decode it also adds up to `video.hybrid_extra_mb` of VRAM.
+itself. It sizes the read arena (above) and the number of staging regions that the audio, box and video
+sources keep (`lookahead + 2`). With hybrid video decode it also adds up to `video.hybrid_extra_mb` of VRAM.
 
 ## The page cache
 
@@ -154,7 +154,7 @@ documentation are warm ones ([Performance](../performance/index.md)).
 ## Window plans' resident pool
 
 A [window plan](shuffle.md#window-plans) holds `pool_mb` (256) of compressed bytes, read `block_mb` (16) at a
-time. The lane keeps four windows resident: the current one, the one before it (for carried uses), and two prefetching. Its read
+time. The source keeps four windows resident: the current one, the one before it (for carried uses), and two prefetching. Its read
 arena is therefore
 
 ```text
@@ -171,9 +171,9 @@ A smaller arena would deadlock, so you cannot tune the bound below this. To use 
 
 ## Before training: what a pipeline will hold
 
-`pipe.resources()` lists every allocation the pipeline's lanes will make, before it reads anything but the
-manifest. Each lane reports the sizes it allocates, worked out by the same code that allocates them, so the
-list is what the lanes take. Each line gives where the allocation lives (pageable host memory, pinned host
+`pipe.resources()` lists every allocation the pipeline's sources will make, before it reads anything but the
+manifest. Each source reports the sizes it allocates, worked out by the same code that allocates them, so the
+list is what the sources take. Each line gives where the allocation lives (pageable host memory, pinned host
 memory, GPU memory or disk), whether it is taken when the pipeline starts or grows to its size, and the
 setting that sizes it. The totals are compared with what the machine has free, and the notes say what to
 change when a place is short. Call it on the pipeline as it will run, with its output call, since the
@@ -197,9 +197,9 @@ reads per epoch: 2 MB
 pinned: 116 MB -> 58 MB
 ```
 
-This is the toy data on a workstation with an RTX 2060 SUPER. A token lane lists its read arena, its staging
+This is the toy data on a workstation with an RTX 2060 SUPER. A token source lists its read arena, its staging
 regions (`loader.lookahead` steps ahead, plus two uploading) and its output batches. A pipeline with several
-image columns lists each column as a lane of its own (`image <column>`), with its own arena and staging. The output batches are ten buffers: the four of
+image columns lists each column as a source of its own (`image <column>`), with its own arena and staging. The output batches are ten buffers: the four of
 `max_batches_out`, and six more for the batches that the helper threads gather ahead (`loader.prefetch`). A
 pipeline short of pinned memory can compare settings before a run, as the last line does. The report does not
 count the interpreter, the model, NVDEC's own decode surfaces or the decode threads' scratch memory.
@@ -207,7 +207,7 @@ count the interpreter, the model, NVDEC's own decode surfaces or the decode thre
 For a remote dataset the report also models the cache ([Reuse](reuse.md#the-cache-remote-data-kept-locally)).
 With `forebay.tuning.IO(cache_mb=)` set, it gives the share of each later epoch that the cache serves. Without
 a cache, it says which one to add: a size that holds an epoch's reads, in the store that has room for it
-(files on disk; files read straight into GPU memory for a tensor lane on a GPU; or RAM). `Pipeline.explain()`
+(files on disk; files read straight into GPU memory for a tensor source on a GPU; or RAM). `Pipeline.explain()`
 suggests the same cache when the loop waited for data, and `forebay.tune` adds it to its report. Neither turns
 it on: the cache is your choice.
 
@@ -218,8 +218,8 @@ Add up the pieces for your pipeline. Every number below is per process, which me
 
 1. **Interpreter and libraries.** torch alone is about 0.6 GB resident. A CUDA context adds more on the GPU
    side and some host memory.
-2. **Staging.** The image lane takes `staging_buffers x staging bytes`, which with the defaults is
-   `6 x max(batch bytes, 16 MiB)`, plus the other lanes' regions above. This memory is pinned: the kernel
+2. **Staging.** The image source takes `staging_buffers x staging bytes`, which with the defaults is
+   `6 x max(batch bytes, 16 MiB)`, plus the other sources' regions above. This memory is pinned: the kernel
    cannot swap it, and in a cgroup it counts in full once touched.
 3. **Read arena.** It takes 32 to 256 MiB for local image pipelines, and otherwise 256 MiB or the window
    bound.
@@ -242,17 +242,17 @@ The window plan's knobs are on `StorageWindow`.
 
 | knob | sizes | default | change it when |
 |---|---|---|---|
-| `loader.max_batches_out` | output buffers per column, per lane (on the device, or on the host on the CPU), before the lane waits for one you release; more when your loop keeps more | 4 (+ `2 x prefetch + 2` with prefetch) | memory is tight and the loop keeps none (lower it: 2 is enough) |
-| `loader.lookahead` | batches planned and read ahead; the read arena; audio and patches staging regions | 4 | a high-latency store needs more reads in flight; memory is tight |
-| `loader.threads` | decode threads per lane, each with its own scratch memory | cores | cores are shared, or memory per thread matters (large images) |
-| `loader.prefetch` | batches gathered and mapped ahead on helper threads, each costing 2 more lane buffers | 2 (0 with a GIL-bound `.map`) | see above; 0 saves buffers at some cost in throughput |
-| `image.staging_buffers` | the image lane's pinned staging regions | 6 | the loop starves the lane (raise it; `forebay.tune` measures it), or pinned memory is capped (lower it) |
-| `image.staging_mb` | the image lane's starting region size, in MiB per region | 0: the batch's output bytes, at least 16 MiB | full frames (clips, PNG) overflow the region |
-| `io.read_arena_mb` | every lane's read arena | image and audio: 32 to 256 MiB from the work in flight; otherwise 256 MiB (Python stage 512), more for window plans | many large files per batch (raise it); containers (lower it) |
+| `loader.max_batches_out` | output buffers per column, per source (on the device, or on the host on the CPU), before the source waits for one you release; more when your loop keeps more | 4 (+ `2 x prefetch + 2` with prefetch) | memory is tight and the loop keeps none (lower it: 2 is enough) |
+| `loader.lookahead` | batches planned and read ahead; the read arena; audio and box staging regions | 4 | a high-latency store needs more reads in flight; memory is tight |
+| `loader.threads` | decode threads per source, each with its own scratch memory | cores | cores are shared, or memory per thread matters (large images) |
+| `loader.prefetch` | batches gathered and mapped ahead on helper threads, each costing 2 more source buffers | 2 (0 with a GIL-bound `.map`) | see above; 0 saves buffers at some cost in throughput |
+| `image.staging_buffers` | the image source's pinned staging regions | 6 | the loop starves the source (raise it; `forebay.tune` measures it), or pinned memory is capped (lower it) |
+| `image.staging_mb` | the image source's starting region size, in MiB per region | 0: the batch's output bytes, at least 16 MiB | full frames (clips, PNG) overflow the region |
+| `io.read_arena_mb` | every source's read arena | image and audio: 32 to 256 MiB from the work in flight; otherwise 256 MiB (Python stage 512), more for window plans | many large files per batch (raise it); containers (lower it) |
 | `io.max_inflight_mb` | bytes requested and not yet received | 512 | remote stores: about bandwidth x latency |
-| `tensor.local_staged_mb`, `tensor.remote_staged_mb` | the tensor lane's bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep the local one small so chunks stay in cache |
-| `python.pinned_mb`, `tensor.pinned_mb` | the pinned memory that a decode lane, or the tensor lane's CPU decompression, decodes into on a GPU | python: sized to the steps held; tensor: 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
-| `pools.decoded_pool_mb` | the host decoded pool for audio, patches and windows | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |
+| `tensor.local_staged_mb`, `tensor.remote_staged_mb` | the tensor source's bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep the local one small so chunks stay in cache |
+| `python.pinned_mb`, `tensor.pinned_mb` | the pinned memory that a decoder, or the tensor source's CPU decompression, decodes into on a GPU | python: sized to the steps held; tensor: 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
+| `pools.decoded_pool_mb` | the host decoded pool for audio, boxes and windows | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping boxes); `pipe.view()` shows the hits |
 | `video.gpu_pool_mb`, `image.gpu_pool_mb` | the GPU decoded pool in VRAM (video; images with a window plan) | 0 (off) | frames or images repeat (keyframe-aligned clips, oversampled rows) and VRAM is spare |
 | `video.hybrid_extra_mb` | VRAM for the output batches that the CPU workers decode ahead in hybrid video decode | 1024 | VRAM is tight (lower it) |
 | `StorageWindow(pool_mb=)`, `block_mb=` | the window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |
@@ -280,7 +280,7 @@ GPU (driver)  +120 MB
 ```
 
 This is the pipeline on the toy data, with batches of 128 images at 224 x 224 and `Normalize` making
-float32 batches. After 30 steps, the lane's staging regions, read arena and decode threads cost 176 MB of
+float32 batches. After 30 steps, the source's staging regions, read arena and decode threads cost 176 MB of
 host memory, and its output pool, device staging and kernels cost 120 MB of GPU memory. Pool buffers are
 allocated as they are used, so a loop that returns batches promptly never reaches the cap. These sizes are
 for the toy data, whose 10 KB images leave the pinned regions mostly untouched (see above), so re-measure

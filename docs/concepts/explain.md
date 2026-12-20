@@ -29,7 +29,7 @@ the pipeline for at least a few hundred samples, then call it. Start-up is exclu
 --8<-- "snippets/output/explain_report.txt"
 ```
 
-The loop here does nothing but take a mean, so it waits for the loader 65% of the time, and `loader_bound`
+The loop here does nothing but take a mean, so it waits for the loader 68% of the time, and `loader_bound`
 is `True`. In a real run, that wait is the number to read, not the loader's own rate. The share is the time
 waited over the time run, both counted from the first batch to the latest, however long the run.
 
@@ -52,7 +52,7 @@ waited over the time run, both counted from the first batch to the latest, howev
 If the loader is not the bottleneck, the report says so ("Nothing to change"). If it is, but no check found
 the cause, the report says that and points to `ceiling`.
 
-What `explain` looks at depends on the lane. Some findings it can give:
+What `explain` looks at depends on the source. Some findings it can give:
 
 - **Images:** decode is CPU-bound; use more decode threads; store the frames as FBZC and decompress them on
   the GPU; items spilled past the pinned staging; unreadable items were skipped or decode failures replaced.
@@ -62,16 +62,16 @@ What `explain` looks at depends on the lane. Some findings it can give:
   videos when the sources are much larger than the output; turn on the decoded pool.
 - **Tensors and object storage:** the PCIe link binds; latency or store throughput binds; tensors are too
   small per GET; read more items at once.
-- **Every lane:** map stages take a share of the wait; measure the IO knobs with `forebay.tune`.
+- **Every source:** map stages take a share of the wait; measure the IO knobs with `forebay.tune`.
 
 `explain()` raises `RuntimeError` if the pipeline has not been iterated yet, and `NotImplementedError` for
-a pipeline that has none of the lanes it covers.
+a pipeline that has none of the sources it covers.
 
 [`Pipeline.stats`][forebay.Pipeline.stats] gives the raw counters behind `explain`. It reports the steps and
 samples delivered, `samples_per_s`, the time the consumer waited for a batch (`wait_ms_mean` over the whole
-run, `wait_ms_p99` over the last 10,000 batches), and the IO scheduler's summary for each lane under `io`. A
+run, `wait_ms_p99` over the last 10,000 batches), and the IO scheduler's summary for each source under `io`. A
 batch that failed on its way to the loop (a `.map` that raised, a failure limit exceeded) is not counted. Its rate counts from the start of
-iteration, start-up included: 1,382/s above, against 32,814/s steady-state in `explain`. So compare a
+iteration, start-up included: 649/s above, against 18,144/s steady-state in `explain`. So compare a
 benchmark with `explain`'s rate, not with `stats()`. Use `stats()` for a logging hook and `explain()` for a
 diagnosis.
 
@@ -87,15 +87,15 @@ is unchanged.
 ```
 
 ```text
-{'step_ms': 0.309954039985314, 'samples_per_s': 206482.22556812744, 'batch': 64, 'with_step': True, 'maps': 0}
-0.31 ms per step = 206482 samples/s at most
-['ceiling: 206482 samples/s IO-free (your training step, 0.3 ms per batch of 64); the loader delivers 29176/s = 14% of it; at most 7.1x more from any loader change']
-0.31 ms per step in the plan view; estimate() trains at that step time by default
+{'step_ms': 0.32487411983311176, 'samples_per_s': 196999.37943002934, 'batch': 64, 'with_step': True, 'maps': 0}
+0.32 ms per step = 196999 samples/s at most
+['ceiling: 196999 samples/s IO-free (your training step, 0.3 ms per batch of 64); the loader delivers 19836/s = 10% of it; at most 9.9x more from any loader change']
+0.32 ms per step in the view; estimate() trains at that step time by default
 ```
 
 Once the ceiling is measured, `explain()` prints how close the loader is to it and caps every finding's
 `gain` there. When the loader is within 10% of the ceiling, it reports that "the loader is not what limits
-training". `plan_view()` carries the ceiling into its `estimate()`. With `step=None`, `ceiling` measures
+training". [`pipe.view()`][forebay.Pipeline.view] carries the ceiling into its `estimate()`. With `step=None`, `ceiling` measures
 the delivery rate of cached batches.
 
 Call it with the real training step, because a cheaper stand-in measures a ceiling you will not reach.
@@ -145,9 +145,9 @@ instant spec checks. The checks cover:
 - a `where=` filter that keeps almost nothing, oversampling without a window (each use is another read),
   weights above the window's reuse budget, and weights that concentrate the epoch;
 - windows that defeat themselves: too few blocks, a GPU decoded pool smaller than a window or without
-  reuse, and patches that re-read their volume;
+  reuse, and boxes that re-read their volume;
 - with `plan=True`: the share of batches that meet the rule as planned, more than 0.5 GETs per sample on
-  remote sources, reads that fetch more than the samples use, and padded patches;
+  remote sources, reads that fetch more than the samples use, and padded boxes;
 - with `plan=True`, for documents packed with a loss mask: the documents cut to a sample and those that lose every
   supervised target to the cut (see [Language models](../guides/language-models.md#documents-cut-by-packing)).
   This check reads the document index and the cut documents' loss masks.
@@ -186,7 +186,7 @@ is how you see it.
 ## trace and debug
 
 When `explain` is not enough, look at a timeline. [`forebay.trace(path)`][forebay.trace] records what
-the lanes do inside the block as Chrome trace JSON, which you can open in ui.perfetto.dev. It shows per-item decode spans on the decode threads and the lanes'
+the sources do inside the block as Chrome trace JSON, which you can open in ui.perfetto.dev. It shows per-item decode spans on the decode threads and the sources'
 waits and uploads. On the consumer's thread it shows `python.wait`, time blocked on the loader, against
 `python.step`, your training step between batches. Under Nsight Systems the same spans appear as NVTX ranges
 in the `forebay` domain, with no `trace` needed.
@@ -196,7 +196,7 @@ in the `forebay` domain, with no `trace` needed.
 ```
 
 ```text
-1195 events; image.decode.jpeg, image.item, image.upload, image.wait, python.step, python.wait, thread_name
+1319 events; image.decode.jpeg, image.item, image.upload, image.wait, python.step, python.wait, thread_name
 ```
 
 `max_events` caps the number of spans at 2,000,000 by default. Spans over the cap are dropped with a
@@ -210,11 +210,11 @@ warning.
 
 ## Limits
 
-- `explain()` reads the lanes' own counters and does not profile your training step. Use `trace` or Nsight
+- `explain()` reads the sources' own counters and does not profile your training step. Use `trace` or Nsight
   for that.
-- Estimates (`gain`, `tradeoffs`, `plan_view().estimate()`) are models with stated assumptions. The video
+- Estimates (`gain`, `tradeoffs`, `pipe.view().estimate()`) are models with stated assumptions. The video
   estimates use a calibration of NVDEC on this machine (`python -m forebay.tools.calibrate`), or defaults
   fitted on an RTX 2060 SUPER, and `explain()` says which it used. Treat the order of the findings as
   reliable and their magnitudes as rough.
-- `explain()` covers the image, audio, video, patches, tensor and python lanes. It needs a few hundred
+- `explain()` covers the image, audio, video, box, tensor and Python sources. It needs a few hundred
   samples to say anything useful.

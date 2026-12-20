@@ -30,8 +30,9 @@ def pipeline(
         global_batch_size=batch,
         seed=seed,
         shuffle=shuffle,
+        units=forebay.TokenWindows(block_size),
     )
-    return forebay.Pipeline(plan).tokens(seq_len=block_size)
+    return forebay.Pipeline(plan, forebay.Tokens())
 
 
 def get_batch(pipe_iter):  # noqa: ANN001, ANN201 (nanoGPT's get_batch shape: x, y)

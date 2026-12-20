@@ -21,22 +21,16 @@ def curriculum(
     return rng.permutation(np.concatenate([np.arange(attrs.rows), rare]))
 
 
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(
-            ds,
-            global_batch_size=40,
-            seed=0,
-            order=forebay.Order(curriculum),
-            last=forebay.Last.PARTIAL,
-        )
-    )
-    .image()
-    .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+plan = forebay.Plan(
+    ds,
+    global_batch_size=40,
+    seed=0,
+    order=forebay.Order(curriculum),
+    last=forebay.Last.PARTIAL,
 )
-print("steps per epoch:", [pipe.steps_per_epoch(e) for e in range(2)])
-a, b = pipe.epoch_bounds(1)
-v = pipe.plan_view(steps=b, columns=["kind"])
+print("steps per epoch:", [plan.steps(e) for e in range(2)])
+a, b = plan.epoch_bounds(1)
+v = plan.view(steps=b, columns=["kind"])
 names = v.names["kind"]
 for e in range(2):
     k = v.samples["kind"][v.samples["epoch"] == e]
@@ -49,13 +43,7 @@ for e in range(2):
 # the same sequence every epoch.
 keys = forebay.row_keys(ds)
 recorded = [keys[i] for i in (12, 7, 399, 7)]
-p = (
-    forebay.Pipeline(
-        forebay.Plan(
-            ds, global_batch_size=4, order=forebay.Order.from_keys(recorded)
-        )
-    )
-    .image()
-    .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+plan = forebay.Plan(
+    ds, global_batch_size=4, order=forebay.Order.from_keys(recorded)
 )
-print("rows of step 0:", p.plan_view(steps=1).samples["row"].tolist())
+print("rows of step 0:", plan.view(steps=1).samples["row"].tolist())

@@ -37,12 +37,12 @@ def root(tmp_path_factory):
 def _pipe(root, last, shuffle=fb.Shuffle.GLOBAL, world_size=1, rank=0, batch=B, **kw):
     plan = fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=5, shuffle=shuffle, last=last,
                    world_size=world_size, rank=rank, **kw)
-    return fb.Pipeline(plan).image().transform(fb.Resize(32), fb.CenterCrop(32))
+    return fb.Pipeline(plan, fb.Image()).transform(fb.Resize(32), fb.CenterCrop(32))
 
 
 def _epoch(p, epochs=1):
     """Every batch of the first `epochs` epochs: [(step, rows, epochs, image shape)]."""
-    end = p.epoch_bounds(epochs - 1)[1]
+    end = p.plan.epoch_bounds(epochs - 1)[1]
     out = []
     it = iter(p)
     for step, b in it:
@@ -58,7 +58,7 @@ def test_partial_is_every_item_once(root, dev):
     p = _pipe(root, fb.Last.PARTIAL)
     if dev is not None:
         p = p.to_numpy(dev, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
-    assert p.epoch_bounds(0) == (0, 8) and p.epoch_bounds(1) == (8, 16) and p.steps_per_epoch(0) == 8
+    assert p.plan.epoch_bounds(0) == (0, 8) and p.plan.epoch_bounds(1) == (8, 16) and p.plan.steps(0) == 8
     got = _epoch(p, 2)
     for e in (0, 1):
         steps = [g for g in got if g[0] in range(8 * e, 8 * e + 8)]
@@ -74,7 +74,7 @@ def test_drop_skips_the_partial_step(root, dev):
     p = _pipe(root, fb.Last.DROP, shuffle=fb.Shuffle.NONE)
     if dev is not None:
         p = p.to_numpy(dev, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
-    assert p.epoch_bounds(1) == (7, 14)
+    assert p.plan.epoch_bounds(1) == (7, 14)
     got = _epoch(p, 2)
     assert [g[0] for g in got] == list(range(14))
     assert all(g[3][0] == 8 for g in got)
@@ -134,7 +134,7 @@ def test_plan_arguments_checked(root):
 def test_epoch_size_without_weights(root):
     """epoch_size= alone sets the epoch's uses (each row equally often)."""
     p = _pipe(root, fb.Last.WRAP, epoch_size=24)
-    assert p.steps_per_epoch(0) == 3
+    assert p.plan.steps(0) == 3
     p = _pipe(root, fb.Last.WRAP, epoch_size=24, weights=[1.0] * 30 + [0.0] * 31)
     rows = [r for g in _epoch(p, 1) for r in g[1]]
     assert len(rows) == 24 and max(rows) < 30
@@ -142,8 +142,8 @@ def test_epoch_size_without_weights(root):
 
 def test_partial_python_lane(root):
     """The Python lane follows the same plan: every row once, the last batch smaller."""
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5, last=fb.Last.PARTIAL))
-         .python(lambda s: {"row2": s["row"] * 2}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5, last=fb.Last.PARTIAL),
+                     fb.Python(lambda s: {"row2": s["row"] * 2})).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
     rows, sizes = [], []
     it = iter(p)
     for step, b in it:
@@ -159,7 +159,7 @@ def test_partial_python_lane(root):
 def test_window_plan_partial_and_drop(root):
     for last, steps, tail in ((fb.Last.PARTIAL, 8, 5), (fb.Last.DROP, 7, 8)):
         p = _pipe(root, last, window=fb.StorageWindow(reuse=1, pool_mb=8, block_mb=1))
-        assert p.steps_per_epoch(0) == steps
+        assert p.plan.steps(0) == steps
         got = _epoch(p, 1)
         assert len(got) == steps and got[-1][3][0] == tail
         rows = [r for g in got for r in g[1]]
@@ -167,19 +167,19 @@ def test_window_plan_partial_and_drop(root):
 
 
 def test_plan_view_shows_partial_batches(root):
-    v = _pipe(root, fb.Last.PARTIAL).plan_view(16)
+    v = _pipe(root, fb.Last.PARTIAL).plan.view(16)
     per_step = np.bincount(v.samples["step"])
     assert per_step.tolist() == [8] * 7 + [5] + [8] * 7 + [5]
     assert sorted(v.samples["row"][v.samples["epoch"] == 0].tolist()) == list(range(N))
-    d = _pipe(root, fb.Last.DROP).plan_view(14)
+    d = _pipe(root, fb.Last.DROP).plan.view(14)
     assert np.bincount(d.samples["step"]).tolist() == [8] * 14
 
 
 def test_python_draw_is_per_use_whatever_the_threads(root):
     """`sample["draw"]` is the same per use for any thread count, and differs per use."""
     def draws(threads):
-        p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5))
-             .python(lambda s: {"u": fb.random.uniform(s["draw"], 300, 0), "d": s["draw"]})
+        p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5),
+                         fb.Python(lambda s: {"u": fb.random.uniform(s["draw"], 300, 0), "d": s["draw"]}))
              .tuned(fb.Tuning(python=fb.tuning.Python(threads=threads))))
         out = {}
         it = iter(p)
@@ -209,8 +209,8 @@ def test_python_draw_is_the_key_a_lane_gives_the_use(root):
         it.close()
         return out
 
-    py = keys(lambda plan: fb.Pipeline(plan).python(lambda s: {"d": s["draw"]}))
-    lane = keys(lambda plan: fb.Pipeline(plan).image().transform(fb.Resize(32), fb.CenterCrop(32)))
+    py = keys(lambda plan: fb.Pipeline(plan, fb.Python(lambda s: {"d": s["draw"]})))
+    lane = keys(lambda plan: fb.Pipeline(plan, fb.Image()).transform(fb.Resize(32), fb.CenterCrop(32)))
     assert py == lane and len(set(py.values())) == len(py)
-    other = keys(lambda plan: fb.Pipeline(replace(plan, seed=6)).image().transform(fb.Resize(32), fb.CenterCrop(32)))
+    other = keys(lambda plan: fb.Pipeline(replace(plan, seed=6), fb.Image()).transform(fb.Resize(32), fb.CenterCrop(32)))
     assert other.keys() == lane.keys() and all(other[p] != lane[p] for p in lane)

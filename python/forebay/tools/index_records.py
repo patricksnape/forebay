@@ -3,15 +3,15 @@
     from forebay.tools.index_records import index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList
     index_tfrecord("s3://bucket/ds", "s3://bucket/ds/train-*.tfrecord", features={
         "image/encoded": Bytes("image"),             # a zero-copy blob inside the record
-        "image/class/label": Int("label"),            # scalar column (attributes, .fields())
-        "embedding": FloatList("emb", shape=(512,)),   # packed float32 -> a tensor blob (.tensor())
+        "image/class/label": Int("label"),            # scalar column (attributes, forebay.Fields)
+        "embedding": FloatList("emb", shape=(512,)),   # packed float32 -> a tensor blob (forebay.Tensor)
         "caption": Str("caption")})
     index_lines("s3://bucket/ds", "s3://bucket/ds/*.jsonl", fields=["caption", "url"])
 
 TFRecord framing is [u64 length][u32 crc][data][u32 crc]; each record's tf.Example is parsed once
 here (no TensorFlow or protobuf needed) to find where its features' bytes are, so the lanes read
 those byte ranges directly. features=None indexes whole records (a `record` blob of serialized
-Example bytes, for .python()). Compressed (GZIP / ZLIB) TFRecords cannot be ranged: refused.
+Example bytes, for forebay.Bytes / forebay.Python). Compressed (GZIP / ZLIB) TFRecords cannot be ranged: refused.
 Lines: one row per line (a `line` blob), JSON fields optionally parsed into scalar columns.
 """
 from __future__ import annotations
@@ -59,7 +59,7 @@ class FloatList:
     """Index a packed list of float32 values by its byte range in the record.
 
     With `shape`, each list must contain exactly `prod(shape)` values. Read the
-    column with `Pipeline.tensor` and `forebay.DType.FLOAT32`. Omit `shape` for
+    column with `Tensor` and `forebay.DType.FLOAT32`. Omit `shape` for
     variable-length lists. The index then records each list's element count."""
 
     name: str
@@ -179,7 +179,7 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
         files: A glob, or a list of TFRecord files, in the same store as `dataset_uri`.
         features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or `FloatList` that
             names the column it becomes. `None` indexes whole records, as a `record` blob of serialised
-            `tf.Example` bytes, for `Pipeline.python`.
+            `tf.Example` bytes, for `Python`.
         out: Where to write the manifest. `None` writes it into `dataset_uri`.
         endpoint: The object-store endpoint for `s3://` paths.
 

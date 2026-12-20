@@ -7,7 +7,7 @@ fields of `path=`. Files with a document index get blob columns that point into 
 (a Megatron `.idx`'s sequence lengths and document indices) or `doc_ends` (a datatrove `.ds.index`); files with a
 loss mask beside them (one byte per id: datatrove's `<file>.loss`, or `<stem>.loss` beside a `.bin`) get
 `loss_mask`.
-`Pipeline.tokens` reads the dataset.
+`Tokens` reads the dataset.
 
 ```python
 import forebay

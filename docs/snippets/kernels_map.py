@@ -24,8 +24,7 @@ def batch_mean(batch: forebay.Batch) -> forebay.Batch:
 
 
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .map(add_stats)
     # the flag applies to all map stages: both run inline
@@ -42,8 +41,8 @@ for step, batch in pipe:
     break
 
 
-# --- .python: per-sample Python on forebay's plan and IO. There is no image
-# lane, so you decode.
+# --- forebay.Python: per-sample Python on forebay's plan and IO. There is no
+# Image source, so you decode.
 def decode(sample: dict[str, Any]) -> dict[str, Any]:
     img = (
         Image.open(io.BytesIO(bytes(sample["image"])))
@@ -55,12 +54,10 @@ def decode(sample: dict[str, Any]) -> dict[str, Any]:
     return {"img": np.asarray(img), "gain": gain}
 
 
-py = (
-    forebay.Pipeline(plan)
-    .python(decode, columns=["image"], device="cuda:0")
-    .to_torch(
-        "cuda:0", tuning=forebay.Tuning(python=forebay.tuning.Python(threads=4))
-    )
+py = forebay.Pipeline(
+    plan, forebay.Python(decode, columns=["image"], device="cuda:0")
+).to_torch(
+    "cuda:0", tuning=forebay.Tuning(python=forebay.tuning.Python(threads=4))
 )
 for step, batch in py:
     print(

@@ -1,4 +1,4 @@
-"""GPU JPEG (.image(jpeg=fb.Jpeg.GPU), nvJPEG planes + libjpeg-turbo's upsampling / colour conversion) vs
+"""GPU JPEG (fb.Image(jpeg=fb.Jpeg.GPU), nvJPEG planes + libjpeg-turbo's upsampling / colour conversion) vs
 the CPU decoder (TurboJPEG): within IDCT rounding (nvJPEG's IDCT is not libjpeg's islow: <= 4
 levels per pixel) on whole images (crop=fb.Crop.NONE) and random resized crops (dct_scaling=False), on
 ImageNet-style photos and on synthetic JPEGs of every chroma layout (4:4:4, 4:2:2, 4:2:0, 4:4:0,
@@ -38,7 +38,7 @@ def psnr(a, b):
 
 
 def pipe(src, jpeg, ops=(fb.RandomResizedCrop(224), fb.HFlip()), **kw):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(src), global_batch_size=32, seed=6)).image(jpeg=jpeg, dct_scaling=False, **kw)
+    return (fb.Pipeline(fb.Plan(fb.Dataset(src), global_batch_size=32, seed=6), fb.Image(jpeg=jpeg, dct_scaling=False, **kw))
             .transform(*ops).to_torch("cuda:0"))
 
 
@@ -92,8 +92,7 @@ fb.index.table(syn, rows, files={"image": fb.index.File()})
 
 
 def synp(jpeg):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(syn), global_batch_size=len(rows), seed=0, shuffle=fb.Shuffle.NONE))
-            .image(jpeg=jpeg, dct_scaling=False).transform(fb.Resize((40, 40))).to_torch("cuda:0"))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(syn), global_batch_size=len(rows), seed=0, shuffle=fb.Shuffle.NONE), fb.Image(jpeg=jpeg, dct_scaling=False)).transform(fb.Resize((40, 40))).to_torch("cuda:0"))
 
 
 c, _ = take(synp(fb.Jpeg.CPU), 1)
@@ -120,7 +119,7 @@ print("resume at step 3: identical")
 d = os.path.join(scratch, "gpu-jpeg-mixed")
 shutil.rmtree(d, ignore_errors=True)
 os.makedirs(d)
-raw, _ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=32, seed=0, shuffle=fb.Shuffle.NONE)).image().transform(fb.Resize((160, 160)))
+raw, _ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=32, seed=0, shuffle=fb.Shuffle.NONE), fb.Image()).transform(fb.Resize((160, 160)))
               .to_torch("cuda:0"), 1)
 rows = []
 for i, im in enumerate(raw[0]["image"].permute(0, 2, 3, 1).cpu().numpy()):

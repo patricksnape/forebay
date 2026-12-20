@@ -1,4 +1,4 @@
-# Data no lane reads: MNIST converted with from_loader
+# Data no source reads: MNIST converted with from_loader
 
 ## What the canonical loader does
 `reference.py` is [PyTorch's MNIST example](https://github.com/pytorch/examples/tree/main/mnist) loader:
@@ -10,9 +10,9 @@ torchvision's `datasets.MNIST` parses MNIST's binary IDX files in Python, `ToTen
 --8<-- "zoo/mnist_from_loader/forebay_loader.py"
 ```
 
-- No lane reads IDX files, so [`forebay.index.from_loader`][forebay.index.from_loader] runs torchvision's dataset
+- No source reads IDX files, so [`forebay.index.from_loader`][forebay.index.from_loader] runs torchvision's dataset
   once and writes its samples: the images as lossless PNG ([`writer.Image`][forebay.writer.Image]) and the labels.
-- Training reads the written dataset with the image lane, one channel per pixel, and normalises it on the GPU.
+- Training reads the written dataset with [`forebay.Image`][forebay.Image], one channel per pixel, and normalises it on the GPU.
 - Any loader takes the same path: [Bring your own loader](../guides/custom-loaders.md).
 
 ## Checked against the canonical loader

@@ -16,7 +16,7 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 ```
 
 - Repeats are integer weights on the [`forebay.Plan`][forebay.Plan]. Each image gets that many uses per epoch, and the epoch size is their sum.
-- [`Pipeline.image`][forebay.Pipeline.image] takes kohya's resolutions as aspect buckets, and `forebay.Resize(None, fit=forebay.Fit.COVER)` opens the transform chain. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `bucket_of` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
+- `Plan(batching=forebay.Buckets(sizes=...))` takes kohya's resolutions as aspect buckets, read by [`forebay.Image`][forebay.Image], and `forebay.Resize(None, fit=forebay.Fit.COVER)` opens the transform chain. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `Buckets(of=)` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
 - [`Pipeline.text`][forebay.Pipeline.text] applies [`CaptionDropout`][forebay.text.CaptionDropout], [`TagShuffle`][forebay.text.TagShuffle] and [`TagDropout`][forebay.text.TagDropout] in kohya's order, each keyed by the plan seed.
 
 ## Checked against the canonical loader
@@ -24,7 +24,7 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 
 | | kohya | forebay |
 |---|---|---|
-| bucket assignment | | 99.2% native (log aspect), 100% with `bucket_of` |
+| bucket assignment | | 99.2% native (log aspect), 100% with `of=` |
 | batches single-bucket | yes | yes |
 | uses per epoch | num_repeats | num_repeats; each bucket's last uses mod B (46) wait for the next epoch |
 | batches / epoch | 988 (11 partial) | 977 (all full) |
@@ -49,4 +49,4 @@ JPEG decode on the CPU is the limit as-is (12 of 16 cores); primed, the GPU is 7
 ## Caveats
 - kohya emits each bucket's last partial batch. forebay keeps batches full and carries the leftovers into the next epoch.
 - Enlarging uses bilinear, where kohya uses Lanczos. `random_crop` (a random trim) is not implemented.
-- forebay's native bucket choice uses log aspect distance, where kohya's is linear. Pass `bucket_of` for kohya's exact assignment.
+- forebay's native bucket choice uses log aspect distance, where kohya's is linear. Pass `Buckets(of=)` for kohya's exact assignment.

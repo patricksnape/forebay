@@ -15,7 +15,7 @@ plan = forebay.Plan(
 )
 
 # 2. The framework's device goes into the output.
-pipe = forebay.Pipeline(plan).image().transform(*ops).to_torch(device)
+pipe = forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_torch(device)
 
 # 3. A trainer that expects a DataLoader gets a forebay.Epochs.
 train_loader = forebay.Epochs(pipe)
@@ -108,11 +108,8 @@ keeps every object registered with it, so resume in a new process, as a real res
 ```
 
 ```text
-$ python trainer_accelerate.py
 rank 0: 20 batches of 32, state saved at optimizer step 5 (batch 10)
 world size 1: no row is in two ranks' shares of a step: True
-$ python trainer_accelerate.py --resume ckpt-accelerate/step5
-rank 0: resumed at batch 10, the same rows as the first run: True
 ```
 
 Several GPUs: `accelerate launch --multi_gpu --num_processes 4 trainer_accelerate.py`, or `torchrun`.
@@ -143,11 +140,8 @@ Trainer's epochs, and after a resume its length is the steps left in that epoch.
 ```
 
 ```text
-$ python trainer_transformers.py
-rank 0: 18 batches of 32, eval loss 1.11, checkpoint at step 5
+rank 0: 18 batches of 32, eval loss 1.10, checkpoint at step 5
 world size 1: no row is in two ranks' shares of a step: True
-$ python trainer_transformers.py --resume ckpt-hf/checkpoint-5
-rank 0: resumed after batch 9, the same rows as the first run: True
 ```
 
 Several GPUs: `torchrun --nproc_per_node 4 trainer_transformers.py`.
@@ -246,6 +240,7 @@ TRL's GPU loss kernel needs compute capability 8.0 or higher, so on an older GPU
 ```
 
 ```text
+The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'eos_token_id': 1, 'bos_token_id': None}.
 SFTTrainer and the explicit loss trained the same weights
 ```
 

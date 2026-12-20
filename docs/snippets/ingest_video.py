@@ -4,8 +4,15 @@ import forebay
 # sub-directory, and the indexes are built on first touch.
 folder = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
 pipe = (
-    forebay.Pipeline(forebay.Plan(folder, global_batch_size=4, seed=0))
-    .video(frames=8)
+    forebay.Pipeline(
+        forebay.Plan(
+            folder,
+            global_batch_size=4,
+            seed=0,
+            units=forebay.Clips(frames=8),
+        ),
+        forebay.Video(),
+    )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
@@ -31,8 +38,15 @@ print(
     sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows"
 )
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0))
-    .video(frames=8, column="video")
+    forebay.Pipeline(
+        forebay.Plan(
+            ds,
+            global_batch_size=4,
+            seed=0,
+            units=forebay.Clips(frames=8, column="video"),
+        ),
+        forebay.Video("video"),
+    )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )

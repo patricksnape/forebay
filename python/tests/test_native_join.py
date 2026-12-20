@@ -41,7 +41,7 @@ def rows(tmp_path_factory: pytest.TempPathFactory) -> str:
 def _pipe(ds: str, device: str, world: int = 1, rank: int = 0, batch: int = 6,
           last: forebay.Last = forebay.Last.WRAP, failed_step: forebay.FailedStep | None = None) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=3, world_size=world, rank=rank, last=last)
-    p = forebay.Pipeline(plan).image().transform(forebay.Resize((12, 12))).tensor("raw", forebay.DType.INT32, (1,))
+    p = forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))).transform(forebay.Resize((12, 12)))
     return p.to_numpy(failed_step=failed_step) if device == "cpu" else p.to_torch("cuda:0", failed_step=failed_step)
 
 
@@ -85,7 +85,7 @@ def test_every_slot_is_one_example_and_each_failure_counts_once(rows: str, devic
     pipe = _pipe(rows, device)
     got = _run(pipe)
     assert sum(f for _, _, f in got) == _bad_uses(pipe, 2)
-    assert [s for s, _, _ in got] == list(range(len(got))) == list(range(2 * pipe.steps_per_epoch(0)))
+    assert [s for s, _, _ in got] == list(range(len(got))) == list(range(2 * pipe.plan.steps(0)))
     for s, b, _ in got:  # (a replacement comes from its own step)
         assert all(p // 6 == s for p in b["position"].tolist()), (s, b["position"])
 

@@ -31,8 +31,7 @@ plan = forebay.Plan(
     rank=rank,
 )
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.RandomResizedCrop(224),
         forebay.HFlip(),
@@ -93,18 +92,17 @@ process 3: data-parallel size 2, rank 1, reads rows [58, 14, 57, 16]
 
 ## One process, several GPUs
 
-`to_torch(device=[0, 1, 2, 3])` starts one lane per device in this process. The devices can be given as
+`to_torch(device=[0, 1, 2, 3])` starts one loader per device in this process. The devices can be given as
 indices, as `"cuda:N"` strings or as `torch.device`s. Device `i` is data-parallel rank `rank * n + i` of
 `size * n`, and each batch is a **list** of per-device batches. Use it when a single process drives several
-GPUs, as in a `DataParallel`-style loop or a notebook. By default, the lanes split the process's cores
-between them. A thread count that you set in `forebay.tuning.Loader` applies to each lane. On the 4-GPU A100
+GPUs, as in a `DataParallel`-style loop or a notebook. By default, the loaders split the process's cores
+between them. A thread count that you set in `forebay.tuning.Loader` applies to each loader. On the 4-GPU A100
 machine this layout delivered 6 to 12 % less than one pinned process per GPU, and it saves one process's RAM,
 about 0.5 GB, per extra GPU ([measured](../concepts/performance.md#measured-on-4-a100s)).
 
 ```python
 pipe = (
-    forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0))
-    .image()
+    forebay.Pipeline(forebay.Plan(ds, global_batch_size=256, seed=0), forebay.Image())
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
     .to_torch([0, 1, 2, 3])
 )
@@ -123,7 +121,7 @@ so it is the same too ([Transforms](augment.md)).
 
 One GPU is enough to show this. The example prints the plans of each rank, the union of their slices, the
 divisibility check, a device list and a resume on another world size. Both entries of the device list are
-`cuda:0` here, which puts two lanes on the one GPU.
+`cuda:0` here, which puts two loaders on the one GPU.
 
 ```python
 --8<-- "snippets/multigpu_plans.py"
@@ -133,7 +131,7 @@ divisibility check, a device list and a resume on another world size. Both entri
 world size 2: rank 0 reads [41, 56, 35, 48, 36, 59, 40, 12] of step 1; union == global batch: True
 world size 4: rank 0 reads [41, 56, 35, 48] of step 1; union == global batch: True
 ValueError: global_batch_size 10 is not divisible by world_size 4
-lanes: [(8, 3, 64, 64), (8, 3, 64, 64)] rows: [[52, 47, 44], [50, 62, 45]]
+devices: [(8, 3, 64, 64), (8, 3, 64, 64)] rows: [[52, 47, 44], [50, 62, 45]]
 resumed at step 3 rank 1 of 4 reads [21, 23, 22, 0] = slice [4:8] of the global step 3: [21, 23, 22, 0]
 ```
 

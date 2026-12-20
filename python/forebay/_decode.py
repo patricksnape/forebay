@@ -48,31 +48,28 @@ class DecoderOutput(NamedTuple):
 
 @dataclass(frozen=True)
 class Decoder:
-    """A decoder of this build, for [`Pipeline.lane`][forebay.Pipeline.lane]. Unstable until forebay 0.1.
+    """A decoder of this build, for a column whose format has no `Kind` codec: `forebay.Tensor(column, decoder=)`.
 
-    A decoder turns each row's bytes of one blob column into the outputs it declares, on the engine's threads. The
-    decoders are Rust code linked into forebay's build, listed by `forebay.Decoder.available()`; the guide
-    "Writing a lane for a new data type" shows how to add one.
-
-    A decoder also reads its column's [`Kind`][forebay.kinds.Kind] from the dataset's manifest: `npy` takes no
-    options, and delivers the rows of a column of raw rows (`Kind(forebay.Codec.RAW, dtype, (None, *row))`: `.npy`
-    files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))`
-    column).
+    Unstable until forebay 0.1. A decoder turns each row's bytes of one blob column into the outputs it declares, on
+    the engine's threads. The decoders are Rust code linked into forebay's build, listed by
+    `forebay.Decoder.available()`; the guide [Custom formats](../guides/extension-lanes.md) shows how to add one. A
+    decoder also reads its column's [`Kind`][forebay.kinds.Kind] from the dataset's manifest.
 
     ```python
-    pipe = forebay.Pipeline(plan).lane(forebay.Decoder("npy", column="emb"))
+    pipe = forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")))
     ```
 
     Args:
-        name: The decoder's registered name, such as `"pointcloud"` or `"npy"`.
-        column: The blob column it decodes.
+        name: The decoder's registered name, such as `"pointcloud"`.
         options: The decoder's options: settings that change what it delivers (bools, ints, floats, strings or
             lists of ints).
+        column: The blob column it decodes; the source that holds the decoder sets it.
     """
 
     name: str
-    column: str
     options: Mapping[str, OptionValue] = field(default_factory=dict)
+    #: The column it decodes: the source's (`forebay.Tensor(column, decoder=)`).
+    column: str = ""
 
     @staticmethod
     def available() -> dict[str, str]:
@@ -102,7 +99,7 @@ class Decoder:
 
 @dataclass(frozen=True)
 class Decoded:
-    """The function of a pipeline whose lane is a decoder (`Pipeline.lane`): the engine decodes, so it is never called."""
+    """The function of a pipeline whose lane is a decoder (`Tensor(decoder=)`): the engine decodes, so it is never called."""
 
     decoder: Decoder
     #: The decoder's column's kind in the pipeline's dataset (None without one).
@@ -160,14 +157,14 @@ def declarations(outputs: Sequence[DecoderOutput]) -> dict[str, Output]:
     return out
 
 
-#: The engine of `Pipeline.raw_bytes`: a decode lane of a column's stored bytes, one ragged uint8 output.
+#: The engine of `Bytes`: a decode lane of a column's stored bytes, one ragged uint8 output.
 RAW_BYTES = "raw_bytes"
 
 
 def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
     """Open a pipeline's decode lane, and the function that turns its `next()` into a step's batch.
 
-    The lane decodes the pipeline's decoder's column (`Pipeline.lane`), or its one raw byte column, whose batch holds
+    The lane decodes the pipeline's decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch holds
     the samples' bytes as a list.
 
     Args:
@@ -191,14 +188,14 @@ def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[A
     p = pipe.plan
     threads, lookahead, steps_in_flight = knobs(pipe)
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-                              io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region,
+                              io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region,
                               start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
                               steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
                               # (raw bytes stay on the host: a batch holds them as Python bytes)
                               device=None if raw else pipe._device, pinned_bytes=pinned_bytes(pipe),
                               report_failures=feed is not None, feed=feed)
     kw.update(pipe._spec_kw())
-    lane = _forebay.DecodeLane(name, column, p.source.uri, p.local_batch_size, options, **kw)
+    lane = _forebay.DecodeLane(name, column, p.dataset.uri, p.local_batch_size, options, **kw)
     lanes.append(lane)
     fields = _resolve_fields(pipe) if pipe._fields else None
     lib = pipe._lib

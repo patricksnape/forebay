@@ -7,7 +7,7 @@ import forebay
 # the model gets wrong are drawn more often. data/imb has 400 images: cat 240,
 # dog 100, fox 50, owl 10.
 ds = forebay.Dataset("data/imb")
-attrs = forebay.Pipeline(forebay.Plan(ds)).attributes()
+attrs = forebay.attributes(ds)
 # The class of each row as a category code, and the name of each code.
 kind, names = np.asarray(attrs["kind"]), attrs.names["kind"]
 n = len(kind)
@@ -26,8 +26,7 @@ for epoch in range(4):
         last=forebay.Last.PARTIAL,
     )
     pipe = (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.RandomResizedCrop(24), forebay.HFlip())
         .to_torch("cuda:0")
     )
@@ -36,7 +35,7 @@ for epoch in range(4):
     # One epoch of this plan. Iterating the pipeline itself (not pipe.epoch(0))
     # continues from a state loaded with load_state_dict, so a resumed run picks
     # up mid-epoch.
-    end = pipe.epoch_bounds(0)[1]
+    end = plan.epoch_bounds(0)[1]
     for step, batch in pipe:
         x = batch["image"].float().flatten(1) / 255
         losses = torch.nn.functional.cross_entropy(

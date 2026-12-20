@@ -69,6 +69,6 @@ conversion check re-run (the convert-loader skill's verify step):
 - **Priming** re-encodes and may resize (area averaging) and re-orders rows; lossy JPEG loses some detail
   (`prime_for` reports the PSNR of its verification samples).
 - **Shuffle modes** (`forebay.Runs`, `forebay.Blocks`, window plans) change the order and how independent the
-  samples in a batch are. Check the label mix per batch with `plan_view`.
+  samples in a batch are. Check the label mix per batch with `plan.view`.
 - **Decoder and resize choices** (`jpeg=`, `resize_on=`, the sizing transforms' `interpolation=`, `dct_scaling=`) change pixels slightly.
 - **Rank layout** changes rank-local batch operations (Mixup, Mosaic), not the global row sequence.

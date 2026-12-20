@@ -32,12 +32,9 @@ indexed = forebay.index.zarr(
 
 plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0)
 tuning = forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256))
-pipe = (
-    forebay.Pipeline(plan)
-    .windows()
-    .fields("time", "lat", "lon")
-    .to_numpy(tuning=tuning)
-)
+pipe = forebay.Pipeline(
+    plan, forebay.Tensor("t2m"), forebay.Fields("time", "lat", "lon")
+).to_numpy(tuning=tuning)
 
 climate = xr.open_zarr("data/climate.zarr", chunks={}, consolidated=False)
 reference = climate["t2m"]

@@ -2,8 +2,7 @@
 
 ```python
 pipe = (
-    forebay.Pipeline(plan)
-    .image()
+    forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.Resize((256, 256)),
         forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)),

@@ -25,15 +25,17 @@ def jitter(batch: forebay.Batch) -> forebay.Batch:
 
 
 pipe = (
-    forebay.Pipeline(plan)
-    .tensor("x", forebay.DType.FLOAT32, (3,))
+    forebay.Pipeline(
+        plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))
+    )
     .map(jitter)
     .to_numpy()
 )
 step, batch = next(iter(pipe))
 again = (
-    forebay.Pipeline(plan)
-    .tensor("x", forebay.DType.FLOAT32, (3,))
+    forebay.Pipeline(
+        plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))
+    )
     .map(jitter)
     .to_numpy()
 )

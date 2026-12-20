@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -47,8 +48,8 @@ def test_samples_round_trip_through_the_schema(tmp_path: Path) -> None:
               and bytes(sample["raw"]) == Scans()[sample["row"]]["raw"])
         return {"ok": np.bool_(ok)}
 
-    pipe = forebay.Pipeline(plan).python(read, columns=["volume", "image", "mask", "raw"]).fields(
-        "label").to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Python(read, columns=["volume", "image", "mask", "raw"]),
+                            forebay.Fields("label")).to_numpy()
     _, b = next(iter(pipe))
     assert np.asarray(b["ok"]).all()
     a = forebay.attributes(ix.dataset)
@@ -68,7 +69,7 @@ def test_tuples_take_names_and_workers_keep_the_order(tmp_path: Path) -> None:
     schema = {"x": writer.Tensor(np.float32, (3,)), "y": np.int64}
     ix = forebay.index.from_loader(str(tmp_path / "ds"), Pairs(), schema, names=["x", "y"], workers=2)
     plan = forebay.Plan(ix.dataset, global_batch_size=40, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,)).fields("y").to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Tensor("x"), forebay.Fields("y")).to_numpy()))
     np.testing.assert_array_equal(b["x"][:, 0], np.arange(40))
     np.testing.assert_array_equal(b["y"], np.arange(40))
 
@@ -141,7 +142,7 @@ def _schema(image: writer.Image) -> dict:
 
 def _pixels(ds: forebay.Dataset, **image: object) -> np.ndarray:
     plan = forebay.Plan(ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).image(**image).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Image(**image)).to_numpy()))
     return np.asarray(b["image"])
 
 
@@ -169,7 +170,7 @@ def test_images_are_resized_while_writing(tmp_path: Path) -> None:
         w, h = Image.open(io.BytesIO(bytes(sample["image"]))).size
         return {"hw": np.asarray([h, w], np.int64)}
 
-    _, b = next(iter(forebay.Pipeline(plan).python(size, columns=["image"]).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Python(size, columns=["image"])).to_numpy()))
     np.testing.assert_array_equal(np.asarray(b["hw"]), [[16, 24]] * 6)
 
 
@@ -196,7 +197,7 @@ def test_the_first_image_column_records_its_sizes(tmp_path: Path) -> None:
     with writer.Writer(str(tmp_path / "one"), {"image": writer.Image()}) as w:
         w.write({"image": same})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "one")), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).image().to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Image()).to_numpy()))
     assert np.asarray(b["image"]).shape == (4, 3, 12, 16)
 
 
@@ -218,8 +219,11 @@ def test_volume_columns_write_a_patch_dataset(tmp_path: Path) -> None:
     schema = {"image": writer.Volume(chunk=8), "label": writer.Volume(label=True, chunk=8)}
     ix = forebay.index.from_loader(str(tmp_path / "vol"), Volumes(), schema)
     assert ix.rows == 3
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0)
-    _, b = next(iter(forebay.Pipeline(plan).patches(size=(8, 8, 8), samples=2).to_numpy()))
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0,
+                        units=forebay.Boxes(size=(8, 8, 8), per_row=2, centre=forebay.Foreground("label", fraction=0.5)))
+    pipe = forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
+                            forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))
+    _, b = next(iter(pipe.to_numpy()))
     img, lab = np.asarray(b["image"]), np.asarray(b["label"])
     assert img.shape[-3:] == (8, 8, 8) and lab.shape[-3:] == (8, 8, 8)
     for k, (row, start) in enumerate(zip(b["row"], np.asarray(b["start"]))):  # (patches cut from the volumes)
@@ -245,8 +249,8 @@ def test_token_columns_write_megatron_shards(tmp_path: Path) -> None:
     ix = forebay.index.from_loader(str(tmp_path / "tok"), Docs(), schema)
     stream = np.concatenate([Docs()[i]["ids"] for i in range(30)])
     mask = np.concatenate([Docs()[i]["mask"] for i in range(30)])
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(forebay.Pipeline(plan).tokens(16, loss_mask=True).to_numpy()))
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE, units=forebay.TokenWindows(16))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()))
     np.testing.assert_array_equal(np.asarray(b["tokens"])[0], stream[:17])
     np.testing.assert_array_equal(np.asarray(b["loss_mask"])[0], mask[1:17].astype(np.float32))
     with pytest.raises(ValueError, match="layouts of their own"):
@@ -282,13 +286,15 @@ def test_video_arrays_are_encoded_and_read_by_the_video_lane(tmp_path: Path) -> 
     assert ix.rows == 3
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert {"duration_s", "fps", "frames", "width", "height", "video_codec", "label"} <= set(ds[0])
-    attrs = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0)).video(column="video").attributes().values
+    clips = forebay.Clips(frames=12, align=forebay.Align.KEYFRAME, column="video")
+    attrs = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0, units=clips),
+                             forebay.Video("video")).attributes().values
     np.testing.assert_array_equal(np.asarray(attrs["frames"]), [12] * 3)
     np.testing.assert_array_equal(np.asarray(attrs["width"]), [48] * 3)
     np.testing.assert_array_equal(np.asarray(attrs["height"]), [32] * 3)
     assert abs(float(attrs["fps"][0]) - 12.0) < 0.1 and abs(float(attrs["duration_s"][0]) - 1.0) < 0.1
-    plan = forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan).video(frames=12, column="video", align=forebay.Align.KEYFRAME)
+    plan = forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE, units=clips)
+    pipe = forebay.Pipeline(plan, forebay.Video("video"))
     _, b = next(iter(pipe.to_numpy()))
     v = np.asarray(b["video"])
     assert v.shape == (3, 12, 3, 32, 48)
@@ -312,8 +318,9 @@ def test_a_second_video_column_gets_its_index_and_sizes(tmp_path: Path) -> None:
     forebay.index.from_loader(str(tmp_path / "ds"), Two(), {"a": spec, "b": spec})
     assert set(forebay.Dataset(str(tmp_path / "ds"))[0]) == {"duration_s", "fps", "frames", "video_codec", "id",
                                                               "a_width", "a_height", "b_width", "b_height"}
-    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
-    pipe = forebay.Pipeline(plan).video(frames=4, column="a").video(frames=4, column="b")
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0,
+                        units=forebay.Clips(frames=4, column="a"))
+    pipe = forebay.Pipeline(plan, forebay.Video("a"), forebay.Video("b"))
     _, batch = next(iter(pipe.to_numpy()))
     assert np.asarray(batch["a"]).shape == (2, 4, 3, 16, 16) and np.asarray(batch["b"]).shape == (2, 4, 3, 16, 16)
 
@@ -374,16 +381,18 @@ def test_image_and_video_columns_each_record_their_sizes(tmp_path: Path) -> None
     assert _forebay.size_columns("media", list(a.keys())) is None
     plan = forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     # Each lane keeps its column's stored size, checked from that column's own sizes.
-    _, b = next(iter(forebay.Pipeline(plan).image(column="image").to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Image("image")).to_numpy()))
     assert np.asarray(b["image"]).shape == (4, 3, 12, 16)
     np.testing.assert_array_equal(np.asarray(b["image"])[2], images[2].transpose(2, 0, 1))
-    pipe = forebay.Pipeline(plan).video(frames=12, column="video", align=forebay.Align.KEYFRAME)
+    clips = forebay.Clips(frames=12, align=forebay.Align.KEYFRAME, column="video")
+    pipe = forebay.Pipeline(replace(plan, units=clips), forebay.Video("video"))
     assert abs(float(pipe.attributes().values["duration_s"][0]) - 1.0) < 0.1
     _, v = next(iter(pipe.to_numpy()))
     assert np.asarray(v["video"]).shape == (4, 12, 3, 32, 48)
     # The planner's units take the video column's frame size: a centre box of the short side.
-    units = forebay.UnitTable.multiview(ds, clips=1, crops=1, frames=4, short=32, column="video")
-    assert units.box is not None and tuple(units.box[0]) == (8.0, 0.0, 40.0, 32.0)
+    views = forebay.Clips(frames=4, align=forebay.Align.EVEN, views=forebay.CentreCrop(32), column="video")
+    pipe = forebay.Pipeline(replace(plan, units=views), forebay.Video("video"))
+    assert tuple(pipe._units.box[0]) == (8.0, 0.0, 40.0, 32.0)
 
 
 def test_size_columns_prefer_the_columns_own() -> None:
@@ -412,9 +421,9 @@ def test_audio_arrays_are_encoded_losslessly_and_read_by_the_audio_lane(tmp_path
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert {"duration", "label"} <= set(ds[0])
     plan = forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE)
-    durations = forebay.Pipeline(plan).audio().attributes().values["duration"]
+    durations = forebay.Pipeline(plan, forebay.Audio()).attributes().values["duration"]
     np.testing.assert_allclose(np.asarray(durations), [1.0] * 3, atol=0.01)
-    _, b = next(iter(forebay.Pipeline(plan).audio(rate=16000).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_numpy()))
     a = np.asarray(b["audio"]).reshape(3, -1)
     assert a.shape[1] >= 16000 and list(np.asarray(b["length"])) == [16000] * 3
     for k, row in enumerate(np.asarray(b["row"])):
@@ -437,7 +446,7 @@ def test_int16_stereo_audio_round_trips_exactly(tmp_path: Path) -> None:
 
     forebay.index.from_loader(str(tmp_path / "ds"), One(), {"audio": writer.Audio(8000)})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=1, seed=0)
-    _, b = next(iter(forebay.Pipeline(plan).audio(rate=8000, mono=False).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Audio(rate=8000, mono=False)).to_numpy()))
     got = np.asarray(b["audio"])[0]
     np.testing.assert_array_equal(np.rint(got * 32768).astype(np.int16), pcm)
 

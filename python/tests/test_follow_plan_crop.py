@@ -1,6 +1,6 @@
 """Followers get the plan's crop box and its jitter (`forebay._declare.follow_crops`).
 
-landmarks_rwsa's layout: one sample per face box of an image row (`_units.Rows(within="faces", crop="box")`),
+landmarks_rwsa's layout: one sample per face box of an image row (`forebay.Rows(within="faces", crop="box")`),
 decoded as a one-frame clip of the box with a jitter of its size and shift, then resized. The face's landmarks,
 in source pixels, follow the image natively (the geometric executor) from the crop the engine reports. The
 reference is the zoo's own construction: `forebay.geometric.crop_points` of the reported crop, in plain NumPy. Boxes
@@ -15,7 +15,6 @@ from PIL import Image
 
 import forebay
 from forebay import _declare as D
-from forebay import _units
 from forebay.options import Role
 
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
@@ -37,10 +36,9 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
     out = str(d / "ds")
     forebay.index.table(out, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
     ann = forebay.annotations.annotate(forebay.Dataset(out), "faces")
-    cols = _units.box_columns("box")
-    ann.from_table({"path": [paths[r] for r, _ in FACES], "t0": [0.0] * len(FACES), "t1": [1.0] * len(FACES),
-                    **{c: [bx[k] for _, bx in FACES] for k, c in enumerate(cols)}},
-                   on="path", start="t0", end="t1", columns={c: forebay.annotations.Numeric() for c in cols})
+    cols = forebay.units.box_columns("box")
+    ann.from_table({"path": [paths[r] for r, _ in FACES], **{c: [bx[k] for _, bx in FACES] for k, c in enumerate(cols)}},
+                   on="path", box="box", columns={c: forebay.annotations.Numeric() for c in cols})
     ann.commit()
     return out
 
@@ -55,7 +53,7 @@ def _landmarks() -> np.ndarray:
 
 
 class _Attach:
-    """The faces' source-pixel landmarks and boxes by unit, with the one-frame clips squeezed to images."""
+    """The faces' source-pixel landmarks and boxes by unit."""
 
     def __init__(self) -> None:
         self.lmk = _landmarks()
@@ -64,7 +62,6 @@ class _Attach:
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         out = dict(b)
         unit = np.asarray(b["unit"])
-        out["image"] = b["image"][:, 0]
         out["lmk"], out["faceboxes"] = self.lmk[unit], self.box[unit]
         if not isinstance(b["image"], np.ndarray):  # (a torch batch: the targets on the image's device)
             import torch
@@ -78,11 +75,11 @@ class _Attach:
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=gpu)])
 def test_followers_take_the_plan_crop_and_jitter(images: str, device: str) -> None:
     ds = forebay.Dataset(images)
-    units = _units.clip_units(ds, _units.Rows(within="faces", crop="box"))
     srcs = [D.image("image"), D.follower("lmk", Role.POINTS_INDEX, "image"),
             D.follower("faceboxes", Role.BOXES, "image")]
-    pipe = (forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=2, last=forebay.Last.PARTIAL))
-            .image(clips=forebay.Clips(1, units, jitter=(0.2, 0.1))).transform(forebay.Resize((S, S)))
+    plan = forebay.Plan(ds, global_batch_size=3, seed=2, last=forebay.Last.PARTIAL,
+                        units=forebay.Rows(within="faces", crop="box", jitter=(0.2, 0.1)))
+    pipe = (forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((S, S)))
             .map(_Attach()).map(D.follow_crops(srcs)))
     pipe = pipe.to_numpy() if device == "cpu" else pipe.to_torch("cuda:0")
     ref = _Attach()
@@ -90,7 +87,7 @@ def test_followers_take_the_plan_crop_and_jitter(images: str, device: str) -> No
     jittered = 0
     for _, b in pipe.epoch(0):
         unit = np.asarray(b["unit"])
-        crop = np.asarray(b["crop"])[:, 0]
+        crop = np.asarray(b["crop"])
         host = {k: np.asarray(b[k].cpu() if hasattr(b[k], "cpu") else b[k]) for k in ("lmk", "faceboxes")}
         want = forebay.geometric.crop_points(ref.lmk[unit], crop, S, coords=forebay.Coords.INDEX)
         np.testing.assert_allclose(host["lmk"], want, atol=2e-3)

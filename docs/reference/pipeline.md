@@ -1,32 +1,43 @@
 # Pipeline
 
-Construct a pipeline with `forebay.Pipeline(plan)`, add the columns you want to read and choose an
-output library. For a complete example, see [Read your first batch](../getting-started/first-pipeline.md).
+Construct a pipeline with `forebay.Pipeline(plan, *sources)`: the plan says which samples each step gets, and each
+source reads one column of them. Then add transforms and choose an output library. For a complete example, see
+[Read your first batch](../getting-started/first-pipeline.md).
 
 ::: forebay.Pipeline
     options:
       members: false
       show_signature: false
 
-## Read source columns
+## Sources { #forebay.sources }
 
-::: forebay.Pipeline.image
+::: forebay.sources
+    options:
+      members: false
+      show_root_heading: false
+      show_root_toc_entry: false
+
+::: forebay.Image
     options:
       heading_level: 3
 
-::: forebay.Pipeline.video
+::: forebay.Tiles
     options:
       heading_level: 3
 
-::: forebay.Pipeline.audio
+::: forebay.Video
     options:
       heading_level: 3
 
-::: forebay.Pipeline.tensor
+::: forebay.ClipAudio
     options:
       heading_level: 3
 
-::: forebay.Pipeline.tokens
+::: forebay.Audio
+    options:
+      heading_level: 3
+
+::: forebay.Tokens
     options:
       heading_level: 3
 
@@ -38,31 +49,7 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
-::: forebay.DocumentPacking
-    options:
-      heading_level: 3
-
-::: forebay.DocumentOrder
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.patches
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.python
-    options:
-      heading_level: 3
-
-::: forebay.python_stage.Worker
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.raw_bytes
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.lane
+::: forebay.Tensor
     options:
       heading_level: 3
 
@@ -74,29 +61,39 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
-::: forebay.Pipeline.windows
+::: forebay.Fields
     options:
       heading_level: 3
 
-## Add attributes and transforms
-
-::: forebay.Pipeline.fields
+::: forebay.RowOffsets
     options:
       heading_level: 3
+
+::: forebay.Bytes
+    options:
+      heading_level: 3
+
+::: forebay.Python
+    options:
+      heading_level: 3
+
+::: forebay.python_stage.Sample
+    options:
+      heading_level: 3
+      show_if_no_docstring: true
+
+::: forebay.python_stage.Worker
+    options:
+      heading_level: 3
+
+
+## Transforms and attributes
 
 ::: forebay.Pipeline.attributes
     options:
       heading_level: 3
 
-::: forebay.Pipeline.unit_attributes
-    options:
-      heading_level: 3
-
 ::: forebay.Pipeline.transform
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.offsets
     options:
       heading_level: 3
 
@@ -148,19 +145,14 @@ output library. For a complete example, see [Read your first batch](../getting-s
 
 ## Iterate and resume
 
+An epoch's number of steps and samples, and the steps it spans, are the plan's: [`Plan.steps`][forebay.Plan.steps],
+[`Plan.samples`][forebay.Plan.samples] and [`Plan.epoch_bounds`][forebay.Plan.epoch_bounds].
+
 ::: forebay.Pipeline.steps
     options:
       heading_level: 3
 
 ::: forebay.Pipeline.epoch
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.epoch_bounds
-    options:
-      heading_level: 3
-
-::: forebay.Pipeline.steps_per_epoch
     options:
       heading_level: 3
 
@@ -174,7 +166,10 @@ output library. For a complete example, see [Read your first batch](../getting-s
 
 ## Inspect a run
 
-::: forebay.Pipeline.plan_view
+To list a plan's samples before reading any data, use [`Plan.view`][forebay.Plan.view]; to see what this
+pipeline's sources read for them, use [`Pipeline.view`][forebay.Pipeline.view].
+
+::: forebay.Pipeline.view
     options:
       heading_level: 3
 
@@ -228,7 +223,7 @@ output library. For a complete example, see [Read your first batch](../getting-s
 
 ## Batch and sampling types
 
-By default, iteration yields a step number and a dictionary. Each lane contributes its output
+By default, iteration yields a step number and a dictionary. Each source contributes its output
 columns. The batch can also contain host metadata, including source row numbers and stream
 positions. See [what a batch contains](../concepts/model.md#what-a-batch-contains) for the keys
 and an example with shapes and dtypes. A list of PyTorch devices produces one dictionary per device.
@@ -241,8 +236,6 @@ A custom Python collator can return its own batch type.
 ::: forebay.Epochs
 
 ::: forebay.data_parallel
-
-::: forebay.Budget
 
 ::: forebay.sizing.short_edge_sizes
 

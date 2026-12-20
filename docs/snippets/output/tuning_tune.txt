@@ -1,8 +1,8 @@
-tune: 19939.6 -> 56059.8 samples/s (+181%), Tuning(loader.threads=8, image.staging_buffers=3) (RAM budget 3.2 GB per trial)
-  loader.threads=4: 35439.8 samples/s (36275, 34604), +0.14 GB RAM  <- kept
-  loader.threads=8: 45288.7 samples/s (45356, 45221), +0.14 GB RAM  <- kept
-  image.staging_buffers=3: 56059.8 samples/s (56689, 55430), +0.08 GB RAM  <- kept
-  image.staging_buffers=6: 45277.7 samples/s (45063, 45492), +0.13 GB RAM
+tune: 19232.8 -> 47687.3 samples/s (+148%), Tuning(loader.threads=8, image.staging_buffers=3) (RAM budget 4.0 GB per trial)
+  loader.threads=4: 34212.1 samples/s (33843, 34581), +0.14 GB RAM  <- kept
+  loader.threads=8: 41300.4 samples/s (39065, 43536), +0.14 GB RAM  <- kept
+  image.staging_buffers=3: 47687.3 samples/s (46635, 48740), +0.09 GB RAM  <- kept
+  image.staging_buffers=6: 43812.8 samples/s (44628, 42998), +0.14 GB RAM
 {
  "tuning": {
   "loader": {

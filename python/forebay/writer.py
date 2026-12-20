@@ -60,7 +60,7 @@ class List:
 class Category:
     """A column of strings that name a group, such as a speaker or a split.
 
-    You can filter, weight and group by it, and `Pipeline.fields` delivers it as integer codes. With a plain `str`
+    You can filter, weight and group by it, and `Fields` delivers it as integer codes. With a plain `str`
     column, forebay decides for you: a category if at most half of the values differ, and text otherwise."""
 
 
@@ -74,7 +74,7 @@ class Text:
 
 @dataclass(frozen=True)
 class Tensor:
-    """A column of arrays, such as embeddings. Read it with `Pipeline.tensor`.
+    """A column of arrays, such as embeddings. Read it with `Tensor`.
 
     ```python
     schema = {"latent": forebay.writer.Tensor(forebay.DType.FLOAT32, (4, 64, 64))}
@@ -106,7 +106,7 @@ class Image:
     """A column of images, stored encoded.
 
     Use it as a column type of a [`Writer`][forebay.writer.Writer], to encode arrays, or as a `transcode` of
-    [`forebay.prime`][forebay.prime], to re-encode images. Read the column with `Pipeline.image`.
+    [`forebay.prime`][forebay.prime], to re-encode images. Read the column with `Image`.
 
     ```python
     forebay.writer.Image()  # lossless PNG
@@ -178,7 +178,7 @@ class Video:
 
     Use it as a column type of a [`Writer`][forebay.writer.Writer], to encode frames, or as a `transcode` of
     [`forebay.prime`][forebay.prime], to re-encode videos at their own frame rate. Read the column with
-    `Pipeline.video`. A `Writer` takes uint8 RGB arrays of shape `(frames, height, width, 3)`, with an even height and
+    `Video`. A `Writer` takes uint8 RGB arrays of shape `(frames, height, width, 3)`, with an even height and
     width.
 
     The most important setting is `gop`, the time between keyframes. Decoding a clip starts at the keyframe before it,
@@ -256,7 +256,7 @@ class Video:
 
 @dataclass(frozen=True)
 class Audio:
-    """An audio column: PCM arrays encoded to a file by `Writer` (read with `Pipeline.audio`).
+    """An audio column: PCM arrays encoded to a file by `Writer` (read with `Audio`).
 
     A value is an int16 or float32 array `(samples,)` or `(channels, samples)` at `rate` Hz. Floats are
     quantised to 16 bits (a value of 1.0 is full scale and clips). FLAC is lossless: an int16 array decodes to
@@ -291,7 +291,7 @@ class Audio:
 
 @dataclass(frozen=True)
 class Volume:
-    """A column of 3D volumes, for [`Pipeline.patches`][forebay.Pipeline.patches].
+    """A column of 3D volumes, for [`Boxes`][forebay.Boxes].
 
     Each value is an array `(D, H, W)` or `(C, D, H, W)`. A dataset needs two such columns, `image` and `label`:
 
@@ -317,7 +317,7 @@ class Volume:
 
 @dataclass(frozen=True)
 class Tokens:
-    """A column with the token ids of each document, for [`Pipeline.tokens`][forebay.Pipeline.tokens].
+    """A column with the token ids of each document, for [`Tokens`][forebay.Tokens].
 
     Write it with [`forebay.index.from_loader`][forebay.index.from_loader], which stores the documents in Megatron's
         format.
@@ -337,7 +337,7 @@ class LossMask:
     """A column that says which tokens count in the loss, next to a [`Tokens`][forebay.writer.Tokens] column.
 
     Each document has one value per token: 0 where it does not count. Read it with
-        `Pipeline.tokens(loss_mask=True)`."""
+        `Tokens(loss_mask=True)`."""
 
 
 ColumnType = Any

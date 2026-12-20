@@ -23,7 +23,7 @@ def pipeline(
     root: str,
     batch: int,
     train: bool,
-    tokenizer: Callable[[Sequence[str]], Any] | forebay.text.Tokenizer,
+    tokenizer: Callable[[Sequence[str]], Any] | forebay.text.Tokenizer | None,
     column: str = "txt",
     ops: Sequence[forebay.text.TextOp] = (),
     shuffle: forebay.Shuffle = forebay.Shuffle.GLOBAL,
@@ -35,10 +35,11 @@ def pipeline(
             global_batch_size=batch,
             seed=0,
             shuffle=shuffle,
-        )
+        ),
+        forebay.Image(),
     )
     if train:
-        p = p.image().transform(
+        p = p.transform(
             forebay.RandomResizedCrop(
                 224,
                 scale=(0.9, 1.0),
@@ -47,22 +48,23 @@ def pipeline(
             forebay.HFlip(),
         )
     else:
-        p = p.image().transform(
+        p = p.transform(
             forebay.Resize(224, interpolation=forebay.Interpolation.BICUBIC),
             forebay.CenterCrop(224),
         )
+    p = p.transform(forebay.Normalize(MEAN, STD)).text(
+        column, *ops, tokenizer=tokenizer
+    )
+    if tokenizer is None:  # (the captions as text, not tokenized)
+        return p
     # The tokenizer runs in worker processes. On the consumer's thread its 20 ms
     # per batch capped the primed loader near 9k samples/s.
-    return (
-        p.transform(forebay.Normalize(MEAN, STD))
-        .text(column, *ops, tokenizer=tokenizer)
-        .tuned(
-            forebay.Tuning(
-                text={
-                    f"{column}_tokens": forebay.tuning.Text(
-                        workers=tokenize_workers
-                    )
-                }
-            )
+    return p.tuned(
+        forebay.Tuning(
+            text={
+                f"{column}_tokens": forebay.tuning.Text(
+                    workers=tokenize_workers
+                )
+            }
         )
     )

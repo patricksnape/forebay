@@ -1,6 +1,6 @@
-"""Robotics (LeRobot v3.0 pusht, diffusion-policy deltas): forebay on the dataset as-is (AV1 mp4 in
-place, parquet table) vs LeRobot's delta_timestamps semantics (ported). Per sample: state / action
-rows and *_is_pad == LeRobot's, values equal; video frames == the frames at LeRobot's timestamps
+"""Robotics (LeRobot v3.0 pusht, diffusion-policy deltas): forebay on the dataset in place (the AV1 mp4
+and the parquet table's frames indexed, one row per frame) vs LeRobot's delta_timestamps semantics
+(ported). Per sample: state / action rows and *_is_pad == LeRobot's, values equal; video frames == the frames at LeRobot's timestamps
 (PyAV / libdav1d decode of the same mp4), padded image deltas at episode starts; every frame an
 anchor once per epoch.
 python zoo/lerobot_pusht/check.py PUSHT_ROOT INDEX_DIR"""
@@ -21,13 +21,11 @@ import reference as R  # noqa: E402
 
 root, index_uri = sys.argv[1:3]
 r = Report("lerobot_pusht")
-if not os.path.exists(os.path.join(index_uri, "_forebay")):
-
-    forebay.index.files(index_uri, [os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")], column="media")
+L.index(root, index_uri)
 d = R.load(root)
 n = len(d["episode"])
-pipe = L.pipeline(index_uri, d, batch=64)
-v = pipe.plan_view(steps=-(-n // 64))
+pipe = L.pipeline(index_uri, batch=64)
+v = pipe.plan.view(steps=-(-n // 64))
 units = v.samples["unit"]
 r.check("every frame an anchor once per epoch", len(np.unique(units[v.samples["epoch"] == 0])) == n, frames=n)
 
@@ -72,11 +70,17 @@ import torch  # noqa: E402
 two = index_uri.rstrip("/") + "-twocam"
 if not os.path.exists(os.path.join(two, "_forebay")):
     mp4 = os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")
-    forebay.index.table(two, [{"cam_a": mp4, "cam_b": mp4}], files={"cam_a": forebay.index.File(), "cam_b": forebay.index.File()})
-p2 = L.pipeline(index_uri, d, batch=16)
-p2 = __import__("dataclasses").replace(p2, plan=__import__("dataclasses").replace(p2.plan, source=__import__("forebay").Dataset(two)),
-                                       _video=__import__("dataclasses").replace(p2._video, column="cam_a"))
-p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], decode=forebay.VideoDecode.CPU, column="cam_b").transform(forebay.Resize((96, 96)), columns=['cam_b']).tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=8)))
+    a = forebay.attributes(forebay.Dataset(index_uri))
+    forebay.index.table(two, {"cam_a": [mp4] * n, "cam_b": [mp4] * n,
+                              **{c: np.asarray(a[c]).tolist() for c in ("episode", "frame_index", "video_time")}},
+                        files={"cam_a": forebay.index.File(), "cam_b": forebay.index.File()})
+img = R.DELTAS["observation.image"]
+plan2 = forebay.Plan(forebay.Dataset(two), global_batch_size=16, seed=0,
+                     units=forebay.Clips(frames=len(img), offsets=img, at="video_time", clamp="episode", column="cam_a"))
+p2 = (forebay.Pipeline(plan2, forebay.Video("cam_a", decode=forebay.VideoDecode.CPU),
+                       forebay.Video("cam_b", decode=forebay.VideoDecode.CPU))
+      .transform(forebay.Resize((96, 96)), columns=["cam_a", "cam_b"])
+      .tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=8))))
 it = iter(p2.to_torch("cuda:0"))
 _, b2 = next(it)
 it.close()

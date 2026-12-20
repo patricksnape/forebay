@@ -3,7 +3,7 @@
 Annotations are the attributes you sample over: a split, a quality score, the objects in an image, the
 subject of a video, or time ranges inside a video. They are stored in the dataset's
 [manifest](../concepts/manifest.md), as versioned *sets* keyed on a stable row key. They feed the plan's
-`where=`, `weights=`, `rule=` and `units=` arguments, [`Pipeline.fields`][forebay.Pipeline.fields] (which
+`where=`, `weights=`, `rule=` and `units=` arguments, the [`forebay.Fields`][forebay.Fields] source (which
 puts attributes in the batch) and `.map` stages. The dataset's files are never touched. You can annotate a
 dataset on read-only storage by indexing a copy of the manifest, and re-annotate as often as you like.
 
@@ -50,7 +50,8 @@ The columns come from these methods:
 |---|---|
 | `from_paths(regex)` | the named groups of a regex searched in each row key (a path), such as `/(?P<subject>\d+)/(?P<take>\w+)\.mp4`. Columns are `Category` unless `kinds=` says otherwise; a row with no match gets `None` |
 | `from_table(table, on=, columns=)` | a CSV, Parquet or Arrow path, a pyarrow Table, a pandas DataFrame or a dict of lists, joined to rows by the key column `on`. `match=forebay.options.Match.BASENAME` compares file names only. Rows that match nothing are counted and printed. With `columns=None` every other column is taken, as `Category` for strings and `Numeric` for numbers |
-| `from_table(..., start=, end=)` | a table whose rows are *intervals* in seconds, several per row, each with its own attributes (see [intervals](#intervals-for-video)) |
+| `from_table(..., start=, end=)` | a table whose rows are *spans* in seconds, several per row, each with its own attributes (see [spans](#spans-for-video)) |
+| `from_table(..., box=)` | a table whose rows are *regions* of an image, several per row, each a box in four columns `<box>_x0` .. `<box>_y1` (see [regions](#regions-of-images)) |
 | `from_coco(path)` | a COCO instances JSON, giving `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`), matched by file name |
 | `from_label_studio(path)` | a Label Studio JSON export, whose choices become `Category` (`Tags` when there are several) |
 | `from_cvat_video(path, file, fps)` | a CVAT video annotation, giving time intervals |
@@ -107,7 +108,7 @@ The counts are uses over 40 steps of 64. Each plan argument does the following:
 | `rows=` | | row numbers, a column mapping, or an Arrow table with a `_row` column. Combined with `where`. |
 | `weights=` | any attribute | a sequence of per-row weights, or terms that multiply: `Balance(attr, alpha)`, `Mixture(attr, proportion= / repeat= / count=)`, `RepeatFactor(attr, thresh)`, `Weight(attr)` |
 | `rule=` | any attribute (window plans) | `Distinct(attr)`: one row per value in a batch; `Homogeneous(attr)`: one value per batch; `PerBatch(attr, k=)`: `batch / k` values with `k` rows each |
-| `units=` | interval sets (video) | `Intervals(set)`, `TimeWindows(seconds, stride, within=set)` |
+| `units=` | span sets (video), region sets (images) | `Clips(within=set)`, `Clips(within=set, tile=Tile(seconds, stride))`, `Rows(within=set, crop="box")` |
 | `epoch_size=` | | uses per epoch; by default fixed by count or repeat terms, otherwise the rows that pass `where` |
 
 The terms are explicit. `Balance(attr, alpha=0)` gives every group an equal share, `alpha=1` keeps the
@@ -136,23 +137,24 @@ None                                    256 items per epoch
 
 ## Attributes in the batch
 
-`Pipeline.fields(*names)` adds attributes to each batch; the `animal` codes counted above come from it.
+`forebay.Fields(*names)` adds attributes to each batch; the `animal` codes counted above come from it.
 `batch[name]` holds one value per sample, in plan order. Category codes are `int64`, an annotation's numbers are
 `float64`, and a dataset's own number and bool columns keep the dtype they were written with. Codes number the sorted values (numbers in numeric order, then text), so they are the same
 whatever order the rows are in. In a `.map` stage, `pipe.attributes()` is the full table, indexed by `batch["row"]`. Side
 tables keyed by the *original* row of a primed dataset are indexed through
 [`forebay.source_rows(pipe)`][forebay.source_rows].
 
-A pipeline of fields alone, such as `forebay.Pipeline(plan).fields("price", "label")`, reads no blob: its batches
+A pipeline of fields alone, such as `forebay.Pipeline(plan, forebay.Fields("price", "label"))`, reads no blob: its batches
 are the planned rows' values with their `row`, `position` and `epoch`.
 
-## Intervals for video
+## Spans for video
 
-An interval set holds time ranges in seconds per video, each with its own attributes, such as scenes,
+A span set holds time ranges in seconds per video, each with its own attributes, such as scenes,
 actions or captions with timestamps. Pass start and end columns to `from_table(start=, end=)`, and the
-table's rows become intervals. With `Plan(units=forebay.Intervals(set))`, an epoch is made of the
-intervals. Each unit has its video's attributes plus the interval's columns (and `seconds`), so `where`,
-weights and rules apply per interval, and the video lane draws each clip inside its interval.
+table's rows become spans. With `Plan(units=forebay.Clips(within=set))`, an epoch is made of the
+spans. Each sample has its video's attributes plus the span's columns (and `seconds`), so `where`,
+weights and rules apply per span, and the plan draws each clip inside its span. A span with four box columns
+(`box_x0`, `box_y0`, `box_x1`, `box_y1`) crops its clips with `Clips(within=set, crop="box")`.
 
 ```python
 --8<-- "snippets/annotations_intervals.py"
@@ -163,12 +165,19 @@ weights and rules apply per interval, and the video lane draws each clip inside 
 (4, 8, 3, 64, 64) starts (s): [0.31, 0.88, 0.0, 1.19]
 ```
 
-`forebay.TimeWindows(seconds, stride, within=set)` cuts fixed windows over each interval, or over each whole
-video. See [Video](video.md).
+`forebay.Clips(within=set, tile=forebay.Tile(seconds, stride))` cuts fixed windows over each span, and
+`forebay.Clips(tile=forebay.Tile(seconds, stride))` over each whole video. See [Video](video.md).
+
+## Regions of images
+
+A region set holds boxes per row, such as the faces in a photo. Pass the box to `from_table(box="box")`, with the
+table's columns `box_x0`, `box_y0`, `box_x1`, `box_y1` in source pixels. With
+`Plan(units=forebay.Rows(within=set, crop="box"))`, an epoch is made of the regions: each sample is one region,
+with its row's attributes, and a `forebay.Image` source decodes only the box.
 
 ## Limits
 
-- Annotations are per row, or per interval. Per-object annotations such as boxes and instance masks are
+- Annotations are per row, per span or per region. Per-object annotations such as boxes and instance masks are
   not attributes. They ride along in a side table indexed by `batch["row"]` and a `.map` stage, as
   [`zoo/detection_lvis`](../examples/detection_lvis.md) and `detection_yolo` do.
 - A set is bound to row keys, so the keys must be unique, and `annotate` raises on duplicates. Two sets

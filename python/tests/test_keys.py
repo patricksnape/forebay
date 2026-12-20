@@ -23,22 +23,22 @@ def _vectors(tmp_path: Path, columns: tuple[str, ...]) -> forebay.Plan:
 def test_a_column_named_like_a_key_forebay_writes_is_refused(tmp_path: Path) -> None:
     plan = _vectors(tmp_path, ("position", "x"))
     with pytest.raises(ValueError, match=r"'position' is a key forebay writes.*forebay\.keys\.Meta\.POSITION"):
-        forebay.Pipeline(plan).tensor("position", forebay.DType.FLOAT32, (3,)).to_numpy()
+        forebay.Pipeline(plan, forebay.Tensor("position", dtype=forebay.DType.FLOAT32, shape=(3,))).to_numpy()
     # A ragged column reserves its lengths' key.
     with pytest.raises(ValueError, match=r"'x_len'.*length_of"):
-        forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,), ragged=True).tensor(
-            "x_len", forebay.DType.FLOAT32, (3,)).to_numpy()
+        forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(None,), pad=3),
+                         forebay.Tensor("x_len", dtype=forebay.DType.FLOAT32, shape=(3,))).to_numpy()
 
 
 def test_keys_are_plain_strings(tmp_path: Path) -> None:
     plan = _vectors(tmp_path, ("x",))
-    _, b = next(iter(forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,)).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))).to_numpy()))
     assert b[Meta.ROW] is b["row"] and Meta.POSITION in b
 
 
 def test_a_map_may_change_data_but_not_forebays_keys(tmp_path: Path) -> None:
     plan = _vectors(tmp_path, ("x",))
-    pipe = forebay.Pipeline(plan).tensor("x", forebay.DType.FLOAT32, (3,))
+    pipe = forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,)))
 
     def scale(b: dict) -> dict:
         b["x"] = b["x"] * 2

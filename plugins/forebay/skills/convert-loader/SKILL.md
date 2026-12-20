@@ -94,8 +94,7 @@ plan = forebay.Plan(forebay.Dataset("ds"), global_batch_size=GLOBAL_BATCH, seed=
 
 ```python
 pipe = (
-    forebay.Pipeline(plan)
-    .image()                                   # decode, on native threads
+    forebay.Pipeline(plan, forebay.Image())    # decode, on native threads
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # in the decoder
                forebay.ColorJitter(0.4, 0.4, 0.4), forebay.Normalize(MEAN, STD))  # one fused GPU pass
     .to_torch("cuda:0")
@@ -104,11 +103,15 @@ for step, batch in pipe.epoch(0):
     images, labels = batch["image"], batch["label"]  # already on cuda:0, float32 [B,3,H,W] / int64 [B]
 ```
 
-Lanes: `.image`, `.video`, `.audio`, `.tensor`, `.patches` (3D volumes), `.text`, and `.python(fn)` for any
-per-sample Python. Stages after the lanes: `.transform(...)` (sizing, geometric and photometric ops in one chain;
-`targets=` makes masks, boxes and points follow the image), `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch),
-`.kernel(...)` (your own Triton). Outputs: `.to_torch(device)`, `.to_numpy()`, `.to_jax(...)`, `.to_dlpack(...)`.
-Ask for extra dataset columns with `.fields("col", ...)`.
+What one sample is belongs to the plan: `Plan(units=forebay.Rows())` (the default), `forebay.Clips(...)` (video
+clips), `forebay.Spans(...)` (audio), `forebay.Boxes(...)` (boxes of 3D volumes) or `forebay.TokenWindows(n)`, and
+`Plan(batching=forebay.Buckets(...) | forebay.Budget(...))` groups samples by shape or duration. Sources, given to
+`forebay.Pipeline(plan, *sources)`: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Tensor`, `Fields("col", ...)`
+(extra dataset columns), `Bytes`, and `forebay.Python(fn)` for any per-sample Python. A mask, depth map, flow,
+points or boxes follow the image when their source says so: `forebay.Tensor("mask", role=forebay.Role.MASK,
+belongs_to="image")`. Stages after the sources: `.transform(...)` (sizing, geometric and photometric ops in one
+chain), `.text`, `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch), `.kernel(...)` (your
+own Triton). Outputs: `.to_torch(device)`, `.to_numpy()`, `.to_jax(...)`, `.to_dlpack(...)`.
 
 [reference/mapping.md](reference/mapping.md) maps torchvision, timm and albumentations ops, `DataLoader`
 arguments and `__getitem__` patterns to forebay, with what is exact and what is only close. Read it before
@@ -119,14 +122,14 @@ mapping the transforms. Rules that catch people:
   a `Compose` that puts colour first converts by reordering; an order that changes the result cannot be
   expressed (use `.map` or a kernel for that op).
 - **Draw per sample.** torchvision v2 transforms called on a batched tensor draw one set of parameters for the
-  whole batch. Never put a random torchvision transform in `.map`; use forebay's ops, a kernel, or `.python`.
-- **`.python(fn)` is the escape hatch, not the fast path.** It runs in threads, so pure-Python work serialises
+  whole batch. Never put a random torchvision transform in `.map`; use forebay's ops, a kernel, or `forebay.Python`.
+- **`forebay.Python(fn)` is the escape hatch, not the fast path.** It runs in threads, so pure-Python work serialises
   on the GIL; use it for one op forebay lacks, not for the whole sample.
 - The batch is a **dict**, not a tuple. If the training loop unpacks `images, labels = batch`, adapt the loop,
   not forebay.
 - No `.cuda()`, no `pin_memory`: batches are made on the device and are ready on the current CUDA stream.
-- `for step, batch in pipe` never ends; use `pipe.epoch(e)` for one epoch, or break at `pipe.epoch_bounds(e)`.
-  Step numbers are global: the step within epoch `e` is `step - pipe.epoch_bounds(e)[0]` (for a "max steps"
+- `for step, batch in pipe` never ends; use `pipe.epoch(e)` for one epoch, or break at `plan.epoch_bounds(e)`.
+  Step numbers are global: the step within epoch `e` is `step - plan.epoch_bounds(e)[0]` (for a "max steps"
   cap).
 - Labels arrive on the device. An evaluation loop that compared CPU predictions with CPU labels now compares on
   the GPU.
@@ -176,7 +179,7 @@ Report samples per second for both. Then call `pipe.explain()` and include
 its verdict.
 
 Before the first run, and always for a container or a shared machine, print `pipe.resources()` on the pipeline as
-it will run (with its `to_torch(...)`). It lists the host, pinned and GPU memory each lane will take, against what
+it will run (with its `to_torch(...)`). It lists the host, pinned and GPU memory each source will take, against what
 the machine has free, with the setting behind each line. The original's `num_workers` processes and `pin_memory`
 buffers are gone, while forebay pins its staging regions, so a container sized for the old loader may need its
 memory limit rechecked. For a remote dataset it also suggests a local cache (`forebay.tuning.IO(cache_mb=)`):
@@ -191,10 +194,10 @@ Say so plainly, with the reason, rather than forcing a port:
   fly). WebDataset shards, TFRecord and JSONL are fine: they are indexed in place.
 - A sampler that changes within an epoch from training state (online hard example mining by loss). Between
   epochs it works: build each epoch's `Plan` with new `weights=` from the previous epoch's measurements.
-- A format no lane decodes (the lanes read JPEG, PNG, WebP, AVIF, FBZC, H.264, HEVC, AV1, FLAC, WAV, AAC and raw
-  tensors). Other bytes still work through `.python(fn)`, at Python speed.
+- A format no source decodes (the sources read JPEG, PNG, WebP, AVIF, FBZC, H.264, HEVC, AV1, FLAC, WAV, AAC and
+  raw tensors). Other bytes still work through `forebay.Python(fn)`, at Python speed.
 - Augmentations with no forebay op (AutoAugment, TrivialAugment, AugMix, elastic distortions): a Triton
-  `.kernel`, `.map` with per-sample torch code, or `.python`.
+  `.kernel`, `.map` with per-sample torch code, or `forebay.Python`.
 
 ## 8. Report
 

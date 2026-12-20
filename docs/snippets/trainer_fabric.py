@@ -45,8 +45,7 @@ def pipeline() -> forebay.Pipeline:
         rank=fabric.global_rank,
     )
     return (
-        forebay.Pipeline(plan)
-        .image()
+        forebay.Pipeline(plan, forebay.Image())
         .transform(
             forebay.RandomResizedCrop(64),
             forebay.HFlip(),

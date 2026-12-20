@@ -123,13 +123,13 @@ def pipeline(
         forebay.Pipeline(
             forebay.Plan(
                 forebay.Dataset(index_uri), global_batch_size=batch, seed=seed
-            )
+            ),
+            forebay.Image("image"),
+            forebay.Image("avgtex"),
+            forebay.Tensor("verts", dtype=forebay.DType.FLOAT32, shape=(NV, 3)),
+            forebay.Fields("camera", "frame", *[f"pose{k}" for k in range(12)]),
         )
-        .image(column="image")
-        .transform(forebay.Resize(size))
-        .image(column="avgtex")
+        .transform(forebay.Resize(size), columns=["image"])
         .transform(forebay.Resize((1024, 1024)), columns=["avgtex"])
-        .tensor("verts", forebay.DType.FLOAT32, (NV, 3))
-        .fields("camera", "frame", *[f"pose{k}" for k in range(12)])
         .map(AvaMap(capture_dir, cameras))
     )

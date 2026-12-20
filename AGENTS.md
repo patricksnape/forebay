@@ -32,8 +32,8 @@ import forebay
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 indexed = forebay.index.files("data/ds", "data/images/**/*.jpg", path=forebay.index.IMAGE_FOLDER)  # nothing copied
-plan = forebay.Plan(indexed.dataset, global_batch_size=256, seed=0)       # every step's items, from the seed
-pipe = (forebay.Pipeline(plan).image()                                     # decode; nothing else
+plan = forebay.Plan(indexed.dataset, global_batch_size=256, seed=0)       # every step's samples, from the seed
+pipe = (forebay.Pipeline(plan, forebay.Image())                         # a source: decode; nothing else
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # torchvision's transforms, in order
                    forebay.Normalize(MEAN, STD))
         .to_torch("cuda:0"))
@@ -41,11 +41,18 @@ for step, batch in pipe.epoch(0):                                         # batc
     loss = model(batch["image"], batch["label"])
 ```
 
+The plan says what one sample is and which samples each step gets, from the dataset's manifest alone:
+`Plan(units=forebay.Rows() | Clips(...) | Spans(...) | Boxes(...) | TokenWindows(n))` (rows, clips of video,
+spans of audio, boxes of volumes, token windows) and `Plan(batching=forebay.Buckets(...) | forebay.Budget(...))`.
+`plan.steps(e)`, `plan.samples(e)` and `plan.view(steps=)` need no sources. Each source reads one column at the
+plan's addresses: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Tensor`, `Fields`, `Bytes`, `Python`; a source
+that cannot read the plan's units raises naming the `units=` it needs.
+
 ### Rules that prevent most mistakes
 
 - `Plan(global_batch_size=)` is the batch over all ranks: `batch_size * world_size` of a torch loader. Pass the
   data-parallel layout as `Plan(world_size=, rank=)`.
-- A batch is a **dict**: the lane's tensors (`image`, `label`, ...) already on the output device and ready on the
+- A batch is a **dict**: the sources' tensors (`image`, `label`, ...) already on the output device and ready on the
   current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as int64 NumPy arrays, `failures` and
   `skipped` as counts). No `.cuda()`, no `pin_memory`.
 - Randomness is drawn per sample from the seed and its draw key, `batch["draw"]`: its position, so every use is
@@ -54,13 +61,15 @@ for step, batch in pipe.epoch(0):                                         # batc
   and GPU decoders). Never put a random torchvision transform in `.map`: on a batch it draws one set of parameters
   for every sample.
 - Images arrive as uint8 RGB. For 16-bit, float or multi-band images (TIFF, PNG, JPEG 2000) read them with
-  `.image(pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16))`: such columns take the sizing
+  `forebay.Image(pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16))`: such columns take the sizing
   transforms, `HFlip` and a per-channel `Normalize`, not the colour augmentations.
 - `.transform` ops run in a fixed order (geometric, RandAugment, colour, blur, noise, Normalize, erasing); list
   them in that order.
-- `.python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not
+- A follower column (a mask, depth, flow, points, boxes) is declared on its source, as
+  `forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`, and moves with the image's geometry.
+- `forebay.Python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not
   the main path.
-- `for step, batch in pipe` (`pipe.steps()`) never ends; `pipe.epoch(e)` is one epoch; `pipe.steps_per_epoch(e)` counts
+- `for step, batch in pipe` (`pipe.steps()`) never ends; `pipe.epoch(e)` is one epoch; `plan.steps(e)` counts
   its steps. Evaluation plans use
   `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`.
 - A trainer that takes a data loader (Lightning, the Transformers `Trainer`) gets `forebay.Epochs(pipe)`: one
@@ -82,13 +91,13 @@ for step, batch in pipe.epoch(0):                                         # batc
 - `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
   the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
   (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.
-- Look up exact signatures with `help(forebay.Pipeline.image)` and friends: the docstrings are the API reference.
+- Look up exact signatures with `help(forebay.Image)`, `help(forebay.Clips)` and friends: the docstrings are the API reference.
 
 ### What forebay does not do
 
 A stream of unknown length with no index, a sampler that changes within an epoch from training state (between
-epochs it works: see "Sampling steered by training" in the docs), formats no lane decodes (they still work
-through `.python`), and a few augmentations (AutoAugment, TrivialAugment, AugMix, elastic). Say so rather than
+epochs it works: see "Sampling steered by training" in the docs), formats no source decodes (they still work
+through `forebay.Bytes` or `forebay.Python`), and a few augmentations (AutoAugment, TrivialAugment, AugMix, elastic). Say so rather than
 forcing a port.
 
 ## Working on forebay
@@ -100,7 +109,7 @@ forcing a port.
 | `python/forebay/` | the Python package (API, planner front end, priming, explain, tuning) |
 | `python/src/` | the PyO3 extension module `forebay._forebay` (its types: `python/forebay/_forebay.pyi`) |
 | `python/tests/` | the Python suite; GPU tests run with `FOREBAY_GPU_TESTS=1` |
-| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-runtime` (the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the engine of a CPU decoder (`ItemEngine<D>`), the debug switches), `-image` (the image lane and the `image_tiles` decoder), `-video` (the video lane), `-tensor` (the tensor lane and the `npy` decoder), `-tokens` (the token lane), `-audio` (the audio lane), `-boxes` (the box engine: patches of volumes and windows of Zarr stores, cut from their chunks), `-pipeline` (the join of several engines over one plan, built on `forebay-source` alone: no engine depends on it; formats depend on neither it nor each other), `-gpu` (device and pinned memory, the NVIDIA decoder wrappers, the Triton kernel launcher, DLPack, NVTX: no plans, indexes or manifests), `-augment` (the built-in augment stages on the CPU and their GPU executors: no format depends on it, nor it on a format or the pipeline), `-codec` (every codec: FBZC, image, audio, JPEG packs, libavcodec decoding behind the `libav` feature), `-encode`, `-columns`, `-explain`; `forebay-source` (the neutral source interface: engines, feeds, joins, failed examples and the CPU decoder extension point) and `forebay-pointcloud` (a decoder built on it) |
+| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-runtime` (the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the engine of a CPU decoder (`ItemEngine<D>`), the debug switches), `-image` (the image engine and the `image_tiles` decoder), `-video` (the video engine), `-tensor` (the tensor engine and the `npy` decoder), `-tokens` (the token engine), `-audio` (the audio engine), `-boxes` (the box engine: boxes of volumes and windows of Zarr stores, cut from their chunks), `-pipeline` (the join of several engines over one plan, built on `forebay-source` alone: no engine depends on it; formats depend on neither it nor each other), `-gpu` (device and pinned memory, the NVIDIA decoder wrappers, the Triton kernel launcher, DLPack, NVTX: no plans, indexes or manifests), `-augment` (the built-in augment stages on the CPU and their GPU executors: no format depends on it, nor it on a format or the pipeline), `-codec` (every codec: FBZC, image, audio, JPEG packs, libavcodec decoding behind the `libav` feature), `-encode`, `-columns`, `-explain`; `forebay-source` (the neutral source interface: engines, feeds, joins, failed examples and the CPU decoder extension point) and `forebay-pointcloud` (a decoder built on it) |
 | `docs/` | the MkDocs site; `docs/snippets/*.py` are the code examples, run by the test suite |
 | `zoo/` | canonical loaders from other projects next to their forebay versions, each with a parity check and a benchmark |
 | `bench/` | benchmarks and experiments (`bench/train/multigpu.py`, `bench/modal/` for cloud GPU runs) |

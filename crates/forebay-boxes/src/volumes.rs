@@ -211,6 +211,8 @@ pub struct Centres {
     pub neg: f64,
     /// Per-class centre ratios, index 0 = background (RandCropByLabelClasses); replaces pos / neg.
     pub ratios: Option<Vec<f64>>,
+    /// A uniform voxel of the whole volume, whatever its label (`forebay.Anywhere`); replaces the odds.
+    pub uniform: bool,
 }
 
 impl Default for Centres {
@@ -219,6 +221,7 @@ impl Default for Centres {
             pos: 1.0,
             neg: 1.0,
             ratios: None,
+            uniform: false,
         }
     }
 }
@@ -236,6 +239,16 @@ pub struct PatchDraw {
 /// volume.
 pub fn draw_patch(c: &Centres, size: [u32; 3], vi: &VolumeIndex, keys: &ItemKeys) -> PatchDraw {
     let n = vi.voxels();
+    if c.uniform {
+        // A uniform voxel; its class is the label there (0: background).
+        let lin = ((keys.uniform(PATCH_OP, 1) * n as f64) as u64).min(n.saturating_sub(1));
+        let class = vi
+            .classes
+            .iter()
+            .position(|cl| cl.binary_search(&(lin as u32)).is_ok())
+            .map_or(0, |i| i + 1);
+        return place(vi, size, lin, class);
+    }
     let fg: u64 = vi.classes.iter().map(|c| c.len() as u64).sum();
     let bg = vi.bg_runs.last().map_or(n - fg.min(n), |r| r.1);
     let k = vi.classes.len();
@@ -304,6 +317,11 @@ pub fn draw_patch(c: &Centres, size: [u32; 3], vi: &VolumeIndex, keys: &ItemKeys
         }
         lin
     };
+    place(vi, size, lin, class)
+}
+
+/// The box of `size` centred on voxel `lin`, shifted inside the volume.
+fn place(vi: &VolumeIndex, size: [u32; 3], lin: u64, class: usize) -> PatchDraw {
     let centre = vi.coords(lin);
     let start = [0, 1, 2].map(|a| {
         let (c, p, d) = (centre[a] as i64, size[a] as i64, vi.dims[a] as i64);
@@ -604,6 +622,7 @@ mod tests {
             pos: 3.0,
             neg: 1.0,
             ratios: None,
+            uniform: false,
         };
         let size = [16, 16, 16];
         let draws: Vec<PatchDraw> = (0..4000)
@@ -621,6 +640,16 @@ mod tests {
         // Ratios: background only.
         c.ratios = Some(vec![1.0, 0.0]);
         assert!((0..100).all(|i| draw_patch(&c, size, &vi, &keys(0, i)).class == 0));
+        // Anywhere: uniform voxels, the class the label there.
+        c.uniform = true;
+        let any: Vec<PatchDraw> = (0..4000)
+            .map(|i| draw_patch(&c, size, &vi, &keys(0, i)))
+            .collect();
+        assert!(any.iter().filter(|d| d.class == 1).count() < 20);
+        for d in &any {
+            let lin = (d.centre[0] * 64 + d.centre[1]) * 64 + d.centre[2];
+            assert_eq!(d.class == 1, fg.binary_search(&lin).is_ok());
+        }
     }
 
     #[test]

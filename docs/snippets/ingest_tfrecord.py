@@ -65,16 +65,11 @@ ds = forebay.Dataset("data/ing_tfr_ds")
 print(
     sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows"
 )
-pipe = (
-    forebay.Pipeline(
-        forebay.Plan(
-            ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE
-        )
-    )
-    .tensor("emb", forebay.DType.FLOAT32, (4,))
-    .fields("label")
-    .to_torch("cuda:0")
-)
+pipe = forebay.Pipeline(
+    forebay.Plan(ds, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE),
+    forebay.Tensor("emb"),
+    forebay.Fields("label"),
+).to_torch("cuda:0")
 for step, batch in pipe:
     print(batch["emb"][:, 0].tolist(), batch["label"].tolist())
     break

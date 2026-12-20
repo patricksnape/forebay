@@ -1,7 +1,7 @@
 """Image clips: video frames stored as image rows in order, read as T-frame clips by `.image(clips=)`.
 
 ```python
-units = forebay.ClipUnits(
+units = ClipUnits(
     first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)]
 )
 p.image(clips=forebay.Clips(8, units, jitter=(0.1, 0.05))).transform(
@@ -29,7 +29,7 @@ Box: TypeAlias = tuple[float, float, float, float]
 
 @dataclass(frozen=True, init=False)
 class ClipUnits:
-    """The units that image clips are cut from, given as columns, like [`forebay.UnitTable`][forebay.UnitTable] for video.
+    """The units that image clips are cut from, given as columns, like [`forebay._UnitTable`][forebay._UnitTable] for video.
 
     Each unit has its first row, its number of rows, its crop box, and optionally the row whose `extra` column the
     clip delivers. The columns may be sequences or NumPy arrays; they are stored as tuples.
@@ -120,7 +120,7 @@ class ClipExtra:
 
 
 @dataclass(frozen=True)
-class Clips:
+class FrameClips:
     """Read clips of consecutive image rows, for `.image(clips=)`: `frames` rows per clip, cut from `units`.
 
     `batch["image"]` is `uint8 [B, T, 3, H, W]`. `batch["row"]` is `[B, T]`, `batch["crop"]` is `[B, T, 4]` and
@@ -128,7 +128,7 @@ class Clips:
 
     Args:
         frames: The frames `T` per clip, at least 1.
-        units: The [`forebay.ClipUnits`][forebay.ClipUnits] the clips are cut from.
+        units: The [`ClipUnits`][ClipUnits] the clips are cut from.
         jitter: `(size, shift)`: how much the crop box is jittered, as fractions of the box, as in
             `.video(crop_jitter=)`.
         window_stride: Split every unit into windows of `T` rows, starting every `window_stride` rows; with
@@ -153,7 +153,7 @@ class Clips:
 
     def __post_init__(self) -> None:
         if not isinstance(self.units, ClipUnits):
-            raise TypeError(f"Clips(units=): expected forebay.ClipUnits (got {type(self.units).__name__})")
+            raise TypeError(f"Clips(units=): expected ClipUnits (got {type(self.units).__name__})")
         if self.extra is not None and not isinstance(self.extra, ClipExtra):
             raise TypeError(f"Clips(extra=): expected forebay.ClipExtra or None (got {type(self.extra).__name__})")
         if int(self.frames) < 1:
@@ -166,7 +166,7 @@ class Clips:
         if self.window_stride is not None and int(self.window_stride) < 1:
             raise ValueError("Clips(window_stride=): at least 1 row")
 
-    def windowed(self) -> Clips:
+    def windowed(self) -> FrameClips:
         """Return these clips with each unit split into its windows.
 
         With `window_stride` `None` the clips are returned unchanged.

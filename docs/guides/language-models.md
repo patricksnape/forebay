@@ -1,7 +1,8 @@
 # Language models
 
 Language-model pretraining reads tokenized corpora: long arrays of token ids, cut into fixed-length windows.
-[`Pipeline.tokens`][forebay.Pipeline.tokens] delivers those windows as int64 batches on the GPU. The corpus
+A plan of token windows, `forebay.Plan(units=forebay.TokenWindows(seq_len))`, says which tokens each sample
+is, and the [`forebay.Tokens`][forebay.Tokens] source delivers those windows as int64 batches on the GPU. The corpus
 stays in the files a tokenizer wrote (Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` or raw arrays), read
 in place from a local disk or an object store. The plan sets the order, blends corpora by weight and resumes
 exactly, as it does for images.
@@ -32,7 +33,7 @@ of the manifest is a piece of a file.
 
 The format follows the extension unless `format=` names it. Token ids are `uint16`, `uint32` or `int32`, and
 every batch holds them as int64, which PyTorch's embeddings and `cross_entropy` targets take.
-`.tokens(dtype=forebay.DType.INT32)` delivers int32 instead: half the bytes, and JAX's default integer.
+`forebay.Tokens(dtype=forebay.DType.INT32)` delivers int32 instead: half the bytes, and JAX's default integer.
 
 `path=forebay.index.Template(...)` reads fields from each file's path, such as the corpus in the example. They
 become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
@@ -73,9 +74,9 @@ Four arguments make the difference from pretraining:
 | argument | effect |
 |---|---|
 | `tokenize(prompt=)` | names the field with the prompt, and stores which tokens belong to the response |
-| `tokens(loss_mask=True)` | delivers `batch["loss_mask"]`: 1 for each target that counts |
-| `tokens(packing=forebay.DocumentPacking(pad_id))` | fills each sample with whole documents, then padding |
-| `tokens(documents=...)` | delivers the document boundaries, so that attention stays within each document |
+| `forebay.Tokens(loss_mask=True)` | delivers `batch["loss_mask"]`: 1 for each target that counts |
+| `forebay.TokenWindows(seq_len, packing=forebay.DocumentPacking(pad_id))` | fills each sample with whole documents, then padding |
+| `forebay.Tokens(documents=...)` | delivers the document boundaries, so that attention stays within each document |
 
 The mask has shape `(B, seq_len)` and matches the targets, `tokens[:, 1:]`. It counts the response and the end-of-document
 token after it. Padding never counts, and neither does the first token of the next document. The loss is the cross-entropy
@@ -175,7 +176,7 @@ response starts where the tokenized prompt stops being a prefix of the tokenized
 Chat messages are rendered with the tokenizer's chat template, the prompt with its generation prompt. Tokenizing
 needs `transformers`.
 
-A pair is one row, so it is one example: `.fields(*forebay.index.Preference.COLUMNS)` delivers both sides of a pair
+A pair is one row, so it is one example: `forebay.Fields(*forebay.index.Preference.COLUMNS)` delivers both sides of a pair
 in the same slot of the same step, on one rank, and a failed read replaces the pair whole. Each column arrives as
 its samples' lists end to end, beside `forebay.keys.offsets_of(name)` (`B + 1` int64 offsets: the side's
 `cu_seqlens` for packed attention) and `forebay.keys.length_of(name)`. Batches hold `global_batch_size` pairs: a
@@ -220,7 +221,7 @@ row of a table:
 conversation ends before that image, and the image is left out of the row with its pixels (`image_index` says which
 images a row kept).
 
-`forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)` makes the processor's pixels on the engine's
+`forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles(512))` makes the processor's pixels on the engine's
 threads: it decodes each image, resizes it with a Lanczos filter as the processor does, and writes its tiles and the
 whole image resized to one tile, as uint8, channels first. The output is ragged over frames: `(frames, 3, 512, 512)`
 beside `forebay.keys.offsets_of("images")`, a sample's frames being its images' frames in order. The decoder handles
@@ -228,7 +229,7 @@ processors that resize to a longest edge and split images into square tiles, as 
 `tokenize` refuses other processors.
 
 A conversation is one row, so it is one example: its ids, masks and images are in the same slot of the same step, and
-an image that fails to decode replaces the whole conversation with another of its batch. `.fields(*forebay.index.Chat.COLUMNS)`
+an image that fails to decode replaces the whole conversation with another of its batch. `forebay.Fields(*forebay.index.Chat.COLUMNS)`
 delivers the list columns end to end beside their offsets, so `offsets_of("input_ids")` is the batch's
 `cu_seqlens`, `offsets_of("image_starts")` maps each image to its conversation, and `image_tiles` maps it to its
 frames.
@@ -270,7 +271,7 @@ seq_len`) and `source_epoch` (the window's pass over its source).
 
 ## Document boundaries
 
-`.tokens(documents=forebay.Documents(...))` adds each window's document boundaries to the batch, for attention
+`forebay.Tokens(documents=forebay.Documents(...))` adds each window's document boundaries to the batch, for attention
 that stays within documents:
 
 | Key | Contents |
@@ -281,7 +282,7 @@ that stays within documents:
 
 A document ends at the end of each file, at each end that a Megatron `.idx` or a datatrove `.ds.index`
 records, and after each `eos` id when `Documents(eos=)` names one. Indexing records where the `.idx` and
-`.ds.index` arrays are; the lane reads them when it starts. Each window starts a segment of its own, and the
+`.ds.index` arrays are; the source reads them when it starts. Each window starts a segment of its own, and the
 boundaries cover the inputs, `tokens[:, :-1]`.
 
 ```python
@@ -296,7 +297,7 @@ cu_seqlens starts at 0 and ends at 4096
 
 ## Fill-in-the-middle
 
-`.tokens(fim=forebay.FIM(rate, prefix_id, middle_id, suffix_id))` trains code models to fill in a gap, as
+`forebay.Tokens(fim=forebay.FIM(rate, prefix_id, middle_id, suffix_id))` trains code models to fill in a gap, as
 Megatron's FIM dataset does. Each document segment of a window is rewritten with probability `rate`: two
 uniform cuts split it into prefix, middle and suffix, and it becomes `prefix_id prefix suffix_id suffix middle_id
 middle` (PSM). With probability `spm_rate`, a rewritten segment takes the SPM order instead, `prefix_id
@@ -306,7 +307,7 @@ depend on the seed and the sample's position, so a resumed or inspected batch is
 
 ## Document order
 
-`.tokens(document_order=forebay.DocumentOrder.SHUFFLED)` shuffles each source's documents every epoch before the
+`forebay.TokenWindows(seq_len, order=forebay.DocumentOrder.SHUFFLED)` shuffles each source's documents every epoch before the
 windows are cut, as Megatron-LM's GPT dataset does. The documents that share a window then change from epoch to
 epoch: a window that ends one document and starts another pairs different documents in each pass. With the
 default, `DocumentOrder.STORAGE`, every epoch cuts the same windows from the stream as stored, and the plan's
@@ -320,7 +321,7 @@ that stream. The documents are those the document boundaries list without `eos`:
 Megatron `.idx` or datatrove `.ds.index` records. A source keeps the order of its few most recent epochs, 8 bytes
 a document.
 
-A window then reads its documents' pieces one by one, wherever they are stored, so `Blocks` no longer makes the
+A window then reads its documents' pieces one by one, wherever they are stored, so `Blocks` does not make the
 reads large: a block of consecutive windows holds documents from anywhere in the source. With the corpus in the
 page cache the cost is the copying of many short pieces, as the table shows. On an object store or a cold disk,
 each document piece is a read of its own, as under `Shuffle.GLOBAL` with packing.
@@ -332,7 +333,7 @@ each document piece is a read of its own, as under `Shuffle.GLOBAL` with packing
 
 Windows of 2049 int64 ids per second delivered to the host, batches of 32, on the corpus of
 [Performance](#performance) (2.2 million documents), each the median of three runs measured one after the other.
-The first batch comes after 0.9 to 1.1 s instead of 0.2 s: the lane reads the document index and orders the first
+The first batch comes after 0.9 to 1.1 s instead of 0.2 s: the source reads the document index and orders the first
 epoch's documents. Machine: AMD Ryzen 5 3600 (6 cores), 32 GB, Crucial MX500 SATA SSD.
 
 ## Order and reads
@@ -348,11 +349,11 @@ The plan's `shuffle` sets the order of every source's windows, afresh each epoch
 `Blocks` makes the reads large. Disks and object stores deliver far more bytes in reads of 1 MiB and more than
 in the few KB of one window. A block of about 1 MiB of tokens is a good default: `block = 2**20 // ((seq_len +
 1) * bytes_per_token)`, 128 for 2048-token windows of `uint32` ids. The windows of a step come from at most
-`window` blocks, which the lane reads once and keeps until the stream has passed them, so memory is
+`window` blocks, which the source reads once and keeps until the stream has passed them, so memory is
 `window` blocks per source. `pipe.explain()` recommends a block when small reads hold training back.
 
 The order is a function of the seed and the position. Any position's window is computed on its own, so
-`pipe.item_at`, `pipe.batch_at`, `pipe.plan_view` and resuming from a checkpoint read no other window.
+`pipe.item_at`, `pipe.batch_at`, `plan.view` and resuming from a checkpoint read no other window.
 
 ## Blending corpora
 
@@ -362,7 +363,7 @@ block the sources are spread as evenly as whole samples allow. Sources not named
 cycles through its own epochs, so a small source that is weighted up repeats, each pass in a fresh order, while
 a large one is still in its first.
 
-An epoch of the pipeline (`pipe.epoch(e)`, `pipe.steps_per_epoch(e)`) is as many samples as all the sources'
+An epoch of the pipeline (`pipe.epoch(e)`, `plan.steps(e)`) is as many samples as all the sources'
 windows together. `batch["epoch"]` counts these epochs, and `batch["source_epoch"]` counts each source's own
 passes.
 
@@ -391,8 +392,9 @@ says how many tokens are missing in its `shortfall`.
 
 ## What the plan takes
 
-A token plan takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle`, `weights`, `rows` and `last`.
-It raises for `units`, `window`, `rule`, `where`, `order`, `epoch_size`, `draws`, `shuffle=forebay.Runs(...)`,
+A token plan's units are [`forebay.TokenWindows`][forebay.TokenWindows]: the window length, packing, document order
+and the column of ids. It also takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle`, `weights`, `rows`
+and `last`. It raises for `window`, `rule`, `where`, `order`, `epoch_size`, `draws`, `shuffle=forebay.Runs(...)`,
 and weights other than a `Mixture` with `proportion`.
 
 `Plan(rows=)` keeps only the rows it names. The streams are built from those rows alone, so no window holds a

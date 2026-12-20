@@ -58,8 +58,8 @@ def _data(tmp_path: Path, records: list[dict[str, Any]]) -> str:
 
 def _batch(ds: str, n: int) -> Any:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=n, seed=0)
-    pipe = (forebay.Pipeline(plan).lane(forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES))
-            .fields(*forebay.index.Chat.COLUMNS).to_torch("cpu"))
+    pipe = forebay.Pipeline(plan, forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles()),
+                            forebay.Fields(*forebay.index.Chat.COLUMNS)).to_torch("cpu")
     return next(iter(pipe.epoch(0)))[1]
 
 

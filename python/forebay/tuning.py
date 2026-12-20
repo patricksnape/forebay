@@ -532,7 +532,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         Dotted knob name (`"loader.threads"`) to the ascending values to try. Remote sources get remote knobs
         (`tensor.remote_staged_mb`, `tensor.remote_window`, `io.io_limit`), local ones local knobs."""
     lanes = _lanes(pipe)
-    uri = pipe.plan.source.uri
+    uri = pipe.plan.dataset.uri
     remote = "://" in uri and not uri.startswith("file://")
     g: dict[str, list[int]] = {}
     c = cores()

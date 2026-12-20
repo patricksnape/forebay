@@ -73,9 +73,9 @@ def test_chat_conversations_deliver_only_assistant_targets(tmp_path: Path) -> No
     convs = [[{"role": "system", "content": "c"}, *TWO_TURNS], TWO_TURNS[:2]] * 50
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": c, "other": 1} for c in convs])
     ix = forebay.index.tokenize(str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=PLAIN))
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=32, packing=forebay.DocumentPacking(pad_id=0),
-                                         loss_mask=True).to_numpy()
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0,
+                        units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)))
+    pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     for step, b in pipe.epoch(0):
         t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
         counted = t[:, 1:][lm == 1]
@@ -112,9 +112,9 @@ def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None
     rows = [{"input_ids": [2, 5, 3, 7, 1, 2, 6, 3, 8, 1], "assistant_masks": [0, 0, 0, 1, 1, 0, 0, 0, 1, 1]}] * 20
     schema = {"input_ids": writer.Tokens(), "assistant_masks": writer.LossMask()}
     ix = forebay.index.from_loader(str(tmp_path / "tok"), rows, schema)
-    plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=0)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=16, packing=forebay.DocumentPacking(pad_id=0),
-                                         loss_mask=True).to_numpy()
+    plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=0,
+                        units=forebay.TokenWindows(16, packing=forebay.DocumentPacking(pad_id=0)))
+    pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     _, b = next(iter(pipe))
     t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
     assert sorted(t[:, 1:][lm == 1].tolist()) == sorted([7, 1, 8, 1] * len(t))  # (one document of 10 ids per sample of 17)
@@ -135,9 +135,9 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
     long_answer = {"q": "w8", "a": " ".join(["w9"] * 40)}
     src = _jsonl(tmp_path / "sft.jsonl", [short] * 30 + [long_prompt] * 2 + [long_answer])
     ix = forebay.index.tokenize(str(tmp_path / "tok"), src, _words(), column="a", prompt="q", eos=1)
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0)
-    pipe = forebay.Pipeline(plan).tokens(seq_len=16, packing=forebay.DocumentPacking(pad_id=0),
-                                         loss_mask=True).to_numpy()
+    pack = forebay.DocumentPacking(pad_id=0)
+    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(16, packing=pack))
+    pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     rep = pipe.check(print_report=False, raise_on=None)
     issue = next(i for i in rep if i.title == "packing cuts away every supervised target")
     assert issue.severity is forebay.options.Severity.WARNING
@@ -154,9 +154,10 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
             if row[0] == 7:  # (a long prompt's sample: w5 is id 7)
                 assert not m.any()
     # Long enough for every document: nothing is cut.
-    whole = forebay.Pipeline(plan).tokens(seq_len=64, packing=forebay.DocumentPacking(pad_id=0),
-                                          loss_mask=True).to_numpy()
+    whole = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=4, seed=0,
+                                          units=forebay.TokenWindows(64, packing=pack)),
+                             forebay.Tokens(loss_mask=True)).to_numpy()
     assert not [i for i in whole.check(print_report=False, raise_on=None) if "cut" in i.title]
     # Without a loss mask every target counts: the cut is information only.
-    nomask = forebay.Pipeline(plan).tokens(seq_len=16, packing=forebay.DocumentPacking(pad_id=0)).to_numpy()
+    nomask = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
     assert not [i for i in nomask.check(print_report=False, raise_on=None) if "cut" in i.title]

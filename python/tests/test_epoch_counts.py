@@ -1,6 +1,6 @@
-"""Exact per-epoch counts from the plan alone (`Pipeline._steps(epoch)`, `Pipeline._samples(epoch)`; private until
-the Plan owns its units): budgets, window plans and partial ends vary them from epoch to epoch, and each count
-equals what the epoch delivers, every rank's real samples summed."""
+"""Exact per-epoch counts from the plan alone (`Plan.steps(epoch)`, `Plan.samples(epoch)`): budgets, window plans and
+partial ends vary them from epoch to epoch, and each count equals what the epoch delivers, every rank's real samples
+summed."""
 from __future__ import annotations
 
 import wave
@@ -50,9 +50,10 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def _budget(ds: str, world: int, rank: int) -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=12, seed=1, world_size=world, rank=rank)
-    return (forebay.Pipeline(plan).audio(rate=8000, max_seconds=0.25,
-                                         budget=forebay.Budget(seconds=0.5, flush_epochs=True)).to_numpy())
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=12, seed=1, world_size=world, rank=rank,
+                        last=forebay.Last.PARTIAL, units=forebay.Spans(max_seconds=0.25),
+                        batching=forebay.Budget(seconds=0.5))
+    return forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()
 
 
 def _delivered(pipe: forebay.Pipeline, e: int) -> int:
@@ -63,11 +64,11 @@ def test_an_audio_budget_counts_each_epoch(audio: str) -> None:
     """12 clips under a 0.5 s budget: 5, 5, 6 and 4 steps on one rank, 3, 3, 3 and 2 on two, and 12 samples every
     epoch however the ranks split them (a filler batch is not a sample)."""
     one = _budget(audio, 1, 0)
-    assert [one._steps(e) for e in range(4)] == [5, 5, 6, 4]
+    assert [one.plan.steps(e) for e in range(4)] == [5, 5, 6, 4]
     two = [_budget(audio, 2, r) for r in range(2)]
-    assert [two[0]._steps(e) for e in range(4)] == [two[1]._steps(e) for e in range(4)] == [3, 3, 3, 2]
+    assert [two[0].plan.steps(e) for e in range(4)] == [two[1].plan.steps(e) for e in range(4)] == [3, 3, 3, 2]
     for e in range(4):
-        assert one._samples(e) == two[0]._samples(e) == two[1]._samples(e) == 12
+        assert one.plan.samples(e) == two[0].plan.samples(e) == two[1].plan.samples(e) == 12
         assert _delivered(one, e) == 12
         assert sum(_delivered(p, e) for p in two) == 12
 
@@ -76,10 +77,10 @@ def test_an_audio_budget_counts_each_epoch(audio: str) -> None:
 def test_partial_and_dropped_ends(images: str, last: forebay.Last) -> None:
     """30 images in batches of 8: the epoch's own 30 samples (24 when the last batch is dropped)."""
     plan = forebay.Plan(forebay.Dataset(images), global_batch_size=8, seed=0, last=last)
-    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((8, 8))).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
     want = 24 if last is forebay.Last.DROP else 30
     for e in range(2):
-        assert pipe._samples(e) == want
+        assert pipe.plan.samples(e) == want
         if last is not forebay.Last.WRAP:  # (a wrapped epoch's last step carries the next epoch's first samples)
             assert _delivered(pipe, e) == want
 
@@ -89,7 +90,7 @@ def test_weights_and_window_plans_vary_by_epoch(images: str) -> None:
     w = np.where(np.arange(30) % 3 == 0, 1.5, 0.75)
     plan = forebay.Plan(forebay.Dataset(images), global_batch_size=4, seed=2, weights=w, last=forebay.Last.PARTIAL,
                         window=forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1))
-    pipe = forebay.Pipeline(plan).image().transform(forebay.Resize((8, 8))).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
     for e in range(3):
-        assert pipe._samples(e) == _delivered(pipe, e), e
-        assert pipe._steps(e) == len(list(pipe.epoch(e)))
+        assert pipe.plan.samples(e) == _delivered(pipe, e), e
+        assert pipe.plan.steps(e) == len(list(pipe.epoch(e)))

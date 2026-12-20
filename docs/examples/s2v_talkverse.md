@@ -22,13 +22,13 @@ The entry imports this class from a clone of the TalkVerse repository, in `refer
 ```
 
 - Each video's bucket and crop box are computed from the width and height in the manifest, without decoding
-  anything. The shapes in `buckets=` give every batch a single shape, and `crop=` selects the region of
-  each video that covers its bucket's aspect ratio.
-- A [`forebay.UnitTable`][forebay.UnitTable] with one unit per video sets the range of start times. A video too
-  short for a clip has no unit, so it is never drawn.
-- [`Pipeline.video`][forebay.Pipeline.video] decodes only the clip's frames.
-  [`Pipeline.audio`][forebay.Pipeline.audio] reads the clip's audio, starting at its first frame.
-  [`Pipeline.tensor`][forebay.Pipeline.tensor] without a rate reads the video's whole text embedding with the
+  anything. The shapes in `Plan(batching=forebay.Buckets(sizes=...))` give every batch a single shape, and the plan's
+  `crop=` box selects the region of each video that covers its bucket's aspect ratio.
+- An annotation set with one span per video sets the range of start times (`forebay.Clips(within=...)`). A
+  video too short for a clip has no span, so it is never drawn.
+- [`forebay.Video`][forebay.Video] decodes only the clip's frames.
+  [`forebay.ClipAudio`][forebay.ClipAudio] reads the clip's audio, starting at its first frame.
+  [`forebay.Tensor`][forebay.Tensor] without a rate reads the video's whole text embedding with the
   clip; `batch["context_len"]` gives each embedding's length.
 - The reference frame is one of the delivered frames, chosen on the GPU.
 

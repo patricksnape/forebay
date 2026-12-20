@@ -30,13 +30,13 @@ def test_save_load(tmp_path):
 
 
 def test_forwarded_to_lane_args(tmp_path):
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)))
     assert "tuning" not in pipe._spec_kw()
     t = fb.Tuning(tensor=fb.tuning.Tensor(local_window=1))
     assert pipe.tuned(t)._spec_kw()["tuning"] == {"local_window": 1}
     assert pipe.to_torch("cpu", tuning=t)._tensor_args()[1]["tuning"] == {"local_window": 1}
     assert "tensor.local_staged_mb" in default_grid(pipe)
-    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), global_batch_size=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), global_batch_size=2), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)))
     assert "tensor.remote_staged_mb" in default_grid(remote)
     assert default_grid(remote)["io.io_limit"] == [16, 32, 64, 128] and "io.io_limit" not in default_grid(pipe)
     # (inline_first: bools, which the lanes take as is; local sources only)
@@ -48,7 +48,7 @@ def test_forwarded_to_lane_args(tmp_path):
 def test_loader_knobs_override(tmp_path):
     import forebay as fb
 
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)))
     t = fb.Tuning(loader=fb.tuning.Loader(threads=11, lookahead=3))
     assert t.as_kw() == {}
     p = pipe.to_torch("cpu", tuning=t)
@@ -86,7 +86,7 @@ def test_to_torch_prefetch_knob(tmp_path):
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2))).to_torch("cpu")._prefetch == 2  # kept
     # forebay's own stages: 2 ahead, on a device pipeline (their kernel launches leave the training loop's thread)
     # and on the CPU (native work with the GIL released); a user .map keeps the stages inline
-    aug = p.image().transform(fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3))
+    aug = fb.Pipeline(p.plan, fb.Image()).transform(fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3))
     assert aug.to_torch("cuda:0")._prefetch_depth() == 2
     assert aug.map(lambda b: b).to_torch("cuda:0")._prefetch_depth() == 0
     assert aug.to_torch("cpu")._prefetch_depth() == 2
@@ -155,7 +155,7 @@ def test_stage_knobs_come_from_tuning(tmp_path):
     from forebay.text import Text
 
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2))
-    py = p.python(lambda s: s)
+    py = fb.Pipeline(p.plan, fb.Python(lambda s: s))
     assert knobs(py) == (8, 4, 2)
     assert knobs(py.tuned(fb.Tuning(python=fb.tuning.Python(threads=3, lookahead=6, steps_in_flight=1)))) == (3, 6, 1)
 
@@ -168,7 +168,8 @@ def test_stage_knobs_come_from_tuning(tmp_path):
         txt.tuned(fb.Tuning(text={"caption": fb.tuning.Text(workers=2)}))._maps_tuned()
     assert "text.caption_tokens.workers" in default_grid(txt)
 
-    vid = p.to_torch("cuda:0").video(frames=4, decode=fb.VideoDecode.HYBRID).transform(fb.Resize((224, 224)))
+    clips = fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2, units=fb.Clips(frames=4))
+    vid = fb.Pipeline(clips, fb.Video(decode=fb.VideoDecode.HYBRID)).transform(fb.Resize((224, 224))).to_torch("cuda:0")
     assert vid._video_decode(vid._video)[1] == 3
     tv = vid.tuned(fb.Tuning(video=fb.tuning.Video(sessions=5, cpu_decoders=2)))
     assert tv._video_decode(tv._video)[1:] == (5, 2)
