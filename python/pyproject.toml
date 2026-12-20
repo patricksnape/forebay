@@ -36,7 +36,7 @@ cu13 = ["nvidia-nvjpeg>=13,<14", "nvidia-libnvcomp-cu13>=6", "nvidia-nvjpeg2k-cu
 [tool.maturin]
 module-name = "forebay._forebay"
 python-source = "."
-# The wheel's Cargo profile (Cargo.toml): fat LTO, dependencies off the data path built for size.
+# The wheel's Cargo profile (Cargo.toml): fat LTO, one codegen unit, every crate at opt-level 3.
 profile = "wheel"
 features = []
 

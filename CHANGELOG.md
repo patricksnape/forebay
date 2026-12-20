@@ -268,6 +268,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The wheel builds every crate at full optimisation (opt-level 3) instead of building the libraries off the data
+  path for size: audio decoding is about 16% faster (Ryzen 5 3600, RTX 2060 SUPER), and the wheel is larger
+  (about 37 MB instead of 24 MB compressed, before its bundled libraries).
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it
   raised before), and counts once in `batch["failures"]`.
