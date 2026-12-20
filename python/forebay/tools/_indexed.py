@@ -36,6 +36,7 @@ def indexed(dataset_uri: str, manifest_path: str, rows: int, columns: tuple[str,
 
     root = dataset_uri
     if out is not None:
-        o = out.rstrip("/")
-        root = o.rsplit("/", 1)[0] if os.path.basename(o) == "_forebay" or o.endswith("/_forebay") else o
+        o = out.rstrip("/\\") if "://" not in out else out.rstrip("/")
+        # (a local path may use either separator on Windows; the root keeps the caller's spelling)
+        root = o[: -len("_forebay")].rstrip("/\\") if os.path.basename(o) == "_forebay" or o.endswith("/_forebay") else o
     return Indexed(Dataset(root, endpoint=endpoint), manifest_path, int(rows), tuple(columns))
