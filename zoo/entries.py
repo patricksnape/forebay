@@ -41,6 +41,7 @@ ENTRIES: dict[str, list[str]] = {
     "lerobot_pusht": ["{root}/datasets/zoo/lerobot/pusht", "{root}/datasets/zoo/pusht-index"],
     "s2v_talkverse": ["{root}/datasets/zoo/s2v_talkverse6", "{root}/ext/TalkVerse",
                       "{root}/datasets/zoo/s2v_talkverse6-primed"],
+    "t2v_wan": ["{root}/datasets/zoo/t2v_wan", "{root}/mediabatch/kohya-ss_musubi-tuner"],
     # the rest
     "asr_lhotse": ["{root}/datasets/librispeech/lance-train-clean-100", "{root}/datasets/librispeech"],
     "av2_cbgs": ["{root}/datasets/zoo/av2-index"],
