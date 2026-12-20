@@ -6,6 +6,8 @@
         [--baseline PYTHON] [--out DIR] [--workloads ...]
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --out OUT [--pairs 10] [--workloads ...]
     python bench/gate/paired.py report OUT [MORE ...]
+    python bench/gate/paired.py trace --baseline PYTHON --candidate PYTHON --out OUT [--workloads ...] [--perf-stat]
+        [--baseline-harness PAIRED_PY] [--max-events N]
 
 `bench/gate/README.md` says when to use which command, and which workloads exercise each shared module.
 
@@ -49,6 +51,11 @@ status: 3 on any DRIFT, else 1 on any FAIL, else 2 on any `pass?` (escalate: it 
 `run` takes two builds and alternates them: each workload first runs once per build to warm the page cache
 (discarded), then `--pairs` times per build; pair `i` runs the baseline first when `i` is even and the candidate
 first when it is odd.
+
+`trace` runs each workload once per build under `forebay.trace` (a fresh process each, `run`'s warm-up and
+seconds) and prints, per span name and thread kind, the time per delivered sample in each build side by side, sorted
+by the change; `--perf-stat` adds perf stat's instructions, cycles, branches and branch misses of the delivery loop
+per sample. It finds which stage a slower workload spends its time in.
 
 `report` prints, per workload, the candidate/baseline throughput ratio with a 95% confidence interval from the
 paired log-ratios (Student's t, and a bootstrap of the pairs' mean), and the medians of the other measures for
@@ -1127,6 +1134,245 @@ def report(out: Path, more: tuple[Path, ...] = ()) -> dict[str, Any]:
     return result
 
 
+# ------------------------------------------------------------------------------------------- where the time went
+
+#: perf stat's counters around the delivery loop (`trace --perf-stat`).
+PERF_EVENTS = ("instructions", "cycles", "branches", "branch-misses")
+
+
+def _harness_pipeline(harness: Path | None) -> Callable[[str, Path, Path, Path], Any]:
+    """The workloads' `pipeline` function: this file's, or that of another copy of `paired.py` (`harness`), for a
+    build whose API this file's workloads do not use."""
+    if harness is None:
+        return pipeline
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("gate_harness", harness)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["gate_harness"] = mod
+    spec.loader.exec_module(mod)
+    out: Callable[[str, Path, Path, Path], Any] = mod.pipeline
+    return out
+
+
+def trace_one(name: str, paths: dict[str, Any], seconds: float, out: Path, harness: Path | None = None,
+              max_events: int = 2_000_000, control: tuple[str, str] | None = None, warmup: int = 10) -> dict[str, Any]:
+    """One run of `name` as `one` times it: warm-up batches, then `seconds` of delivery, recorded by `forebay.trace`
+    into `out` (with `control`, perf stat's control and acknowledgement FIFOs, the loop runs untraced between
+    perf stat's `enable` and `disable` instead). Returns the samples and the delivery time of every timed batch
+    (`time.monotonic_ns`: the trace's clock)."""
+    import contextlib
+    import warnings
+
+    import forebay
+
+    warnings.simplefilter("ignore", RuntimeWarning)
+    torch: Any = None
+    try:
+        import torch
+    except ImportError:
+        pass
+    sync = torch is not None and torch.cuda.is_available()
+    pipe = _harness_pipeline(harness)(name, Path(paths["data"]), Path(paths["tokens"]), Path(paths["tokens_small"]))
+    it = pipe.steps()
+    for _ in range(warmup + 1):
+        _, b = next(it)
+        del b
+    if sync:
+        torch.cuda.synchronize()
+    ctl = ack = None
+    if control is not None:
+        ctl, ack = open(control[0], "w"), open(control[1])  # noqa: SIM115 (held over the loop)
+    region = contextlib.nullcontext() if control is not None else forebay.trace(out, max_events=max_events)
+    delivered: list[tuple[int, int]] = []
+    with warnings.catch_warnings(record=True) as caught, region:
+        warnings.simplefilter("always", UserWarning)  # (the recorder's warning of spans over its cap)
+        if ctl is not None and ack is not None:
+            ctl.write("enable\n")
+            ctl.flush()
+            ack.readline()
+        t0 = time.monotonic_ns()
+        start = time.perf_counter()
+        while True:
+            _, b = next(it)
+            delivered.append((time.monotonic_ns(), _size(b)))
+            del b
+            if len(delivered) >= 10 and time.perf_counter() - start >= seconds:
+                break
+        if sync:
+            torch.cuda.synchronize()
+        if ctl is not None and ack is not None:
+            ctl.write("disable\n")
+            ctl.flush()
+            ack.readline()
+    it.close()
+    # ("forebay.trace: N spans over max_events=M were dropped")
+    over = [str(w.message).split()[1] for w in caught if "spans over max_events" in str(w.message)]
+    return {"workload": name, "start_ns": t0, "delivered": delivered, "dropped": int(over[0]) if over else 0,
+            "forebay": forebay.__file__}
+
+
+def thread_kind(name: str) -> str:
+    """A thread's kind, from its name: the name without a trailing number (`forebay-decode-3` -> `forebay-decode`);
+    threads Rust did not name (the consumer's and Python's own threads) are `python`."""
+    kind = name.rstrip("0123456789").rstrip("-_ #") or name
+    return "python" if kind == "thread" else kind
+
+
+def aggregate(trace: dict[str, Any], start_ns: int, delivered: Sequence[tuple[int, int]],
+              dropped: int = 0) -> dict[str, Any]:
+    """Per span name and thread kind, the spans' count and total time (ns) over the delivered samples.
+
+    `trace` is `forebay.trace`'s Chrome trace JSON, `delivered` the `(time_ns, samples)` of each batch delivered after
+    `start_ns`. When the recorder dropped spans over its cap (`dropped` of them; it keeps the first ones), only the
+    batches delivered by the end of the last recorded span count, so the times stay per sample of one window."""
+    kinds = {e["tid"]: thread_kind(e["args"]["name"]) for e in trace["traceEvents"] if e.get("ph") == "M"
+             and e.get("name") == "thread_name"}
+    spans = [e for e in trace["traceEvents"] if e.get("ph") == "X"]
+    end = max((t for t, _ in delivered), default=start_ns)
+    truncated = dropped > 0
+    if truncated and spans:
+        end = min(end, max(int(1e3 * (e["ts"] + e["dur"])) for e in spans))
+    samples = sum(n for t, n in delivered if t <= end)
+    batches = sum(1 for t, _ in delivered if t <= end)
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for e in spans:
+        d = out.setdefault(e["name"], {}).setdefault(kinds.get(e["tid"], "?"), {"count": 0, "total_ns": 0.0})
+        d["count"] += 1
+        d["total_ns"] += 1e3 * e["dur"]
+    return {"samples": samples, "batches": batches, "seconds": (end - start_ns) / 1e9, "truncated": truncated,
+            "spans": out}
+
+
+def _perf_counts(path: Path) -> dict[str, float]:
+    """perf stat's CSV (`-x,`): {event: count}; `user_only` is 1 when perf counted user space alone (`:u` events:
+    `kernel.perf_event_paranoid` 2 or more for an unprivileged user)."""
+    out: dict[str, float] = {}
+    user = []
+    for line in path.read_text().splitlines():
+        f = line.split(",")
+        if len(f) > 2 and f[0].replace(".", "", 1).isdigit():
+            ev, _, mod = f[2].partition(":")
+            out[ev] = float(f[0])
+            user.append(mod == "u")
+    out["user_only"] = float(bool(user) and all(user))
+    return out
+
+
+def _spawn_trace(python: str, name: str, a: argparse.Namespace, side_dir: Path, harness: Path | None,
+                 perf: bool) -> dict[str, Any]:
+    """Run `trace-one` in a fresh process of `python` (under perf stat with `perf`) and aggregate its trace."""
+    side_dir.mkdir(parents=True, exist_ok=True)
+    trace_path, info = side_dir / f"{name}.trace.json", side_dir / f"{name}.run.json"
+    cmd = [python, str(HERE), "trace-one", name, "--data", str(a.data), "--tokens", str(a.tokens),
+           "--tokens-small", str(a.tokens_small), "--seconds", str(a.seconds), "--trace", str(trace_path),
+           "--info", str(info), "--max-events", str(a.max_events)]
+    if harness is not None:
+        cmd += ["--harness", str(harness)]
+    counts = side_dir / f"{name}.perf.csv"
+    if perf:
+        ctl, ack = side_dir / f"{name}.perf.ctl", side_dir / f"{name}.perf.ack"
+        for f in (ctl, ack):
+            f.unlink(missing_ok=True)
+            os.mkfifo(f)
+        cmd = ["perf", "stat", "-x,", "-o", str(counts), "-e", ",".join(PERF_EVENTS), "--delay=-1",
+               "--control", f"fifo:{ctl},{ack}", "--", *cmd, "--perf-control", f"{ctl},{ack}"]
+    cpus = gate_cpus()
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.home()), timeout=900, check=False,
+                       preexec_fn=lambda: os.sched_setaffinity(0, cpus))
+    if r.returncode != 0:
+        raise RuntimeError(f"{python} {name}: {r.stderr[-3000:]}")
+    run = json.loads(info.read_text())
+    if perf:
+        samples = sum(n for _, n in run["delivered"])
+        got = _perf_counts(counts)
+        user = got.pop("user_only")
+        return {"perf": {**{k: v / max(samples, 1) for k, v in got.items()}, "user_only": bool(user)},
+                "samples": samples}
+    agg = aggregate(json.loads(trace_path.read_text()), run["start_ns"], run["delivered"], run["dropped"])
+    agg["dropped"] = run["dropped"]
+    return agg
+
+
+def _per_sample(side: dict[str, Any]) -> dict[tuple[str, str], tuple[float, float]]:
+    """{(span, thread kind): (us per delivered sample, spans per delivered batch)} of one build's aggregate."""
+    n, steps = max(side["samples"], 1), max(side["batches"], 1)
+    return {(name, kind): (d["total_ns"] / 1e3 / n, d["count"] / steps) for name, kinds in side["spans"].items()
+            for kind, d in kinds.items()}
+
+
+def trace_table(result: dict[str, Any]) -> str:
+    """The side-by-side table of `trace`'s result: per workload, every (span, thread kind) of both builds sorted by
+    the change in time per delivered sample (the largest increase first), then the spans of one build only."""
+    lines: list[str] = []
+    for name, w in result.items():
+        b, c = w["baseline"], w["candidate"]
+        lines.append(f"== {name}: baseline {b['samples'] / max(b['seconds'], 1e-9):,.0f}/s traced, candidate "
+                     f"{c['samples'] / max(c['seconds'], 1e-9):,.0f}/s traced (us per delivered sample, spans per "
+                     "batch)")
+        for side in ("baseline", "candidate"):
+            if w[side].get("truncated"):
+                lines.append(f"   {side}: {w[side]['dropped']} spans over --max-events dropped; the figures cover "
+                             f"the first {w[side]['seconds']:.1f} s")
+        pb, pc = _per_sample(b), _per_sample(c)
+        both = sorted(set(pb) & set(pc), key=lambda k: pc[k][0] - pb[k][0], reverse=True)
+        lines.append(f"   {'span':28} {'thread':18} {'base us':>10} {'cand us':>10} {'delta us':>10} {'ratio':>7} "
+                     f"{'base n':>9} {'cand n':>9}")
+        for k in both:
+            (tb, nb), (tc, nc) = pb[k], pc[k]
+            ratio = f"{tc / tb:7.3f}" if tb > 0 else f"{'-':>7}"
+            lines.append(f"   {k[0]:28} {k[1]:18} {tb:10.3f} {tc:10.3f} {tc - tb:+10.3f} {ratio} {nb:9.2f} {nc:9.2f}")
+        for side, own, other in (("baseline", pb, pc), ("candidate", pc, pb)):
+            only = sorted(set(own) - set(other), key=lambda k: own[k][0], reverse=True)
+            for k in only:
+                lines.append(f"   {k[0]:28} {k[1]:18} only in the {side}: {own[k][0]:.3f} us per sample, "
+                             f"{own[k][1]:.2f} spans per batch")
+        if "perf" in b and "perf" in c:
+            where = " (user space)" if b["perf"].get("user_only") else ""
+            lines.append(f"   perf stat per delivered sample{where}:")
+            for ev in PERF_EVENTS:
+                if ev in b["perf"] and ev in c["perf"]:
+                    x, y = b["perf"][ev], c["perf"][ev]
+                    lines.append(f"   {ev:28} {x:14,.0f} {y:14,.0f} {y / x if x else float('nan'):7.3f}")
+        elif "perf_note" in w:
+            lines.append(f"   perf stat: {w['perf_note']}")
+    return "\n".join(lines)
+
+
+def trace(a: argparse.Namespace) -> dict[str, Any]:
+    """Per workload, one traced run of each build (a fresh process each, `run`'s warm-up and seconds), aggregated per
+    span and thread kind; printed side by side and saved (`OUT/trace.json`, `OUT/trace.txt`, each run's trace under
+    `OUT/<side>/`)."""
+    import shutil
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    builds = {"baseline": (a.baseline, a.baseline_harness), "candidate": (a.candidate, None)}
+    perf_note = None
+    if a.perf_stat and shutil.which("perf") is None:
+        perf_note = "skipped: perf is not installed"
+    result: dict[str, Any] = {}
+    for name in a.workloads:
+        w: dict[str, Any] = {}
+        for side, (python, harness) in builds.items():
+            w[side] = _spawn_trace(python, name, a, a.out / side, harness, perf=False)
+            print(f"{name} {side}: {w[side]['samples']:,} samples traced", flush=True)
+        if a.perf_stat and perf_note is None:
+            try:
+                for side, (python, harness) in builds.items():
+                    w[side]["perf"] = _spawn_trace(python, name, a, a.out / side, harness, perf=True)["perf"]
+            except RuntimeError as e:
+                perf_note = f"skipped: perf stat failed ({str(e).strip().splitlines()[-1][:200]})"
+        if perf_note is not None and a.perf_stat:
+            w["perf_note"] = perf_note
+        result[name] = w
+    (a.out / "trace.json").write_text(json.dumps(result, indent=1))
+    table = trace_table(result)
+    (a.out / "trace.txt").write_text(table + "\n")
+    print(table)
+    return result
+
+
 # ------------------------------------------------------------------------------------------- stored reference
 
 #: The measures besides throughput that a reference summarises and `check` compares (higher is worse for each),
@@ -1350,6 +1596,25 @@ def main() -> int:
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--pairs", type=int, default=10)
     r.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=every)
+    tr = sub.add_parser("trace")
+    paths(tr)
+    tr.add_argument("--baseline", required=True)
+    tr.add_argument("--candidate", required=True)
+    tr.add_argument("--out", type=Path, required=True)
+    tr.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=every)
+    tr.add_argument("--baseline-harness", type=Path,
+                    help="a paired.py whose workloads the baseline build runs (one of its own API)")
+    tr.add_argument("--max-events", type=int, default=2_000_000)
+    tr.add_argument("--perf-stat", action="store_true",
+                    help="also count instructions, cycles, branches and misses of the delivery loop (perf stat)")
+    to = sub.add_parser("trace-one")
+    to.add_argument("workload")
+    paths(to)
+    to.add_argument("--trace", type=Path, required=True)
+    to.add_argument("--info", type=Path, required=True)
+    to.add_argument("--harness", type=Path)
+    to.add_argument("--max-events", type=int, default=2_000_000)
+    to.add_argument("--perf-control", help="perf stat's control and acknowledgement FIFOs, CTL,ACK")
     rp = sub.add_parser("report")
     rp.add_argument("out", type=Path)
     rp.add_argument("more", type=Path, nargs="*", help="more run directories of the same builds, pooled")
@@ -1377,6 +1642,13 @@ def main() -> int:
         print(json.dumps(build_info()))
     elif a.cmd == "run":
         run(a)
+    elif a.cmd == "trace":
+        trace(a)
+    elif a.cmd == "trace-one":
+        ctl, _, ack = (a.perf_control or "").partition(",")
+        got = trace_one(a.workload, _paths(a), a.seconds, a.trace, a.harness, a.max_events,
+                        (ctl, ack) if a.perf_control else None)
+        a.info.write_text(json.dumps(got))
     elif a.cmd == "reference":
         return reference(a)
     elif a.cmd == "check":

@@ -109,6 +109,71 @@ intervals. The paired run decides: it passes when its ratio is at least 0.98. A 
 20 pairs is unresolved when other measures got worse; find the cause before merging. Runs of the same builds in
 several directories pool with `report OUT MORE ...`.
 
+## Find where a regression is
+
+A paired run says that a workload got slower; `trace` says which stage did. It runs each workload once per build
+under `forebay.trace`, each in a fresh process with `run`'s warm-up and `--seconds`, and adds up the spans of the
+timed window per span name and thread kind:
+
+```sh
+python bench/gate/paired.py trace --baseline $BASELINE --candidate $CANDIDATE --seconds 10 \
+    --out OUT --workloads image-tensor [--perf-stat] [--baseline-harness OLD/paired.py]
+```
+
+Per workload it prints one row per span and thread kind found in both builds: the time per delivered sample in
+each build, its change and ratio, and the spans per delivered batch, sorted by the change (the largest increase
+first). Spans found in one build only follow, marked as such: a build older than a span has none. `OUT/trace.json`
+keeps the figures, `OUT/trace.txt` the table, and `OUT/<baseline|candidate>/<workload>.trace.json` each run's
+timeline, which ui.perfetto.dev opens.
+
+Read the table with these in mind:
+
+- The time is the spans' total over the window divided by the delivered samples. A stage on several threads (the
+  decode threads) can take more time per sample than the batch took to arrive.
+- Spans nest: `python.wait` holds everything the consumer waited for (`join.wait`, `image.wait`, ...), and
+  `join.wait` holds the wait for each source's part. Look for the innermost span that changed.
+- The thread kind is the thread's name without its number (`forebay-decode`). Threads Rust did not name, the
+  consumer's and Python's own, are `python`.
+- The recorder keeps `--max-events` spans (2,000,000 by default). When it drops spans over the cap, the figures
+  cover the batches delivered until the last recorded span, and the table says so.
+- Tracing costs time in both builds; compare the two traced rates, not a traced rate with a `run`.
+
+`--perf-stat` also runs each build once under `perf stat`, untraced, and counts instructions, cycles, branches and
+branch misses of the delivery loop alone (perf stat's control FIFOs start and stop the count around it), per
+delivered sample. Instructions per sample separate more work from slower work: more instructions is a change in
+the code's path, the same instructions in more cycles is memory, cache or contention. Without `perf` installed the
+option is skipped with a note; with `kernel.perf_event_paranoid` at 2 (the default) perf counts user space only,
+and the table says so.
+
+`--baseline-harness` names another copy of `paired.py` whose workloads the baseline build runs: a build from before
+an API change cannot run this file's workloads, so give it the `paired.py` of its own commit.
+
+### Profile a commit
+
+To bisect, build each commit as the shipped wheel is built: `maturin build` in `python/`, with no `--release`
+(`[tool.maturin] profile = "wheel"` in `python/pyproject.toml`: fat LTO and one codegen unit; `--release` builds
+the release profile, whose different inlining moves small workloads by 2 to 4% on a Ryzen 5 3600 with an RTX
+2060 SUPER). Each build needs a target directory and a virtual environment of its own:
+
+```sh
+cd python && CARGO_TARGET_DIR=../target-bisect maturin build -o ../wheels-bisect -i $VENV/bin/python
+uv pip install --python $VENV/bin/python --force-reinstall --no-deps ../wheels-bisect/forebay-*.whl
+```
+
+The wheel profile keeps line-level debug information in forebay's own crates (the release profile's `debug = 1`;
+the dependencies have none), so `perf record` and `perf report` name forebay's functions and their source lines in
+a locally built wheel:
+
+```sh
+perf record -e cycles:u -g --user-callchains -o perf.data -- \
+    $VENV/bin/python bench/gate/paired.py one image-tensor --seconds 10
+perf report -i perf.data --no-children --sort dso,symbol
+perf report -i perf.data --no-children -g none --sort symbol,srcline --dsos _forebay.abi3.so
+```
+
+`cycles:u` and `--user-callchains` keep to user space, which is all an unprivileged user may sample while
+`kernel.perf_event_paranoid` is 2 (the default). Released wheels are stripped, so profile a local build.
+
 ## Check that a change delivers the same samples
 
 `schedules.py` records what a build delivers, step by step, so that a later build can be checked against it
@@ -237,7 +302,7 @@ starts with `image`, and so on.
 | `forebay-core` `simd.rs` (`multiversion!`: the instruction set of the CPU stages and the video colour conversion) | `image-cpu`, `video-cpu` |
 | `forebay.python_stage.iter_python`, `row_source`; `RowSource` (`forebay-runtime` `rows.rs`) | `fields`, `fields-lists`, `npy*`, `pointcloud`, `vlm`, `zarr` |
 | `forebay-runtime` `rows.rs` helpers (`open_manifest`, `Locs`, `sample_rows`) and `dataset.rs` (`Dataset::open`, `fetch_manifest`) | every workload |
-| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`, `size_columns`), `tuning.rs`, `trace.rs` (spans) | every workload |
+| `forebay-runtime` `lib.rs` (`Rank`, the plan helpers, `BatchEpochs`, `size_columns`), `tuning.rs`; `forebay-core` `trace.rs` (spans) | every workload |
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*`, `patches*`, `zarr` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `patches*`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
