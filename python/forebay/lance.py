@@ -187,7 +187,8 @@ def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] |
             elif col.null_count and (pa.types.is_integer(t) or pa.types.is_boolean(t)):
                 # (nulls in an integer or bool column: its values, masked there, not floats)
                 null = col.is_null().to_numpy(zero_copy_only=False)
-                vals[c].append(np.ma.MaskedArray(col.fill_null(0).to_numpy(zero_copy_only=False), mask=null))
+                fill = pa.scalar(False if pa.types.is_boolean(t) else 0, t)
+                vals[c].append(np.ma.MaskedArray(col.fill_null(fill).to_numpy(zero_copy_only=False), mask=null))
             else:
                 vals[c].append(col.to_numpy(zero_copy_only=False))
     scalars: dict[str, Any] = {}

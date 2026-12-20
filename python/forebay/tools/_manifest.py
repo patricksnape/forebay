@@ -721,7 +721,7 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                                   else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
-    members = _version_members(rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs,
+    members = _version_members(rows, required, text, objects, n, _read_root(dataset_uri, out), scheme, dataset_version, blobs,
                                scalars, builder, kinds, dtypes, [c for c in categories if c in scalars], index)
     if carry is True:
         try:
@@ -742,6 +742,21 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     with open(path, "wb") as f:
         f.write(_forebay.penstock_encode(list(members.items())))
     return Staged(base, path, n, builder, endpoint)
+
+
+def _read_root(dataset_uri: str, out: str | None) -> str:
+    """The root a manifest published to `out` is read under, its objects named from there.
+
+    A manifest published beside the data (`out` None, or `<dataset>/_forebay`) is read under the dataset. One
+    published elsewhere in the same store is read under its own root (`out` without its `_forebay`): its objects lie
+    outside that root, so readers take their names as they are, rather than rebasing them as a moved dataset's. One
+    published elsewhere to be served later at the dataset (an http dataset's `out`) keeps the dataset's."""
+    if out is None:
+        return dataset_uri
+    o = _slashes_local(out).rstrip("/")
+    root = o.rsplit("/", 1)[0] if o.rsplit("/", 1)[-1] == "_forebay" else o
+    same_store = split(root)[:2] == split(dataset_uri)[:2]
+    return root if same_store and store_root(root) != store_root(dataset_uri) else dataset_uri
 
 
 @dataclass(frozen=True)

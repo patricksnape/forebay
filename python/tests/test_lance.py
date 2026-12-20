@@ -81,3 +81,28 @@ def test_a_nullable_integer_column_stays_exact(tmp_path):
     forebay.lance.index(uri)
     stored = forebay.attributes(forebay.Dataset(uri)).stored["id_"]
     assert stored.dtype == np.int64 and stored.tolist() == ids
+
+
+def test_a_nullable_bool_column_keeps_its_nulls(tmp_path):
+    flags = [True, None, False] * 3
+    sch = pa.schema([lance.blob_field("image"), pa.field("flag", pa.bool_())])
+    t = pa.table([lance.blob_array([b"x"] * 9), pa.array(flags, pa.bool_())], schema=sch)
+    uri = str(tmp_path / "flags.lance")
+    lance.write_dataset(t, uri, data_storage_version="2.2", max_rows_per_file=4)
+    forebay.lance.index(uri)
+    assert forebay.attributes(forebay.Dataset(uri)).stored["flag"].tolist() == flags
+
+
+def test_a_manifest_written_elsewhere_reads_the_dataset_in_place(tmp_path):
+    # (the manifest's objects are the Lance dataset's files where they are, not rebased onto the manifest's root)
+    vals = _payloads(4)
+    sch = pa.schema([lance.blob_field("image"), pa.field("label", pa.int64())])
+    uri = str(tmp_path / "data.lance")
+    lance.write_dataset(pa.table([lance.blob_array(vals), pa.array(range(4))], schema=sch), uri,
+                        data_storage_version="2.2")
+    r = forebay.lance.index(uri, out=str(tmp_path / "manifests" / "_forebay"))
+    assert r.dataset.uri == str(tmp_path / "manifests") and not os.path.exists(f"{uri}/_forebay")
+    pipe = forebay.Pipeline(forebay.Plan(r.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+                            forebay.Bytes("image"), forebay.Fields("label"))
+    _, batch = next(iter(pipe.epoch(0)))
+    assert list(batch["image"]) == vals and batch["label"].tolist() == [0, 1, 2, 3]

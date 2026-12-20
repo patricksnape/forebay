@@ -104,3 +104,18 @@ def test_a_staged_version_is_invisible_until_published(tmp_path):
 def test_no_manifest_is_a_clear_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="no forebay manifest"):
         M.manifest_path(str(tmp_path / "_forebay"))
+
+
+def test_a_manifest_published_elsewhere_reads_the_files_where_they_are(tmp_path):
+    # (its objects lie outside its own root: read as named, not rebased onto it as a moved dataset's would be)
+    (tmp_path / "files").mkdir()
+    for i in range(4):
+        (tmp_path / "files" / f"{i}.txt").write_bytes(bytes([65 + i]) * (5 + i))
+    r = forebay.index.files(str(tmp_path / "files"), str(tmp_path / "files" / "*.txt"),
+                            out=str(tmp_path / "elsewhere" / "_forebay"))
+    assert r.dataset.uri == str(tmp_path / "elsewhere") and not (tmp_path / "files" / "_forebay").exists()
+    col = r.columns[0]
+    pipe = forebay.Pipeline(forebay.Plan(r.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+                            forebay.Bytes(col))
+    _, batch = next(iter(pipe.epoch(0)))
+    assert list(batch[col]) == [bytes([65 + i]) * (5 + i) for i in range(4)]

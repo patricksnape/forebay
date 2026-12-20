@@ -698,6 +698,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A manifest an indexer publishes elsewhere (`forebay.lance.index(out=)`, `forebay.index.files(out=)`, ...) reads the
+  data where it is: its objects were taken as a moved dataset's and looked for under the manifest's directory.
+  `forebay.lance.index` also indexes a nullable bool column, its nulls masked.
 - `forebay.UnitTable(clamp=)` with `.video(offsets=)`: a unit that starts before the video's first frame, or
   whose last frame is the video's last, is read at its own times, its frames outside the clamp repeating the
   clamp's edge frame as LeRobot pads. Such a unit was moved inside the video, so its frames came a frame or two
