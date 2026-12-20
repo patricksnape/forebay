@@ -145,8 +145,11 @@ the code's path, the same instructions in more cycles is memory, cache or conten
 option is skipped with a note; with `kernel.perf_event_paranoid` at 2 (the default) perf counts user space only,
 and the table says so.
 
-`--baseline-harness` names another copy of `paired.py` whose workloads the baseline build runs: a build from before
-an API change cannot run this file's workloads, so give it the `paired.py` of its own commit.
+`run` and `trace` take `--baseline-harness`: another copy of `paired.py` whose workloads the baseline build runs.
+A build from before an API change cannot run this file's workloads, so give it the `paired.py` of its own commit;
+the measurement code is still this file's, the same for both builds. A build from before a change of the manifest
+format cannot read datasets indexed after it: `--baseline-data`, `--baseline-tokens` and `--baseline-tokens-small`
+give the baseline its own copies (each defaults to the candidate's).
 
 ### Profile a commit
 

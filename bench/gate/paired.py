@@ -5,9 +5,11 @@
     python bench/gate/paired.py check --reference DIR --candidate PYTHON [--runs 5] [--drift-runs 2]
         [--baseline PYTHON] [--out DIR] [--workloads ...]
     python bench/gate/paired.py run --baseline PYTHON --candidate PYTHON --out OUT [--pairs 10] [--workloads ...]
+        [--baseline-harness PAIRED_PY] [--baseline-data DIR] [--baseline-tokens DIR] [--baseline-tokens-small DIR]
     python bench/gate/paired.py report OUT [MORE ...]
     python bench/gate/paired.py trace --baseline PYTHON --candidate PYTHON --out OUT [--workloads ...] [--perf-stat]
-        [--baseline-harness PAIRED_PY] [--max-events N]
+        [--baseline-harness PAIRED_PY] [--baseline-data DIR] [--baseline-tokens DIR] [--baseline-tokens-small DIR]
+        [--max-events N]
 
 `bench/gate/README.md` says when to use which command, and which workloads exercise each shared module.
 
@@ -880,7 +882,8 @@ def _size(b: Any) -> int:
     return len(b["position"])
 
 
-def one(name: str, data: Path, tokens: Path, tokens_small: Path, seconds: float, warmup: int = 10) -> dict[str, Any]:
+def one(name: str, data: Path, tokens: Path, tokens_small: Path, seconds: float, warmup: int = 10,
+        harness: Path | None = None) -> dict[str, Any]:
     import warnings
 
     import forebay
@@ -894,7 +897,7 @@ def one(name: str, data: Path, tokens: Path, tokens_small: Path, seconds: float,
     sampler = Sampler()
     r0 = _rchar()
     t0 = time.perf_counter()
-    pipe = pipeline(name, data, tokens, tokens_small)
+    pipe = _harness_pipeline(harness)(name, data, tokens, tokens_small)
     it = pipe.steps()
     _, b = next(it)
     first = time.perf_counter() - t0
@@ -1027,9 +1030,23 @@ def workload_hash(name: str) -> str:
 # ------------------------------------------------------------------------------------------- spawning
 
 
-def _spawn(python: str, name: str, a: argparse.Namespace) -> dict[str, Any]:
-    cmd = [python, str(HERE), "one", name, "--data", str(a.data), "--tokens", str(a.tokens),
-           "--tokens-small", str(a.tokens_small), "--seconds", str(a.seconds)]
+def _sides(a: argparse.Namespace) -> dict[str, tuple[str, Path | None, list[str]]]:
+    """`run`'s and `trace`'s two builds: each one's interpreter, the `paired.py` whose workloads it runs (None: this
+    file's) and its dataset arguments (the baseline's `--baseline-*` ones where given, else the candidate's)."""
+    def args(data: Path, tokens: Path, small: Path) -> list[str]:
+        return ["--data", str(data), "--tokens", str(tokens), "--tokens-small", str(small), "--seconds", str(a.seconds)]
+    return {"baseline": (a.baseline, a.baseline_harness,
+                         args(a.baseline_data or a.data, a.baseline_tokens or a.tokens,
+                              a.baseline_tokens_small or a.tokens_small)),
+            "candidate": (a.candidate, None, args(a.data, a.tokens, a.tokens_small))}
+
+
+def _spawn(python: str, name: str, a: argparse.Namespace, harness: Path | None = None,
+           paths: list[str] | None = None) -> dict[str, Any]:
+    cmd = [python, str(HERE), "one", name, *(paths or ["--data", str(a.data), "--tokens", str(a.tokens),
+           "--tokens-small", str(a.tokens_small), "--seconds", str(a.seconds)])]
+    if harness is not None:
+        cmd += ["--harness", str(harness)]
     cpus = gate_cpus()
     r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.home()), timeout=600, check=False,
                        preexec_fn=lambda: os.sched_setaffinity(0, cpus))
@@ -1060,14 +1077,15 @@ def _read_runs(path: Path) -> list[dict[str, Any]]:
 def run(a: argparse.Namespace) -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     log = (a.out / "runs.jsonl").open("a")
-    builds = {"baseline": a.baseline, "candidate": a.candidate}
+    builds = _sides(a)
     for name in a.workloads:
-        for side in ("baseline", "candidate"):  # (warm the page cache; discarded)
-            _spawn(builds[side], name, a)
+        for python, harness, paths in builds.values():  # (warm the page cache; discarded)
+            _spawn(python, name, a, harness, paths)
         for i in range(a.pairs):
             order = ("baseline", "candidate") if i % 2 == 0 else ("candidate", "baseline")
             for side in order:
-                r = _spawn(builds[side], name, a)
+                python, harness, paths = builds[side]
+                r = _spawn(python, name, a, harness, paths)
                 r.update(side=side, pair=i, order=order.index(side), load=os.getloadavg()[0], time=time.time())
                 log.write(json.dumps(r) + "\n")
                 log.flush()
@@ -1261,12 +1279,11 @@ def _perf_counts(path: Path) -> dict[str, float]:
 
 
 def _spawn_trace(python: str, name: str, a: argparse.Namespace, side_dir: Path, harness: Path | None,
-                 perf: bool) -> dict[str, Any]:
+                 paths: list[str], perf: bool) -> dict[str, Any]:
     """Run `trace-one` in a fresh process of `python` (under perf stat with `perf`) and aggregate its trace."""
     side_dir.mkdir(parents=True, exist_ok=True)
     trace_path, info = side_dir / f"{name}.trace.json", side_dir / f"{name}.run.json"
-    cmd = [python, str(HERE), "trace-one", name, "--data", str(a.data), "--tokens", str(a.tokens),
-           "--tokens-small", str(a.tokens_small), "--seconds", str(a.seconds), "--trace", str(trace_path),
+    cmd = [python, str(HERE), "trace-one", name, *paths, "--trace", str(trace_path),
            "--info", str(info), "--max-events", str(a.max_events)]
     if harness is not None:
         cmd += ["--harness", str(harness)]
@@ -1347,20 +1364,20 @@ def trace(a: argparse.Namespace) -> dict[str, Any]:
     import shutil
 
     a.out.mkdir(parents=True, exist_ok=True)
-    builds = {"baseline": (a.baseline, a.baseline_harness), "candidate": (a.candidate, None)}
+    builds = _sides(a)
     perf_note = None
     if a.perf_stat and shutil.which("perf") is None:
         perf_note = "skipped: perf is not installed"
     result: dict[str, Any] = {}
     for name in a.workloads:
         w: dict[str, Any] = {}
-        for side, (python, harness) in builds.items():
-            w[side] = _spawn_trace(python, name, a, a.out / side, harness, perf=False)
+        for side, (python, harness, paths) in builds.items():
+            w[side] = _spawn_trace(python, name, a, a.out / side, harness, paths, perf=False)
             print(f"{name} {side}: {w[side]['samples']:,} samples traced", flush=True)
         if a.perf_stat and perf_note is None:
             try:
-                for side, (python, harness) in builds.items():
-                    w[side]["perf"] = _spawn_trace(python, name, a, a.out / side, harness, perf=True)["perf"]
+                for side, (python, harness, paths) in builds.items():
+                    w[side]["perf"] = _spawn_trace(python, name, a, a.out / side, harness, paths, perf=True)["perf"]
             except RuntimeError as e:
                 perf_note = f"skipped: perf stat failed ({str(e).strip().splitlines()[-1][:200]})"
         if perf_note is not None and a.perf_stat:
@@ -1584,10 +1601,19 @@ def main() -> int:
         p.add_argument("--images", type=Path, default=SCRATCH / "datasets" / "imagenette" / "imagenette500")
         p.add_argument("--seconds", type=float, default=20.0)
 
+    def sides(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--baseline-harness", type=Path,
+                       help="a paired.py whose workloads the baseline build runs (one of its own API)")
+        p.add_argument("--baseline-data", type=Path, help="the baseline's --data (default: the candidate's)")
+        p.add_argument("--baseline-tokens", type=Path, help="the baseline's --tokens (default: the candidate's)")
+        p.add_argument("--baseline-tokens-small", type=Path,
+                       help="the baseline's --tokens-small (default: the candidate's)")
+
     paths(sub.add_parser("data"))
     o = sub.add_parser("one")
-    o.add_argument("workload", choices=every)
+    o.add_argument("workload")
     paths(o)
+    o.add_argument("--harness", type=Path, help="a paired.py whose workload this build runs (one of its own API)")
     sub.add_parser("build")
     r = sub.add_parser("run")
     paths(r)
@@ -1596,14 +1622,14 @@ def main() -> int:
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--pairs", type=int, default=10)
     r.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=every)
+    sides(r)
     tr = sub.add_parser("trace")
     paths(tr)
     tr.add_argument("--baseline", required=True)
     tr.add_argument("--candidate", required=True)
     tr.add_argument("--out", type=Path, required=True)
     tr.add_argument("--workloads", nargs="+", default=WORKLOADS, choices=every)
-    tr.add_argument("--baseline-harness", type=Path,
-                    help="a paired.py whose workloads the baseline build runs (one of its own API)")
+    sides(tr)
     tr.add_argument("--max-events", type=int, default=2_000_000)
     tr.add_argument("--perf-stat", action="store_true",
                     help="also count instructions, cycles, branches and misses of the delivery loop (perf stat)")
@@ -1637,7 +1663,7 @@ def main() -> int:
     if a.cmd == "data":
         make_data(a.data, a.images)
     elif a.cmd == "one":
-        print(json.dumps(one(a.workload, a.data, a.tokens, a.tokens_small, a.seconds)))
+        print(json.dumps(one(a.workload, a.data, a.tokens, a.tokens_small, a.seconds, harness=a.harness)))
     elif a.cmd == "build":
         print(json.dumps(build_info()))
     elif a.cmd == "run":
