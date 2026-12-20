@@ -62,14 +62,16 @@ class _Attach:
         self.box = np.asarray([bx for _, bx in FACES], np.float32)[:, None, :]
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
-        import torch
-
         out = dict(b)
         unit = np.asarray(b["unit"])
-        dev = b["image"].device if hasattr(b["image"], "device") else None
         out["image"] = b["image"][:, 0]
-        out["lmk"] = torch.as_tensor(self.lmk[unit], device=dev) if dev is not None else self.lmk[unit]
-        out["faceboxes"] = torch.as_tensor(self.box[unit], device=dev) if dev is not None else self.box[unit]
+        out["lmk"], out["faceboxes"] = self.lmk[unit], self.box[unit]
+        if not isinstance(b["image"], np.ndarray):  # (a torch batch: the targets on the image's device)
+            import torch
+
+            dev = b["image"].device
+            out["lmk"] = torch.as_tensor(out["lmk"], device=dev)
+            out["faceboxes"] = torch.as_tensor(out["faceboxes"], device=dev)
         return out
 
 
