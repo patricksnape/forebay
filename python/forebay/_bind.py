@@ -383,8 +383,10 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
 
 
 def _media_tensor(plan: Plan, t: Tensor) -> Any:
-    """A media plan's tensor spec of `t`: its dtype and shape from the column's `Kind` unless given, each varying
-    axis sized by the writer's length column (`forebay.keys.dim_of`) unless `sizes=` names others."""
+    """A media plan's tensor spec of `t`.
+
+    Its dtype and shape come from the column's `Kind` unless given, each varying axis sized by the writer's length
+    column (`forebay.keys.dim_of`) unless `sizes=` names others."""
     from forebay import _media
     from forebay.keys import dim_of
 
