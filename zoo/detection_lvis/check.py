@@ -1,7 +1,7 @@
 """LVIS detection sampling: detectron2 RepeatFactorTrainingSampler + AspectRatioGroupedDataset vs
 forebay RepeatFactor("cats") + Homogeneous("orient"). Compares repeat factors (exact), expected
 uses per image (forebay's plan vs r), the share of samples by LVIS frequency class (rare / common /
-frequent) and per category, orientation homogeneity, and lane == plan.view().
+frequent) and per category, orientation homogeneity, and engine == plan.view().
 python zoo/detection_lvis/check.py LVIS_INDEX [LVIS_V1_VAL_JSON] DATASET (from prepare.py)"""
 import json
 import os
@@ -71,7 +71,7 @@ for i, (_, b) in enumerate(it):
     if i == 3:
         break
 it.close()
-r.check("lane rows == plan.view() rows", got == rows[: 4 * B].reshape(4, B).tolist())
+r.check("engine rows == plan.view() rows", got == rows[: 4 * B].reshape(4, B).tolist())
 # detectron2's train input: ResizeShortestEdge((640..800 step 32), max_size 1333, "choice") + flip, the
 # batch padded to its largest image rounded up to 32 (ImageList.from_tensors(size_divisibility=32)).
 SHORT = tuple(range(640, 801, 32))

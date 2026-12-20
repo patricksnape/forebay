@@ -1,4 +1,5 @@
 """fb.Tuning: units, save / load, unknown keys; the pipeline forwards it to every lane's arguments."""
+import types
 import pytest
 
 import forebay as fb
@@ -116,6 +117,7 @@ def test_tune_ram_budget_stops_trials():
     @dataclass
     class Plan:
         local_batch_size: int = 1
+        dataset: object = field(default_factory=lambda: types.SimpleNamespace(_root="/data"))  # (local)
 
     @dataclass
     class FakePipe:
@@ -204,6 +206,7 @@ def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
     @dataclass
     class Plan:
         local_batch_size: int = 1
+        dataset: object = field(default_factory=lambda: types.SimpleNamespace(_root="/data"))  # (local)
 
     @dataclass
     class FakePipe:

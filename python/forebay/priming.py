@@ -144,8 +144,8 @@ GEOMETRIES = (Letterbox, ShortSide, Squash, Whole)
 Geometry: TypeAlias = Letterbox | ShortSide | Squash | Whole
 
 
-LaneChange: TypeAlias = dict[str, Any]
-"""Image lane fields that change when it reads a primed dataset: `format` (`ImageFormat`) or `tensor` (the lane's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
+EngineChange: TypeAlias = dict[str, Any]
+"""Image engine fields that change when it reads a primed dataset: `format` (`ImageFormat`) or `tensor` (the engine's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
 
 
 class PrimeKwargs(TypedDict, total=False):
@@ -261,7 +261,7 @@ def _plan_order(pipe: "Pipeline", n: int) -> I64:
     """Rows in the order the plan's epoch 0 reads them (first use), then the never-used ones.
 
     The global sequence, whichever rank asks: the plan with one rank, whose steps hold every rank's samples, so
-    every rank lays out the same prime. The lane planner walks the epoch `_ORDER_CHUNK` samples at a time in Rust,
+    every rank lays out the same prime. The engine planner walks the epoch `_ORDER_CHUNK` samples at a time in Rust,
     with a bit per row for the rows already placed (patch and Python-stage pipelines: their plan views, with a byte
     per row), so memory is the order itself plus a chunk."""
     from dataclasses import replace
@@ -921,8 +921,8 @@ def _obj_uri(src_uri: str, obj: str) -> str:
 def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     """Return `pipe` reading dataset `src`, a primed dataset of its source or a sample of one.
 
-    The per-row inputs keyed by the source's rows (the plan's weights tuple, an image lane's
-    `bucket_of` list, a video lane's per-video buckets and crop boxes, a `UnitTable`'s videos) follow their
+    The per-row inputs keyed by the source's rows (the plan's weights tuple, an image engine's
+    `bucket_of` list, a video engine's per-video buckets and crop boxes, a `UnitTable`'s videos) follow their
     rows (`forebay.source_rows`), so they stay attached to the same samples. Boxes in source pixels (video crop
     boxes, unit boxes) are scaled to each primed video's size.
 
@@ -998,7 +998,7 @@ def _video_scales(source: "Dataset | Pack", primed: "Dataset", rows: I64, column
 
 
 def _lane_geometry(im: "_Image") -> Geometry | None:
-    """Return the deterministic resize of image lane spec `im`, or None (random crops).
+    """Return the deterministic resize of image engine spec `im`, or None (random crops).
 
     The result is a Letterbox / ShortSide / Squash / Whole."""
     assert im.size is not None  # (a built pipeline's spec: Pipeline._finalized)
@@ -1015,7 +1015,7 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
 
 
 def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
-              store: PrimeStore = PrimeStore.COMPACT) -> "tuple[dict[str, writer.Image | Video], dict[str, LaneChange], list[str]]":
+              store: PrimeStore = PrimeStore.COMPACT) -> "tuple[dict[str, writer.Image | Video], dict[str, EngineChange], list[str]]":
     """Return what [`prime_for`][forebay.priming.prime_for] would choose for a pipeline, without writing anything.
 
     [What prime_for chooses](../concepts/priming.md#what-prime_for-chooses) explains the choices.
@@ -1027,7 +1027,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         store: Whether to store encoded images (`PrimeStore.COMPACT`) or decoded and resized ones (`OUTPUT`).
 
     Returns:
-        `(specs, lane, notes)`: how each column would be re-encoded, the settings of the image lane that would
+        `(specs, engine, notes)`: how each column would be re-encoded, the settings of the image engine that would
         change, and the reasons.
 
     Raises:
@@ -1042,7 +1042,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         codec = Codec.of_any(codec, "plan_prime(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     nvcomp = _nvcomp_path() is not None
     specs: dict[str, writer.Image | Video] = {}
-    lane: dict[str, LaneChange] = {}
+    lane: dict[str, EngineChange] = {}
     notes: list[str] = []
     lossy = _lossy_columns(pipe)
     built = pipe._finalized()
@@ -1061,16 +1061,16 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
             short_edge = (int(max(im.crop_resize[:-2])), int(im.crop_resize[-2]))
         if store is PrimeStore.OUTPUT:
             if g is None:
-                raise ValueError(f"store=forebay.options.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
+                raise ValueError(f"store=forebay.options.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic engines)")
             if im.interpolation is not Interpolation.AREA:
                 raise ValueError(
                     f"store=forebay.options.PrimeStore.OUTPUT: {im.column} resizes with {im.interpolation}, and priming "
-                    "resizes by area averaging, so the stored tensors would not be the lane's. Use "
+                    "resizes by area averaging, so the stored tensors would not be the engine's. Use "
                     "interpolation=forebay.Interpolation.AREA on the sizing transform, or "
                     "store=forebay.options.PrimeStore.COMPACT")
             specs[im.column] = writer.Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
-            notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
+            notes.append(f"{im.column}: the engine's output, raw uint8 [3, {oh}, {ow}] (tensor engine)")
             continue
         spec: writer.Image
         if short_edge is not None:
@@ -1079,7 +1079,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         elif g:
             spec, why = writer.Image(col_codec, geometry=g, quality=95), ""
             if im.interpolation is not Interpolation.AREA:
-                why = (f" (area resize: pixels differ slightly from the lane's {im.interpolation.value}; "
+                why = (f" (area resize: pixels differ slightly from the engine's {im.interpolation.value}; "
                        "interpolation=forebay.Interpolation.AREA matches)")
         else:
             spec = writer.Image(col_codec, short_side=side, quality=95)
@@ -1099,7 +1099,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
 
 
 def _lossy_columns(pipe: "Pipeline") -> set[str]:
-    """The image lanes' columns whose source codec is lossy (JPEG, AVIF, WebP).
+    """The image engines' columns whose source codec is lossy (JPEG, AVIF, WebP).
 
     Priming those as JPEG makes no lossless source lossy."""
     from forebay.kinds import _kinds_of
@@ -1162,7 +1162,7 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
 
 
 def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
-    """The short side a primed video needs for lane `vd`, or None (the source size: nothing would shrink).
+    """The short side a primed video needs for engine `vd`, or None (the source size: nothing would shrink).
 
     Per video: the source resolution at which its region (its crop box, else the whole frame) maps to its output
     size (its bucket's, else `size`) one to one, with 1.43x headroom for random crop jitter or unit boxes; the
@@ -1221,7 +1221,7 @@ def _group_rows_for(pipe: "Pipeline") -> int:
 
 
 def _read_columns(pipe: "Pipeline") -> list[str] | None:
-    """The blob columns `pipe`'s lanes read; `None` (prime every column) for a patches lane or an unscoped `.python`."""
+    """The blob columns `pipe`'s engines read; `None` (prime every column) for a patches engine or an unscoped `.python`."""
     if pipe._patches is not None or (pipe._python is not None and pipe._python.columns is None):
         return None
     cols: list[str] = []
@@ -1486,10 +1486,10 @@ def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, write
                   k: int) -> list[str]:
     """Compare the training loader's output on the source with the primed pipeline's, for `k` sampled rows.
 
-    Deterministic image lanes only (a random crop draws differently on each); flips are off for the check. Both
+    Deterministic image engines only (a random crop draws differently on each); flips are off for the check. Both
     pipelines run on the training pipeline's device, rows matched by their source row. The result goes into
     `rep.verify[column]` as `loader_rows`, `loader_max_abs`, `loader_mean_abs` (on the 0-255 scale) and, for a lossy
-    codec, `loader_psnr`. The lane's output must be byte-identical for `store=OUTPUT` and for lossless codecs with an
+    codec, `loader_psnr`. The engine's output must be byte-identical for `store=OUTPUT` and for lossless codecs with an
     area resize; a lossy codec must stay above 30 dB.
 
     Returns:
@@ -1852,9 +1852,9 @@ def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[st
 
 def primed_pipeline(pipe: "Pipeline", dataset_dir: str, codec: Codec | None = None, endpoint: str | None = None,
                    store: PrimeStore | None = None, reads: Reads = Reads.AUTO) -> "Pipeline":
-    """Return `pipe` reading the dataset that `prime_for(pipe, dataset_dir)` wrote, with its lanes switched to the primed encodings.
+    """Return `pipe` reading the dataset that `prime_for(pipe, dataset_dir)` wrote, with its engines switched to the primed encodings.
 
-    The lanes change as `plan_prime` decided. The choice of read plan is stored in the returned pipeline's
+    The engines change as `plan_prime` decided. The choice of read plan is stored in the returned pipeline's
     `_prime_plan`, as `(window or None, its tradeoffs row, {plan: samples/s} when measured)`.
 
     Args:

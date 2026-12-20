@@ -383,6 +383,9 @@ All notable changes to forebay are recorded here. The format follows
     prime a dataset of an earlier version again). A derived key that is also a column of the dataset raises when
     the pipeline is made, naming both. A plan view's `meta` table names its fields `ceiling_step_ms`,
     `summary_gets_per_sample` and `estimate_*`.
+  - The documentation, docstrings and messages say engine where they said lane: `forebay.options.Lane` (a plan view's
+    `kind`) is `forebay.options.ViewKind`, `forebay.resources.Use(lane=)` is `engine=`, and the guide "Writing a
+    lane" is "Custom formats" (`docs/guides/custom-formats.md`: a decoder). `Tuning.lane_kw` is private.
 
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it

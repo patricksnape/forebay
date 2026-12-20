@@ -9,7 +9,7 @@
     index_lines("s3://bucket/ds", "s3://bucket/ds/*.jsonl", fields=["caption", "url"])
 
 TFRecord framing is [u64 length][u32 crc][data][u32 crc]; each record's tf.Example is parsed once
-here (no TensorFlow or protobuf needed) to find where its features' bytes are, so the lanes read
+here (no TensorFlow or protobuf needed) to find where its features' bytes are, so the engines read
 those byte ranges directly. features=None indexes whole records (a `record` blob of serialized
 Example bytes, for forebay.Bytes / forebay.Python). Compressed (GZIP / ZLIB) TFRecords cannot be ranged: refused.
 Lines: one row per line (a `line` blob), JSON fields optionally parsed into scalar columns.
@@ -171,7 +171,7 @@ def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, .
     """Index TFRecord files in place, with one row per record.
 
     Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte ranges of its
-    features, so the lanes later read those ranges directly. The files must be uncompressed, because a compressed
+    features, so the engines later read those ranges directly. The files must be uncompressed, because a compressed
     file cannot be read by range.
 
     Args:

@@ -125,17 +125,17 @@ class Image:
     Args:
         codec: `forebay.Codec.PNG` is lossless (a `Writer` takes 1 to 4 channels, 8 or 16 bits). `JPEG` is lossy
             (8-bit RGB). `FBZC` is lossless, decodable on the GPU, and takes 8-bit RGB. Masks support only `PNG`.
-            `RAW` stores a deterministic lane's output tensor and needs `geometry`, which `prime_for` sets.
+            `RAW` stores a deterministic engine's output tensor and needs `geometry`, which `prime_for` sets.
         quality: The JPEG quality. A transcoded JPEG keeps its source's chroma subsampling (other sources get
             4:2:0).
         chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
             decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
         short_side: The largest short side, in pixels. `None` sets no limit.
         max_side: The largest long side, in pixels. `None` sets no limit.
-        geometry: A deterministic image lane's resize, done here instead of at load time: `forebay.priming.Letterbox`,
+        geometry: A deterministic image engine's resize, done here instead of at load time: `forebay.priming.Letterbox`,
             `ShortSide`, `Squash` or `Whole`. `forebay.priming.prime_for` sets it. Each image is stored at the size
-            the lane would resize it to, with dimensions of the same parity as the output so that the lane's
-            centring offsets are whole pixels, and the lane then copies pixels one to one.
+            the engine would resize it to, with dimensions of the same parity as the output so that the engine's
+            centring offsets are whole pixels, and the engine then copies pixels one to one.
 
     Raises:
         TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one of the four
@@ -159,7 +159,7 @@ class Image:
             raise TypeError("forebay.writer.Image(geometry=): forebay.priming Letterbox, ShortSide, Squash or Whole "
                             f"(got {self.geometry!r})")
         if self.codec is Codec.RAW and not self.geometry:
-            raise ValueError("forebay.writer.Image(forebay.Codec.RAW) stores a deterministic lane's output: needs "
+            raise ValueError("forebay.writer.Image(forebay.Codec.RAW) stores a deterministic engine's output: needs "
                              "geometry (forebay.priming.prime_for sets it)")
 
     @property
@@ -170,7 +170,7 @@ class Image:
     def label(self) -> str:
         """Return a one-line description of the transcode (codec, quality, geometry, size limits)."""
         s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
-            f" as the lane resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
+            f" as the engine resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
             f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
         return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
             f" long side <= {self.max_side}" if self.max_side else "")
@@ -482,7 +482,7 @@ def _blob_value(name: str, t: Any, v: Any) -> bytes:
 
 
 def _kind_of(name: str, t: Any) -> "Kind | None":
-    """How a lane decodes a Tensor or Image column."""
+    """How an engine decodes a Tensor or Image column."""
     from forebay.kinds import Kind
 
     if isinstance(t, Tensor):
@@ -514,7 +514,7 @@ class Writer:
             writer.write({"image": images, "label": labels, "camera": cameras})
     ```
 
-    The dataset can be opened once the `with` block ends, or after `finish()`. forebay also stores what its lanes
+    The dataset can be opened once the `with` block ends, or after `finish()`. forebay also stores what its engines
     need: the `width` and `height` of images and videos (`<column>_width` and `<column>_height` if there are several
     such columns), the duration and frame rate of the first video column, and the duration of the first audio
     column.

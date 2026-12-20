@@ -1,9 +1,9 @@
 # The GPU contract
 
-Every lane that writes a batch on the GPU follows the rules on this page, and any GPU decoder or plug-in interface
+Every engine that writes a batch on the GPU follows the rules on this page, and any GPU decoder or plug-in interface
 added to the engine must follow them too. They keep overlap with training: no generic part of forebay waits for the
-GPU to finish, and no buffer is written while a reader may still use it. The image lane and the compressed tensor
-lane (`.tensor(decompress=forebay.Decompress.GPU)`) are the reference implementations.
+GPU to finish, and no buffer is written while a reader may still use it. The image engine and the compressed tensor
+engine (`forebay.Tensor(column, decompress=forebay.Decompress.GPU)`) are the reference implementations.
 
 ## Three states of GPU work
 
@@ -12,7 +12,7 @@ things.
 
 | State | Meaning | What it allows |
 |---|---|---|
-| Submitted | The work is queued on the lane's stream; nothing about its result is known yet. | Queueing work that depends on it on the same stream, recording an event after it. |
+| Submitted | The work is queued on the engine's stream; nothing about its result is known yet. | Queueing work that depends on it on the same stream, recording an event after it. |
 | Safe to read | An event recorded after the work has completed, or a reader's stream waits on that event. | Reading the output on that stream. |
 | Validated | The work's own status (nvCOMP's per-chunk status, a decoder's error code) has been read back and checked. | Counting the result as a success or a failure. |
 
@@ -21,35 +21,35 @@ the consumer's stream wait on that event, so the host never waits. Validation ca
 Two rules follow:
 
 - **A result whose validity decides which example a slot holds is validated before delivery.** The compressed tensor
-  lane reads nvCOMP's statuses back before a slot counts as decoded, on its copier thread, so a corrupt chunk is
-  a failed example and is replaced like any other ([Failures](#failures)). The wait synchronises the lane's own
+  engine reads nvCOMP's statuses back before a slot counts as decoded, on its copier thread, so a corrupt chunk is
+  a failed example and is replaced like any other ([Failures](#failures)). The wait synchronises the engine's own
   stream on a worker thread, never the consumer's thread or the device.
-- **A result validated after delivery fails the loop.** The image lane decodes compressed (FBZC) images on the GPU
+- **A result validated after delivery fails the loop.** The image engine decodes compressed (FBZC) images on the GPU
   and checks nvCOMP's statuses when the batch's upload completes. A failed status raises at the next
   `next_batch`, with the step it belongs to, or, for the loop's last batch, when the loop ends; it cannot replace an
   example that the consumer already has.
 
 ## Buffers are leased through their last use
 
-Each output buffer is leased to one batch at a time, from the moment the lane takes it from its pool until the
+Each output buffer is leased to one batch at a time, from the moment the engine takes it from its pool until the
 consumer releases it.
 
 - **The lease lasts through the last use.** A consumer that keeps a batch keeps its buffers: a pool whose every
   buffer is held while the consumer waits for the next batch grows by one, instead of reusing a held buffer
   (`device::Waiting`).
 - **The next writer honours the consumer's release event.** When the consumer drops a tensor exported to its stream,
-  forebay records an event on that stream; the next batch that takes the buffer makes the lane's stream wait on it
+  forebay records an event on that stream; the next batch that takes the buffer makes the engine's stream wait on it
   before writing. Freed device memory (labels, fields) is released in the same stream order.
 - **Staging outlives its copies.** Pinned staging and read buffers go back to their pools only after the copy or
   kernel that reads them has completed, which is checked with events, not by synchronising the stream.
-- **Cancelled or dropped work drains before its memory goes.** A lane that finishes (when its loop ends, or when
+- **Cancelled or dropped work drains before its memory goes.** An engine that finishes (when its loop ends, or when
   it is dropped) closes its pools, aborts its reads and synchronises its own stream once, so no copy still reads
   memory being freed. An error that synchronisation reports raises when the loop ends.
 
 ## No whole-device synchronisation
 
 The generic parts of forebay (the planner, delivery, the failure policy, the pools) never call
-`cuCtxSynchronize` or synchronise another component's stream. A lane may wait on its own events, or synchronise its
+`cuCtxSynchronize` or synchronise another component's stream. An engine may wait on its own events, or synchronise its
 own stream on a worker thread or when it finishes. The one exception is a tensor exported through DLPack without a
 consumer stream: its release cannot be ordered after work forebay does not know about, so dropping it waits for the
 context.
@@ -65,17 +65,17 @@ wrapping around, whose example succeeded; it keeps its own draw key. A step whos
 error, or with `to_torch(failed_step=forebay.FailedStep.DELIVER)` is delivered with each failed example zeroed: its
 payload is zeros (ragged outputs empty, patches the pad value) and its slot keeps its planned identity. The step keeps its number, so every
 rank delivers the same steps, and `batch["failures"]` counts each failed example once. Replacement copies and zeroing
-run on the lane's stream after the slots' own writes; they never add a host synchronisation. A lane reports a lost
+run on the engine's stream after the slots' own writes; they never add a host synchronisation. An engine reports a lost
 step when the consumer reaches it, after the steps before it.
 
-Beside other lanes (images with tensor columns, several cameras), each lane zeroes its failed examples and reports
-them; a slot that any lane failed takes, in every lane, the example the same policy picks from the slots no lane
+Beside other engines (images with tensor columns, several cameras), each engine zeroes its failed examples and reports
+them; a slot that any engine failed takes, in every engine, the example the same policy picks from the slots no engine
 failed, and a step with no such slot follows `failed_step`. Several cameras read one shared clip plan and never skip
 a clip: a clip that one camera cannot read fails in that camera, and is replaced in every camera like any failure.
 
 ## Reservation
 
-A batch's working set must fit before speculative work starts. Each lane sizes its own pools for at least one batch
+A batch's working set must fit before speculative work starts. Each engine sizes its own pools for at least one batch
 and grows them when a held buffer would otherwise block the oldest batch. A setting that cannot hold even the oldest
 batch's working set is refused when the pipeline opens: a window plan needs a read arena of at least
 `4 x (pool_mb + block_mb) + 2 x block_mb` MiB (its oldest window stays resident while the next ones are read), so a

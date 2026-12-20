@@ -6,8 +6,8 @@ fingerprint is a versioned digest (`FORMAT`) of every field that determines the 
 moved dataset resumes, a re-indexed or re-primed one with other rows does not) and the values of the attributes the
 plan samples by (those `where` names, and those its weights, batch rule and units read: the same rows with other
 labels do not resume). A pipeline adds the settings of its own that choose what a step's samples hold: a token
-pipeline's window length, document boundaries, packing, FIM and loss mask; the image, audio and video lanes' bucket
-mappings; an audio lane's budget and clip length; a `.python` stage's failure policy. Runtime tuning
+pipeline's window length, document boundaries, packing, FIM and loss mask; the image, audio and video engines' bucket
+mappings; an audio engine's budget and clip length; a `.python` stage's failure policy. Runtime tuning
 (`forebay.Tuning`) is in none of them: it never changes the data, so a state resumes under any tuning.
 
 Each field belongs to one of the parts of a plan named in `PARTS`, which a refused resume reports."""

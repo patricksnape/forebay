@@ -2,7 +2,7 @@
 eraser. Draw statistics vs RAFT's own decisions (asymmetric share, eraser rate, box count and
 sizes); on Sintel batches: symmetric samples have identical jitter in both frames, asymmetric ones
 not; boxes only in img2, filled with img2's mean colour; img1 untouched by them.
-python zoo/flow_raft/check.py SINTEL_VIEW (bench/roofline/lanes.py sintel_view)"""
+python zoo/flow_raft/check.py SINTEL_VIEW (bench/roofline/engines.py sintel_view)"""
 import os
 import sys
 

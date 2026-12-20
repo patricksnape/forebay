@@ -1,7 +1,7 @@
-//! A forebay lane for point clouds stored as binary little-endian PLY files, one cloud per row.
+//! A forebay decoder for point clouds stored as binary little-endian PLY files, one cloud per row.
 //!
 //! It depends only on `forebay-source`, whose `decoder` module is the extension point, and is the worked example of
-//! the guide "Writing a lane for a new data type". Each cloud has its own number of points, so its outputs are
+//! the guide "Custom formats". Each cloud has its own number of points, so its outputs are
 //! ragged:
 //!
 //! - `points`: float32 `(N, 3)` per cloud (the vertices' `x`, `y`, `z`);

@@ -9,7 +9,7 @@ with `threads`.
 
 A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
-- "draw": the use's draw key (an int, the `batch["draw"]` a lane gives that use): the same for any thread count,
+- "draw": the use's draw key (an int, the `batch["draw"]` an engine gives that use): the same for any thread count,
   rank layout or resume. Draw random numbers from it with `forebay.random.uniform(draw, op, k)` and
   `forebay.random.normal`;
 - one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=forebay.Blobs.VIEW,
@@ -37,7 +37,7 @@ import numpy as np
 from forebay._typing import NDArray
 from forebay.arrays import pinned_copy
 from forebay.keys import Meta, SampleKey
-from forebay.options import Blobs, Lane, Last, OnError
+from forebay.options import Blobs, ViewKind, Last, OnError
 
 if TYPE_CHECKING:
     import torch
@@ -59,14 +59,14 @@ _Result: TypeAlias = tuple[Any, Exception | None]
 
 
 def knobs(pipe: Pipeline) -> tuple[int, int, int]:
-    """The Python lane's `(threads, lookahead, steps in flight)`: `Tuning.python`'s, else 8, 4, 2."""
+    """The Python engine's `(threads, lookahead, steps in flight)`: `Tuning.python`'s, else 8, 4, 2."""
     t = pipe._tuning.python if pipe._tuning is not None else None
     return ((t.threads if t and t.threads else 8), (t.lookahead if t and t.lookahead else 4),
             (t.steps_in_flight if t and t.steps_in_flight else 2))
 
 
 def pinned_bytes(pipe: Pipeline) -> int | None:
-    """The pinned staging (bytes) of a decode lane on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
+    """The pinned staging (bytes) of a decode engine on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
     t = pipe._tuning.python if pipe._tuning is not None else None
     return None if t is None or t.pinned_mb is None else int(t.pinned_mb * (1 << 20))
 
@@ -199,10 +199,10 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
 
 
 def row_source(pipe: Pipeline) -> _forebay.RowSource:
-    """Return the `RowSource` of a pipeline of rows: a python stage, a decode or window lane, or raw byte columns.
+    """Return the `RowSource` of a pipeline of rows: a python stage, a decode or window engine, or raw byte columns.
 
     Args:
-        pipe: A pipeline with a `forebay.Python` source, a decode or window lane, or raw byte columns.
+        pipe: A pipeline with a `forebay.Python` source, a decode or window engine, or raw byte columns.
     """
     from forebay import _forebay
 
@@ -218,12 +218,12 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
                               read_blobs=not isinstance(spec.fn, FieldsOf), **kw)
 
 
-def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
+def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
     """Run a python-stage pipeline: read each step's blobs, call `fn` per sample, collate.
 
     Args:
         pipe: A pipeline with a `forebay.Python` source.
-        lanes: Receives the row source, so the caller can close it.
+        engines: Receives the row source, so the caller can close it.
 
     Yields:
         `(step, batch)` in plan order.
@@ -232,17 +232,17 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     from forebay._decode import Decoded, iter_decoded
 
     if spec is None or isinstance(spec.fn, Decoded):  # (a decode lane, or raw bytes: the engine reads and decodes)
-        yield from iter_decoded(pipe, lanes)
+        yield from iter_decoded(pipe, engines)
         return
     src = row_source(pipe)
-    lanes.append(src)
+    engines.append(src)
     table = isinstance(spec.fn, FieldsOf)
     builtin = table
     fields = None
     if pipe._fields:
         from forebay import _resolve_fields
 
-        fields = _resolve_fields(pipe)  # (typed as the built-in lanes deliver them)
+        fields = _resolve_fields(pipe)  # (typed as the built-in engines deliver them)
     # (the built-in stages, fields alone and raw_bytes: the scalar fields go into the batch, gathered by its rows
     # with NumPy, which releases the GIL to the reader thread; a function's samples hold them. The list fields are
     # gathered natively by the delivered rows, after this stage: `Pipeline._per_step`.)
@@ -467,5 +467,5 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
     columns: dict[str, Sequence[Any] | NDArray] = {**sm, "draw": np.asarray(sm["draw"], dtype=np.int64)}
-    return PlanView(columns, st, kind=Lane.ROWS, dataset_dir=pipe.plan.dataset._root, batch=pipe.plan.local_batch_size,
+    return PlanView(columns, st, kind=ViewKind.ROWS, dataset_dir=pipe.plan.dataset._root, batch=pipe.plan.local_batch_size,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

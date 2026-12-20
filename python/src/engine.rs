@@ -1044,7 +1044,7 @@ pub(crate) fn open_lane<L: Send, R: Send>(
 
 /// The error of a call on a closed lane.
 pub(crate) fn closed(kind: &str) -> PyErr {
-    PyRuntimeError::new_err(format!("forebay: the {kind} lane is closed"))
+    PyRuntimeError::new_err(format!("forebay: the {kind} engine is closed"))
 }
 
 /// A lane its methods share without a lock (reads run in parallel): each call holds its own reference ([`Held`]),
@@ -1088,7 +1088,7 @@ pub(crate) struct Held<T: Send + Sync>(Option<Arc<T>>);
 impl<T: Send + Sync> std::ops::Deref for Held<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.0.as_ref().expect("a held lane")
+        self.0.as_ref().expect("a held engine")
     }
 }
 
@@ -1741,7 +1741,7 @@ impl ImageLane {
         if let Some(m) = &media {
             if feed.is_some() {
                 return Err(PyValueError::new_err(
-                    "image lane: a media plan's lane is not part of a join",
+                    "image engine: a media plan's engine is not part of a join",
                 ));
             }
             let keys = m.buckets();
@@ -2787,7 +2787,7 @@ impl VideoLane {
             Some(m) => {
                 if feed.is_some() {
                     return Err(PyValueError::new_err(
-                        "video lane: a media plan's lane is not part of a join",
+                        "video engine: a media plan's engine is not part of a join",
                     ));
                 }
                 let sizes = &m.plan().config().buckets;
@@ -3774,7 +3774,7 @@ impl TensorLane {
         if let Some(m) = &media {
             if feed.is_some() {
                 return Err(PyValueError::new_err(
-                    "tensor lane: a media plan's lane is not part of a join",
+                    "tensor engine: a media plan's engine is not part of a join",
                 ));
             }
             let keys = m.buckets();
@@ -3782,7 +3782,7 @@ impl TensorLane {
                 Some(s) if s.len() == keys.len() => s,
                 Some(s) => {
                     return Err(PyValueError::new_err(format!(
-                        "tensor lane: {} layouts' shapes for {} keys",
+                        "tensor engine: {} layouts' shapes for {} keys",
                         s.len(),
                         keys.len()
                     )));
@@ -3795,7 +3795,7 @@ impl TensorLane {
             });
         } else if shapes.is_some() {
             return Err(PyValueError::new_err(
-                "tensor lane: shapes per layout are a media plan's (media=)",
+                "tensor engine: shapes per layout are a media plan's (media=)",
             ));
         }
         let dir = (

@@ -92,7 +92,7 @@ A `.map` draws its randomness from `forebay.random.Random(batch["draw"])`: one r
 
 When a format is common enough that converting it costs real time, native decoding is the right answer: decoding in
 Rust, planned reads, no Python per sample. A format whose rows decode one at a time on the CPU needs only a decoder:
-[Custom formats](extension-lanes.md) shows one, for point clouds, end to end. For anything
+[Custom formats](custom-formats.md) shows one, for point clouds, end to end. For anything
 more (GPU decoding, joins with other sources), the design notes in [Design](../concepts/design.md) and the existing
 engines are the starting point: the format crates `crates/forebay-image`,
 `crates/forebay-video`, `crates/forebay-tensor`, `crates/forebay-tokens`, `crates/forebay-audio` and

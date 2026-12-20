@@ -84,7 +84,7 @@ def _units_and_groups(pipe: Pipeline) -> tuple[F64 | None, Rule | None, I64 | No
 
 
 def _tuning_issues(pipe: Pipeline) -> list[Issue]:
-    """Tuning sections set for lanes the pipeline does not have.
+    """Tuning sections set for engines the pipeline does not have.
 
     They are ignored, which is almost always a slip: an image pool on a video pipeline measured no pool at all."""
     from forebay.tuning import _lanes
@@ -100,8 +100,8 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
         sec = getattr(t, name)
         if sec != type(sec)() and not (lanes & needs):
             out.append(Issue(Severity.WARNING, f"tuning.{name} is ignored",
-                             f"{sec} is set, but the pipeline has no {' or '.join(sorted(needs))} lane",
-                             f"set the section of the lane the pipeline has ({', '.join(sorted(lanes)) or 'none'})"))
+                             f"{sec} is set, but the pipeline has no {' or '.join(sorted(needs))} engine",
+                             f"set the section of the engine the pipeline has ({', '.join(sorted(lanes)) or 'none'})"))
     texts = set(pipe._text_outputs()) if hasattr(pipe, "_text_outputs") else set()
     for k in sorted(set(t.text) - texts):
         out.append(Issue(Severity.WARNING, f"tuning.text[{k!r}] is ignored",

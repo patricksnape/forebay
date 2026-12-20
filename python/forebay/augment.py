@@ -330,8 +330,8 @@ def _check(ops: Sequence[AugOp]) -> None:
         if isinstance(o, RandomGamma) and not o.ranges:
             raise ValueError("RandomGamma: at least one (lo, hi) range")
     if any(isinstance(o, RandAugment) for o in ops) and any(isinstance(o, _GEOMETRIC) for o in ops):
-        raise ValueError("augment: RandAugment works on the lane's uint8 output; do the crop / flip in the "
-                         "image lane (timm: RandomResizedCrop + flip, then RandAugment), not augment's geometric ops")
+        raise ValueError("augment: RandAugment works on the engine's uint8 output; do the crop / flip in the "
+                         "image engine (timm: RandomResizedCrop + flip, then RandAugment), not augment's geometric ops")
     for o in ops:
         if isinstance(o, GaussianBlur) and o.kernel_size % 2 == 0:
             raise ValueError("GaussianBlur: kernel_size must be odd")

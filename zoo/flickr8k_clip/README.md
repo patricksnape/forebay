@@ -7,7 +7,7 @@ longest of the image's five captions, tokenised with bert-base-cased to 18 token
 32, unshuffled.
 
 forebay: the same Lance dataset, indexed in place (its images are a plain binary column in Lance's legacy file
-format). The image lane decodes each JPEG at full size and resizes on its CPU threads, whose filter is
+format). The image engine decodes each JPEG at full size and resizes on its CPU threads, whose filter is
 torchvision's antialiased bilinear; `.transform` normalises on the GPU. `forebay.Text` takes the longest caption
 (`forebay.text.Longest`, over the list-of-strings column) and tokenises it with `forebay.text.Tokenizer` built from the
 same bert-base-cased tokenizer; a map stage adds BERT's attention mask and token types.

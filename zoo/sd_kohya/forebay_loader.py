@@ -2,7 +2,7 @@
 
 - Each subset's num_repeats becomes an integer sampling weight, so each image
   gets that many uses per epoch.
-- The image lane uses kohya's resolutions as aspect buckets. It resizes each
+- The image engine uses kohya's resolutions as aspect buckets. It resizes each
   image to cover its bucket, trims it at the centre and flips it with
   probability 0.5.
 - The `forebay.Text` source applies kohya's caption ops in kohya's order: caption dropout, tag

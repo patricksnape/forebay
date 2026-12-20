@@ -30,7 +30,7 @@ edge-clamped taps, fill outside [-0.5, size - 0.5), truncation), RandomErasing m
 
 Open:
 - timm picks bilinear or bicubic per geometric RandAugment op at random; forebay bilinear.
-- RandomResizedCrop pixels: timm resizes with PIL bicubic on the decoded image; forebay's lane
+- RandomResizedCrop pixels: timm resizes with PIL bicubic on the decoded image; forebay's engine
   decodes at a reduced DCT scale and resizes on the GPU (same crop distribution, not same pixels).
 - Pillow >= 10 rejects PosterizeIncreasing at magnitude 10 (0 bits): timm raises; forebay black.
 - Throughput: bench.py written; run on a quiet GPU.

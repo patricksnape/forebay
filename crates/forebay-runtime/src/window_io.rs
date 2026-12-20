@@ -104,7 +104,7 @@ pub fn column_bytes(dir: &std::path::Path, columns: &[String]) -> Result<Vec<u64
 pub fn shared_plan(spec: &WindowSpec, units: u64) -> Result<Option<Arc<WindowPlan>>> {
     match &spec.plan {
         Some(p) if p.layout().units() != units => Err(Error::Other(format!(
-            "join: the shared window plan covers {} units, this lane {units}",
+            "join: the shared window plan covers {} units, this engine {units}",
             p.layout().units()
         ))),
         p => Ok(p.clone()),

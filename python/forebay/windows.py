@@ -49,7 +49,7 @@ def _zarr_meta(path: str) -> dict[str, Any]:
 
 
 def _codecs(path: str, meta: dict[str, Any], item: int) -> tuple[bool, list[str]]:
-    """(big endian, the bytes-to-bytes codecs as written) of an array, or why the lane cannot decode it."""
+    """(big endian, the bytes-to-bytes codecs as written) of an array, or why the engine cannot decode it."""
     big, chain = False, []
     codecs = meta.get("codecs") or []
     if not codecs or codecs[0].get("name") != "bytes":
@@ -257,7 +257,7 @@ def sidecar(pipe: Pipeline) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Windowed:
-    """The function of a pipeline whose lane is a window lane (`forebay.Tensor(<array>)`): the engine reads, never called.
+    """The function of a pipeline whose engine is a window engine (`forebay.Tensor(<array>)`): the engine reads, never called.
 
     Attributes:
         name: The batch key of the windows.
@@ -270,18 +270,18 @@ class Windowed:
     shape: tuple[int, ...]
 
     def __call__(self, sample: dict[str, Any]) -> dict[str, Any]:
-        """Raise: a window lane runs in the engine.
+        """Raise: a window engine runs in the engine.
 
         Args:
             sample: The sample."""
-        raise RuntimeError("forebay: a window lane runs in the engine; it calls no Python per sample")
+        raise RuntimeError("forebay: a window engine runs in the engine; it calls no Python per sample")
 
     def label(self) -> str:
-        """How the pipeline's repr names the lane."""
+        """How the pipeline's repr names the engine."""
         return f"windows({self.name!r})"
 
     def keys(self) -> dict[str, str]:
-        """Every batch key the lane writes, with what writes it."""
+        """Every batch key the engine writes, with what writes it."""
         return {self.name: f"the windows of array {self.name!r} (forebay.Tensor of the array)"}
 
     def declarations(self) -> dict[str, Output]:
@@ -291,30 +291,30 @@ class Windowed:
         return {self.name: Output(Slicing.SAMPLE, self.dtype, Place.OUTPUT)}
 
 
-def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
-    """Run a pipeline whose lane is a window lane.
+def iter_windows(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
+    """Run a pipeline whose engine is a window engine.
 
     Args:
-        pipe: A pipeline with a window lane.
-        lanes: Receives the lane, so the caller can close it.
+        pipe: A pipeline with a window engine.
+        engines: Receives the engine, so the caller can close it.
 
     Yields:
         `(step, batch)` in plan order.
     """
-    lane, batch_of = window_lane(pipe, lanes)
+    lane, batch_of = window_lane(pipe, engines)
     while True:
         step, b = _trace.next_batch(lane, batch_of)
         pipe._propose(step + 1)
         yield step, b
 
 
-def window_lane(pipe: Pipeline, lanes: list[_Lane],
+def window_lane(pipe: Pipeline, engines: list[_Lane],
                 feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, dict[str, Any]]]]:
-    """The box engine of a pipeline's windows (appended to `lanes`) and the function that makes its batches.
+    """The box engine of a pipeline's windows (appended to `engines`) and the function that makes its batches.
 
     Args:
-        pipe: A pipeline with a window lane.
-        lanes: Receives the engine, so the caller can close it.
+        pipe: A pipeline with a window engine.
+        engines: Receives the engine, so the caller can close it.
         feed: A native join's shared feed (`_forebay.JoinFeed`): the engine takes its groups from it and reports its
             failures to the join.
 
@@ -345,7 +345,7 @@ def window_lane(pipe: Pipeline, lanes: list[_Lane],
     window = (side["size"], [0] * len(side["size"]), side["stride"], side["counts"])
     lane = _forebay.BoxLane.grid(p.dataset._root, p.local_batch_size, array, window, fields=_lane_fields(pipe),
                                  report_failures=feed is not None, feed=feed, **kw)
-    lanes.append(lane)
+    engines.append(lane)
     lib = pipe._lib
 
     def batch_of(got: Any) -> tuple[int, dict[str, Any]]:

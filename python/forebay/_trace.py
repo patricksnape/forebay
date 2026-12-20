@@ -29,9 +29,9 @@ def end(name: str, t0: int) -> None:
 
 
 def next_batch(lane: Any, of: Callable[[Any], T]) -> T:
-    """`of(lane.next())`: a lane's next output made a batch.
+    """`of(engine.next())`: an engine's next output made a batch.
 
-    The span `python.batch` times `of`, which wraps the lane's arrays for the array library; the wait for the lane is
+    The span `python.batch` times `of`, which wraps the engine's arrays for the array library; the wait for the engine is
     the engine's own span."""
     got = lane.next()
     t0 = start()

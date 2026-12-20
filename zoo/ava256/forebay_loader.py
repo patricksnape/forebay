@@ -2,9 +2,9 @@
 capture's zips as they are.
 
 prepare.py indexes the zips' members by byte range, so nothing is extracted. Two
-image lanes decode the camera image and the frame's average texture (both AVIF,
+image engines decode the camera image and the frame's average texture (both AVIF,
 decoded whole with libdav1d and a YUV -> RGB conversion as libavif does it). A
-tensor lane reads the mesh vertices as raw float32 data past the PLY header, and
+tensor engine reads the mesh vertices as raw float32 data past the PLY header, and
 the camera index and head pose pass through as fields. A map stage then does the
 official loader's per-sample algebra on the GPU.
 """

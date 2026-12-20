@@ -1,6 +1,6 @@
 """Metric learning (P x K batches): pytorch-metric-learning MPerClassSampler vs forebay
 Balance + PerBatch. Compares batch structure (P classes x m rows, distinct rows), class frequency
-(equal for every class), per-sample usage and the delivered rows (lane == plan.view()).
+(equal for every class), per-sample usage and the delivered rows (engine == plan.view()).
 python zoo/metric_learning/check.py IMAGE_LANCE (labels: the dataset's `label` column)"""
 import os
 import sys
@@ -71,5 +71,5 @@ for i, (_, b) in enumerate(it):
     if i == 4:
         break
 it.close()
-r.check("lane rows == plan.view() rows", got == rows[:5].tolist())
+r.check("engine rows == plan.view() rows", got == rows[:5].tolist())
 r.done()

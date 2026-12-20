@@ -739,9 +739,9 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
 def set_sizes(ds: _Ds, column: str) -> tuple[NDArray, NDArray] | None:
     """Each row's `(width, height)` of image column `column` as int64 arrays when an annotation set defines them.
 
-    The set's columns are found as the lanes find a column's sizes (`<column>_width` and `<column>_height`, else
+    The set's columns are found as the engines find a column's sizes (`<column>_width` and `<column>_height`, else
     `width` and `height`). `None` when no set defines them. The manifest's own size columns are read by the image
-    lane itself, per row."""
+    engine itself, per row."""
     from forebay import _forebay
 
     ep = _endpoint(ds)

@@ -696,7 +696,7 @@ def cuda_compute_capability(device: int) -> tuple[int, int]: ...
 def cuda_driver_present() -> bool:
     """Return whether an NVIDIA driver (`libcuda.so.1`) can be loaded; no GPU work is done.
 
-    forebay imports without a driver; GPU lanes and stages raise `RuntimeError` then."""
+    forebay imports without a driver; GPU engines and stages raise `RuntimeError` then."""
 
 
 class _CudaProbe(TypedDict):
@@ -738,7 +738,7 @@ def triton_kernel_source(name: str) -> Literal["runtime", "baseline"]: ...
 class GpuTensor:
     """A GPU tensor owned by forebay until it is handed over once (DLPack, `export` or `reinterpret`).
 
-    Lane batches, executor outputs and decoded frames are GpuTensors. Handing one over makes the
+    Engine batches, executor outputs and decoded frames are GpuTensors. Handing one over makes the
     consumer's stream wait on the tensor's ready event, so no host synchronisation is needed. After
     that the tensor is gone: its other methods raise `RuntimeError("tensor already exported")` and its
     buffer goes back to forebay's pool once the consumer released it.
@@ -880,7 +880,7 @@ class EpochOrders:
 
 @final
 class HostTensor:
-    """A host tensor owned by forebay: a CPU image lane's batch, in the lane's own memory.
+    """A host tensor owned by forebay: a CPU image engine's batch, in the engine's own memory.
 
     Mirrors [`GpuTensor`][forebay._forebay.GpuTensor] for batches made without CUDA. Use it zero-copy:
 
@@ -889,8 +889,8 @@ class HostTensor:
     - `torch.from_dlpack(t)`, `np.from_dlpack(t)`, `jax.dlpack.from_dlpack(t)` (DLPack, kDLCPU) hand it
       over once: its other methods then raise `RuntimeError("tensor already exported")`.
 
-    The memory goes back to the lane (for a later batch) once the tensor, its views and the DLPack
-    consumer's array are all gone; a training loop holding every batch makes the lane wait.
+    The memory goes back to the engine (for a later batch) once the tensor, its views and the DLPack
+    consumer's array are all gone; a training loop holding every batch makes the engine wait.
     """
 
     @property
@@ -935,7 +935,7 @@ class HostTensor:
             copy: `True` raises `ValueError`: forebay tensors are exported without copying.
 
         Returns:
-            A `"dltensor"` capsule that owns the tensor; the memory returns to the lane when the consumer
+            A `"dltensor"` capsule that owns the tensor; the memory returns to the engine when the consumer
             drops it.
 
         Raises:
@@ -996,7 +996,7 @@ class HostTensor:
         """
         ...
     def copy_to_host(self, out: Buffer) -> None:
-        """Copy the tensor into `out`. Consumes the tensor: its memory goes back to the lane.
+        """Copy the tensor into `out`. Consumes the tensor: its memory goes back to the engine.
 
         Args:
             out: A writable, C-contiguous buffer of exactly `nbytes` bytes, e.g. a NumPy array.
@@ -1204,7 +1204,7 @@ class ImageLane:
 
 @final
 class WindowPlan:
-    """A window plan built once for a pipeline, read by every planner and lane of it (`window_plan=`)."""
+    """A window plan built once for a pipeline, read by every planner and engine of it (`window_plan=`)."""
 
     @property
     def units(self) -> int: ...
@@ -1214,7 +1214,7 @@ class WindowPlan:
 
 @final
 class ImagePlanner:
-    """What an image lane will read, without reading or a GPU (same arguments as `ImageLane`)."""
+    """What an image engine will read, without reading or a GPU (same arguments as `ImageLane`)."""
 
     @property
     def window_plan(self) -> WindowPlan | None: ...
@@ -1281,17 +1281,17 @@ class ImagePlanner:
                   window: int = ...) -> dict[str, int]: ...
 
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
 
 @final
 class VideoPlanner:
-    """What a video lane will read and decode, without a GPU (same arguments as `VideoLane`; resolve reads the media indexes)."""
+    """What a video engine will read and decode, without a GPU (same arguments as `VideoLane`; resolve reads the media indexes)."""
 
     def __new__(
         cls,
@@ -1361,11 +1361,11 @@ class VideoPlanner:
                media_sample: int = ...) -> tuple[_Columns, _Columns]: ...
 
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
 
@@ -1446,7 +1446,7 @@ class VideoLane:
 
 @final
 class TensorPlanner:
-    """What a tensor lane will read, without reading or a GPU (same arguments as `TensorLane`)."""
+    """What a tensor engine will read, without reading or a GPU (same arguments as `TensorLane`)."""
 
     @property
     def window_plan(self) -> WindowPlan | None: ...
@@ -1494,11 +1494,11 @@ class TensorPlanner:
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
 
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
 
@@ -1507,7 +1507,7 @@ _NextTokens: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray
 
 @final
 class TokenLane:
-    """Token lane: windows of token shards as int32 [B, seq + 1] batches."""
+    """Token engine: windows of token shards as int32 [B, seq + 1] batches."""
 
     @property
     def token_plan(self) -> TokenPlan: ...
@@ -1578,7 +1578,7 @@ class TokenShardWriter:
 
 @final
 class TokenPlan:
-    """A token plan computed once for a pipeline, read by its planners and its lane (`plan=`)."""
+    """A token plan computed once for a pipeline, read by its planners and its engine (`plan=`)."""
 
     @property
     def packs(self) -> int: ...
@@ -1588,7 +1588,7 @@ class TokenPlan:
 
 @final
 class TokenPlanner:
-    """What a token lane will deliver, without reading tokens or a GPU (same arguments as `TokenLane`)."""
+    """What a token engine will deliver, without reading tokens or a GPU (same arguments as `TokenLane`)."""
 
     @property
     def token_plan(self) -> TokenPlan: ...
@@ -1632,7 +1632,7 @@ class TokenPlanner:
         plan: TokenPlan | None = ...,
     ) -> Self: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: its read arena, staging regions and output batches."""
+        """What the engine holds while it runs: its read arena, staging regions and output batches."""
         ...
     @property
     def lookahead(self) -> int: ...
@@ -1742,7 +1742,7 @@ _BudgetArgs: TypeAlias = tuple[float, Sequence[float], float | None, bool, bool]
 
 @final
 class AudioPlanner:
-    """What an audio lane will read, without reading or a GPU (same arguments as `AudioLane`)."""
+    """What an audio engine will read, without reading or a GPU (same arguments as `AudioLane`)."""
 
     def __new__(
         cls,
@@ -1787,11 +1787,11 @@ class AudioPlanner:
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
 
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
 
@@ -1903,11 +1903,11 @@ class PatchPlanner:
     def tables(self, steps: int, start: int = ...) -> tuple[_PatchColumns, _Columns]: ...
 
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
 
@@ -1991,7 +1991,7 @@ class Blob:
 
 @final
 class FieldGather:
-    """The `Fields` gather of lanes that assemble their batches in Python: the engine lanes' gather."""
+    """The `Fields` gather of engines that assemble their batches in Python: the engine engines' gather."""
 
     def __new__(cls, fields: Sequence[_FieldArg]) -> FieldGather: ...
     def gather(self, rows: NDArray, valid: int) -> list[tuple[str, bytearray, str, list[int]]]:
@@ -2049,11 +2049,11 @@ class RowSource:
     def close(self) -> None: ...
 
     def footprint(self) -> list[dict[str, Any]]:
-        """What the lane holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the lane makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
 

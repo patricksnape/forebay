@@ -112,7 +112,7 @@ tuned-only rows), or where the pipeline needs source-resolution pixels.
 
 ## What prime_for chooses
 
-[`forebay.priming.plan_prime`][forebay.priming.plan_prime] returns `(specs, lane, notes)` without writing anything: the
+[`forebay.priming.plan_prime`][forebay.priming.plan_prime] returns `(specs, engine, notes)` without writing anything: the
 transcode for each column, the source settings that change when reading the primed dataset, and the reasons.
 
 | Source pipeline | What the primed dataset stores |
@@ -197,7 +197,7 @@ prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); r
 prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 1.46 MiB, unique 1.46 MiB, written 658.27 KiB (0.44x of unique), stored 661.81 KiB with framing; transcoded {'image': 'jpeg q90 short side <= 128'}
 verify image: 8 rows, psnr: ok, PSNR mean 47.5 dB min 47.0
 256 rows; 658 KiB written
-["image: jpeg q95 as the lane resizes (ShortSide) (area resize: pixels differ slightly from the lane's bilinear; interpolation=forebay.Interpolation.AREA matches)"]
+["image: jpeg q95 as the engine resizes (ShortSide) (area resize: pixels differ slightly from the engine's bilinear; interpolation=forebay.Interpolation.AREA matches)"]
 ShortSide(short=256, out=(224, 224))
 ```
 

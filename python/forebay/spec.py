@@ -633,7 +633,7 @@ class Rule:
             raise ValueError(f"{type(self).__name__}(min_share={self.min_share}): a share between 0 and 1")
 
     def spec(self) -> str:
-        """The rule's wire name, as the lanes take it."""
+        """The rule's wire name, as the engines take it."""
         return self._wire
 
 

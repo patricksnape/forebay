@@ -3,7 +3,7 @@
 forebay's built-in stages take any DLPack array (PyTorch, JAX, CuPy) and return forebay tensors that
 Rust allocated and wrote; `wrap_like` hands one to the caller's library zero-copy (its `from_dlpack`
 makes the consumer's stream wait for forebay's work). On the CPU (a pipeline delivering to
-`device=None`) the lanes' batches are host tensors, handed to NumPy or PyTorch the same way.
+`device=None`) the engines' batches are host tensors, handed to NumPy or PyTorch the same way.
 """
 from __future__ import annotations
 
@@ -236,7 +236,7 @@ class TorchLibrary(Library):
     """PyTorch: `torch.Tensor`s on `cuda:device`, where map stages can overlap on a side stream, or on the CPU.
 
     Args:
-        device: The CUDA device ordinal; `None`: CPU tensors (the lanes' host batches, zero-copy).
+        device: The CUDA device ordinal; `None`: CPU tensors (the engines' host batches, zero-copy).
     """
 
     name = "torch"
@@ -460,7 +460,7 @@ class DLPackLibrary(Library):
                 x = x.copy()
             x[np.asarray(slots, np.int64)] = 0
             return x
-        raise self._unsupported("zeroing the samples of a step that every lane beside it lost (failed_step=)")
+        raise self._unsupported("zeroing the samples of a step that every engine beside it lost (failed_step=)")
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
@@ -480,8 +480,8 @@ BFLOAT16_NUMPY = ("forebay: NumPy has no bfloat16 dtype: deliver bfloat16 batche
 class NumpyLibrary(DLPackLibrary):
     """Host NumPy arrays (`Pipeline.to_numpy`).
 
-    On the CPU (`device=None`) the lanes' host tensors become NumPy arrays zero-copy (the buffer
-    protocol: each array views the lane's memory, which returns to the lane once the array is gone).
+    On the CPU (`device=None`) the engines' host tensors become NumPy arrays zero-copy (the buffer
+    protocol: each array views the engine's memory, which returns to the engine once the array is gone).
     On a CUDA device forebay's stages run on the GPU as in `to_dlpack`, then each delivered batch's
     device tensors are copied to the host (a synchronous device-to-host copy per array: for
     inspection and CPU consumers, not for feeding a GPU). NumPy has no bfloat16: such batches go through

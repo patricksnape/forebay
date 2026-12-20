@@ -1,7 +1,7 @@
 """Throughput, ASR training input (LibriSpeech train-clean-100, 16 kHz waveforms, duration-budget
 batches of 200 s): Lhotse's own stack (prepare_librispeech manifests, DynamicBucketingSampler with
 its 10 duration bins, a map-style dataset collating the cuts' audio with collate_audio, DataLoader
-batch_size=None; best num_workers) vs forebay's audio lane (FLAC decode, the same bins as buckets,
+batch_size=None; best num_workers) vs forebay's audio engine (FLAC decode, the same bins as buckets,
 Budget(200 s padded)). Both deliver float32 [B, T] padded waveforms + lengths on the GPU; samples/s
 counts utterances.
 python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR (the directory holding LibriSpeech/)"""
@@ -77,7 +77,7 @@ if __name__ == "__main__":
     fbp = L.pipeline(uri, edges, MAXD)
     tuned = _bench.tuned(fbp)
     _bench.compare("asr_lhotse", {f"Lhotse DynamicBucketingSampler + collate_audio (workers {w})": lambda: canonical(w, cuts),
-                                  "forebay (audio lane, budget batches)": forebay_run(fbp),
+                                  "forebay (audio engine, budget batches)": forebay_run(fbp),
                                   "forebay tuned": forebay_run(tuned)}, batches=100, warm=10)
     _bench.profile("asr_lhotse", "forebay", fbp)
     _bench.profile("asr_lhotse", "forebay tuned", tuned)

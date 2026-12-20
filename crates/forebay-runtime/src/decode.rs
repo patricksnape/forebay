@@ -976,7 +976,7 @@ impl<D: CpuDecoder> ItemEngine<D> {
                 Ok(r) => return r,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("decode lane stopped".into()));
+                    return Err(Error::Other("decode engine stopped".into()));
                 }
             }
         }

@@ -36,9 +36,9 @@ pub fn verify_enabled() -> bool {
 }
 
 /// `msg` on stderr when logging is on.
-pub fn log(lane: &str, msg: std::fmt::Arguments) {
+pub fn log(engine: &str, msg: std::fmt::Arguments) {
     if log_enabled() {
-        eprintln!("forebay {lane}: {msg}");
+        eprintln!("forebay {engine}: {msg}");
     }
 }
 

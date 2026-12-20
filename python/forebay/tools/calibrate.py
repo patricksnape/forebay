@@ -6,7 +6,7 @@ explain() estimates gains from per-machine constants. Without a calibration they
 fitted on an RTX 2060 SUPER + Ryzen 5 3600; with one (for the same GPU and CPU) they are this
 machine's:
 - NVDEC: decode time per frame ~ a fixed cost + pixels: two synthetic H.264 resolutions through
-  forebay's decoder (3 concurrent sessions, as the video lane) give the fixed cost in equivalent
+  forebay's decoder (3 concurrent sessions, as the video engine) give the fixed cost in equivalent
   pixels (PICTURE_PX) and frames/s.
 - CPU decode: libavcodec (FFmpeg, the library forebay's CPU path uses), one thread, ns per pixel per
   decoded frame, on `--video` files (your data: best) or else the synthetic clips.
@@ -82,7 +82,7 @@ def _clip(dir_: str, w: int, h: int, frames: int = 240) -> tuple[str, int]:
 def _nvdec_fps(path: str, frames: int, sessions: int = 3, reps: int = 3) -> float:
     """Aggregate frames/s of `sessions` concurrent decoders.
 
-    The video lane runs 3 NVDEC sessions; one
+    The video engine runs 3 NVDEC sessions; one
     alone overstates the per-picture cost: 0.52 vs 0.22 MP on an RTX 2060 SUPER."""
     import threading
 

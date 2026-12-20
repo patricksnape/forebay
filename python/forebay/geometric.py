@@ -17,7 +17,7 @@ pipe = (forebay.Pipeline(plan, forebay.Image("img1"), forebay.Image("img2"),
 Draws are a pure function of (the sample's draw key, op), and the draw key holds the plan seed and the
 sample's use (`forebay.random`): the same for any rank layout, thread count or resume. RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor
 (scale 2^U(lo, hi) with p `p`, per-axis stretch 2^U(-s, s) with p `stretch_p`, scaled size at
-least crop + margin, random crop; flips after the resize, before the crop). Layouts: image lanes
+least crop + margin, random crop; flips after the resize, before the crop). Layouts: image engines
 give `[B, C, H, W]`; raw tensors `[B, H, W, C]` (C = 2 for flow); masks / depth may be `[B, H, W]`.
 """
 from __future__ import annotations
@@ -171,7 +171,7 @@ class VFlip:
 class RandomAffine:
     """Apply a random affine transform about the centre of the output, as torchvision's `RandomAffine`.
 
-    The transform acts on the lane's output, after any crop, and moves every target by its role; a vector
+    The transform acts on the engine's output, after any crop, and moves every target by its role; a vector
     field is transformed by the affine's linear part. Pixels that come from outside the image before the
     transform take `fill`. The parameters are drawn from one of two distributions, chosen by `dist`:
 
@@ -741,15 +741,15 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
 
 def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int], coords: Coords = Coords.INDEX,
                 flip: npt.ArrayLike | None = None) -> F64:
-    """Map points from a source image into the coordinates of a lane's output.
+    """Map points from a source image into the coordinates of an engine's output.
 
     Use it to move landmarks or keypoints given in source pixels into the cropped and resized image that a
-    lane delivered, using the crop rectangle and flips the lane reports.
+    engine delivered, using the crop rectangle and flips the engine reports.
 
     Args:
         points: Points `(..., n, 2)` as `(x, y)` in source pixels.
         crop: `(..., 4)`: the source rectangle `(x, y, w, h)` that the output covers, in continuous
-            coordinates, as lanes report it in `batch["crop"]`. A square `(x, y, side)` with three values also
+            coordinates, as engines report it in `batch["crop"]`. A square `(x, y, side)` with three values also
             works.
         size: The output's side, or its `(h, w)`.
         coords: The coordinate convention, used for both input and output. With
@@ -782,7 +782,7 @@ def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence
 
 def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int],
                flip: npt.ArrayLike | None = None) -> F64:
-    """Map `(x0, y0, x1, y1)` boxes from a source image into the coordinates of a lane's output.
+    """Map `(x0, y0, x1, y1)` boxes from a source image into the coordinates of an engine's output.
 
     The boxes use continuous coordinates, as described in [`crop_points`][forebay.geometric.crop_points]. For a
     mirrored item, each box's `x0` and `x1` are swapped back into order.
@@ -807,9 +807,9 @@ def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[i
 
 def crop_intrinsics(K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch.Tensor, size: Sequence[int]
                     ) -> torch.Tensor:
-    """Return camera matrices after a lane's crop + resize.
+    """Return camera matrices after an engine's crop + resize.
 
-    Flips are not in a lane's crop box (use `.transform` flips, which map intrinsics
+    Flips are not in an engine's crop box (use `.transform` flips, which map intrinsics
     themselves).
 
     Args:
@@ -877,7 +877,7 @@ class FollowCrops:
     """The map stage that moves spatial targets with the image decoder's crops and flips.
 
     A transform chain that opens with sizing transforms crops, resizes and mirrors the images inside the decoder,
-    before the batch exists. This stage applies each sample's crop box and flip, as the lane reports them in
+    before the batch exists. This stage applies each sample's crop box and flip, as the engine reports them in
     `batch["crop"]` and `batch["flip"]`, to the batch's other spatial targets right after decoding: masks, depth and
     flow are resampled to the images' size (masks by nearest neighbour), and points, boxes and camera matrices are
     mapped. Image columns that are masks are sized by the decoder itself, by nearest neighbour; this stage checks
@@ -909,7 +909,7 @@ class FollowCrops:
             A new batch with the targets in the sized images' coordinates.
 
         Raises:
-            ValueError: The lane reported no crops (the dataset records no image sizes), or a mask image column
+            ValueError: The engine reported no crops (the dataset records no image sizes), or a mask image column
                 drew other crops than the images (the two are stored at different sizes).
         """
         from forebay.arrays import cuda_device, host_input, is_host, wrap_like

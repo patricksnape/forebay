@@ -65,7 +65,7 @@ impl JoinFeed {
     fn new(branches: usize) -> PyResult<Self> {
         if branches < 2 {
             return Err(PyValueError::new_err(
-                "JoinFeed: a join has at least two lanes",
+                "JoinFeed: a join has at least two engines",
             ));
         }
         Ok(JoinFeed {
@@ -78,7 +78,7 @@ impl JoinFeed {
 }
 
 fn mixed() -> String {
-    "join: a lane that reads clips and a lane that reads rows share one feed".into()
+    "join: an engine that reads clips and an engine that reads rows share one feed".into()
 }
 
 impl JoinFeed {
@@ -91,7 +91,7 @@ impl JoinFeed {
     }
 
     fn more(branches: usize) -> String {
-        format!("join: more lanes than the feed's {branches}")
+        format!("join: more engines than the feed's {branches}")
     }
 
     /// The next lane's tap. `check` is the lane's own feed: its first group must be the first lane's. The first
@@ -128,7 +128,7 @@ impl JoinFeed {
                     && f.selection.window == g.selection.window;
                 if !same {
                     return Err(other(format!(
-                        "join: a lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",
+                        "join: an engine plans step {} with rows {:?}, the first engine step {} with rows {:?}",
                         g.step,
                         g.selection.rows(),
                         f.step,
@@ -168,7 +168,7 @@ impl ClipJoining for JoinFeed {
                             .collect::<Vec<_>>()
                     };
                     return Err(format!(
-                        "join: a video lane plans step {} with rows {:?}, the first lane step {} with rows {:?}",
+                        "join: a video engine plans step {} with rows {:?}, the first engine step {} with rows {:?}",
                         g.step,
                         rows(&g.selection),
                         f.step,
@@ -189,7 +189,7 @@ pub(crate) fn shared<'a>(
 ) -> PyResult<Option<&'a JoinFeed>> {
     match feed {
         Some(_) if !report_failures => Err(PyValueError::new_err(
-            "a lane in a join (feed=) reports its failures (report_failures=True)",
+            "an engine in a join (feed=) reports its failures (report_failures=True)",
         )),
         Some(f) => Ok(Some(f.get())),
         None => Ok(None),
@@ -421,7 +421,7 @@ impl Join {
     fn new(lanes: Vec<Bound<'_, PyAny>>, names: Vec<String>, failed_step: &str) -> PyResult<Self> {
         if lanes.len() < 2 || lanes.len() != names.len() {
             return Err(PyValueError::new_err(
-                "Join: two or more lanes, each with a name",
+                "Join: two or more engines, each with a name",
             ));
         }
         let members = lanes
@@ -441,7 +441,7 @@ impl Join {
                     Ok(Member::Audio(a.clone().unbind()))
                 } else {
                     Err(PyValueError::new_err(
-                        "Join: an image, tensor, decode, box, video or audio lane opened with feed=",
+                        "Join: an image, tensor, decode, box, video or audio engine opened with feed=",
                     ))
                 }
             })
@@ -504,7 +504,7 @@ impl Join {
                     })
                     .collect();
                 drop(locked);
-                let closed = |kind: &str| format!("forebay: the {kind} lane is closed");
+                let closed = |kind: &str| format!("forebay: the {kind} engine is closed");
                 // (each decode lane's buffers, for the values its part hands to Python)
                 let pools: Vec<_> = guards
                     .iter()
@@ -581,8 +581,8 @@ impl Join {
                     Part::Video(b) => video_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Audio(b) => audio_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Decode(s) => {
-                        let lane = decoders.next().expect("one decode lane per decode part");
-                        let pool = pools.next().expect("one value pool per decode lane");
+                        let lane = decoders.next().expect("one decode engine per decode part");
+                        let pool = pools.next().expect("one value pool per decode engine");
                         lane.step_tuple(py, s, pool)?.into_any().unbind()
                     }
                 })

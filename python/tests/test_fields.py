@@ -273,7 +273,7 @@ def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> Non
         pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset(url), global_batch_size=16, seed=0),
                                  forebay.Fields("label"))
                 .tuned(tuning).to_numpy())
-        assert not [u for u in pipe.resources().uses if u.lane == "cache"]
+        assert not [u for u in pipe.resources().uses if u.engine == "cache"]
         it = iter(pipe)
         for _ in range(8):
             _, b = next(it)

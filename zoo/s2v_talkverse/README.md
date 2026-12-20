@@ -54,8 +54,8 @@ Hybrid decode (NVDEC + CPU decoders, the default on a GPU), primed, 40 batches p
 | 1 session + 8 CPU decoders | 5.18, 5.49, a failed clip in another run |
 | 1 session + 4 CPU decoders, 2 or 3 sessions, the default | out of VRAM (a failed clip, or the float copy fails) |
 
-Hybrid is no faster than CPU decode here and does not fit reliably: the NVDEC lane takes 7.0 GB of VRAM for these
-clips against 2.3 GB for the CPU lane, next to the consumer's 1.5 GB float clip.
+Hybrid is no faster than CPU decode here and does not fit reliably: the NVDEC engine takes 7.0 GB of VRAM for these
+clips against 2.3 GB for the CPU engine, next to the consumer's 1.5 GB float clip.
 
 Gaps:
 - FIXED: clip audio started at the drawn time, which falls between frames, so it was up to half a frame off the
@@ -74,9 +74,9 @@ Gaps:
 - OPEN (small): the resamplers differ near Nyquist: torchaudio's default kernel (6 zero crossings, cutoff 0.99)
   rolls off from about 6 kHz, forebay's (16 crossings) at 8 kHz.
 - FIXED: an NVDEC session that could not allocate its zero clip (a batch's size, 400 MB here), or a CPU decoder
-  that could not start, exited without a word: the lane ran on fewer decoders or stopped with "lane stopped". It
+  that could not start, exited without a word: the engine ran on fewer decoders or stopped with "engine stopped". It
   now stops with the reason ("NVDEC thread failed: allocating its 394 MiB zero clip ...").
-- OPEN: the NVDEC lane's VRAM for long high-resolution clips (+7.0 GB with one session, batch 1, vs +2.3 GB on
+- OPEN: the NVDEC engine's VRAM for long high-resolution clips (+7.0 GB with one session, batch 1, vs +2.3 GB on
   the CPU path): the default decode (hybrid, 3 sessions) does not fit an 8 GB GPU with these clips; use CPU decode
   or one session. A failed clip in a batch of 1 is delivered zeroed (counted in `failures`).
 - Data: the stand-in is encoded without AAC noise substitution, whose noise each decoder generates itself, and

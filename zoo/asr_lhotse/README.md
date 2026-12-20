@@ -7,7 +7,7 @@ drop_last False): batches of one bucket whose padded size (cuts x longest) reach
 forebay: `forebay.Plan(units=forebay.Spans(max_seconds=30), batching=forebay.Budget(seconds=200,
 buckets=Lhotse's bins, quadratic=..., padded=True), last=forebay.Last.PARTIAL)` with `forebay.Audio(rate=16000)`,
 Plan.global_batch_size = max cuts per batch. New: the planner's budget batching
-(forebay-plan budget.rs) and the audio lane's variable batch size (it already padded to the batch
+(forebay-plan budget.rs) and the audio engine's variable batch size (it already padded to the batch
 maximum).
 
 Check (`python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE`, train-clean-100, 28,539 utterances):
@@ -19,12 +19,12 @@ Check (`python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE`, train-clean-100, 28,5
 | batches per bucket (TV) | | 0.0035 / 0.0036 |
 | padded size max | 223 / 312 s (0.8% of batches over 200) | 200 / 200 s |
 | each utterance once per epoch | yes | yes |
-| lane == plan.view(); 2 ranks disjoint, covering the epoch | | yes |
+| engine == plan.view(); 2 ranks disjoint, covering the epoch | | yes |
 
 Gaps:
 - FIXED (gap A, audio): variable batch sizes by a cost budget: padded (Lhotse) or summed, per-bucket
   budgets, quadratic cost, epoch-end flush (kohya-style partial batches), per-rank batches,
-  deterministic resume (budget_cursor_at). Not yet on the image / video lanes (fixed B there).
+  deterministic resume (budget_cursor_at). Not yet on the image / video engines (fixed B there).
 - Difference by design: Lhotse can overshoot max_duration when a batch's last cut is its longest;
   forebay's budget is a hard ceiling (a fixed memory bound).
 - Different (equal statistics): Lhotse picks a random ready bucket from a 20k-cut buffer;
@@ -32,9 +32,9 @@ Gaps:
 
 Bench (`python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`): Lhotse's own stack
 (prepare_librispeech, DynamicBucketingSampler, collate_audio in a DataLoader) vs forebay.
-- FIXED (found by the bench): the audio lane staged every batch as B x max_seconds (256 x 30 s =
+- FIXED (found by the bench): the audio engine staged every batch as B x max_seconds (256 x 30 s =
   491 MB pinned per region, the device pool likewise): +3.0 GB RAM, +0.9 GB VRAM, 1.7 s to the first
   batch. Clips are now packed by their planned lengths and a budget sizes the staging (200 s: 13 MB):
   +0.4 GB / +0.0 GB / 0.17 s, and 1,713 -> 2,393 /s.
-- forebay.tune sweeps the audio lane's decode threads.
+- forebay.tune sweeps the audio engine's decode threads.
 

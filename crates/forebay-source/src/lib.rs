@@ -57,7 +57,7 @@ impl std::fmt::Display for Error {
                 "{what}: every example of step {step} failed, so none can replace them (a failed example is \
                  replaced, whole, by another example of its batch); \
                  to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step with its failed examples \
-                 zeroed; the step's items: pipe.plan_view(steps=1, start={step})"
+                 zeroed; the step's items: pipe.view(steps=1, start={step})"
             ),
             Error::FailedStep(s) => {
                 write!(f, "failed_step={s:?}: expected \"raise\" or \"deliver\"")

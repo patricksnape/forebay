@@ -117,7 +117,7 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_
 
 @triton.jit
 def _fwd_rows(f, px, py):
-    """The forward maps f (float32 [3, 3] per lane) of points, in torch's float32 operation order."""
+    """The forward maps f (float32 [3, 3] per engine) of points, in torch's float32 operation order."""
     ox = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(f + 0), px), libdevice.mul_rn(tl.load(f + 1), py)),
                           tl.load(f + 2))
     oy = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(f + 3), px), libdevice.mul_rn(tl.load(f + 4), py)),

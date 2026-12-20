@@ -2,7 +2,7 @@
 train-clean-100 (28,539 utterances), with Lhotse's own duration bins in both. Per epoch: every
 batch within the padded budget (clips x longest <= max_duration), each utterance once, batch count,
 batch size distribution, padding overhead, batches per bucket; with and without quadratic_duration;
-the lane delivers exactly the planned batches; ranks get their own batches.
+the engine delivers exactly the planned batches; ranks get their own batches.
 python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE"""
 import os
 import sys
@@ -90,7 +90,7 @@ for k, (_, b) in enumerate(it):
     if k == 5:
         break
 it.close()
-r.check("lane batches == plan.view() (variable sizes)", bool(ok))
+r.check("engine batches == plan.view() (variable sizes)", bool(ok))
 r0 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=0))
 r1 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=1))
 both = np.concatenate([np.concatenate([np.asarray(b) for b in r0]), np.concatenate([np.asarray(b) for b in r1])])

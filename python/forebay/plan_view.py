@@ -8,7 +8,7 @@
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
     plan.view(shuffle=forebay.Runs(64)).summary()      # compare another plan
 
-Columns by pipeline (view.kind, a forebay.options.Lane):
+Columns by pipeline (view.kind, a forebay.options.ViewKind):
 - IMAGE. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
   rows (rows read: clip frames), label, bytes, copy (window plans: which use of the row this epoch).
   steps: step, merge_group (first step of the merge group its reads go out with), samples, reads,
@@ -21,11 +21,11 @@ Columns by pipeline (view.kind, a forebay.options.Lane):
   pool_hit).
 - TENSOR. samples: step, slot, position, epoch, row, label (the dataset's `label` column, -1
   without one), bytes, ok (every tensor has the configured size). steps: step, samples, reads,
-  bytes, gets (one per part_size segment of each tensor: the lane streams tensors one by one),
+  bytes, gets (one per part_size segment of each tensor: the engine streams tensors one by one),
   fetched.
 - VIDEO. samples: step, slot, position, epoch, unit, row (video), copy, bucket, lo / hi (the
   unit's span, s), draw (clip draw in [0, 1)), duration / width / height (the video's), and with
-  resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames the lane decodes:
+  resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames the engine decodes:
   exact where decoded_exact, from the clip's media; else scaled by the sampled share),
   decoded_upper (every packet of the clip's GOP groups), gets, bytes, aligned (keyframe start),
   short. steps: step, bucket, samples, decoded, decoded_px, gets,
@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 import numpy as np
 
 from forebay._typing import F64, JSON, NDArray
-from forebay.options import Lane, ShuffleSpec
+from forebay.options import ViewKind, ShuffleSpec
 
 if TYPE_CHECKING:
     import pandas as pd  # (not imported at run time: to_pandas imports it)
@@ -122,7 +122,7 @@ class PlanView:
     ```
 
     `samples` has one entry per planned sample and `steps` one per step. [Querying the
-    plan](../guides/plan-view.md#the-columns-of-each-lane) lists the columns, which depend on the kind of data.
+    plan](../guides/plan-view.md#the-columns-of-each-engine) lists the columns, which depend on the kind of data.
 
     Args:
         samples: The columns of the samples table.
@@ -140,12 +140,12 @@ class PlanView:
 
     def __init__(self, samples: Mapping[str, Sequence[Any] | NDArray], steps: Mapping[str, Sequence[Any] | NDArray], *,
                  dataset_dir: str, batch: int, shuffle: ShuffleSpec, epoch_samples: int,
-                 ceiling: Ceiling | None = None, kind: Lane = Lane.IMAGE, resolved: bool = True) -> None:
+                 ceiling: Ceiling | None = None, kind: ViewKind = ViewKind.IMAGE, resolved: bool = True) -> None:
         self.samples: dict[str, NDArray] = {k: np.asarray(v) for k, v in samples.items()}
         self.steps: dict[str, NDArray] = {k: np.asarray(v) for k, v in steps.items()}
         self.names: dict[str, Sequence[int | str]] = {}
         self.dataset_dir, self.batch, self.shuffle = dataset_dir, batch, shuffle
-        self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
+        self.kind, self.resolved = ViewKind.of(kind, "PlanView(kind=)"), resolved
         self.epoch_samples = epoch_samples
         self.ceiling = ceiling
         #: The plan's intended uses per label (`Plan.view` sets it), for `labels_missing`.
@@ -263,14 +263,14 @@ class PlanView:
         if "bucket" in st and n:
             b, c = np.unique(st["bucket"], return_counts=True)
             out["batches_per_bucket"] = {int(k): int(v) for k, v in zip(b, c)}
-        if self.kind is Lane.AUDIO and n:
+        if self.kind is ViewKind.AUDIO and n:
             d = sm["duration"][~np.isnan(sm["duration"])]
             if len(d):
                 out["duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
             total = float(st["samples"] @ st["batch_seconds"])
             out.update(audio_seconds=float(st["audio_seconds"].sum()),
                        padded_fraction=float(st["padded_seconds"].sum()) / max(total, 1e-9))
-        if self.kind is Lane.VIDEO and n:
+        if self.kind is ViewKind.VIDEO and n:
             d = sm["duration"][~np.isnan(sm["duration"])]
             if len(d):
                 out["video_duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
@@ -281,9 +281,9 @@ class PlanView:
                            short_fraction=float(sm["short"][ok].mean()) if ok.any() else 0.0,
                            decoded_per_shown=float(sm["decoded"][ok].sum() / max(sm["frames"][ok].sum(), 1)),
                            decoded_px_per_step=float(st["decoded_px"].mean()))
-        if "bytes" in sm and n and (self.kind is not Lane.VIDEO or self.resolved):
+        if "bytes" in sm and n and (self.kind is not ViewKind.VIDEO or self.resolved):
             out["bytes_per_sample"] = {q: float(np.percentile(sm["bytes"], q)) for q in (5, 50, 95)}
-        if "gets" in st and (self.kind is not Lane.VIDEO or self.resolved):
+        if "gets" in st and (self.kind is not ViewKind.VIDEO or self.resolved):
             gets, fetched = float(st["gets"].sum()), float(st["fetched"].sum())
             out.update(gets_per_step=gets / max(steps, 1), gets_per_sample=gets / max(n, 1),
                        mb_per_get=fetched / max(gets, 1) / 1e6,
@@ -344,24 +344,24 @@ class PlanView:
         st = self.steps
         nvdec_src: str | None = None
         io = st["gets"] / conc * lat + st["fetched"] / bw * 1e3
-        if self.kind is Lane.VIDEO and not self.resolved and decode_ms_per_sample is None:
+        if self.kind is ViewKind.VIDEO and not self.resolved and decode_ms_per_sample is None:
             raise ValueError("video estimates need plan_view(resolve=True) (requests and decode work)")
         if decode_ms_per_sample is not None:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
             if "chunks" in st and "pool_hits" in st:  # patches: decompression scales with chunks
                 dec = dec * (st["chunks"] - st["pool_hits"]) / np.maximum(st["chunks"], 1)
-            elif "pool_hits" in st and self.kind is Lane.IMAGE:  # images: hits are not decoded
+            elif "pool_hits" in st and self.kind is ViewKind.IMAGE:  # images: hits are not decoded
                 dec = dec * (st["samples"] - st["pool_hits"]) / np.maximum(st["samples"], 1)
-        elif self.kind is Lane.VIDEO:
+        elif self.kind is ViewKind.VIDEO:
             pp, ref_px, fps, nvdec_src = _nvdec()
             dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + ref_px) * fps) * 1e3
-        elif self.kind is Lane.AUDIO and decode_ms_per_audio_second is not None:
+        elif self.kind is ViewKind.AUDIO and decode_ms_per_audio_second is not None:
             # Whole files of the decoded-pool misses (the lane decodes a file whole, then cuts).
             secs = st["decoded_seconds"] if "decoded_seconds" in st else st["audio_seconds"]
             dec = secs * decode_ms_per_audio_second / decode_threads
         else:
             dec = np.zeros_like(io)
-        if self.kind is Lane.TENSOR:
+        if self.kind is ViewKind.TENSOR:
             h2d = st["bytes"] / ((h2d_gbps or _h2d_gbps()) * 1e9) * 1e3
         else:
             h2d = np.zeros_like(io)
@@ -381,7 +381,7 @@ class PlanView:
             "samples_per_s": stages[binding],
             "stage_samples_per_s": stages,
             "binding": binding,
-            "model": {"nvdec": nvdec_src if self.kind is Lane.VIDEO and decode_ms_per_sample is None else None,
+            "model": {"nvdec": nvdec_src if self.kind is ViewKind.VIDEO and decode_ms_per_sample is None else None,
                       "latency_ms": lat, "bandwidth_gbps": bw / 1e9, "concurrency": conc,
                       "decode_ms_per_sample": decode_ms_per_sample, "decode_threads": decode_threads,
                       "step_ms": train},

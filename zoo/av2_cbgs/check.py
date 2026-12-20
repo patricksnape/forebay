@@ -1,6 +1,6 @@
 """Driving (Argoverse 2 Sensor val, mmdet3d CBGS): forebay Balance(multi=forebay.Multi.SUM) vs CBGSDataset
 (ported): expected uses per sample, epoch length, per-class occurrence share, with uses measured
-over 40 epochs (forebay plan) vs 40 CBGS draws; 7 ring cameras as 7 image lanes == the files
+over 40 epochs (forebay plan) vs 40 CBGS draws; 7 ring cameras as 7 image engines == the files
 (PIL resize) per row; previous-sweep rows within the log, padded at log starts.
 python zoo/av2_cbgs/check.py DATA_DIR (from prepare.py)"""
 import json
@@ -91,7 +91,7 @@ for k, (_, b) in enumerate(it):
     if k == 10:
         break
 it.close()
-r.check("7 ring cameras (7 image lanes) == the files at the row (PIL bilinear), mean abs uint8", np.mean(diffs) < 3,
+r.check("7 ring cameras (7 image engines) == the files at the row (PIL bilinear), mean abs uint8", np.mean(diffs) < 3,
         mean=float(np.mean(diffs)), worst=float(max(diffs)))
 r.check("previous sweeps: rows of the same log, the current last, padded at log starts", bool(sweeps_ok),
         samples_padded=padded)

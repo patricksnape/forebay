@@ -2,7 +2,7 @@
 
 The best values depend on the machine (cores, cache sizes, memory and PCIe bandwidth, NIC, store latency), so
 they are runtime settings of a `Tuning`, grouped in sections, and never compiled in. Options that change the
-batches (sizes, crops, codecs) stay on the lanes.
+batches (sizes, crops, codecs) stay on the engines.
 
     t = forebay.Tuning(loader=forebay.tuning.Loader(threads=8))   # by hand
     rep = forebay.tune(pipe)                                      # measured on this machine, on this pipeline
@@ -39,10 +39,10 @@ class Loader:
     """Set the number of threads and how many batches are prepared ahead.
 
     Args:
-        threads: The decode threads of each lane. The default is this process's share of the machine's cores.
+        threads: The decode threads of each engine. The default is this process's share of the machine's cores.
         lookahead: How many batches ahead to start reading (default 4). More hides slow or uneven reads, and uses more
-            memory. The video lane keeps at least 16 clips in flight, or 32 with hybrid decoding.
-        max_batches_out: How many finished batches each lane may hold (default 4). Lower it to save memory when
+            memory. The video engine keeps at least 16 clips in flight, or 32 with hybrid decoding.
+        max_batches_out: How many finished batches each engine may hold (default 4). Lower it to save memory when
             batches are large. If your loop keeps more batches than this, for example to accumulate gradients,
             forebay allocates more instead of waiting.
         prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop on helper threads.
@@ -81,7 +81,7 @@ class IO:
             the bytes between them. The default is 16 for local files and 256 for remote stores, where each request
             costs a round trip. Raise it for hard disks and network filesystems, where a seek costs more than
             reading the gap.
-        read_arena_mb: The host memory that each lane reads into, in MiB, allocated when the lane starts. By default
+        read_arena_mb: The host memory that each engine reads into, in MiB, allocated when the engine starts. By default
             it is sized from the batches in flight for local images and audio (32 to 256), and is 256 otherwise, or
             512 for `.python`. Window plans need at least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller
             value raises.
@@ -110,7 +110,7 @@ class IO:
 
 @dataclass(frozen=True)
 class Image:
-    """Tune the image lane.
+    """Tune the image engine.
 
     Args:
         staging_mb: The pinned staging memory per batch buffer, in MiB. The default, 0, sizes it to the output
@@ -144,10 +144,10 @@ class Image:
 
 @dataclass(frozen=True)
 class Video:
-    """Tune the video lane.
+    """Tune the video engine.
 
     Args:
-        sessions: The NVDEC decoder sessions per lane. The default is one per NVDEC engine of the GPU, and at least
+        sessions: The NVDEC decoder sessions per engine. The default is one per NVDEC engine of the GPU, and at least
             3 (`forebay.capabilities.nvdec_engines`: 5 on an A100, 7 on an H100). Each session holds device memory of
             its own, including a zero-filled buffer of one clip's output and its decoder's frames, so long
             high-resolution clips may need fewer sessions on a small GPU.
@@ -173,7 +173,7 @@ class Video:
 
 @dataclass(frozen=True)
 class Tensor:
-    """Tune how the tensor lane streams large tensors through staging memory.
+    """Tune how the tensor engine streams large tensors through staging memory.
 
     Args:
         chunk_mb: The size of each streamed chunk, in MiB (default 1).
@@ -220,16 +220,16 @@ class Stages:
 
 @dataclass(frozen=True)
 class Python:
-    """Tune the lanes that run on Python-managed threads: `.python`, `.lane` and `.windows`.
+    """Tune the engines that run on Python-managed threads: `forebay.Python`, decoders and Zarr windows.
 
     Args:
         threads: The threads that call your function, run the decoder or cut the windows (default 8).
         lookahead: How many steps ahead to plan (default 4).
-        steps_in_flight: How many steps to read at once (default 2; `.python` and `.lane`: the window lane reads
-            `lookahead` steps at once).
-        pinned_mb: A decode lane on a GPU: the pinned host memory, in MiB, that it decodes the outputs into and
+        steps_in_flight: How many steps to read at once (default 2; `forebay.Python` and decoders: the window engine
+            reads `lookahead` steps at once).
+        pinned_mb: A decode engine on a GPU: the pinned host memory, in MiB, that it decodes the outputs into and
             uploads them from, ahead of the loop. The default sizes it to the steps
-            the lane holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so far (the first
+            the engine holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so far (the first
             step goes through pageable memory). Past it, a step's outputs go to pageable memory and are copied once
             more on upload; a decode never waits for it.
     """
@@ -287,12 +287,12 @@ class Tuning:
     Args:
         loader: Threads and prefetching. See [`Loader`][forebay.tuning.Loader].
         io: Reads and the local cache. See [`IO`][forebay.tuning.IO].
-        image: The image lane. See [`Image`][forebay.tuning.Image].
-        video: The video lane. See [`Video`][forebay.tuning.Video].
-        tensor: The tensor lane. See [`Tensor`][forebay.tuning.Tensor].
+        image: The image engine. See [`Image`][forebay.tuning.Image].
+        video: The video engine. See [`Video`][forebay.tuning.Video].
+        tensor: The tensor engine. See [`Tensor`][forebay.tuning.Tensor].
         pools: Decoded data kept in host memory. See [`Pools`][forebay.tuning.Pools].
         stages: Transforms on the CPU. See [`Stages`][forebay.tuning.Stages].
-        python: The `.python`, `.lane` and `.windows` lanes. See [`Python`][forebay.tuning.Python].
+        python: `forebay.Python`, decoders and Zarr windows. See [`Python`][forebay.tuning.Python].
         text: One [`Text`][forebay.tuning.Text] per tokenizing `forebay.Text` source, by the key of its tokens."""
 
     loader: Loader = field(default_factory=Loader)
@@ -356,21 +356,21 @@ class Tuning:
                 "_max_batches_out": 4 if lo.max_batches_out is None else lo.max_batches_out,
                 "_io_limit": 16 if self.io.io_limit is None else self.io.io_limit}
 
-    def lane_kw(self, lane: str) -> dict[str, int]:
-        """Return the lane arguments that live outside the IO tuning dict: decoded and GPU pools.
+    def _engine_kw(self, engine: str) -> dict[str, int]:
+        """Return the engine arguments that live outside the IO tuning dict: decoded and GPU pools.
 
         Args:
-            lane: `"audio"`, `"patches"`, `"video"` or `"image"`; other lanes get none."""
-        if lane in ("audio", "patches") and self.pools.decoded_pool_mb is not None:
+            engine: `"audio"`, `"patches"`, `"video"` or `"image"`; other engines get none."""
+        if engine in ("audio", "patches") and self.pools.decoded_pool_mb is not None:
             return {"decoded_pool_mb": int(self.pools.decoded_pool_mb)}
-        if lane == "video" and self.video.gpu_pool_mb is not None:
+        if engine == "video" and self.video.gpu_pool_mb is not None:
             return {"gpu_pool_mb": int(self.video.gpu_pool_mb)}
-        if lane == "image" and self.image.gpu_pool_mb is not None:
+        if engine == "image" and self.image.gpu_pool_mb is not None:
             return {"gpu_pool_mb": int(self.image.gpu_pool_mb)}
         return {}
 
     def as_kw(self) -> dict[str, int | bool | str]:
-        """Return the lanes' `tuning` argument: the IO knobs under the lanes' names, sizes in bytes."""
+        """Return the engines' `tuning` argument: the IO knobs under the engines' names, sizes in bytes."""
         def b(v: float | None) -> int | None:
             return None if v is None else int(v * _MB)
 
@@ -525,7 +525,7 @@ def _lanes(pipe: "Pipeline") -> set[str]:
 
 
 def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
-    """Return the knobs worth sweeping for `pipe`'s lanes and source, in sweep order.
+    """Return the knobs worth sweeping for `pipe`'s engines and source, in sweep order.
 
     Args:
         pipe: The pipeline to tune.

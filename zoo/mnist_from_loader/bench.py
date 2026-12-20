@@ -1,6 +1,6 @@
 """Throughput, MNIST training batches (B 64, the example's): PyTorch's example loader (torchvision's MNIST,
 ToTensor + Normalize, in a DataLoader at its best num_workers, pinned and copied to the GPU) vs forebay on the
-dataset from_loader wrote (PNG, read by the image lane, normalised on the GPU). Both deliver float32
+dataset from_loader wrote (PNG, read by the image engine, normalised on the GPU). Both deliver float32
 [64, 1, 28, 28] and the labels on the GPU.
 python zoo/mnist_from_loader/bench.py MNIST_ROOT OUT  (OUT: from_loader's dataset, written by check.py)"""
 import os

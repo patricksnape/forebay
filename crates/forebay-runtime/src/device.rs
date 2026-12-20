@@ -256,7 +256,7 @@ impl BufferPool {
         let mut waiting = None;
         loop {
             if p.closed.load(Ordering::Relaxed) {
-                return Err(Error::Other("lane closed".into()));
+                return Err(Error::Other("engine closed".into()));
             }
             if !g.0.is_empty() {
                 // A buffer the consumer is done with on the GPU already (its release event complete),
@@ -870,7 +870,7 @@ impl HostFree {
                 return Ok(r);
             }
             if p.stop.load(Ordering::Relaxed) {
-                return Err(Error::Other("lane stopped".into()));
+                return Err(Error::Other("engine stopped".into()));
             }
             if p.waiting.now() && p.out.load(Ordering::SeqCst) >= p.alive.load(Ordering::SeqCst) {
                 p.alive.fetch_add(1, Ordering::SeqCst);
@@ -883,7 +883,7 @@ impl HostFree {
                 Ok(r) => return Ok(r),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("lane stopped".into()));
+                    return Err(Error::Other("engine stopped".into()));
                 }
             }
         }

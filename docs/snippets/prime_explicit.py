@@ -30,6 +30,6 @@ print(report.rows, "rows;", report.out_bytes // 1024, "KiB written")
 det = forebay.Pipeline(
     forebay.Plan(src, global_batch_size=64), forebay.Image()
 ).transform(forebay.Resize(256), forebay.CenterCrop(224))
-specs, lane, notes = forebay.priming.plan_prime(det, codec=forebay.Codec.JPEG)
+specs, engine, notes = forebay.priming.plan_prime(det, codec=forebay.Codec.JPEG)
 print(notes)
 print(specs["image"].geometry)

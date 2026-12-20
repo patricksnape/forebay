@@ -1,6 +1,6 @@
 """The names of the entries that forebay writes into batches.
 
-Every batch has the entries in [`Meta`][forebay.keys.Meta], and each lane adds its own, such as those in
+Every batch has the entries in [`Meta`][forebay.keys.Meta], and each engine adds its own, such as those in
 [`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and `batch[forebay.keys.Meta.ROW]`
 are the same.
 
@@ -14,7 +14,7 @@ crop = batch[forebay.keys.meta_of("rgb", forebay.keys.ImageKey.CROP)]  # batch["
 
 A derived name that is also a column of the dataset raises when the pipeline is made, naming both.
 
-Your own columns and stages cannot use a name that the pipeline's lanes write. A `.map` function must keep these
+Your own columns and stages cannot use a name that the pipeline's engines write. A `.map` function must keep these
 entries as they are. """
 
 from __future__ import annotations
@@ -40,13 +40,13 @@ class Meta(StrEnum):
     FAILURES = "failures"
     """Samples of the batch that failed to read or decode and were replaced (a count)."""
     SKIPPED = "skipped"
-    """Samples the lane skipped (a count)."""
+    """Samples the engine skipped (a count)."""
     STEP = "step"
     """The step a sample belongs to (`Pipeline.item_at`)."""
 
 
 class ImageKey(StrEnum):
-    """The image lane's keys."""
+    """The image engine's keys."""
 
     LABEL = "label"
     """Each sample's label: the dataset's `label` column (patches: the label volume)."""
@@ -63,7 +63,7 @@ class ImageKey(StrEnum):
 
 
 class VideoKey(StrEnum):
-    """The video lane's keys."""
+    """The video engine's keys."""
 
     VIDEO = "video"
     """The clips' frames (one video column; with several, each camera's column)."""
@@ -88,7 +88,7 @@ class VideoKey(StrEnum):
 
 
 class AudioKey(StrEnum):
-    """The audio lane's keys."""
+    """The audio engine's keys."""
 
     AUDIO = "audio"
     """The clips' samples."""
@@ -101,7 +101,7 @@ class AudioKey(StrEnum):
 
 
 class PatchKey(StrEnum):
-    """The patch lane's keys."""
+    """The patch engine's keys."""
 
     IMAGE = "image"
     """The patches' image volumes."""
@@ -118,7 +118,7 @@ class PatchKey(StrEnum):
 
 
 class TokenKey(StrEnum):
-    """The token lane's keys."""
+    """The token engine's keys."""
 
     TOKENS = "tokens"
     """The windows' ids."""

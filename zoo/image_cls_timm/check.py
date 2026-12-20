@@ -1,5 +1,5 @@
 """Image classification (timm ImageNet recipe): timm create_transform(rand-m9-mstd0.5-inc1,
-re_prob 0.25 pixel) + Mixup(0.8, 1.0) vs forebay image lane + augment(RandAugment, Normalize,
+re_prob 0.25 pixel) + Mixup(0.8, 1.0) vs forebay image engine + augment(RandAugment, Normalize,
 RandomErasing) + mixup. Distributions of every random decision vs timm's own recorded ones (op
 choice, applied rate, magnitudes, erasing rate / area, mixup lambdas, CutMix share), and the
 pixels: forebay's output == timm's PIL ops applied to forebay's own crop with forebay's draws.
@@ -129,7 +129,7 @@ it.close()
 r.check("delivered soft targets [B, 1000] sum to 1", tuple(mb["target"].shape) == (64, 1000)
         and bool(torch.allclose(mb["target"].sum(1), torch.ones(64, device="cuda"), atol=1e-5)))
 r.gap("timm picks bilinear or bicubic per geometric RandAugment op at random; forebay bilinear")
-r.gap("RandomResizedCrop: timm resizes with PIL bicubic (antialiased) on the decoded image; forebay's lane "
+r.gap("RandomResizedCrop: timm resizes with PIL bicubic (antialiased) on the decoded image; forebay's engine "
       "decodes at a reduced DCT scale and resizes on the GPU (equal distribution of crops, not equal pixels)")
 r.gap("Pillow >= 10 rejects PosterizeIncreasing at m10 (0 bits): timm raises; forebay gives black")
 r.done()

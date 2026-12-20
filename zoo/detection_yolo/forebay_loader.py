@@ -1,7 +1,7 @@
 """YOLO's training input (ultralytics Mosaic + RandomPerspective), loaded with
 forebay.
 
-The image lane resizes each image with its long side at 640 and places it at the
+The image engine resizes each image with its long side at 640 and places it at the
 top left, as ultralytics' load_image does. A map stage attaches each image's
 boxes, scaled to the resized image, and declares them the image's boxes (their
 classes a companion). `.mosaic` finds them by role, then does Mosaic and

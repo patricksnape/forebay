@@ -121,7 +121,7 @@ nav:
       - Transforms: guides/augment.md
       - Custom kernels and .map: guides/kernels.md
       - Bring your own loader: guides/custom-loaders.md
-      - Custom formats: guides/extension-lanes.md
+      - Custom formats: guides/custom-formats.md
       - Raw pointers and streams: guides/dlpack.md
       - Multi-GPU: guides/multi-gpu.md
       - Training frameworks: guides/trainers.md

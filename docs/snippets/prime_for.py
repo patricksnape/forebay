@@ -12,7 +12,9 @@ pipe = (
 
 # plan_prime shows what prime_for would do, without IO and without writing
 # anything.
-specs, lane, notes = forebay.priming.plan_prime(pipe, codec=forebay.Codec.JPEG)
+specs, engine, notes = forebay.priming.plan_prime(
+    pipe, codec=forebay.Codec.JPEG
+)
 print(notes)
 
 # prime_for writes the rows in the pipeline's epoch-0 read order and the images

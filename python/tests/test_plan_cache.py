@@ -249,7 +249,7 @@ def test_resources_model_the_cache(remote, tmp_path):
     half = rep.epoch_bytes / 2 / 2**20
     rep = pipe(forebay.Tuning(io=forebay.tuning.IO(cache_mb=half, cache_dir=str(tmp_path)))).resources()
     assert rep.cache is not None and not rep.cache.suggested and 0.4 < rep.cache.share < 0.6
-    assert any(u.lane == "cache" and u.place is forebay.resources.Place.DISK for u in rep.uses)
+    assert any(u.engine == "cache" and u.place is forebay.resources.Place.DISK for u in rep.uses)
     from forebay.tuning import _cache_notes
 
     assert _cache_notes(pipe(forebay.Tuning()), forebay.Tuning())

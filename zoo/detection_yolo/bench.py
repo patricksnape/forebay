@@ -1,7 +1,7 @@
 """Throughput, YOLO training input (LVIS val2017 images, imgsz 640, B 16): ultralytics' own
 YOLODataset + InfiniteDataLoader (build_yolo_dataset / build_dataloader with its default training
 hyperparameters: Mosaic 1.0, RandomPerspective translate 0.1 scale 0.5, RandomHSV, fliplr 0.5; best
-num_workers) on prepare.py's layout of the same JPEGs, vs forebay (the image lane's long-side-640
+num_workers) on prepare.py's layout of the same JPEGs, vs forebay (the image engine's long-side-640
 resize, a box map, .mosaic: Mosaic + RandomPerspective + RandomHSV + flip in one kernel). Both
 deliver uint8 [16, 3, 640, 640] on the GPU with per-image boxes.
 python zoo/detection_yolo/bench.py LVIS_INDEX LVIS_V1_VAL_JSON YOLO_DIR (from prepare.py)"""
@@ -60,7 +60,7 @@ if __name__ == "__main__":
     bx.src = forebay.source_rows(bk)
     bk = bk.mosaic(forebay.Mosaic(imgsz=S))
     _bench.compare("detection_yolo", {f"ultralytics YOLODataset (workers {w})": lambda: canonical(w),
-                                      "forebay (image lane + mosaic kernel)": forebay_run(fbp),
+                                      "forebay (image engine + mosaic kernel)": forebay_run(fbp),
                                       "forebay primed + tuned": forebay_run(bk)}, batches=60, warm=6)
     _bench.profile("detection_yolo", "forebay", fbp)
     _bench.profile("detection_yolo", "forebay primed", bk)

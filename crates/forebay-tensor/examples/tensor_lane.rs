@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = t.elapsed().as_secs_f64();
     lane.finish()?;
     println!(
-        "tensor lane: {:.0} items/s, {:.2} us/item",
+        "tensor engine: {:.0} items/s, {:.2} us/item",
         k as f64 / s,
         s * 1e6 / k as f64
     );

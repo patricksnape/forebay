@@ -102,7 +102,7 @@ def test_structured_specs_not_strings_or_tuples():
 
     _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "forebay.options.AttrKind.NUMERIC")
     _rejects(lambda: PlanView({}, {}, dataset_dir="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
-             "forebay.options.Lane.VIDEO")
+             "forebay.options.ViewKind.VIDEO")
     _rejects(lambda: fb.writer.Video(preset="slow"), "forebay.options.X264Preset.SLOW")
     _rejects(lambda: fb.writer.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
     _rejects(lambda: fb.kernel.Kernel("m:f", {}, (), name="warp_{src}"), "forebay.kernel.Name")

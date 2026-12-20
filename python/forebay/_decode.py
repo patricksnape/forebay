@@ -1,8 +1,7 @@
-"""Decoders on the CPU: `forebay.Decoder` and the decode lane that runs one.
+"""Decoders on the CPU: `forebay.Decoder` and the decode engine that runs one.
 
-A decoder is Rust code linked into forebay's build and registered by name (see the guide "Writing a lane for a new
-data type"). The engine plans the steps, reads each row's bytes of the decoder's column, runs the decoder on its
-threads, replaces a failed example with another of its batch, and delivers the outputs the decoder declares. The
+A decoder is Rust code linked into forebay's build and registered by name (see the guide "Custom formats"). The
+engine plans the steps, reads each row's bytes of the decoder's column, runs the decoder on its threads, replaces a failed example with another of its batch, and delivers the outputs the decoder declares. The
 interface is unstable until forebay 0.1.
 """
 from __future__ import annotations
@@ -53,7 +52,7 @@ class Decoder:
 
     Unstable until forebay 0.1. A decoder turns each row's bytes of one blob column into the outputs it declares, on
     the engine's threads. The decoders are Rust code linked into forebay's build, listed by
-    `forebay.Decoder.available()`; the guide [Custom formats](../guides/extension-lanes.md) shows how to add one. A
+    `forebay.Decoder.available()`; the guide [Custom formats](../guides/custom-formats.md) shows how to add one. A
     decoder also reads its column's [`Kind`][forebay.kinds.Kind] from the dataset's manifest.
 
     ```python
@@ -100,22 +99,22 @@ class Decoder:
 
 @dataclass(frozen=True)
 class Decoded:
-    """The function of a pipeline whose lane is a decoder (`Tensor(decoder=)`): the engine decodes, so it is never called."""
+    """The function of a pipeline whose engine is a decoder (`Tensor(decoder=)`): the engine decodes, so it is never called."""
 
     decoder: Decoder
     #: The decoder's column's kind in the pipeline's dataset (None without one).
     kind: Kind | None = None
 
     def __call__(self, sample: dict[str, Any]) -> dict[str, Any]:
-        """Raise: a decode lane runs in the engine.
+        """Raise: a decoder runs in the engine.
 
         Args:
             sample: The sample."""
-        raise RuntimeError("forebay: a decode lane runs in the engine; it calls no Python per sample")
+        raise RuntimeError("forebay: a decoder runs in the engine; it calls no Python per sample")
 
     def label(self) -> str:
-        """How the pipeline's repr names the lane."""
-        return f"lane({self.decoder.name!r}, {self.decoder.column!r})"
+        """How the pipeline's repr names the engine."""
+        return f"decoder({self.decoder.name!r}, {self.decoder.column!r})"
 
     def keys(self) -> dict[str, str]:
         """Every batch key the decoder's outputs write, with what writes it."""
@@ -162,19 +161,19 @@ def declarations(outputs: Sequence[DecoderOutput]) -> dict[str, Output]:
 RAW_BYTES = "raw_bytes"
 
 
-def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
-    """Open a pipeline's decode lane, and the function that turns its `next()` into a step's batch.
+def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
+    """Open a pipeline's decode engine, and the function that turns its `next()` into a step's batch.
 
-    The lane decodes the pipeline's decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch holds
+    The engine decodes the pipeline's decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch holds
     the samples' bytes as a list.
 
     Args:
-        pipe: A pipeline with a decode lane, or with one raw byte column and no other lane.
-        lanes: Receives the lane, so the caller can close it.
-        feed: A native join's `JoinFeed`: the lane takes its groups from it and reports its failures to the join.
+        pipe: A pipeline with a decode engine, or with one raw byte column and no other engine.
+        engines: Receives the engine, so the caller can close it.
+        feed: A native join's `JoinFeed`: the engine takes its groups from it and reports its failures to the join.
 
     Returns:
-        The lane, and the function of its `next()` that returns `(step, batch)`.
+        The engine, and the function of its `next()` that returns `(step, batch)`.
     """
     from forebay import _forebay, _resolve_fields
     from forebay.python_stage import knobs, pinned_bytes
@@ -184,7 +183,7 @@ def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[A
         assert isinstance(spec.fn, Decoded)
         name, column, options, raw = spec.fn.decoder.name, spec.fn.decoder.column, dict(spec.fn.decoder.options), False
     else:
-        assert len(pipe._bytes) == 1, "a decode lane per raw byte column"
+        assert len(pipe._bytes) == 1, "a decode engine per raw byte column"
         name, column, options, raw = RAW_BYTES, pipe._bytes[0], {}, True
     p = pipe.plan
     threads, lookahead, steps_in_flight = knobs(pipe)
@@ -197,7 +196,7 @@ def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[A
                               report_failures=feed is not None, feed=feed)
     kw.update(pipe._spec_kw())
     lane = _forebay.DecodeLane(name, column, p.dataset._root, p.local_batch_size, options, **kw)
-    lanes.append(lane)
+    engines.append(lane)
     fields = _resolve_fields(pipe) if pipe._fields else None
     lib = pipe._lib
 
@@ -232,17 +231,17 @@ def decode_lane(pipe: Pipeline, lanes: list[_Lane], feed: Any = None) -> tuple[A
     return lane, batch_of
 
 
-def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
-    """Run a pipeline whose lane is a decoder, or one raw byte column: the engine plans, reads and decodes each step.
+def iter_decoded(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
+    """Run a pipeline whose engine is a decoder, or one raw byte column: the engine plans, reads and decodes each step.
 
     Args:
-        pipe: A pipeline with a decode lane, or one raw byte column.
-        lanes: Receives the decode lane, so the caller can close it.
+        pipe: A pipeline with a decode engine, or one raw byte column.
+        engines: Receives the decode engine, so the caller can close it.
 
     Yields:
         `(step, batch)` in plan order.
     """
-    lane, batch_of = decode_lane(pipe, lanes)
+    lane, batch_of = decode_lane(pipe, engines)
     while True:
         step, b = _trace.next_batch(lane, batch_of)
         pipe._propose(step + 1)

@@ -138,7 +138,7 @@ def test_close_signals_before_it_waits_for_the_lane(data: dict[str, str]) -> Non
     lane.stop()
     lane.close()
     lane.close()
-    with pytest.raises(RuntimeError, match="the tensor lane is closed"):
+    with pytest.raises(RuntimeError, match="the tensor engine is closed"):
         lane.next()
     gen.close()
 
@@ -154,7 +154,7 @@ def test_a_decode_lane_stops_closes_and_refuses_calls(data: dict[str, str]) -> N
         lane.next()
     lane.close()
     lane.close()
-    with pytest.raises(RuntimeError, match="the decode lane is closed"):
+    with pytest.raises(RuntimeError, match="the decode engine is closed"):
         lane.next()
 
 

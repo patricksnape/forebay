@@ -6,7 +6,7 @@ decoded with PIL; torchvision resizes to 32 x 32, flips and normalises; a torch 
 batches 64.
 
 forebay: the same Lance dataset, indexed in place. Its images are a plain binary column in Lance's legacy
-file format, so the manifest gives each PNG as a byte range and nothing is copied. The image lane decodes,
+file format, so the manifest gives each PNG as a byte range and nothing is copied. The image engine decodes,
 and `.transform` flips and normalises on the GPU. forebay codes the string label by its sorted class names,
 which are the recipe's `CLASSES`.
 

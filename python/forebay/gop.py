@@ -132,7 +132,7 @@ def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
     """Return the video spec of `pipe` that reads `column` (`None`: the first video column).
 
     Raises:
-        ValueError: `pipe` has no video lane over `column`."""
+        ValueError: `pipe` has no video engine over `column`."""
     specs = ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos
     for v in specs:
         if column is None or v.column == column:
@@ -410,7 +410,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, source: "Dataset | Pack", ro
     solves it.
 
     Args:
-        pipe: A pipeline with a video lane.
+        pipe: A pipeline with a video engine.
         spec: The transcode, which gives the candidates, budget, encoder and workers.
         source: The source dataset.
         rows: The source rows to choose intervals for.

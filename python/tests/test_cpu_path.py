@@ -507,4 +507,4 @@ def test_stage_threads_size_the_pipelines_own_pool(root):
     r = p.explain(print_report=False)
     it.close()
     s = next(x for x in r.summary if x.startswith("device: the CPU"))
-    assert "2 per lane" in s and "3 stage threads" in s
+    assert "2 per engine" in s and "3 stage threads" in s

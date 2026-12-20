@@ -3331,12 +3331,12 @@ impl VideoLane {
     ) -> Result<Self> {
         if media.is_some() && cfg.gpu_pool_bytes > 0 {
             return Err(Error::Other(
-                "video lane: a lane fed by a media plan has no GPU decoded pool".into(),
+                "video engine: an engine fed by a media plan has no GPU decoded pool".into(),
             ));
         }
         if join.is_some() && cfg.failures != forebay_source::example::Policy::Report {
             return Err(Error::Other(
-                "video lane: a lane in a join reports its failures".into(),
+                "video engine: an engine in a join reports its failures".into(),
             ));
         }
         let t_setup = std::time::Instant::now();
@@ -4196,7 +4196,7 @@ impl VideoLane {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     let m = self.panicked.lock().unwrap().clone();
-                    return Err(Error::Other(m.unwrap_or_else(|| "lane stopped".into())));
+                    return Err(Error::Other(m.unwrap_or_else(|| "engine stopped".into())));
                 }
             }
         };
@@ -4263,7 +4263,7 @@ impl VideoLane {
             &failed,
             valid as usize,
             self.cfg.failures,
-            "video lane",
+            "video engine",
             b.step,
         )? {
             forebay_source::example::Resolution::Intact
@@ -4430,7 +4430,7 @@ impl VideoLane {
                 let free = self
                     .frames_free
                     .as_ref()
-                    .ok_or_else(|| Error::Other("video lane: no host frame regions".into()))?;
+                    .ok_or_else(|| Error::Other("video engine: no host frame regions".into()))?;
                 let frames = HostTensor::lane(region, 0, free, fshape, DType::U8)?;
                 let audio = match (&b.audio, self.audio_shape, &self.audio_free) {
                     (Some(region), Some((c, n)), Some(free)) => {
@@ -4458,7 +4458,7 @@ impl VideoLane {
             }
             _ => {
                 return Err(Error::Other(
-                    "video batch: output and lane device differ".into(),
+                    "video batch: output and engine device differ".into(),
                 ));
             }
         };
@@ -4775,7 +4775,7 @@ impl forebay_source::Reports for VideoLane {
     fn next_part(&mut self) -> Result<ReportedVideo> {
         if self.cfg.failures != forebay_source::example::Policy::Report {
             return Err(Error::Other(
-                "video lane: a join takes a lane that reports its failures".into(),
+                "video engine: a join takes an engine that reports its failures".into(),
             ));
         }
         let batch = self.next_batch()?;

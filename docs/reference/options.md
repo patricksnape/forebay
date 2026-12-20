@@ -294,7 +294,7 @@ belong to. Those used most are also available directly under `forebay`.
 
 ## Reports
 
-::: forebay.options.Lane
+::: forebay.options.ViewKind
     options:
       heading_level: 3
       show_labels: false

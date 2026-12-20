@@ -7,7 +7,7 @@ embeddings, one file per sample, as musubi-tuner / finetrainers write them).
 
 Each tensor key becomes a blob column of its raw bytes (little endian, row-major), stored in the media files
 (`forebay.writer`); its dtype and shape are the column's kind (`forebay.kinds.Kind(forebay.Codec.RAW, dtype=,
-shape=)`), which the tensor lane reads. Every file must hold the listed keys with the same dtype and shape.
+shape=)`), which the tensor engine reads. Every file must hold the listed keys with the same dtype and shape.
 """
 
 from __future__ import annotations

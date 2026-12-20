@@ -1,4 +1,4 @@
-"""The image lane's kernels.
+"""The image engine's kernels.
 
 image_crop_resize: batched crop + resize (the Triton port of forebay-gpu's crop_resize.cu): packed RGB images of
 different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0: downscaling averages

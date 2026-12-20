@@ -1,12 +1,12 @@
-# Data no lane reads: MNIST converted with `from_loader`
+# Data no engine reads: MNIST converted with `from_loader`
 
 Canonical: [PyTorch's MNIST example](https://github.com/pytorch/examples/tree/main/mnist) (`reference.py`):
 torchvision's `datasets.MNIST`, which parses MNIST's own binary IDX files in Python, with `ToTensor()` and
 `Normalize((0.1307,), (0.3081,))`, in a shuffled DataLoader of 64.
 
-forebay: no lane reads IDX files, so `forebay.index.from_loader` runs torchvision's dataset once (no transform:
+forebay: no engine reads IDX files, so `forebay.index.from_loader` runs torchvision's dataset once (no transform:
 `(PIL image, label)` pairs) and writes its samples under a schema, the images as lossless PNG
-(`forebay.writer.Image()`) and the labels as int64. Training reads that dataset with the image lane
+(`forebay.writer.Image()`) and the labels as int64. Training reads that dataset with the image engine
 (`forebay.Pixels(channels=1)`) and normalises it as the example does. The same path takes any loader: a custom
 `Dataset` over a format of your own is written once and read natively.
 
@@ -29,6 +29,6 @@ RTX 2060 SUPER):
 |---|---|
 | 41,888/s | 169,969/s (x4.1) |
 
-Gaps found and fixed: datasets that `forebay.writer` wrote recorded no image sizes, so the image lane needed a
+Gaps found and fixed: datasets that `forebay.writer` wrote recorded no image sizes, so the image engine needed a
 sizing transform even for images of one size; the writer now records `width` and `height` for the first image
 column, as `forebay.index.files` does.

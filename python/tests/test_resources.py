@@ -84,7 +84,7 @@ def _token_pipe(tmp_path, tuning=None):
 
 def test_a_token_lane_reports_its_allocations_and_takes_the_lookahead(tmp_path):
     rep = _token_pipe(tmp_path).resources()
-    assert {u.what for u in rep.uses if u.lane == "tokens"} == {"read arena", "staging regions", "output batches"}
+    assert {u.what for u in rep.uses if u.engine == "tokens"} == {"read arena", "staging regions", "output batches"}
     batch = 8 * 65 * 8  # ([batch, seq + 1] int64 ids)
     assert _use(rep, "staging regions").bytes == (4 + 2) * batch  # (the default look-ahead, plus two uploading)
     for depth in (2, 8):
@@ -105,6 +105,6 @@ def test_each_image_column_reports_its_own_arena_and_staging(ds, tmp_path):
     one = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((12, 12))).to_numpy().resources()
     two = forebay.Pipeline(plan, forebay.Image(), forebay.Image("second")).transform(
         forebay.Resize((12, 12)), columns=("image", "second")).to_numpy().resources()
-    assert [u.lane for u in one.uses if u.what == "read arena"] == ["image"]
-    assert sorted(u.lane for u in two.uses if u.what == "read arena") == ["image image", "image second"]
-    assert sorted(u.lane for u in two.uses if u.what == "staging regions") == ["image image", "image second"]
+    assert [u.engine for u in one.uses if u.what == "read arena"] == ["image"]
+    assert sorted(u.engine for u in two.uses if u.what == "read arena") == ["image image", "image second"]
+    assert sorted(u.engine for u in two.uses if u.what == "staging regions") == ["image image", "image second"]

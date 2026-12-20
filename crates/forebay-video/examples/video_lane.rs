@@ -70,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for i in 0..steps + 3 {
         let b = lane.next_batch()?;
         let forebay_runtime::device::BatchTensor::Cuda(frames) = &b.frames else {
-            return Err("this example runs the lane on a CUDA device".into());
+            return Err("this example runs the engine on a CUDA device".into());
         };
         frames.ready.synchronize()?;
         if first.is_none() {

@@ -71,9 +71,9 @@ or one `export()`. Convert each batch array once, for example with `x = torch.fr
 and then use `x`. After the handover the consumer owns the buffer, and forebay gets it back when the
 consumer drops it. For arrays you want to read twice, use `.to_torch()` or `.to_numpy()`.
 
-### The loop stops, and 30 s later: `forebay image lane: waited 30 s for step N`
+### The loop stops, and 30 s later: `forebay image engine: waited 30 s for step N`
 
-The message, `forebay image lane: waited 30 s for step N: IO has dispatched steps < M ...`, means a read or
+The message, `forebay image engine: waited 30 s for step N: IO has dispatched steps < M ...`, means a read or
 decode is not finishing. The line also prints the state of the read arena and of the IO
 scheduler. The usual cause is a slow or hung store, and `pipe.stats()["io"]` shows its retries and latency.
 The other common cause is a read arena too small for the batch. Its size is the `read_arena_mb` field of

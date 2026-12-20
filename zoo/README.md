@@ -38,7 +38,7 @@ entries need the packages in `requirements-llm.txt`, in an environment of their 
 | av2_cbgs | mmdet3d CBGS | Balance(multi=forebay.Multi.SUM); sweep point clouds open |
 | ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
 | detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |
-| mnist_from_loader | PyTorch MNIST example (torchvision IDX parsing) | `forebay.index.from_loader` for data no lane reads; the writer records image sizes |
+| mnist_from_loader | PyTorch MNIST example (torchvision IDX parsing) | `forebay.index.from_loader` for data no engine reads; the writer records image sizes |
 | lm_nanogpt | nanoGPT `get_batch` (TinyStories, GPT-2) | int64 ids by default (`cross_entropy` refuses int32 targets); unaligned window offsets not done (by design) |
 | lm_megatron | Megatron-Core `GPTDataset` | loss mask without mask files, 0 after the end-of-document id (`--eod-mask-loss`); shuffling documents before cutting samples open |
 | sft_trl | TRL `SFTTrainer` (BFD packing, completion-only loss) | padding-free batches (one concatenated row) open |
@@ -116,11 +116,11 @@ VRAM: the GPU's used memory, as added (the bench is its only user). First batch:
 docs/performance/index.md#bottlenecks has the A100 run's per-path profile (cores, SM, NVDEC, PCIe) and limits.
 
 ### PCIe and object storage (desktop: RTX 2060 SUPER, Ryzen 5 3600, 2026-11-27; not repeated on the A100)
-- PCIe: the tensor lane (latents, page-cached) delivers 12.3 GB/s = 94% of pinned H2D (13.1) at
+- PCIe: the tensor engine (latents, page-cached) delivers 12.3 GB/s = 94% of pinned H2D (13.1) at
   4.5 cores; 89% of that CPU is the kernel's page cache -> pinned copy (~3.2 GB/s per core, this
   box's measured page-cache ceiling: 19.4 GB/s). Filling PCIe 4 (~25 GB/s) this way takes ~8 cores:
   on the A100 box check cores per GPU and DRAM bandwidth, or skip the copy (GPUDirect Storage).
-- S3 (local rustfs + 20 ms netem; no TLS): every lane runs at the store's limit (raw boto3 GETs
+- S3 (local rustfs + 20 ms netem; no TLS): every engine runs at the store's limit (raw boto3 GETs
   peak at ~300/s for 230 KB ranges, forebay's audio reads 322/s); forebay.tune finds +3 to +23%
   (tensors 102 -> 124/s: remote_window, part size, one IO thread), video is NVDEC-bound (114/s
   S3 = local). The lever is fewer, larger reads, as explain says: images global shuffle 2,387/s,

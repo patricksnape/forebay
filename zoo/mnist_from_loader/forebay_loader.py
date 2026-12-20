@@ -1,6 +1,6 @@
 """MNIST from forebay: torchvision's dataset converted once with
 `forebay.index.from_loader` (its images stored as PNG, losslessly), then read by
-the image lane and normalised as PyTorch's example does."""
+the image engine and normalised as PyTorch's example does."""
 
 import forebay
 from forebay import writer

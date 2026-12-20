@@ -8,7 +8,7 @@ forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64)), forebay.Image(jpeg=
 ```
 
 Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `forebay.Shuffle.GLOBAL`. A member's
-`.value` is its wire name: what the Rust lanes, manifests and saved JSON (Tuning, kinds.json) use.
+`.value` is its wire name: what the Rust engines, manifests and saved JSON (Tuning, kinds.json) use.
 
 Convention: an enum option's automatic choice is its `AUTO` member (`forebay.Decompress.AUTO`); a numeric or other
 non-enum option's automatic choice is `None` (`prime_for(frames=None)`: measured).
@@ -229,7 +229,7 @@ class Blocks:
 
     Args:
         block: The number of rows in a block.
-        window: The number of blocks to mix. `None` uses the lane's default.
+        window: The number of blocks to mix. `None` uses the engine's default.
 
     Raises:
         ValueError: `block` or `window` is below 1."""
@@ -840,9 +840,9 @@ class PrimeOrder(Option):
 class PrimeStore(Option):
     """Choose what `forebay.priming.prime_for(store=)` writes."""
     COMPACT = "compact"
-    """FBZC / JPEG at the lane's sizes."""
+    """FBZC / JPEG at the engine's sizes."""
     OUTPUT = "output"
-    """The deterministic lanes' outputs."""
+    """The deterministic engines' outputs."""
 
 
 class Reads(Option):
@@ -887,9 +887,9 @@ class CacheStore(Option):
     """The host memory of the process, kept until the process ends: later pipelines over the dataset in the same
     process find it, later runs do not. It counts against the process's RAM."""
     GPU_DIRECT = "gpu-direct"
-    """Files on local disk, as `DISK`, which the tensor lane on a GPU reads straight into the batch with GPUDirect
+    """Files on local disk, as `DISK`, which the tensor engine on a GPU reads straight into the batch with GPUDirect
     Storage (NVIDIA's cuFile). Where the machine has no direct path (no `nvidia-fs` driver, or a file system it does
-    not support), cuFile reads through host memory. Without the cuFile library, and in the other lanes, the
+    not support), cuFile reads through host memory. Without the cuFile library, and in the other engines, the
     files are read as `DISK`."""
 
 
@@ -959,7 +959,7 @@ class Match(Option):
 # --- reports
 
 
-class Lane(Option):
+class ViewKind(Option):
     """The kind of data that a [`PlanView`][forebay.plan_view.PlanView] describes."""
     IMAGE = "image"
     """Rows of images (`forebay.Image`)."""
@@ -1002,4 +1002,4 @@ class Severity(Option):
 __all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentPacking", "FIM", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
-           "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
+           "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "ViewKind", "FindingKind", "Severity"]

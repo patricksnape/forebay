@@ -1582,10 +1582,10 @@ impl TokenLane {
                 Ok(r) => break r?,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if self.stop.is_stopped() {
-                        return Err(Error::Other("token lane stopped".into()));
+                        return Err(Error::Other("token engine stopped".into()));
                     }
                 }
-                Err(_) => return Err(Error::Other("token lane stopped".into())),
+                Err(_) => return Err(Error::Other("token engine stopped".into())),
             }
         };
         let (b, t) = (self.cfg.batch, self.cfg.seq as usize + 1);
@@ -1674,7 +1674,7 @@ impl Engine for TokenLane {
 
     fn next_batch(&mut self) -> Result<TokenBatch> {
         if self.finished {
-            return Err(Error::Other("token lane finished".into()));
+            return Err(Error::Other("token engine finished".into()));
         }
         self.deliver()
     }
@@ -1691,7 +1691,7 @@ impl Engine for TokenLane {
             && w.join().is_err()
         {
             late = Some(Error::Other(
-                "token lane: the worker thread panicked".into(),
+                "token engine: the worker thread panicked".into(),
             ));
         }
         // (the delivered batches' uploads: a failure surfaces here, after the last batch)

@@ -1265,7 +1265,7 @@ impl BoxLane {
     fn what(&self) -> &'static str {
         match self.model.unit {
             BoxUnit::Grid(_) => "zarr",
-            BoxUnit::Boxes { .. } => "patch lane",
+            BoxUnit::Boxes { .. } => "patch engine",
         }
     }
 

@@ -1,7 +1,7 @@
 """CLIP training on Flickr8k from its Lance release, loaded with forebay.
 
 The dataset is read in place: its manifest gives each row's JPEG as a byte range
-in the Lance file. The image lane decodes each image at full size and resizes it
+in the Lance file. The image engine decodes each image at full size and resizes it
 to 128 x 128 on its CPU threads, whose filter is torchvision's antialiased
 bilinear, and `.transform` normalises it on the GPU. The `forebay.Text` source
 takes the longest of the image's captions and tokenises it with bert-base-cased

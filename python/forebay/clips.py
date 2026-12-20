@@ -112,7 +112,7 @@ class ClipExtra:
         Codec.of_any(self.codec, "ClipExtra(codec=)", (Codec.RAW, Codec.SHUFFLE_ZSTD, Codec.FBZC))
 
     def _wire(self) -> tuple[str, int, str, int]:
-        """(blob, decoded bytes, codec, element bytes) for the image lane."""
+        """(blob, decoded bytes, codec, element bytes) for the image engine."""
         import numpy as np
 
         el = np.dtype(self.dtype.value).itemsize

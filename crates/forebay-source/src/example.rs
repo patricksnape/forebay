@@ -186,34 +186,34 @@ mod tests {
     #[test]
     fn settle_follows_the_policy() {
         let deliver = Policy::Replace(FailedStep::Deliver);
-        assert!(settle(&[true, true], 2, Policy::default(), "lane", 3).is_err());
-        let e = settle(&[true, true], 2, Policy::default(), "lane", 3)
+        assert!(settle(&[true, true], 2, Policy::default(), "engine", 3).is_err());
+        let e = settle(&[true, true], 2, Policy::default(), "engine", 3)
             .unwrap_err()
             .to_string();
         assert!(e.contains("failed_step="), "{e}");
         assert_eq!(
             e,
-            "lane: every example of step 3 failed, so none can replace them (a failed example is replaced, whole, by \
+            "engine: every example of step 3 failed, so none can replace them (a failed example is replaced, whole, by \
              another example of its batch); to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step \
-             with its failed examples zeroed; the step's items: pipe.plan_view(steps=1, start=3)"
+             with its failed examples zeroed; the step's items: pipe.view(steps=1, start=3)"
         );
         assert_eq!(
-            settle(&[true, true], 2, deliver, "lane", 3).unwrap(),
+            settle(&[true, true], 2, deliver, "engine", 3).unwrap(),
             Resolution::Zeroed
         );
         // A group that can substitute does, whatever the failed-step setting.
         let f = [true, false];
         assert_eq!(
-            settle(&f, 2, deliver, "lane", 3).unwrap(),
+            settle(&f, 2, deliver, "engine", 3).unwrap(),
             Resolution::Substituted(vec![1, 1])
         );
         // Reported failures are zeroed, never substituted; no failure is intact.
         assert_eq!(
-            settle(&f, 2, Policy::Report, "lane", 3).unwrap(),
+            settle(&f, 2, Policy::Report, "engine", 3).unwrap(),
             Resolution::Zeroed
         );
         assert_eq!(
-            settle(&[false; 2], 2, Policy::Report, "lane", 3).unwrap(),
+            settle(&[false; 2], 2, Policy::Report, "engine", 3).unwrap(),
             Resolution::Intact
         );
         assert_eq!(Policy::parse("deliver", false).unwrap(), deliver);

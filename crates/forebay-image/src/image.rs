@@ -4266,7 +4266,7 @@ impl PreparedImage {
             ];
             if let Some((_, what)) = gpu_only.iter().find(|(on, _)| *on) {
                 return Err(Error::Other(format!(
-                    "{what} needs a CUDA device: the CPU image lane decodes and resizes on its threads"
+                    "{what} needs a CUDA device: the CPU image engine decodes and resizes on its threads"
                 )));
             }
         }
@@ -5655,7 +5655,7 @@ impl ImageLane {
                         return Err(Error::Read(e));
                     }
                     if self.stop.is_stopped() {
-                        return Err(Error::Other("image lane stopped".into()));
+                        return Err(Error::Other("image engine stopped".into()));
                     }
                     if !warned && t_wait.elapsed() > Duration::from_secs(30) {
                         warned = true;
@@ -5663,7 +5663,7 @@ impl ImageLane {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("lane stopped".into()));
+                    return Err(Error::Other("engine stopped".into()));
                 }
             }
         };
@@ -5700,7 +5700,13 @@ impl ImageLane {
         let valid = self.valid(b) as usize;
         let t = self.clip_frames(b);
         let per_example: Vec<bool> = failed.chunks(t).map(|f| f.iter().any(|&x| x)).collect();
-        match settle(&per_example, valid, self.cfg.failures, "image lane", b.step)? {
+        match settle(
+            &per_example,
+            valid,
+            self.cfg.failures,
+            "image engine",
+            b.step,
+        )? {
             Resolution::Intact | Resolution::Lost => Ok(None),
             Resolution::Substituted(src) => Ok(Some(
                 (0..failed.len()).map(|i| src[i / t] * t + i % t).collect(),
@@ -6611,7 +6617,7 @@ impl Engine for ImageLane {
     /// (consumers wait on the tensor's ready event).
     fn next_batch(&mut self) -> Result<ImageBatch> {
         if self.finished {
-            return Err(Error::Other("image lane finished".into()));
+            return Err(Error::Other("image engine finished".into()));
         }
         self.deliver()
     }
@@ -6761,7 +6767,7 @@ impl Reports for ImageLane {
         if self.cfg.failures != forebay_source::example::Policy::Report || self.cfg.clips.is_some()
         {
             return Err(Error::Other(
-                "image lane: a join takes a lane of items that reports its failures".into(),
+                "image engine: a join takes an engine of items that reports its failures".into(),
             ));
         }
         let batch = self.next_batch()?;

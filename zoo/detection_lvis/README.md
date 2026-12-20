@@ -35,7 +35,7 @@ Gaps found:
 - FIXED (gap G): `forebay.Pipeline(plan, forebay.Image()).transform(forebay.ResizeShortestEdge((640, ..., 800), max_size=1333,
   divisibility=32), forebay.HFlip())`: per image a drawn short side (detectron2 get_output_shape rounding),
   placed top-left on a per-batch canvas (the batch's largest, rounded up to 32; computed from the
-  manifest sizes before reading, so the lane allocates the batch exactly), zeros elsewhere, flip
+  manifest sizes before reading, so the engine allocates the batch exactly), zeros elsewhere, flip
   keeps the image top-left; batch["image_size"] each (h, w). Window plans compute the canvas per
   batch; other plans use the largest canvas.
 - FIXED: instance masks: image batches report each item's source rectangle and flip (batch["crop"],

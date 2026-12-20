@@ -172,9 +172,9 @@ def test_a_closed_lane_frees_its_engine_and_refuses_calls(rows: str) -> None:
     for lane, kind in ((ilane, "image"), (tlane, "tensor")):
         lane.close()
         lane.close()  # (a second close does nothing)
-        with pytest.raises(RuntimeError, match=f"the {kind} lane is closed"):
+        with pytest.raises(RuntimeError, match=f"the {kind} engine is closed"):
             lane.next()
-        with pytest.raises(RuntimeError, match=f"the {kind} lane is closed"):
+        with pytest.raises(RuntimeError, match=f"the {kind} engine is closed"):
             lane.step()
-    with pytest.raises(RuntimeError, match="lane is closed"):
+    with pytest.raises(RuntimeError, match="engine is closed"):
         join.next()

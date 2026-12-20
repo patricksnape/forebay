@@ -168,7 +168,7 @@ fn check_keyed(cfg: &TensorConfig, rows: u64) -> Result<()> {
     let Some(k) = &cfg.keyed else {
         return Ok(());
     };
-    let bad = |m: String| Err(Error::Other(format!("tensor lane, keyed steps: {m}")));
+    let bad = |m: String| Err(Error::Other(format!("tensor engine, keyed steps: {m}")));
     if cfg.plan_window.is_some() {
         return bad("a window plan makes its own batches".into());
     }
@@ -431,7 +431,7 @@ fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSamp
     Arc::new(
         Plan::new(
             PerSample(n),
-            repeats_of(cfg, n).expect("weights checked when the lane was built"),
+            repeats_of(cfg, n).expect("weights checked when the engine was built"),
             PlanConfig {
                 seed: cfg.seed,
                 global_batch: cfg.batch as u64 * cfg.rank.size,
@@ -1206,7 +1206,9 @@ impl Copier {
     fn decode_gpu(&mut self, items: &[Queued]) -> Result<Vec<Option<usize>>> {
         use forebay_gpu::triton::Arg::{I32, I64, Ptr};
         let Some(cuda) = self.cuda.clone() else {
-            return Err(Error::Other("GPU decompression without a CUDA lane".into()));
+            return Err(Error::Other(
+                "GPU decompression without a CUDA engine".into(),
+            ));
         };
         let stream = &cuda.1;
         // Items by (step, column, slot): the runs of neighbouring slots below are one launch each.
@@ -1242,7 +1244,7 @@ impl Copier {
                 .map(|p| (p.tb[col], p.ptrs[col]))
                 .ok_or_else(|| {
                     Error::Other(format!(
-                        "tensor lane: item for step {step} before its buffers"
+                        "tensor engine: item for step {step} before its buffers"
                     ))
                 })?;
             // (Items that unshuffle sit one stride apart: a run of neighbouring slots is one launch.)
@@ -1470,13 +1472,13 @@ impl Copier {
                     ptr
                 }
                 (Out::Host(r), _) => r.as_ptr() as u64,
-                (Out::Cuda(_), None) => unreachable!("device buffers imply a CUDA lane"),
+                (Out::Cuda(_), None) => unreachable!("device buffers imply a CUDA engine"),
             })
             .collect();
         let lay = &self.layouts[layout as usize];
         if delivered.rows.len() != lay.slots {
             return Err(Error::Other(format!(
-                "tensor lane: step {step} holds {} items, its layout {} slots",
+                "tensor engine: step {step} holds {} items, its layout {} slots",
                 delivered.rows.len(),
                 lay.slots
             )));
@@ -1508,7 +1510,7 @@ impl Copier {
     fn pending(&mut self, step: u64) -> Result<&mut Pending> {
         self.steps.get_mut(&step).ok_or_else(|| {
             Error::Other(format!(
-                "tensor lane: chunk for step {step} before its buffers"
+                "tensor engine: chunk for step {step} before its buffers"
             ))
         })
     }
@@ -1771,7 +1773,7 @@ impl Copier {
         let valid = p.delivered.valid as usize;
         p.fails = failed_examples(&failed, valid);
         let cuda = self.cuda.clone();
-        let settled = match settle(&failed, valid, self.policy, "tensor lane", step) {
+        let settled = match settle(&failed, valid, self.policy, "tensor engine", step) {
             Ok(r) => r,
             Err(e) => {
                 // (raised at the consumer's step: earlier steps still in flight are delivered first)
@@ -2089,7 +2091,7 @@ where
             }
             _ if cfg.tensors.iter().any(|s| s.gpu_decompress) => {
                 return Err(Error::Other(
-                    "GPU decompression (nvCOMP) needs a CUDA device: the CPU tensor lane decodes on the CPU"
+                    "GPU decompression (nvCOMP) needs a CUDA device: the CPU tensor engine decodes on the CPU"
                         .into(),
                 ));
             }
@@ -2356,7 +2358,7 @@ where
                             }
                         };
                         let g: &Group<RowSelection> = h.borrow();
-                        debug_assert_eq!(g.step, step, "the feed's groups are the lane's steps");
+                        debug_assert_eq!(g.step, step, "the feed's groups are the engine's steps");
                         let layout = g
                             .selection
                             .uses
@@ -2648,7 +2650,7 @@ impl Engine for TensorLane {
 
     fn next_batch(&mut self) -> Result<TensorBatch> {
         if self.finished {
-            return Err(Error::Other("tensor lane finished".into()));
+            return Err(Error::Other("tensor engine finished".into()));
         }
         self.deliver()
     }
@@ -2676,7 +2678,9 @@ impl Engine for TensorLane {
         if let Some(t) = self.copier.take()
             && t.join().is_err()
         {
-            late = Some(Error::Other("tensor lane: the copy thread panicked".into()));
+            late = Some(Error::Other(
+                "tensor engine: the copy thread panicked".into(),
+            ));
         }
         // (the delivered batches' copies: a failure surfaces here, after the last batch)
         if let Outs::Cuda { stream, .. } = &self.outs
@@ -2786,7 +2790,7 @@ impl Reports for TensorLane {
     fn next_part(&mut self) -> Result<ReportedTensor> {
         if self.cfg.failures != forebay_source::example::Policy::Report {
             return Err(Error::Other(
-                "tensor lane: a join takes a lane that reports its failures".into(),
+                "tensor engine: a join takes an engine that reports its failures".into(),
             ));
         }
         let batch = self.next_batch()?;
@@ -2835,13 +2839,13 @@ impl TensorLane {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if self.stop.is_stopped() {
-                        return Err(Error::Other("tensor lane stopped".into()));
+                        return Err(Error::Other("tensor engine stopped".into()));
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(match self.fault.lock().unwrap().clone() {
                         Some(e) => Error::Other(e),
-                        None => Error::Other("lane stopped".into()),
+                        None => Error::Other("engine stopped".into()),
                     });
                 }
             }
@@ -2879,7 +2883,11 @@ impl TensorLane {
                     (Out::Host(r), Outs::Host(free), _) => {
                         BatchTensor::Host(HostTensor::lane(r, 0, &free[i], shape, s.dtype)?)
                     }
-                    _ => return Err(Error::Other("tensor batch: buffers and lane differ".into())),
+                    _ => {
+                        return Err(Error::Other(
+                            "tensor batch: buffers and engine differ".into(),
+                        ));
+                    }
                 };
                 Ok((s.name.clone(), t))
             })

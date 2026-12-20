@@ -1271,7 +1271,7 @@ impl AudioLane {
         if join.is_some() {
             if cfg.failures != forebay_source::example::Policy::Report {
                 return Err(Error::Other(
-                    "audio lane: a lane in a join reports its failures".into(),
+                    "audio engine: an engine in a join reports its failures".into(),
                 ));
             }
             if !cfg.bucket_edges.is_empty() || cfg.budget.is_some() || cfg.plan_window.is_some() {
@@ -1736,7 +1736,7 @@ impl AudioLane {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("lane stopped".into()));
+                    return Err(Error::Other("engine stopped".into()));
                 }
             }
         };
@@ -1758,7 +1758,7 @@ impl AudioLane {
                 &failed,
                 valid as usize,
                 self.cfg.failures,
-                "audio lane",
+                "audio engine",
                 b.step,
             ) {
                 Ok(Resolution::Substituted(src)) => {
@@ -1905,7 +1905,7 @@ impl AudioLane {
                 let audio = BatchTensor::Host(HostTensor::lane(out, 0, free, shape, DType::F32)?);
                 (audio, fields)
             }
-            (None, None) => return Err(Error::Other("audio lane: no output buffers".into())),
+            (None, None) => return Err(Error::Other("audio engine: no output buffers".into())),
         };
         self.next += 1;
         Ok(AudioBatch {
@@ -2042,7 +2042,7 @@ impl forebay_source::Reports for AudioLane {
     fn next_part(&mut self) -> Result<ReportedAudio> {
         if self.cfg.failures != forebay_source::example::Policy::Report {
             return Err(Error::Other(
-                "audio lane: a join takes a lane that reports its failures".into(),
+                "audio engine: a join takes an engine that reports its failures".into(),
             ));
         }
         let batch = self.next_batch()?;

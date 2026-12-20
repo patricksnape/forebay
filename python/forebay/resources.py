@@ -4,7 +4,7 @@
     print(rep.text())             # each allocation, the totals by place, and what to change when short
     rep.total(forebay.resources.Place.PINNED)
 
-Each lane reports its allocations as it sizes them (the same code), so the numbers are what the lane takes,
+Each engine reports its allocations as it sizes them (the same code), so the numbers are what the engine takes,
 not a separate estimate. NVDEC's own decode surfaces and the decode threads' scratch are not counted: the
 driver and the images size them.
 """
@@ -45,15 +45,15 @@ class Use:
     """One allocation of a pipeline.
 
     Args:
-        lane: The lane that holds it (`"image"`, `"tensor"`, `"tokens"`, ..., or `"cache"`). Each image column of a
-            pipeline with several is a lane of its own, `"image <column>"`.
+        engine: The engine that holds it (`"image"`, `"tensor"`, `"tokens"`, ..., or `"cache"`). Each image column
+            of a pipeline with several has an engine of its own, `"image <column>"`.
         what: What it holds.
         place: Where it lives.
         bytes: Its size.
         up_front: Taken when the pipeline starts iterating; else it grows on demand up to `bytes`.
         knob: The setting that sizes it.
     """
-    lane: str
+    engine: str
     what: str
     place: Place
     bytes: int
@@ -114,10 +114,10 @@ class Resources:
     def text(self) -> str:
         """Return the report as text: one line per allocation, the totals against what is free, and the notes."""
         lines = ["resources (at most, while training):"]
-        w = max((len(f"{u.lane} {u.what}") for u in self.uses), default=10)
+        w = max((len(f"{u.engine} {u.what}") for u in self.uses), default=10)
         for u in self.uses:
             when = "up front" if u.up_front else "grows to"
-            lines.append(f"  {f'{u.lane} {u.what}':<{w}}  {u.place.value:<6} {_size(u.bytes):>9}  {when:<8}  ({u.knob})")
+            lines.append(f"  {f'{u.engine} {u.what}':<{w}}  {u.place.value:<6} {_size(u.bytes):>9}  {when:<8}  ({u.knob})")
         lines.append("totals:")
         host = self.host_total()
         lines.append(f"  host   {_size(host):>9} (of which pinned {_size(self.total(Place.PINNED))})"
@@ -153,7 +153,7 @@ def _of(avail: int | None, what: str) -> str:
 
 
 def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
-    """Each lane of `pipe` with its planner (built as `Pipeline._planner` builds them, no reads)."""
+    """Each engine of `pipe` with its planner (built as `Pipeline._planner` builds them, no reads)."""
     from dataclasses import replace
 
     from forebay import _forebay
@@ -243,7 +243,7 @@ def epoch_bytes(pipe: Pipeline, steps: int = 64) -> int | None:
 def suggest_cache(pipe: Pipeline, per_epoch: int | None, host_left: int | None) -> CacheModel | None:
     """The cache a remote `pipe` without one could use: the epoch's bytes (or what fits) in the store that has room.
 
-    Disk when its free space holds the epoch (GPU_DIRECT for a tensor lane on a GPU), else RAM when the host has
+    Disk when its free space holds the epoch (GPU_DIRECT for a tensor engine on a GPU), else RAM when the host has
     room for it beside the pipeline, else as much disk as is free. None: a local dataset, or nothing to size by.
 
     Args:
@@ -277,7 +277,7 @@ def is_remote(pipe: Pipeline) -> bool:
     """Whether `pipe` reads a dataset on a remote store (s3://, http(s)://)."""
     from forebay._paths import location
 
-    uri = getattr(getattr(pipe.plan, "source", None), "uri", None) or ""
+    uri = pipe.plan.dataset._root
     loc = location(uri) if uri else ""
     return "://" in loc and not loc.startswith("file://")
 
@@ -309,7 +309,7 @@ def resources(pipe: Pipeline) -> Resources:
 
     def biggest(places: tuple[Place, ...]) -> str:
         top = sorted((u for u in uses if u.place in places), key=lambda u: -u.bytes)[:3]
-        return "; ".join(f"{u.lane} {u.what} {_size(u.bytes)} ({u.knob})" for u in top)
+        return "; ".join(f"{u.engine} {u.what} {_size(u.bytes)} ({u.knob})" for u in top)
 
     if host_avail is not None and host > 0.9 * host_avail:
         notes.append(f"host memory is short: the pipeline holds up to {_size(host)} of the {_size(host_avail)} the "

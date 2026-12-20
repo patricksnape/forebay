@@ -1,6 +1,6 @@
 """`Pipeline.explain()`: what a running pipeline spends its time and bytes on, and what to change.
 
-Everything here is computed from the lanes' own counters (no extra probing): where the wall time
+Everything here is computed from the engines' own counters (no extra probing): where the wall time
 went (consumer waiting vs. the loader's stages), how much decode work each output frame cost, what
 indexing on the fly cost, and properties of the data (GOP length, source resolution, codecs) that
 cap what any loader can do. Recommendations are ordered by estimated gain, each with the measurement
@@ -152,7 +152,7 @@ def _apply_ceiling(pipe: Pipeline, st: _Stats, r: Report) -> None:
 def _steady(st: _Stats) -> _Stats:
     """Return the stats from the first batch on.
 
-    Start-up (planning a window plan's epoch, opening lanes) otherwise dilutes every rate and busy
+    Start-up (planning a window plan's epoch, opening engines) otherwise dilutes every rate and busy
     fraction (the zoo metric profile read 2.3k/s, 19% busy for a loader running at 12.5k/s after a
     5 s plan)."""
     if st["steps"] < 2 or "first" not in st:
@@ -200,12 +200,12 @@ class _Verdict:
 def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     """Report what a running pipeline spends its time and bytes on, and what to change (`Pipeline.explain()`).
 
-    Everything is computed from the lanes' own counters (no extra probing): where the wall time went
+    Everything is computed from the engines' own counters (no extra probing): where the wall time went
     (consumer waiting vs the loader's stages), how much decode work each output frame cost, what
     indexing on the fly cost, and properties of the data (GOP length, source resolution, codecs) that
     cap what any loader can do. Recommendations are ordered by estimated gain, each with the
     measurement behind it and the command or argument that applies it. Start-up (planning, opening
-    lanes) is excluded from the rates.
+    engines) is excluded from the rates.
 
     Args:
         pipe: A pipeline that has been iterated for a while (a few hundred clips).
@@ -216,7 +216,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
 
     Raises:
         RuntimeError: The pipeline has not been iterated.
-        NotImplementedError: The pipeline has no lane `explain()` covers.
+        NotImplementedError: The pipeline has no engine `explain()` covers.
     """
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
@@ -241,14 +241,14 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     _tuning_note(pipe, verdict, r)
     _cache_note(pipe, verdict, r)
     if "startup" in st:
-        r.summary.append(f"first batch after {st['startup']:.1f} s (planning, lane start-up; excluded above)")
+        r.summary.append(f"first batch after {st['startup']:.1f} s (planning, engine start-up; excluded above)")
     if print_report:
         print(r.text())
     return r
 
 
 def _cpu_paths(pipe: Pipeline) -> list[str]:
-    """The GPU paths a CPU pipeline's lanes would take on a CUDA device (for `_cpu_note`)."""
+    """The GPU paths a CPU pipeline's engines would take on a CUDA device (for `_cpu_note`)."""
     paths = []
     if pipe._image is not None:
         paths.append("images resized by the GPU kernel (resize_on=forebay.ResizeOn.GPU), optionally nvJPEG / the hardware "
@@ -276,17 +276,17 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
     st = pipe._tuning.stages.threads if pipe._tuning is not None else None
     stages = (f"; built-in stages on {cores() if st is None else st} stage threads (forebay.tuning.Stages(threads=))"
               if pipe._maps else "")
-    threads = f"{pipe._worker_threads()} per lane: forebay.tuning.Loader(threads=)"
+    threads = f"{pipe._worker_threads()} per engine: forebay.tuning.Loader(threads=)"
     if pipe._video is not None:
         n = pipe._video_decode(pipe._video)[2]
         threads = (f"video: {n} decoders" if pipe._image is None and pipe._audio is None and not pipe._tensors
                    and pipe._patches is None else f"{threads}; video: {n} decoders")
-    r.summary.append("device: the CPU (host batches; no CUDA): decode, resize and layout run on the lanes' CPU "
+    r.summary.append("device: the CPU (host batches; no CUDA): decode, resize and layout run on the engines' CPU "
                      f"threads ({threads}){stages}")
     paths = _cpu_paths(pipe)
     r.findings.append(Finding(
         "This pipeline runs on the CPU",
-        "no CUDA device was asked for, so every lane ran its CPU path"
+        "no CUDA device was asked for, so every engine ran its CPU path"
         + (": on a GPU, " + "; ".join(paths) if paths else "")
         + "; forebay's built-in stages (.augment, .geometric, .mixup, ...) run as GPU kernels there",
         'deliver to a GPU when there is one: .to_torch("cuda") (or .to_jax(), .to_numpy(0) to inspect)',
@@ -296,7 +296,7 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
 def _map_note(st: _Stats, verdict: _Verdict, r: Report) -> None:
     """Report the map stages' host time.
 
-    They run on the consumer's thread, between the lanes' batches (RAFT primed: Augment was 3.7 of
+    They run on the consumer's thread, between the engines' batches (RAFT primed: Augment was 3.7 of
     the 7.4 ms the loop waited per batch)."""
     m = st.get("map_ns") or {}
     if not m:
@@ -310,7 +310,7 @@ def _map_note(st: _Stats, verdict: _Verdict, r: Report) -> None:
     if wait > 0 and total > 0.3 * wait and verdict.loader_bound:
         r.findings.append(Finding(
             f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
-            "the .map / .augment stages and forebay.Text sources run on the training loop's thread after the lanes deliver, so "
+            "the .map / .augment stages and forebay.Text sources run on the training loop's thread after the engines deliver, so "
             "their host time (draws, launches, uploads) adds to every step even when the GPU is idle",
             "run them on helper threads, 2 batches ahead, with identical batches: "
             "forebay.Tuning(loader=forebay.tuning.Loader(prefetch=2)) (a .map function must be safe to call from "
@@ -357,12 +357,12 @@ def _tuning_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
     from forebay.tuning import Tuning
 
     t = pipe._tuning or Tuning()
-    r.summary.append(f"tuning: {t}" + ("" if t.set() else " (lane defaults)"))
+    r.summary.append(f"tuning: {t}" + ("" if t.set() else " (engine defaults)"))
     if verdict.loader_bound and not t.set():
         r.findings.append(Finding(
             "Measure this machine's IO knobs (forebay.tune)",
             "the loop waits for data and the IO knobs are at their defaults; their best values depend on the "
-            "machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor lane went from "
+            "machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor engine went from "
             "84% to 98% of PCIe by staging less",
             "rep = forebay.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=forebay.Tuning.load(PATH))",
             gain=1.0, kind=FindingKind.SPEED))
@@ -610,7 +610,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         r.findings.append(Finding(
             f"{c['staging_full']} items ({100 * c['staging_full'] / n:.2f}%) spilled past the batch's pinned staging",
             "decoded crops larger than the staging sizing assumed (large boxes, high-resolution PNG / FBZC "
-            "frames) went to a heap buffer uploaded with a pageable copy (batches are unchanged); the lane's "
+            "frames) went to a heap buffer uploaded with a pageable copy (batches are unchanged); the engine's "
             "regions grow to the high-water need, so spills stop after the first batches",
             "raise forebay.tuning.Image(staging_mb=...) to skip the early spills", gain=1.0))
     unit = "clips" if im.clips else "images"
@@ -818,7 +818,7 @@ def _explain_audio(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                     f"Bucket clips by duration ({100 * pad:.0f}% -> {100 * new_pad:.0f}% padding)",
                     f"batches are padded to their longest clip, so {100 * pad:.0f}% of the audio the model processes "
                     "is zeros: compute spent on nothing (the planner predicts the bucketed plan's padding from the "
-                    "manifest durations, exactly as the lane would batch them)",
+                    "manifest durations, exactly as the engine would batch them)",
                     f"Plan(batching=forebay.Buckets(seconds={edges}))", kind=FindingKind.COST))
     if loader_bound and busy > 0.8:
         from forebay.host import cores as _cores
@@ -977,7 +977,7 @@ class IoQueue(TypedDict):
 
 
 def io_queue(io: str) -> IoQueue:
-    """Parse the scheduler's concurrency picture from a lane's `io_stats()` line.
+    """Parse the scheduler's concurrency picture from an engine's `io_stats()` line.
 
     Args:
         io: The `io_stats()` line.
@@ -1094,7 +1094,7 @@ def _explain_tensor(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 "queued behind the concurrency limit: each item's tensors stream on their own, so throughput is "
                 "items in flight x per-stream rate",
                 "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) (more concurrent streams); for many small tensors, store several items "
-                "per row (the tensor lane does not merge reads across items)",
+                "per row (the tensor engine does not merge reads across items)",
                 gain=min(2.0, 0.75 * h2d / max(gbps, 1e-9))))
         elif q["p50"] is not None and q["base"] and q["p50"] > 2 * q["base"]:
             r.findings.append(Finding(
@@ -1114,7 +1114,7 @@ def _explain_tensor(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     if remote and s["mb_per_get"] < SMALL_GET_MB:
         r.findings.append(Finding(
             f"Tensors are small for object storage ({s['mb_per_get'] * 1e3:.0f} KB per GET)",
-            "each GET pays a round trip, and the tensor lane reads every item's tensors separately (runs, blocks "
+            "each GET pays a round trip, and the tensor engine reads every item's tensors separately (runs, blocks "
             "and priming do not merge them)",
             "store several items per row (one blob holding K items' tensors), so one GET serves K items",
             gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
@@ -1176,7 +1176,7 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         r.findings.append(Finding(
             "More threads for the per-sample function",
             f"its {threads} threads are {fn_busy:.0%} busy and the loop waits {waits / wall:.0%} of the time "
-            "(helps when fn releases the GIL: OpenCV, PIL decode, numpy; else move work to a forebay lane or .map)",
+            "(helps when fn releases the GIL: OpenCV, PIL decode, numpy; else move work to a forebay engine or .map)",
             f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))", gain=1.5))
     if loader_bound and t.get("read_s", 0.0) > 0.8 * wall:
         r.findings.append(Finding(

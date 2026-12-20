@@ -196,8 +196,8 @@ decode: 1056 images (0 PNG, 0 FBZC, 1056 JPEG), 0.01 MB each; 12 decode threads 
 verdict: training-bound: the loader keeps up
 map stages on the consumer's thread: Augment 0.62 ms per batch (of a 0.1 ms wait per batch)
 ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
-tuning: Tuning(defaults) (lane defaults)
-first batch after 0.1 s (planning, lane start-up; excluded above)
+tuning: Tuning(defaults) (engine defaults)
+first batch after 0.1 s (planning, engine start-up; excluded above)
 
 Nothing to change: the loader is not the bottleneck and reads what it needs.
 ```

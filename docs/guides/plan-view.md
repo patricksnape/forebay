@@ -76,10 +76,10 @@ shuffle to `plan.view` compares other plans, and this is checked against plans b
 ### The columns of each kind of sample
 
 `samples` has one entry per planned sample and `steps` one per step. Every sample has a `step`, a `slot` (its
-place in the batch), a `position` and an `epoch`. The other columns depend on what a sample is, which `view.kind` (a [`forebay.options.Lane`][forebay.options.Lane])
+place in the batch), a `position` and an `epoch`. The other columns depend on what a sample is, which `view.kind` (a [`forebay.options.ViewKind`][forebay.options.ViewKind])
 names.
 
-#### Image (`forebay.options.Lane.IMAGE`)
+#### Image (`forebay.options.ViewKind.IMAGE`)
 
 | samples | meaning |
 |---|---|
@@ -95,7 +95,7 @@ names.
 | `fetched` | merged GET requests divided between the steps they serve, by bytes; in a window plan, a window's block reads count at its first step |
 | `window`, `well_formed` | the window, and whether the batch satisfies the plan's rule |
 
-#### Audio (`forebay.options.Lane.AUDIO`)
+#### Audio (`forebay.options.ViewKind.AUDIO`)
 
 | samples | meaning |
 |---|---|
@@ -112,7 +112,7 @@ names.
 | `pool_hits` | the uses served by the host decoded pool (`Tuning(decoded_pool_mb=)`) |
 | `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the decoder reads a file whole before cutting its window |
 
-#### Tensor (`forebay.options.Lane.TENSOR`)
+#### Tensor (`forebay.options.ViewKind.TENSOR`)
 
 | samples | meaning |
 |---|---|
@@ -125,7 +125,7 @@ names.
 | `samples`, `reads`, `bytes`, `fetched` | as for images |
 | `gets` | one GET request per `part_size` segment of each tensor, because tensors are streamed one at a time |
 
-#### Tokens (`forebay.options.Lane.TOKENS`)
+#### Tokens (`forebay.options.ViewKind.TOKENS`)
 
 | samples | meaning |
 |---|---|
@@ -140,7 +140,7 @@ names.
 | `reads`, `gets` | the chunks first read for the step, one GET each |
 | `bytes`, `fetched` | the bytes of those chunks |
 
-#### Video (`forebay.options.Lane.VIDEO`)
+#### Video (`forebay.options.ViewKind.VIDEO`)
 
 | samples | meaning |
 |---|---|

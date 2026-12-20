@@ -2,7 +2,7 @@
 
 A custom `Dataset` (or any indexable or iterable of samples) runs once, and each sample's values are written to a
 forebay dataset under a schema you give: tensors, images, video, audio, bytes, numbers and strings. Training then
-reads the written dataset with forebay's lanes and stages, at their speed. Only the deterministic part of the loader
+reads the written dataset with forebay's engines and stages, at their speed. Only the deterministic part of the loader
 belongs here (reading and decoding): random augmentation would be frozen into the data, so it moves to forebay's
 transforms, a `.map` or a `.python` stage drawing from `forebay.random.Random`.
 
