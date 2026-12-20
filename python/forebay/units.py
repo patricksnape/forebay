@@ -17,6 +17,7 @@ plan.view(steps=100).sql("SELECT row, COUNT(*) FROM samples GROUP BY row")
 | [`Clips`][forebay.Clips] | a window along a row's time axis | `Video`, `Image` (frames stored as rows), `Tensor` |
 | [`Spans`][forebay.Spans] | a window of audio | `Audio` |
 | [`Boxes`][forebay.Boxes] | n-d boxes in a row's volume | `Tensor` |
+| [`Grid`][forebay.Grid] | each window of a grid over an array | `Tensor` |
 | [`TokenWindows`][forebay.TokenWindows] | a window of the token stream, or packed documents | `Tokens` |
 
 `batching=` takes [`Buckets`][forebay.Buckets] or a [`Budget`][forebay.Budget].
@@ -465,8 +466,44 @@ class TokenWindows:
             raise ValueError("TokenWindows: packing and DocumentOrder.SHUFFLED together: packing orders the documents")
 
 
+@dataclass(frozen=True)
+class Grid:
+    """Every window of a grid over an array: each window a sample.
+
+    ```python
+    forebay.Grid("t2m", size=(24, 64, 64))                       # t2m: (time, lat, lon)
+    forebay.Grid("t2m", size=(24, 64, 64), stride=(12, 32, 32))  # overlapping windows
+    forebay.Grid("ta", size=(24, None, 64, 64))                  # ta: (time, level, lat, lon), every level
+    ```
+
+    The array is a column of a dataset of `forebay.index.zarr`. The windows lie wholly inside it: along an axis the
+    origins are `0, stride, 2 * stride, ...` while the window fits. Each window's origin is a column per axis,
+    `origin_<axis>` named after the array's dimension names (`origin_0`, ... without them), which `where=`,
+    weights, `forebay.Fields` and `plan.view()` read. Another window size is another plan, not another index.
+
+    Args:
+        column: The array.
+        size: The window, one entry per axis in the order of the array's shape; `None` takes an axis whole.
+        stride: The step between origins, in the same form. `None` (or a `None` entry) is the window's size:
+            windows that tile the array without overlap.
+
+    Raises:
+        ValueError: An entry is below 1."""
+
+    column: str
+    size: tuple[int | None, ...] = ()
+    stride: tuple[int | None, ...] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "size", tuple(None if x is None else int(x) for x in self.size))
+        if self.stride is not None:
+            object.__setattr__(self, "stride", tuple(None if x is None else int(x) for x in self.stride))
+        if any(x is not None and x < 1 for x in (*self.size, *(self.stride or ()))):
+            raise ValueError(f"Grid({self.column!r}, size={self.size}, stride={self.stride}): entries of at least 1")
+
+
 #: What `Plan(units=)` takes.
-Unit: TypeAlias = "Rows | Clips | Spans | Boxes | TokenWindows"
+Unit: TypeAlias = "Rows | Clips | Spans | Boxes | Grid | TokenWindows"
 
 
 class BucketMetric(Enum):
@@ -597,7 +634,7 @@ class Budget:
 Batching: TypeAlias = "Buckets | Budget"
 
 #: Every unit type, for checks.
-UNITS = (Rows, Clips, Spans, Boxes, TokenWindows)
+UNITS = (Rows, Clips, Spans, Boxes, Grid, TokenWindows)
 
-__all__ = ["Rows", "Clips", "Spans", "Boxes", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
+__all__ = ["Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
            "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Budget", "box_columns"]

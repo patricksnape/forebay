@@ -35,8 +35,8 @@ import numpy as np
 
 SHAPE = (2920, 181, 360)
 CHUNKS = (24, 91, 90)
-WINDOW = {"time": 24, "lat": 64, "lon": 64}
-STRIDE = {"time": 12, "lat": 32, "lon": 32}
+GRID_SIZE = (24, 64, 64)  # (time, lat, lon)
+GRID_STRIDE = (12, 32, 32)
 BATCH = 32
 
 
@@ -59,7 +59,7 @@ def make(data: Path, codec: str) -> None:
             t = np.arange(t0, min(t0 + CHUNKS[0], SHAPE[0]), dtype=np.float32)[:, None, None]
             field = 288 - 30 * np.abs(lat) / 90 + 5 * np.sin(np.radians(lon) + t / 24)
             a[t0:t0 + len(t)] = (field + rng.normal(0, 0.5, (len(t), *SHAPE[1:]))).astype(np.float32)
-    forebay.index.zarr(str(data / f"windows-{codec}"), str(store), "t2m", forebay.Window(WINDOW, STRIDE))
+    forebay.index.zarr(str(data / f"index-{codec}"), str(store), "t2m")
     print("ready:", store)
 
 
@@ -68,7 +68,8 @@ def _forebay(data: Path, codec: str, seconds: float, pool_mb: int, threads: int)
 
     tuning = forebay.Tuning(python=forebay.tuning.Python(threads=threads, lookahead=8),
                             pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb))
-    plan = forebay.Plan(forebay.Dataset(str(data / f"windows-{codec}")), global_batch_size=BATCH, seed=0)
+    plan = forebay.Plan(forebay.Dataset(str(data / f"index-{codec}")), global_batch_size=BATCH, seed=0,
+                        units=forebay.Grid("t2m", size=GRID_SIZE, stride=GRID_STRIDE))
     pipe = forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy(tuning=tuning)
     it = pipe.steps()
     for _ in range(10):
@@ -84,7 +85,7 @@ def _forebay(data: Path, codec: str, seconds: float, pool_mb: int, threads: int)
     it.close()
     c = {k: c1[k] - c0[k] for k in c1}
     w = max(c["windows"], 1)
-    return {"windows_per_s": n / dt, "mb_per_s": n * np.prod(list(WINDOW.values())) * 4 / dt / 1e6,
+    return {"windows_per_s": n / dt, "mb_per_s": n * np.prod(GRID_SIZE) * 4 / dt / 1e6,
             "chunks_per_window": c["window_chunks"] / w, "reads_per_window": c["chunk_reads"] / w,
             "pool_hits_per_window": c["pool_hits"] / w,
             "read_bytes_per_window_byte": c["read_bytes"] / max(c["window_bytes"], 1)}
@@ -94,11 +95,12 @@ def _origins(data: Path, codec: str) -> list[list[tuple[int, int, int]]]:
     """The plan's batches of window origins, in delivery order (forebay's plan: the same windows for both)."""
     import forebay
 
-    plan = forebay.Plan(forebay.Dataset(str(data / f"windows-{codec}")), global_batch_size=BATCH, seed=0)
-    pipe = forebay.Pipeline(plan, forebay.Fields("time", "lat", "lon")).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(str(data / f"index-{codec}")), global_batch_size=BATCH, seed=0,
+                        units=forebay.Grid("t2m", size=GRID_SIZE, stride=GRID_STRIDE))
+    pipe = forebay.Pipeline(plan, forebay.Fields("origin_time", "origin_lat", "origin_lon")).to_numpy()
     out = []
     for _, b in pipe.epoch(0):
-        out.append(list(zip(b["time"].tolist(), b["lat"].tolist(), b["lon"].tolist())))
+        out.append(list(zip(b["origin_time"].tolist(), b["origin_lat"].tolist(), b["origin_lon"].tolist())))
     return out
 
 
@@ -120,7 +122,7 @@ def _xarray(data: Path, codec: str, seconds: float, threads: int) -> dict[str, A
         n += len(batch(batches[k % len(batches)]))
         k += 1
     dt = time.perf_counter() - t0
-    return {"windows_per_s": n / dt, "mb_per_s": n * np.prod(list(WINDOW.values())) * 4 / dt / 1e6}
+    return {"windows_per_s": n / dt, "mb_per_s": n * np.prod(GRID_SIZE) * 4 / dt / 1e6}
 
 
 def _check(data: Path, codec: str) -> None:
@@ -129,11 +131,12 @@ def _check(data: Path, codec: str) -> None:
     import forebay
 
     da = xr.open_zarr(str(data / f"era5-{codec}.zarr"), chunks={}, consolidated=False)["t2m"]
-    plan = forebay.Plan(forebay.Dataset(str(data / f"windows-{codec}")), global_batch_size=BATCH, seed=0)
-    pipe = forebay.Pipeline(plan, forebay.Tensor("t2m"), forebay.Fields("time", "lat", "lon")).to_numpy()
+    plan = forebay.Plan(forebay.Dataset(str(data / f"index-{codec}")), global_batch_size=BATCH, seed=0,
+                        units=forebay.Grid("t2m", size=GRID_SIZE, stride=GRID_STRIDE))
+    pipe = forebay.Pipeline(plan, forebay.Tensor("t2m"), forebay.Fields("origin_time", "origin_lat", "origin_lon")).to_numpy()
     for _, (_, b) in zip(range(3), pipe.steps()):
         for i in range(len(b["row"])):
-            t, a, o = int(b["time"][i]), int(b["lat"][i]), int(b["lon"][i])
+            t, a, o = int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])
             want = da.isel(time=slice(t, t + 24), lat=slice(a, a + 64), lon=slice(o, o + 64)).values
             assert np.array_equal(b["t2m"][i], want), (t, a, o)
 

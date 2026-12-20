@@ -1,5 +1,5 @@
-# Windows of a Zarr v3 array: indexed in place, each window a sample, checked
-# against xarray's selection.
+# Windows of a Zarr v3 array: indexed in place, each window of the plan's grid a
+# sample, checked against xarray's selection.
 import numpy as np
 import xarray as xr
 import zarr
@@ -20,20 +20,17 @@ t2m[:] = (
     np.random.default_rng(0).standard_normal((48, 40, 40)).astype(np.float32)
 )
 
-# Windows of 12 steps x 16 x 16, overlapping: a new window every 6 steps and
-# every 8 cells.
-window = forebay.Window(
-    dims={"time": 12, "lat": 16, "lon": 16},
-    stride={"time": 6, "lat": 8, "lon": 8},
-)
-indexed = forebay.index.zarr(
-    "data/climate-windows", "data/climate.zarr", "t2m", window
-)
+indexed = forebay.index.zarr("data/climate-index", "data/climate.zarr", "t2m")
 
-plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0)
+# Windows of 12 steps x 16 x 16, overlapping: a new window every 6 steps and
+# every 8 cells. The sizes follow the array's axes: (time, lat, lon).
+grid = forebay.Grid("t2m", size=(12, 16, 16), stride=(6, 8, 8))
+plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0, units=grid)
 tuning = forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256))
 pipe = forebay.Pipeline(
-    plan, forebay.Tensor("t2m"), forebay.Fields("time", "lat", "lon")
+    plan,
+    forebay.Tensor("t2m"),
+    forebay.Fields("origin_time", "origin_lat", "origin_lon"),
 ).to_numpy(tuning=tuning)
 
 climate = xr.open_zarr("data/climate.zarr", chunks={}, consolidated=False)
@@ -41,9 +38,9 @@ reference = climate["t2m"]
 for step, batch in pipe.epoch(0):
     for i in range(len(batch["row"])):
         t, lat, lon = (
-            int(batch["time"][i]),
-            int(batch["lat"][i]),
-            int(batch["lon"][i]),
+            int(batch["origin_time"][i]),
+            int(batch["origin_lat"][i]),
+            int(batch["origin_lon"][i]),
         )
         expected = reference.isel(
             time=slice(t, t + 12),
@@ -51,4 +48,4 @@ for step, batch in pipe.epoch(0):
             lon=slice(lon, lon + 16),
         ).values
         assert np.array_equal(batch["t2m"][i], expected)
-print(indexed.rows, "windows;", batch["t2m"].shape)
+print(plan.samples(0), "windows;", batch["t2m"].shape)

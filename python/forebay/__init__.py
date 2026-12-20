@@ -48,11 +48,10 @@ from forebay.options import VideoCrop as _VideoCrop
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import FrameClips
 from forebay import units as _units_mod
-from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, CentreCrop, Clips, Boxes, Foreground,
+from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, CentreCrop, Clips, Boxes, Foreground, Grid,
                            RowOffsets, Rows, Spans, ThreeCrop, Tile, TokenWindows)
 from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Tensor, Tiles, Tokens, Video
 from forebay._decode import Decoder
-from forebay.windows import Window
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
 
@@ -173,13 +172,13 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Pixels", "Dataset", "Pack",
            "Plan", "Order", "StorageWindow", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
-           "Homogeneous", "PerBatch", "Rows", "Clips", "Spans", "Boxes", "TokenWindows", "Tile", "ThreeCrop",
+           "Homogeneous", "PerBatch", "Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop",
            "CentreCrop", "RowOffsets", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Image",
            "Video", "ClipAudio", "Audio", "Tokens", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
-           "PipelineStats", "VideoDecoder", "Decoder", "Window"]
+           "PipelineStats", "VideoDecoder", "Decoder"]
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
 _SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
@@ -1079,7 +1078,7 @@ class Plan:
             a torch `DeviceMesh`.
         rank: This process's data-parallel rank, from 0 to `world_size - 1`.
         units: What one sample is, and which piece of which row it reads: [`Rows`][forebay.Rows] (the default),
-            [`Clips`][forebay.Clips], [`Spans`][forebay.Spans], [`Boxes`][forebay.Boxes] or
+            [`Clips`][forebay.Clips], [`Spans`][forebay.Spans], [`Boxes`][forebay.Boxes], [`Grid`][forebay.Grid] or
             [`TokenWindows`][forebay.TokenWindows]. A unit inherits its row's attributes.
         batching: How samples are grouped into batches: [`Buckets`][forebay.Buckets] of similar shapes or
             lengths, or a [`Budget`][forebay.Budget] of audio seconds. `None`: `global_batch_size` samples per step.
@@ -1117,7 +1116,7 @@ class Plan:
     shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL
     world_size: int = 1
     rank: int = 0
-    units: "Rows | Clips | Spans | Boxes | TokenWindows" = field(default_factory=lambda: Rows())
+    units: "Rows | Clips | Spans | Boxes | Grid | TokenWindows" = field(default_factory=lambda: Rows())
     batching: "Buckets | Budget | None" = None
     weights: "Sequence[float] | Term | None" = None
     window: "StorageWindow | None" = None
@@ -1250,7 +1249,7 @@ class Plan:
             start: The first step.
             shuffle: Plan with another shuffle, for comparison.
             columns: Columns of the dataset to add to the samples table. Text columns appear as codes, and
-                `view.names` holds their values.
+                `view.names` holds their values. A grid's windows always have their origins, `origin_<axis>`.
             resolve: For clips of video, also find each clip's start time, decoded frames, requests and bytes. This
                 reads the videos' indexes, which are small.
             media_sample: With `resolve`, the number of clips whose frames are counted exactly, by reading them.
@@ -1261,7 +1260,11 @@ class Plan:
 
         Raises:
             ValueError: A name in `columns` does not exist."""
-        return self._pipeline()._view(steps, start, shuffle, resolve, media_sample, columns)
+        pipe = self._pipeline()
+        if isinstance(self.units, Grid):  # (a window's address: its origin on each axis)
+            origins = [c for c in pipe.attributes().keys() if c.startswith("origin_") and c not in columns]
+            columns = (*columns, *origins)
+        return pipe._view(steps, start, shuffle, resolve, media_sample, columns)
 
     def _pipeline(self) -> Pipeline:
         """The pipeline that reads this plan's unit and nothing else: its planner answers the plan's counts and view.

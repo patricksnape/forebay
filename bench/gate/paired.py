@@ -399,20 +399,20 @@ def _make_optional(data: Path, images: Path) -> None:
     import forebay
     import numpy as np
 
-    if importlib.util.find_spec("zarr") and not (data / "zarr" / "windows" / "_forebay").exists():
+    if importlib.util.find_spec("zarr") and not (data / "zarr" / "index" / "_forebay").exists():
         # (one float32 array of 730 x 181 x 360 in chunks of 24 x 91 x 90, Zstandard; overlapping 24 x 64 x 64 windows)
         import zarr
 
         store = data / "zarr" / "store.zarr"
-        root = zarr.open_group(str(store), mode="w", zarr_format=3)
-        a = root.create_array("t2m", shape=(730, 181, 360), chunks=(24, 91, 90), dtype="float32",
-                              dimension_names=("time", "lat", "lon"))
-        rng = np.random.default_rng(0)
-        for t0 in range(0, 730, 24):
-            k = min(24, 730 - t0)
-            a[t0:t0 + k] = (288 + rng.normal(0, 0.5, (k, 181, 360))).astype(np.float32)
-        forebay.index.zarr(str(data / "zarr" / "windows"), str(store), "t2m",
-                           forebay.Window({"time": 24, "lat": 64, "lon": 64}, {"time": 12, "lat": 32, "lon": 32}))
+        if not (store / "t2m" / "zarr.json").exists():
+            root = zarr.open_group(str(store), mode="w", zarr_format=3)
+            a = root.create_array("t2m", shape=(730, 181, 360), chunks=(24, 91, 90), dtype="float32",
+                                  dimension_names=("time", "lat", "lon"))
+            rng = np.random.default_rng(0)
+            for t0 in range(0, 730, 24):
+                k = min(24, 730 - t0)
+                a[t0:t0 + k] = (288 + rng.normal(0, 0.5, (k, 181, 360))).astype(np.float32)
+        forebay.index.zarr(str(data / "zarr" / "index"), str(store), "t2m")
     if importlib.util.find_spec("transformers") and not (data / "vlm" / "ds" / "_forebay").exists():
         # (512 conversations with 0, 1 or 2 of the image folder's images, SmolVLM's processor)
         jpegs = sorted(str(p) for p in images.glob("**/*.JPEG"))
@@ -549,7 +549,8 @@ def _zarr(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
     # (overlapping windows of a Zarr v3 array, the decoded pool at 256 MiB)
-    plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "windows")), global_batch_size=32, seed=0)
+    plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "index")), global_batch_size=32, seed=0,
+                        units=forebay.Grid("t2m", size=(24, 64, 64), stride=(12, 32, 32)))
     return forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy(
         tuning=forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256)))
 

@@ -35,6 +35,7 @@ works out every piece from the dataset's manifest and media indexes alone:
 | [`forebay.Clips(...)`][forebay.Clips] | a window along a row's time axis: a clip of a video, or of frames stored as image rows |
 | [`forebay.Spans(...)`][forebay.Spans] | a window of a row's audio |
 | [`forebay.Boxes(...)`][forebay.Boxes] | a box of a row's volume |
+| [`forebay.Grid(...)`][forebay.Grid] | a window of a grid over an array |
 | [`forebay.TokenWindows(n)`][forebay.TokenWindows] | a window of the token stream, or whole documents packed into one |
 
 `Plan(batching=)` groups samples into batches: [`forebay.Buckets`][forebay.Buckets] of similar shapes or durations,

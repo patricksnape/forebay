@@ -149,8 +149,7 @@ class Data:
         a = root.create_array("v", shape=(8, 6, 4), chunks=(4, 4, 4), dtype="float32",
                               dimension_names=("time", "lat", "lon"))
         a[:] = _at(*np.meshgrid(np.arange(8), np.arange(6), np.arange(4), indexing="ij"))
-        forebay.index.zarr(str(d / "w"), store, "v",
-                           forebay.Window({"time": 4, "lat": 3, "lon": 4}, {"time": 1, "lat": 3, "lon": 4}))
+        forebay.index.zarr(str(d / "w"), store, "v")
         return str(d / "w")
 
     @staticmethod
@@ -271,7 +270,7 @@ def _window(b: dict[str, Any]) -> None:
     v = np.asarray(b["v"])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
         t, la = r // 2, 3 * (r % 2)
-        assert (int(b["time"][i]), int(b["lat"][i]), int(b["lon"][i])) == (t, la, 0), (i, r)
+        assert (int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])) == (t, la, 0), (i, r)
         np.testing.assert_array_equal(v[i], _at(*np.meshgrid(np.arange(t, t + 4), np.arange(la, la + 3),
                                                               np.arange(4), indexing="ij")))
 
@@ -297,7 +296,8 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
     "npy": ("arrays", lambda p: forebay.Pipeline(p, forebay.Tensor("emb"), forebay.Fields("uid")), [_arrays, _uid], 4),
     "image_tiles": ("chats", lambda p: forebay.Pipeline(
         p, forebay.Image(CHAT.IMAGES, select=forebay.Tiles()), forebay.Fields(*CHAT.COLUMNS)), [_tiles], 4),
-    "zarr": ("windows", lambda p: forebay.Pipeline(p, forebay.Tensor("v"), forebay.Fields("time", "lat", "lon")),
+    "zarr": ("windows", lambda p: forebay.Pipeline(p, forebay.Tensor("v"),
+                                                   forebay.Fields("origin_time", "origin_lat", "origin_lon")),
              [_window], 4),
     "python": ("images", lambda p: forebay.Pipeline(p, forebay.Python(lambda s: {"r": np.int64(s["row"])}, columns=())),
                [lambda b: np.testing.assert_array_equal(np.asarray(b["r"]), np.asarray(b["row"]))], 4),
@@ -310,6 +310,7 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
 }
 #: The plan's units of each case (rows otherwise).
 UNITS: dict[str, Any] = {
+    "zarr": forebay.Grid("v", size=(4, 3, 4), stride=(1, 3, 4)),
     "tokens": forebay.TokenWindows(16), "audio": forebay.Spans(seconds=0.25), "video": forebay.Clips(frames=2),
     "patches": forebay.Boxes(size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label")),
 }

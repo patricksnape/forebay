@@ -101,10 +101,6 @@ A dataset is a directory with a manifest, which records where each sample is sto
     options:
       heading_level: 3
 
-::: forebay.Window
-    options:
-      heading_level: 3
-
 ::: forebay.index.from_loader
     options:
       heading_level: 3

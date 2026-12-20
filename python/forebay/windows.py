@@ -1,9 +1,10 @@
-"""Windows over a chunked array: `forebay.Window`, `forebay.index.zarr` and `forebay.Tensor(<array>)`.
+"""Windows over a chunked array: `forebay.index.zarr`, `Plan(units=forebay.Grid(...))` and `forebay.Tensor(<array>)`.
 
-A Zarr v3 array is indexed in place: the index records its chunk grid, codecs and each chunk's byte range, and one
-dataset row per window, so a `forebay.Plan` over the rows shuffles, shards and resumes windows as it does any rows.
-The window lane reads each step's chunks once, keeps decoded chunks for later steps in a pool
-(`forebay.tuning.Pools(decoded_pool_mb=)`), and cuts every window from them on the engine's threads.
+A Zarr v3 array is indexed in place: the index records its chunk grid, codecs and each chunk's byte range, and copies
+nothing. The plan's `forebay.Grid` cuts it into windows, each a sample with its origin, so the plan shuffles, shards
+and resumes windows as it does rows, and another window size is another plan, not another index. The engine reads
+each step's chunks once, keeps decoded chunks for later steps in a pool (`forebay.tuning.Pools(decoded_pool_mb=)`),
+and cuts every window from them on its threads.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from forebay.tools._indexed import Indexed
 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Lane
+    from forebay.units import Grid
     from forebay._outputs import Output
 
 #: The index's description of its array, beside the manifest.
@@ -35,51 +37,6 @@ _DTYPES = {"bool": "bool", "int8": "int8", "uint8": "uint8", "int16": "int16", "
 #: The Blosc compressors and shuffles the lane decodes.
 _BLOSC_CNAMES = ("lz4", "lz4hc", "zstd")
 _BLOSC_SHUFFLES = ("noshuffle", "shuffle")
-
-
-@dataclass(frozen=True)
-class Window:
-    """Samples that are windows of a chunked array: a fixed size along named dimensions, at origins a stride apart.
-
-    Each window is one sample (one dataset row of `forebay.index.zarr`). Windows lie wholly inside the array: the
-    origins along a dimension are `0, stride, 2 * stride, ...` while the window fits.
-
-    Args:
-        dims: The window's size along each dimension it cuts, by dimension name. A dimension not named is taken
-            whole.
-        stride: The step between origins: one for every named dimension, or one per name. `None` means the window's
-            size (windows that tile the array without overlap). A stride smaller than the size makes windows
-            overlap. """
-
-    dims: Mapping[str, int]
-    stride: int | Mapping[str, int] | None = None
-
-    def plan(self, names: list[str], shape: list[int]) -> tuple[list[int], list[int], list[int]]:
-        """The (size, stride, origin count) per dimension of an array with dimensions `names` and `shape`.
-
-        Raises:
-            ValueError: A name is not a dimension of the array, a size or stride is not positive, or a window is
-                larger than the array."""
-        for d in self.dims:
-            if d not in names:
-                raise ValueError(f"forebay.Window: {d!r} is not a dimension of the array (dimensions: {names})")
-        if isinstance(self.stride, Mapping):
-            for d in self.stride:
-                if d not in self.dims:
-                    raise ValueError(f"forebay.Window(stride=): {d!r} is not one of the window's dimensions")
-        size, stride, counts = [], [], []
-        for d, n in zip(names, shape):
-            s = int(self.dims.get(d, n))
-            st = (s if self.stride is None else int(self.stride) if isinstance(self.stride, int)
-                  else int(self.stride.get(d, s))) if d in self.dims else n
-            if s <= 0 or st <= 0:
-                raise ValueError(f"forebay.Window: dimension {d!r} has size {s} and stride {st}: both must be positive")
-            if s > n:
-                raise ValueError(f"forebay.Window: a window of {s} along {d!r} does not fit the array's {n}")
-            size.append(s)
-            stride.append(st)
-            counts.append((n - s) // st + 1)
-        return size, stride, counts
 
 
 def _zarr_meta(path: str) -> dict[str, Any]:
@@ -129,35 +86,31 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
     return np.asarray(names.get(v, v) if isinstance(v, str) else v, dtype.newbyteorder("<")).tobytes()
 
 
-def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Indexed:
-    """Index a Zarr v3 array in place as windows: one dataset row per window, read with `forebay.Tensor(<array>)`.
+def index_zarr(dataset_uri: str, store: str, array: str) -> Indexed:
+    """Index a Zarr v3 array in place: one dataset row, the array, read window by window under `forebay.Grid`.
 
     The index records the array's chunk grid, data type, codecs and each chunk's byte range beside the manifest,
-    and copies nothing. Each row holds its window's origin along each dimension, as a column named after the
-    dimension (`.fields` delivers them). Arrays whose dimensions have no names take `dim_0`, `dim_1`, ...
+    and copies nothing. The array is a column named after it, of kind `Kind(Codec.ZARR, dtype, shape)`. Its windows
+    are the plan's: `Plan(units=forebay.Grid(array, size=(...)))`.
 
     ```python
-    window = forebay.Window(
-        dims={"time": 24, "lat": 64, "lon": 64}, stride={"time": 12}
-    )
-    indexed = forebay.index.zarr(
-        "data/era5-windows", "data/era5.zarr", "t2m", window
-    )
+    indexed = forebay.index.zarr("data/era5-index", "data/era5.zarr", "t2m")
+    plan = forebay.Plan(indexed.dataset, global_batch_size=16, seed=0,
+                        units=forebay.Grid("t2m", size=(24, 64, 64)))
     ```
 
     Args:
         dataset_uri: The local directory to write the index into.
         store: The Zarr store: a local directory.
         array: The array's path in the store (`""`: the store is the array).
-        window: The windows ([`forebay.Window`][forebay.Window]).
 
     Returns:
-        An `Indexed`: the windows as `.dataset`, ready for `forebay.Plan`.
+        An `Indexed`: the array as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
         ValueError: The store is not local or not Zarr v3, or its data type, chunk grid or codecs are ones the
-            lane does not read (sharding, `transpose`, codecs other than `zstd` and `blosc` with LZ4 or Zstandard and
-            byte or no shuffle), or the window does not fit the array."""
+            engine does not read (sharding, `transpose`, codecs other than `zstd` and `blosc` with LZ4 or Zstandard
+            and byte or no shuffle)."""
     from forebay._paths import location
     from forebay.kinds import Kind, set_kinds
     from forebay.options import Codec, dtype_of
@@ -184,7 +137,6 @@ def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Inde
         raise ValueError(f"{path}: chunk key encoding {enc.get('name')!r} is not supported")
     names = [str(n) if n is not None else f"dim_{i}" for i, n in enumerate(meta.get("dimension_names")
                                                                             or [None] * len(shape))]
-    size, stride, counts = window.plan(names, shape)
     grid_n = [math.ceil(s / c) for s, c in zip(shape, chunks)]
     lens = np.full(int(np.prod(grid_n)), -1, np.int64)
     for i, coords in enumerate(np.ndindex(*grid_n)):
@@ -195,24 +147,95 @@ def index_zarr(dataset_uri: str, store: str, array: str, window: Window) -> Inde
             pass
     dest = location(dataset_uri)
     os.makedirs(dest, exist_ok=True)
-    n = int(np.prod(counts))
-    origins = np.indices(counts).reshape(len(counts), -1) * np.asarray(stride)[:, None] if n else np.zeros((len(counts), 0))
-    cols = {d: origins[k].astype(np.int64) for k, d in enumerate(names)}
     name = os.path.basename(path.rstrip("/")) or "array"
-    if name in cols:
-        raise ValueError(f"{path}: the array {name!r} has a dimension of the same name")
-    ix = index_table(dest, cols, files={})
-    # (the array is the dataset's chunked column: its kind routes a Tensor of it on a grid to the box engine)
+    ix = index_table(dest, {"source": [path]}, files={})
+    # (the array is the dataset's chunked column: its kind routes a Tensor of it under a Grid to the box engine)
     set_kinds(dest, {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))})
     ix = replace(ix, manifest_path=M.current(os.path.join(dest, "_forebay")))
     np.save(os.path.join(dest, CHUNKS), lens)
     side = {"array": path, "name": name, "dims": names, "shape": shape,
             "chunks": chunks, "dtype": dtype.name, "big_endian": big, "codecs": codecs,
-            "fill": _fill(meta, dtype).hex(), "key_encoding": enc.get("name"), "separator": sep,
-            "size": size, "stride": stride, "counts": counts}
+            "fill": _fill(meta, dtype).hex(), "key_encoding": enc.get("name"), "separator": sep}
     with open(os.path.join(dest, SIDECAR), "w") as f:
         json.dump(side, f)
     return ix
+
+
+def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[int], list[int]]:
+    """The (size, stride, origin count) per axis of `grid` over the array `side` describes.
+
+    Raises:
+        ValueError: `size` or `stride` does not have one entry per axis, an entry is not positive, or a window does
+            not fit the array."""
+    names, shape, name = list(side["dims"]), [int(n) for n in side["shape"]], side["name"]
+    axes = f"{len(shape)} axes ({', '.join(names)})"
+    if len(grid.size) != len(shape):
+        raise ValueError(f"Grid({grid.column!r}): size has {len(grid.size)} entries but {name} has {axes}")
+    if grid.stride is not None and len(grid.stride) != len(shape):
+        raise ValueError(f"Grid({grid.column!r}): stride has {len(grid.stride)} entries but {name} has {axes}")
+    size, stride, counts = [], [], []
+    for k, (d, n) in enumerate(zip(names, shape)):
+        want = grid.size[k]
+        s = n if want is None else int(want)
+        step = None if grid.stride is None else grid.stride[k]
+        st = s if step is None else int(step)
+        if s <= 0 or st <= 0:
+            raise ValueError(f"Grid({grid.column!r}): axis {d!r} has size {s} and stride {st}: both must be positive")
+        if s > n:
+            raise ValueError(f"Grid({grid.column!r}): a window of {s} along {d!r} does not fit the array's {n}")
+        size.append(s)
+        stride.append(st)
+        counts.append((n - s) // st + 1)
+    return size, stride, counts
+
+
+def grid_index(dataset: Any, grid: Grid) -> Any:
+    """The dataset of `grid`'s windows over the array `dataset` indexes: one row per window.
+
+    Each row holds its origin per axis as a column `origin_<axis>`. The dataset is built once beside the index, from
+    the manifest alone, and reused.
+
+    Raises:
+        ValueError: `dataset` is not an index of `forebay.index.zarr` of `grid.column`, or as `grid_windows`."""
+    import hashlib
+    import shutil
+    import tempfile
+
+    import forebay
+    from forebay.kinds import Kind, set_kinds
+    from forebay.options import Codec, dtype_of
+    from forebay.tools.index_files import index_table
+
+    uri = dataset.uri
+    try:
+        with open(os.path.join(uri, SIDECAR)) as f:
+            side: dict[str, Any] = json.load(f)
+    except FileNotFoundError:
+        raise ValueError(f"forebay.Grid({grid.column!r}) cuts an array indexed by forebay.index.zarr ({uri} has no "
+                         f"{SIDECAR})") from None
+    if side["name"] != grid.column:
+        raise ValueError(f"forebay.Grid({grid.column!r}): the dataset indexes the array {side['name']!r}")
+    size, stride, counts = grid_windows(side, grid)
+    key = hashlib.sha1(json.dumps([side["array"], size, stride]).encode()).hexdigest()[:16]
+    dest = os.path.join(uri, "_grid", key)
+    if not os.path.exists(os.path.join(dest, SIDECAR)):
+        os.makedirs(os.path.join(uri, "_grid"), exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix=f".{key}-", dir=os.path.join(uri, "_grid"))
+        n = int(np.prod(counts))
+        origins = (np.indices(counts).reshape(len(counts), -1) * np.asarray(stride)[:, None] if n
+                   else np.zeros((len(counts), 0), np.int64))
+        cols = {f"origin_{d}": origins[k].astype(np.int64) for k, d in enumerate(side["dims"])}
+        index_table(tmp, cols, files={})
+        set_kinds(tmp, {side["name"]: Kind(Codec.ZARR, dtype=dtype_of(np.dtype(side["dtype"]), "Grid"),
+                                           shape=tuple(int(x) for x in side["shape"]))})
+        shutil.copyfile(os.path.join(uri, CHUNKS), os.path.join(tmp, CHUNKS))
+        with open(os.path.join(tmp, SIDECAR), "w") as f:
+            json.dump({**side, "size": size, "stride": stride, "counts": counts}, f)
+        try:
+            os.rename(tmp, dest)
+        except OSError:  # (another process built it first: the same windows)
+            shutil.rmtree(tmp, ignore_errors=True)
+    return forebay.Dataset(dest)
 
 
 def sidecar(pipe: Pipeline) -> dict[str, Any]:

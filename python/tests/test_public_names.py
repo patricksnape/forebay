@@ -27,11 +27,11 @@ def test_documented_names_are_exported():
 #: What a pipeline reads (`forebay.Pipeline(plan, *sources)`), what one sample is (`Plan(units=)`) and how samples
 #: are batched (`Plan(batching=)`).
 SOURCES = ("Image", "Video", "ClipAudio", "Audio", "Tokens", "Tensor", "Fields", "Bytes", "Python", "Tiles")
-UNITS = ("Rows", "Clips", "Spans", "Boxes", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
+UNITS = ("Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
          "Anywhere", "Foreground", "ByClass")
 BATCHING = ("Buckets", "BucketMetric", "Budget")
 #: Names the plan's units and the sources replace: none of them is reachable as `forebay.X`.
-GONE = ("Segments", "UnitTable", "Intervals", "TimeWindows", "ClipUnits", "ClipExtra", "VideoCrop")
+GONE = ("Segments", "UnitTable", "Intervals", "TimeWindows", "ClipUnits", "ClipExtra", "VideoCrop", "Window")
 
 
 def test_sources_units_and_batching_are_exported():

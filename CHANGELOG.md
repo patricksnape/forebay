@@ -271,6 +271,11 @@ All notable changes to forebay are recorded here. The format follows
 - The wheel builds every crate at full optimisation (opt-level 3) instead of building the libraries off the data
   path for size: audio decoding is about 16% faster (Ryzen 5 3600, RTX 2060 SUPER), and the wheel is larger
   (about 37 MB instead of 24 MB compressed, before its bundled libraries).
+- The windows of a Zarr array are the plan's: `forebay.index.zarr(dataset, store, array)` indexes the array alone
+  (one row, a column of kind `Kind(Codec.ZARR, dtype, shape)`), and `Plan(units=forebay.Grid(array, size=(...),
+  stride=(...)))` cuts it into windows, sizes per axis in the order of the array's shape (`None`: the whole axis).
+  Each window's origin is a column `origin_<axis>` (`forebay.Fields("origin_time")`, `where=`, `plan.view()`).
+  `forebay.Window` and `index.zarr(window=)` are removed: index Zarr stores again.
 - The plan owns the sample, and a pipeline is made from its plan and its sources:
   `forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))`. Everything that decides which samples exist and
   which piece of which row each one is moves into `forebay.Plan(dataset, ..., units=, batching=)`, and a source only

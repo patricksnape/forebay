@@ -15,8 +15,8 @@ import numpy as np
 
 from forebay.options import Align, Codec, Last, Role, VideoCrop
 from forebay.sources import SOURCES, Audio, Bytes, Fields, Image, Python, Tensor, Tokens, Video
-from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, Boxes, Clips, Foreground, Rows, Spans,
-                           TokenWindows)
+from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, Boxes, Clips, Foreground, Grid, Rows,
+                           Spans, TokenWindows)
 
 if TYPE_CHECKING:
     from forebay import Pipeline, Plan
@@ -25,18 +25,22 @@ if TYPE_CHECKING:
 #: The units each source reads, for the bind check's message.
 READS: dict[type, tuple[type, ...]] = {
     Image: (Rows, Clips), Video: (Clips,), Audio: (Rows, Spans), Tokens: (TokenWindows,),
-    Tensor: (Rows, Clips, Spans, Boxes), Fields: (Rows, Clips, Spans, Boxes, TokenWindows),
+    Tensor: (Rows, Clips, Spans, Boxes, Grid), Fields: (Rows, Clips, Spans, Boxes, Grid, TokenWindows),
     Bytes: (Rows, Spans, Boxes), Python: (Rows,),
 }
 
 #: What each unit's message suggests, by the first unit a source reads.
 _SUGGEST: dict[type, str] = {Rows: "forebay.Rows()", Clips: "forebay.Clips(frames=16)", Spans: "forebay.Spans(seconds=4.0)",
-            Boxes: "forebay.Boxes(size=(96, 96, 96))", TokenWindows: "forebay.TokenWindows(1024)"}
+            Boxes: "forebay.Boxes(size=(96, 96, 96))", Grid: "forebay.Grid(array, size=(...))",
+            TokenWindows: "forebay.TokenWindows(1024)"}
 
 
 def _unit_repr(u: Any) -> str:
-    return f"{type(u).__name__}()" if u == type(u)() else repr(u) if not isinstance(u, TokenWindows) else \
-        f"TokenWindows({u.n})"
+    if isinstance(u, TokenWindows):
+        return f"TokenWindows({u.n})"
+    if isinstance(u, Grid):
+        return f"Grid({u.column!r}, size={u.size})"
+    return f"{type(u).__name__}()" if u == type(u)() else repr(u)
 
 
 def _name(s: Any) -> str:
@@ -294,8 +298,9 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
     if k is not None and k.codec in (Codec.VOLUME, Codec.ZARR):
         # (a chunked array: the box engine cuts it, a box or a window per sample; the routing table names it)
         if k.codec is Codec.ZARR:
-            if not isinstance(u, Rows):
-                raise ValueError(f"Pipeline: {_name(t)} is a Zarr array's windows: Plan(units=forebay.Rows())")
+            if not plan.__dict__.get("_grid"):
+                raise ValueError(f"Pipeline: {_name(t)} is a Zarr array, read window by window: use Plan(units="
+                                 f"forebay.Grid({t.column!r}, size=(...)))")
             if p._engine() is None:
                 p = p._add_windows()
             return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.FLOAT32,
@@ -412,6 +417,16 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
     check(plan, sources)
     if is_media(plan):
         return _media(pipe, plan, sources)
+    if isinstance(plan.units, Grid):
+        # (the windows: a dataset of one row per window beside the array's index, the engine's rows)
+        from forebay.windows import grid_index
+
+        if not any(isinstance(s, Tensor) and s.column == plan.units.column for s in sources):
+            raise ValueError(f"Pipeline: Plan(units=forebay.Grid({plan.units.column!r}, ...)) reads windows of that "
+                             f"array: give forebay.Tensor({plan.units.column!r})")
+        plan = replace(plan, dataset=grid_index(plan.dataset, plan.units), units=Rows())
+        object.__setattr__(plan, "_grid", True)
+        pipe = replace(pipe, plan=plan)
     u = plan.units
     p = replace(pipe, _sources=tuple(sources))
     videos = [s for s in sources if isinstance(s, Video)]
@@ -475,6 +490,8 @@ def addressed(plan: Plan) -> tuple[Any, ...]:
         return (Audio(),)
     if isinstance(u, Boxes):
         return (Tensor("image"),)
+    if isinstance(u, Grid):
+        return (Tensor(u.column),)
     if isinstance(u, TokenWindows):
         return (Tokens(),)
     audio = _image_column(plan, (Codec.FLAC, Codec.WAV, Codec.AAC))

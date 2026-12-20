@@ -127,24 +127,23 @@ def test_zarr_array_on_its_grid(tmp_path: Path) -> None:
     a = root.create_array("t2m", shape=shape, chunks=chunks, dtype="float32", fill_value=0,
                           dimension_names=("time", "lat", "lon"))
     a[:] = v
-    ix = forebay.index.zarr(str(tmp_path / "w"), path, "t2m",
-                            forebay.Window(dims={"time": 4, "lat": 5, "lon": 6}, stride={"time": 4, "lat": 4}))
+    ix = forebay.index.zarr(str(tmp_path / "w"), path, "t2m")
+    grid = forebay.Grid("t2m", size=(4, 5, 6), stride=(4, 4, None))
     k = kinds(ix.dataset)["t2m"]
     assert (k.codec, k.dtype, k.shape) == (forebay.Codec.ZARR, forebay.DType.FLOAT32, shape)
-    p = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=8, seed=0, last=forebay.Last.PARTIAL),
-                         forebay.Tensor("t2m"), forebay.Fields("time", "lat", "lon"))
+    plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, last=forebay.Last.PARTIAL, units=grid)
+    p = forebay.Pipeline(plan, forebay.Tensor("t2m"), forebay.Fields("origin_time", "origin_lat", "origin_lon"))
     assert [b.engine for b in _routing.route(p).branches] == [_routing.Engine.BOXES]
     n = 0
     for _, b in p.to_numpy().epoch(0):
         for i in range(len(b["row"])):
-            t, la, lo = int(b["time"][i]), int(b["lat"][i]), int(b["lon"][i])
+            t, la, lo = int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])
             np.testing.assert_array_equal(np.asarray(b["t2m"][i]), v[t:t + 4, la:la + 5, lo:lo + 6])
             n += 1
-    assert n == ix.rows
+    assert n == plan.samples(0) == 5 * 4 * 2
     forebay.kinds.set_kinds(ix.dataset, {"other": Kind(forebay.Codec.ZARR)})
-    with pytest.raises(ValueError, match="the grid cuts 't2m'"):
-        forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=8, seed=0), forebay.Tensor("t2m"),
-                         forebay.Tensor("other", dtype=forebay.DType.FLOAT32, shape=(4, 5, 6)))
+    with pytest.raises(ValueError, match="reads windows of that array"):
+        forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=grid), forebay.Fields("source"))
 
 
 def test_anywhere_centres_boxes_on_any_voxel(vols: str) -> None:

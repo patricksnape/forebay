@@ -2,8 +2,8 @@
 
 Climate reanalyses, satellite stacks and imaging volumes are often one large array stored in chunks, such as a Zarr
 store. A model trains on windows of it: 24 hours of a 64 x 64 patch of the globe, say. `forebay.index.zarr` indexes
-the array in place with one dataset row per window, and a [`forebay.Tensor`][forebay.Tensor] source of the array
-reads the windows. Each step reads a
+the array in place, the plan's [`forebay.Grid`][forebay.Grid] makes each window a sample, and a
+[`forebay.Tensor`][forebay.Tensor] source of the array reads the windows. Each step reads a
 chunk once however many of its windows overlap it, and a pool of decoded chunks serves later steps.
 
 ```python
@@ -16,16 +16,19 @@ chunk once however many of its windows overlap it, and a pool of decoded chunks 
 
 ## Windows
 
-[`forebay.Window`][forebay.Window] says what a sample is: a size along each named dimension, and the stride between
-origins. A dimension the window does not name is taken whole. The default stride is the window's size, so windows
-tile the array without overlap; a smaller stride makes them overlap. Windows lie wholly inside the array: along a
-dimension of `n` cells, the origins are `0, stride, 2 * stride, ...` while `origin + size <= n`.
+`Plan(units=forebay.Grid(array, size=(...), stride=(...)))` says what a sample is: a size along each axis, in the
+order of the array's shape, and the stride between origins. `None` takes an axis whole. The default stride is the
+window's size, so windows tile the array without overlap; a smaller stride makes them overlap. Windows lie wholly
+inside the array: along an axis of `n` cells, the origins are `0, stride, 2 * stride, ...` while
+`origin + size <= n`. The windows run in C order over the origins, and each has its origin along each axis in a
+column `origin_<axis>`, named after the array's dimension names (`forebay.Fields("origin_time", "origin_lat",
+"origin_lon")` delivers them; `origin_0`, `origin_1`, ... when the array names none). The plan shuffles, shards
+across ranks, filters (`where="origin_time >= 24"`), weights and resumes windows as it does rows, and
+`plan.view()` and `plan.samples()` count them before any chunk is read. Another window size is another plan.
 
-`forebay.index.zarr(dataset, store, array, window)` writes the index into `dataset`: one row per window, in C order
-over the origins, each with its origin along each dimension in a column named after the dimension
-(`forebay.Fields("time", "lat", "lon")` delivers them). Beside the manifest it records the array's shape, chunk grid, data
-type, fill value, codecs and each chunk's stored size. It copies nothing. A `forebay.Plan` over the rows shuffles,
-shards across ranks, weights and resumes windows as it does any rows.
+`forebay.index.zarr(dataset, store, array)` writes the index into `dataset`: one row, the array, a column of kind
+`Kind(Codec.ZARR, dtype, shape)`. Beside the manifest it records the array's shape, dimension names, chunk grid, data
+type, fill value, codecs and each chunk's stored size. It copies nothing.
 
 ## What the index reads
 
