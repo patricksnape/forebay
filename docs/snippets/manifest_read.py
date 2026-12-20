@@ -22,7 +22,8 @@ print(rows.num_rows, "rows;", objects.num_rows, "objects")
 
 # A sample's bytes are the range [offset, offset + len) of its object, so one
 # ranged read gets them.
-r = rows.slice(3, 1).to_pylist()[0]
+cols = ["image.object", "image.offset", "image.len", "label"]
+r = rows.select(cols).slice(3, 1).to_pylist()[0]
 # Object paths are relative to the store root.
 path = os.path.join(os.sep, objects["path"][r["image.object"]].as_py())
 with open(path, "rb") as f:
@@ -33,8 +34,4 @@ assert is_jpeg
 print(r, "->", os.path.basename(path), len(jpeg), "bytes, JPEG:", is_jpeg)
 # Which columns are blobs and how they decode: columns.arrow, one row per
 # column.
-print(
-    table("columns.arrow")
-    .select(["name", "role", "codec", "kind_role"])
-    .to_pylist()
-)
+print(table("columns.arrow").select(["name", "role", "codec"]).to_pylist())

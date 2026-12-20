@@ -91,11 +91,7 @@ source reads one column of them. Then add transforms and choose an output librar
       heading_level: 3
 
 
-## Transforms and attributes
-
-::: forebay.Pipeline.attributes
-    options:
-      heading_level: 3
+## Transforms and stages
 
 ::: forebay.Pipeline.transform
     options:
@@ -118,6 +114,10 @@ source reads one column of them. Then add transforms and choose an output librar
       heading_level: 3
 
 ::: forebay.Pipeline.map
+    options:
+      heading_level: 3
+
+::: forebay.Target
     options:
       heading_level: 3
 

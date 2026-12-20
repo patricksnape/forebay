@@ -13,7 +13,7 @@ exact = bool((back == flow).all())
 assert exact
 print(len(blob), "bytes encoded of", flow.nbytes, "; exact:", exact)
 
-# Kinds: what a column holds. Indexers infer them from extensions; set_kinds
+# Kinds: how a column's bytes decode. Indexers infer them from extensions; set_kinds
 # records corrections.
 forebay.index.files("data/ing_kinds", "data/images/cat/*.jpg")
 ds = forebay.Dataset("data/ing_kinds")

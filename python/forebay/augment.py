@@ -59,7 +59,7 @@ from forebay.geometric import params_reference as _geometric_params_reference
 if TYPE_CHECKING:
     import torch
 
-    from forebay import Dataset, Pack, _forebay
+    from forebay import _forebay
 
 _GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
 
@@ -857,8 +857,8 @@ class Augment:
     Args:
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
         columns: The image columns to augment.
-        source: The dataset or pack whose kinds describe the other columns.
-        targets: `{column: role}` for the other spatial targets. `None` uses the dataset's kinds.
+        targets: `{column: role}` for the other spatial targets, as the sources and stages declare them. `None`:
+            none.
         dtype: The output dtype of the augmented columns. `None` means float32.
 
     Raises:
@@ -867,17 +867,17 @@ class Augment:
             stage is called: none of `columns` is in the batch.
     """
 
-    def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], source: Dataset | Pack | None,
+    def __init__(self, ops: Sequence[AugOp], columns: Iterable[str],
                  targets: Mapping[str, Role | str] | None = None, dtype: DTypeArg | None = None) -> None:
         _check(ops)
-        self.ops, self.columns, self.source, self.dtype = tuple(ops), tuple(columns), source, dtype
+        self.ops, self.columns, self.dtype = tuple(ops), tuple(columns), dtype
         self.targets = targets
         self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
-        # (one for the stage's life: it resolves the batch's spatial targets, from the dataset's kinds, once)
-        self._geometric = Geometric(self._geo, targets, source)
+        # (one for the stage's life: it resolves the batch's spatial targets once)
+        self._geometric = Geometric(self._geo, targets)
 
     def _others(self, batch: Batch) -> dict[str, Role]:
-        if self.targets is None and self.source is None:
+        if self.targets is None:
             return {}
         t = self._geometric._targets(batch)
         return {c: r for c, r in t.items() if c not in self.columns and r is not Role.NONE and c in batch}

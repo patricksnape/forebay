@@ -1,5 +1,5 @@
 """Sintel on the column model: index_table pairs (frames shared between pairs, the .flo payload at
-offset 12 as a raw vector_field), two image lanes + a flow tensor, typed joint transforms
+offset 12 as raw float32), two image lanes + a flow tensor declared a vector field of img1, joint transforms
 (RandomScaleCrop + flips, RAFT semantics). No-aug batches == the files (PNG pixels, .flo floats);
 augmented flow stays consistent with the images (warping img2 by it matches img1 as well as before
 augmenting, far better than mismatched pairs); deterministic and resumable.
@@ -27,13 +27,13 @@ for pas in ("clean", "final"):
             rows.append({"img1": fr[i], "img2": fr[i + 1],
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo"),
                          "pass": pas, "scene": scene})
-flow_kind = fb.kinds.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2))
+flow_kind = fb.kinds.Kind(fb.Codec.RAW, fb.DType.FLOAT32, (436, 1024, 2))
 fb.index.table(root, rows, files={"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12, kind=flow_kind)})
-print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds.kinds(root).items()})
+print(f"{len(rows)} pairs; kinds:", {k: v.codec for k, v in fb.kinds.kinds(root).items()})
 
 
 def pipe(aug=True, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, **plan), fb.Image(column="img1", dct_scaling=False), fb.Image(column="img2", dct_scaling=False), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2))).transform(fb.Resize((436, 1024)), columns=["img1"]).transform(fb.Resize((436, 1024)), columns=["img2"]).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, **plan), fb.Image(column="img1", dct_scaling=False), fb.Image(column="img2", dct_scaling=False), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2), role=fb.Role.VECTOR_FIELD, belongs_to="img1")).transform(fb.Resize((436, 1024)), columns=["img1"]).transform(fb.Resize((436, 1024)), columns=["img2"]).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
     if aug:
         p = p.transform(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
     return p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))

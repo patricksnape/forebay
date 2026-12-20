@@ -75,7 +75,7 @@ if __name__ == "__main__":
     meta = json.load(open(os.path.join(uri, "av2_meta.json")))
     cats, C = meta["cats"], len(meta["names"])
     fbp = L.pipeline(uri, cats, C, batch=B)
-    logs = np.asarray(fbp.attributes()["log"])
+    logs = np.asarray(fbp.plan.attributes()["log"])
     paths = {c: _bench.source_paths(uri, column=c) for c in CAMS}
     _bench.warm(*sorted({os.path.dirname(p) for c in CAMS for p in paths[c]}))
     w, _ = _bench.best_workers(lambda w: canonical(w, paths, logs, cats, C), options=(4, 8, 12), batches=20, warm=4)

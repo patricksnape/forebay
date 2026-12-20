@@ -266,7 +266,7 @@ NumPy arrays on the host. [`pipe.batch_schema()`][forebay.Pipeline.batch_schema]
 pipeline, without changing its position.
 
 **Columns keep their stored type**, so an int64 ID stays exact. Text columns arrive as codes, and
-`pipe.attributes().names[column]` holds the names. Codes number the sorted values, so they do not depend on the order of
+`pipe.plan.attributes().names[column]` holds the names. Codes number the sorted values, so they do not depend on the order of
 the rows. [`forebay.Fields`][forebay.Fields] describes how missing values arrive.
 
 **Stages add or change entries.** `.transform` changes `image`, `.mixup` adds `target`, and `.heatmaps` adds `heatmap`.

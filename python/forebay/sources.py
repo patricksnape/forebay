@@ -26,7 +26,7 @@ reads at the same address.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias
 
@@ -49,12 +49,12 @@ def _role(role: Role, belongs_to: str | None, what: str, column: str) -> None:
     from forebay._declare import FOLLOWING
 
     check_option(role, (Role,), f"{what}(role=)")
+    who = f"forebay.{what}({column!r}, " if column else f"forebay.{what}("
     if role in FOLLOWING and not belongs_to:
-        raise ValueError(f"forebay.{what}({column!r}, role={role}): a following role names the image it belongs to: "
-                         f"give belongs_to=")
+        raise ValueError(f"{who}role={role}): a following role names the image it belongs to: give belongs_to=")
     if role is Role.IMAGE and belongs_to is not None:
-        raise ValueError(f"forebay.{what}({column!r}, role=forebay.Role.IMAGE): an image belongs to nothing")
-    if belongs_to == column:
+        raise ValueError(f"{who}role=forebay.Role.IMAGE): an image belongs to nothing")
+    if column and belongs_to == column:
         raise ValueError(f"forebay.{what}({column!r}): a column cannot belong to itself")
 
 
@@ -591,6 +591,40 @@ class Python:
             object.__setattr__(self, "columns", tuple(self.columns))
 
 
+@dataclass(frozen=True)
+class Target:
+    """What a key a `.map` adds is, for `Pipeline.map(targets=)`: its role and the image it belongs to.
+
+    ```python
+    pipe = forebay.Pipeline(plan, forebay.Image()).map(
+        attach_boxes,
+        targets={"boxes": forebay.Target(forebay.Role.BOXES, belongs_to="image"),
+                 "cls": forebay.Target(belongs_to="boxes")},
+    )
+    ```
+
+    The same pair a source declares with `role=` and `belongs_to=`: a follower moves with its image's transforms,
+    and stages such as `Pipeline.mosaic` and `Pipeline.heatmaps` find it by its role.
+
+    Args:
+        role: How the key follows its image's geometry (`Role.MASK`, `BOXES`, `POINTS`, ...), `Role.IMAGE` for an
+            image, or `Role.NONE` for a companion of a follower.
+        belongs_to: With a following role: the image it belongs to. With `Role.NONE`: the follower it is a
+            companion of (one element per element of it, such as the classes of the boxes).
+
+    Raises:
+        TypeError: `role` is not a `forebay.Role`.
+        ValueError: The role and `belongs_to` disagree."""
+
+    role: Role = Role.NONE
+    belongs_to: str | None = None
+
+    def __post_init__(self) -> None:
+        _role(self.role, self.belongs_to, "Target", "")
+        if self.role is Role.NONE and self.belongs_to is None:
+            raise ValueError("forebay.Target(): a key of no role names the follower it belongs to (belongs_to=)")
+
+
 #: A source of `forebay.Pipeline(plan, *sources)`.
 Source: TypeAlias = "Image | Video | Audio | Tokens | Text | Tensor | Fields | Bytes | Python"
 
@@ -634,11 +668,5 @@ def declared(sources: Sequence[Any], by_key: bool = False) -> list[Any]:
     return out
 
 
-def roles(sources: Sequence[Any]) -> Mapping[str, Role]:
-    """Each declared follower's role by its batch key (the images left out).
-
-    These are the targets of the pipeline's transforms."""
-    return {s.key: s.role for s in sources if isinstance(s, (Image, Tensor)) and s.role not in (Role.IMAGE, Role.NONE)}
-
-
-__all__ = ["Image", "Video", "ClipAudio", "Audio", "Tokens", "Text", "Tensor", "Fields", "Bytes", "Python", "Tiles"]
+__all__ = ["Image", "Video", "ClipAudio", "Audio", "Tokens", "Text", "Tensor", "Fields", "Bytes", "Python", "Tiles",
+           "Target"]

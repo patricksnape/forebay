@@ -41,7 +41,7 @@ def hits_in_range(view, counted, steps, ahead):
 
 # Audio: 2 s random windows, each row oversampled 4x (weights) and served 4 times per read (window
 # plan): the pool turns the repeat decodes into hits.
-W = tuple([4.0] * len(fb.Pipeline(fb.Plan(fb.Dataset(audio_uri), global_batch_size=16), fb.Audio()).attributes()["duration"]))
+W = tuple([4.0] * len(fb.attributes(fb.Dataset(audio_uri))["duration"]))
 
 
 def audio():

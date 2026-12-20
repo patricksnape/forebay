@@ -336,6 +336,17 @@ All notable changes to forebay are recorded here. The format follows
     rows whichever sources read it. `forebay.prime(sources=)` takes the pipeline's sources, so a resize reaches each
     follower of an image. `Annotator.from_table(box=)` adds a set of regions of images. `Pipeline.unit_attributes`
     is removed.
+  - Roles are said only on sources: `forebay.kinds.Kind(codec, dtype=, shape=)` has no role (it was the second
+    argument) and `columns.arrow` no `kind_role`, and priming takes roles from `forebay.prime(sources=)` only.
+    `transform(targets=)` is removed: a `.map` declares the keys it adds, `.map(fn, targets={key:
+    forebay.Target(role, belongs_to=)})`, and each transform moves every follower declared before it.
+    `forebay.augment.Augment` and `forebay.geometric.Geometric` take no dataset.
+  - Stages find their columns by role: `Pipeline.mosaic` moves the image's `BOXES` follower and its companions
+    (`Mosaic(boxes=, cls=)` are removed; `batch[forebay.keys.kept_of(boxes)]` says where each kept box came
+    from), and `Pipeline.heatmaps` draws the image's points follower in its role's coordinates
+    (`Heatmaps(column=, coords=)` are removed; `forebay.heatmap.apply(..., coords=)`).
+    `Pipeline.attributes()` is `Plan.attributes()`, the attributes of what the plan samples (rows, spans or
+    windows); `forebay.attributes(ds)` gives the dataset's rows.
 
 - Several video columns (cameras, `.video(column=)` called again) read one shared clip plan and never skip a clip:
   a clip that one camera cannot read is replaced, whole, by another clip of its batch in every camera (it
@@ -558,7 +569,7 @@ All notable changes to forebay are recorded here. The format follows
   decoder runs as before. A list of shapes is `.video(buckets=[...])`, and the per-video bucket indices that
   `buckets=` took are `bucket_of=`, as for images. Without a `Resize`, the frames keep their stored size.
 - `Pipeline.geometric` is part of `Pipeline.transform`: a chain of geometric ops only keeps the dtype, so uint8
-  images stay uint8 as they did, and `targets=` works as before.
+  images stay uint8 as they did, and the targets follow as before.
 - Lanes read each row's location and label from the manifest when they plan or read it, instead of copying every
   row into their own tables when they open: the manifest's arrays are memory-mapped and shared by every process
   on a machine. On a 100-million-row image dataset a process adds 0.05 GB of its own memory (it added 54 bytes per

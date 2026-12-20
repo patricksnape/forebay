@@ -349,7 +349,7 @@ FORMAT_VERSION = 2
 
 
 def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
-    """Columns of a kinds table (name, codec, kind_role, dtype, ndim, shape) from `{column: Kind.as_dict()}`.
+    """Columns of a kinds table (name, codec, dtype, ndim, shape) from `{column: Kind.as_dict()}`.
 
     A shape is a list and its `ndim`; ndim -1 is no shape (a scalar tensor is ndim 0). A ragged first axis (None) is
     a null item."""
@@ -360,7 +360,7 @@ def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
         s = s or []
         return np.ma.MaskedArray([0 if d is None else d for d in s], mask=[d is None for d in s], dtype=np.int64)
 
-    return {"name": names, "codec": [k.get("codec") for k in ks], "kind_role": [k.get("role") for k in ks],
+    return {"name": names, "codec": [k.get("codec") for k in ks],
             "dtype": [k.get("dtype") for k in ks],
             "ndim": np.asarray([-1 if k.get("shape") is None else len(k["shape"]) for k in ks], np.int32),
             "shape": [shape(k.get("shape")) for k in ks]}
@@ -375,7 +375,7 @@ def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
         if codec is None:
             continue
         nd = int(t["ndim"][i])
-        out[c] = {"codec": codec, "role": _table.tolist(t["kind_role"])[i], "dtype": _table.tolist(t["dtype"])[i],
+        out[c] = {"codec": codec, "dtype": _table.tolist(t["dtype"])[i],
                   "shape": None if nd < 0 else [None if x is None else int(x) for x in shapes[i]]}
     return out
 

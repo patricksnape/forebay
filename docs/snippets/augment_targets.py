@@ -31,27 +31,27 @@ plan = forebay.Plan(
     seed=0,
     shuffle=forebay.Shuffle.NONE,
 )
+# What each key the map adds is: it follows the image's geometry by its role.
+targets = {
+    "mask": forebay.Target(forebay.Role.MASK, belongs_to="image"),
+    "boxes": forebay.Target(forebay.Role.BOXES, belongs_to="image"),
+    "points": forebay.Target(forebay.Role.POINTS, belongs_to="image"),
+}
 base = (
     forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize((128, 128)))
-    .map(Annotations())
+    .map(Annotations(), targets=targets)
 )
-
-targets = {
-    "mask": forebay.Role.MASK,
-    "boxes": forebay.Role.BOXES,
-    "points": forebay.Role.POINTS,
-}
 ops = (forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), forebay.HFlip(0.5))
 
 # Geometric ops only: every target follows by its role, and the image stays
 # uint8.
-geo = base.transform(*ops, targets=targets).to_torch("cuda:0")
+geo = base.transform(*ops).to_torch("cuda:0")
 # With photometric ops they run in one fused pass. The image comes out float32
 # in [0, 1].
-aug = base.transform(
-    *ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05), targets=targets
-).to_torch("cuda:0")
+aug = base.transform(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05)).to_torch(
+    "cuda:0"
+)
 
 (_, g), (_, a) = next(iter(geo)), next(iter(aug))
 print(

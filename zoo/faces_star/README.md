@@ -9,9 +9,10 @@ Data: 300VW, bench/loadbench convert_300vw (videos in Lance, 2 s face tracks wit
 landmarks.npz); `prepare.py META` indexes the Lance datasets in place and writes the tracks as annotation sets (a
 span and box per track over the videos; a track number and box per frame over the JPEG frames). forebay:
 `Plan(units=forebay.Clips(frames=8, stride=1, within="tracks", crop="box", jitter=(0.1, 0.05)))`,
-`forebay.Video()`, a `.map` that gathers each frame's landmarks into output pixels, then
-`.transform(forebay.HFlip(0.5, pairs=FLIP_300W), forebay.RandomAffine(18, translate=(0.05, 0.05), scale=0.1,
-dist=forebay.Dist.NORMAL), columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})`.
+`forebay.Video()`, a `.map` that gathers each frame's landmarks into output pixels (declared `targets={"lmk":
+forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="video")}`), then `.transform(forebay.HFlip(0.5,
+pairs=FLIP_300W), forebay.RandomAffine(18, translate=(0.05, 0.05), scale=0.1, dist=forebay.Dist.NORMAL),
+columns=("video",))`.
 
 The JPEG-frame variant (`pipeline_frames`) is `forebay.Clips(frames=8, group="track", crop="box", jitter=(0.1,
 0.05))` with `forebay.Image()`: a clip is a run of frame rows of one track.

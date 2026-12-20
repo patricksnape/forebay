@@ -14,4 +14,4 @@ pipe = (
 # every key of the next batch: kind, type, dtype, shape, device
 print(pipe.batch_schema())
 # the names of the category codes in batch["kind"]
-print(pipe.attributes().names["kind"])
+print(pipe.plan.attributes().names["kind"])

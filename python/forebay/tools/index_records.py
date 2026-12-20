@@ -263,14 +263,14 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
                         for x, v in zip(blobs[spec.name], (oi, off + a, z - a) if z > a else (0, 0, 0)):
                             x.append(v)
     from forebay.kinds import Kind
-    from forebay.options import Codec, DType, Role
+    from forebay.options import Codec, DType
 
     kinds: dict[str, Kind] = {}
     for spec in specs.values():
         if isinstance(spec, Bytes):
-            kinds[spec.name] = Kind(Codec.AUTO, Role.IMAGE) if spec.name == "image" else Kind(Codec.OPAQUE)
+            kinds[spec.name] = Kind(Codec.AUTO) if spec.name == "image" else Kind(Codec.OPAQUE)
         elif isinstance(spec, FloatList):
-            kinds[spec.name] = Kind(Codec.RAW, Role.NONE, DType.FLOAT32, spec.shape)
+            kinds[spec.name] = Kind(Codec.RAW, DType.FLOAT32, spec.shape)
     if features is None:
         kinds["record"] = Kind(Codec.OPAQUE)
     return M.write_indexed(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],

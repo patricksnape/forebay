@@ -85,11 +85,11 @@ def test_targets_follow_the_decoders_crops_on_the_cpu(ds):
 
 
 def test_a_mask_image_column_sized_as_a_photo_is_refused(ds):
-    # (mask_png read as a second image, sized with the photo, bilinear: then named a mask)
+    # (mask_png read as a second image, sized with the photo, bilinear: then named a mask by a map)
     p = fb.Pipeline(fb.Plan(ds, global_batch_size=8, seed=0), fb.Image(), fb.Image("mask_png")).transform(
         fb.RandomResizedCrop(32, scale=(0.3, 1.0)), fb.HFlip(), columns=("image", "mask_png"))
-    with pytest.raises(ValueError, match=r"mask_png \(MASK\)"):
-        p.transform(fb.HFlip(0.0), columns=("image",), targets={"mask_png": fb.Role.MASK})
+    with pytest.raises(ValueError, match="'mask_png' is declared twice"):
+        p.map(lambda b: b, targets={"mask_png": fb.Target(fb.Role.MASK, belongs_to="image")})
 
 
 def test_a_mask_stored_at_another_size_is_refused(tmp_path):

@@ -7,7 +7,8 @@ translate 0.1, scale 0.5, size 640), RandomHSV(0.015, 0.7, 0.4), RandomFlip(0.5)
 M, clipped, box_candidates (w, h > 2, area > 10% of the scaled box, aspect < 100).
 
 forebay: `forebay.Pipeline(plan, forebay.Image()).transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))` (long side
-640, top-left), a `.map` with each image's boxes, `.mosaic(forebay.Mosaic(imgsz=640))` (GPU canvas,
+640, top-left), a `.map` with each image's boxes and classes (`targets={"boxes": forebay.Target(forebay.Role.BOXES,
+belongs_to="image"), "cls": forebay.Target(belongs_to="boxes")}`), `.mosaic(forebay.Mosaic(imgsz=640))` (GPU canvas,
 grid_sample warp with cv2's pixel convention, the same box rules), draws keyed by seed and position.
 
 Check (`python zoo/detection_yolo/check.py LVIS_INDEX lvis_v1_val.json`, COCO val2017 + LVIS boxes):

@@ -14,12 +14,13 @@ as the dataset's region set `faces` (a new manifest version; the images untouche
 
 forebay (forebay_loader.py): one sample per face, `forebay.Plan(units=forebay.Rows(within="faces",
 crop="box"))` + `forebay.Image()` (only the box is decoded), a `.map` putting the
-landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`), then
+landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`), declared
+`targets={"lmk": forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="image")}`, then
 `.transform(HFlip(0.5, pairs=FLIP_WFLW), RandomAffine(18, scale=0.1, translate=(0.05, 0.05),
 dist=forebay.Dist.NORMAL), RandomGrayscale(0.2), RandomGamma(((0.25, 1), (1, 4)), 0.2), BoxBlur((0, 12.8),
 0.3), RandomNoise((0, 0.5), 0.2), Normalize(0.5, 0.5, bgr=True), Occlude(0.4, (1, 1), (0.1, 0.4),
-relative=True, aspect_jitter=0.1, centred=True, fill=0), targets={"lmk": forebay.Role.POINTS_INDEX})` and
-`.heatmaps(Heatmaps(sigma=1.5, stride=4, snap=True))`. Optionally contour heatmaps
+relative=True, aspect_jitter=0.1, centred=True, fill=0))` and
+`.heatmaps(Heatmaps(sigma=1.5, stride=4, snap=True))` (the landmarks' role gives their pixel-index coordinates). Optionally contour heatmaps
 (`Heatmaps(sigma=0.75, along=0.5, contours=CONTOURS)`) in place of edge maps.
 
 Check (`python zoo/landmarks_rwsa/check.py LANCE META RWSA_REPO TRAIN_TSV IMAGE_DIR`):

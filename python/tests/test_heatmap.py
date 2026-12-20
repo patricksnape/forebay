@@ -53,22 +53,23 @@ def test_snap_equals_rwsa_encoder():
 CONTOURS = ((False, (0, 1, 2, 3, 4)), (True, (5, 6, 7, 8)))
 
 
-@pytest.mark.parametrize("hm", [fb.Heatmaps(), fb.Heatmaps(snap=True), fb.Heatmaps(coords=fb.Coords.CONTINUOUS),
-                                fb.Heatmaps(sigma=2.0, stride=2, along=0.7, contours=CONTOURS),
-                                fb.Heatmaps(along=1.0, contours=CONTOURS, snap=True)])
-def test_executor_equals_reference(hm):
+@pytest.mark.parametrize(("hm", "coords"), [(fb.Heatmaps(), fb.Coords.INDEX), (fb.Heatmaps(snap=True), fb.Coords.INDEX),
+                                            (fb.Heatmaps(), fb.Coords.CONTINUOUS),
+                                            (fb.Heatmaps(sigma=2.0, stride=2, along=0.7, contours=CONTOURS), fb.Coords.INDEX),
+                                            (fb.Heatmaps(along=1.0, contours=CONTOURS, snap=True), fb.Coords.INDEX)])
+def test_executor_equals_reference(hm, coords):
     rng = np.random.default_rng(1)
     pts = torch.as_tensor(rng.uniform(-5, 133, (3, 2, 10, 2)), dtype=torch.float32, device="cuda")  # (clips)
-    got = apply(pts, hm, 128, 96)
-    ref = apply_reference(pts, hm, 128, 96)
+    got = apply(pts, hm, 128, 96, coords)
+    ref = apply_reference(pts, hm, 128, 96, coords)
     assert got.shape == (3, 2, 10, 128 // hm.stride, 96 // hm.stride)
     assert (got - ref).abs().max() < 2e-4  # (float32 rounding of the covariance terms)
 
 
 def test_peak_on_the_point():
     for coords, h in ((fb.Coords.INDEX, 0.0), (fb.Coords.CONTINUOUS, 0.5)):
-        hm = fb.Heatmaps(stride=1, coords=coords)
-        out = apply(torch.tensor([[[40.0 + h, 17.0 + h]]], device="cuda"), hm, 64, 64)[0, 0]
+        hm = fb.Heatmaps(stride=1)
+        out = apply(torch.tensor([[[40.0 + h, 17.0 + h]]], device="cuda"), hm, 64, 64, coords)[0, 0]
         y, x = divmod(int(out.argmax()), 64)
         assert (x, y) == (40, 17) and abs(float(out.max()) - 1.0) < 1e-6
 

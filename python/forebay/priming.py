@@ -358,12 +358,6 @@ def _follow_plan(sources: "Sequence[_declare.Source]", transcode: "Mapping[str, 
             what = f"declared {decl[c].role}" if c in decl else "not declared"
             raise ValueError(f"prime: transcode resizes {c!r}, {what}: a resize needs its image declared, and a "
                              "follower takes its image's resize (forebay.Image, forebay.Tensor(role=, belongs_to=))")
-    if any(_resizes(t) for t in transcode.values()):
-        for c in cols:
-            k = ks.get(c)
-            if k is not None and k.role in _declare.FOLLOWING and c not in decl:
-                raise ValueError(f"prime: {c!r} is recorded as {k.role} and an image is resized: declare which image "
-                                 "it follows (forebay.Tensor(role=, belongs_to=)), or leave it out of columns=")
     follow = np.full(n_blobs, -1, np.int64)
     follows: dict[str, str] = {}
     for c, d in decl.items():  # (a companion's values do not change with a resize: it is copied as it is)
@@ -521,14 +515,13 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             raise ValueError(f"prime(transcode={{{c!r}: forebay.writer.Video(fps=)}}): fps is the frame rate of arrays "
                              "a Writer encodes; a re-encode keeps the video's own")
     ks = kinds_of(src_uri, endpoint)
-    role = {c: (ks[c].role if c in ks else Role.IMAGE) for c in cols}
+    role = {c: Role.IMAGE for c in cols}  # (the declared sources say otherwise: `_follow_plan`)
     for c, v in transcode.items():
         k = ks.get(c)
-        if isinstance(v, writer.Image) and (role.get(c, Role.IMAGE) not in (Role.IMAGE, Role.MASK)
-                                     or (k is not None and k.codec in (Codec.RAW, Codec.NPY, Codec.UTF8, Codec.H264,
-                                                                       Codec.HEVC))):
-            raise ValueError(f"transcode {c}: forebay.writer.Image on a {k.codec if k else '?'} {role.get(c)!r} column "
-                             "(images and masks only; forebay.kinds.set_kinds if the kind is wrong)")
+        if isinstance(v, writer.Image) and k is not None and k.codec in (Codec.RAW, Codec.NPY, Codec.UTF8, Codec.H264,
+                                                                          Codec.HEVC):
+            raise ValueError(f"transcode {c}: forebay.writer.Image on a {k.codec} column (images and masks only; "
+                             "forebay.kinds.set_kinds if the kind is wrong)")
     perm = _plan_order(order, n_src) if isinstance(order, Pipeline) else _order(rows_tbl, order, n_src)
     if rows is not None:
         perm = perm[np.isin(perm, np.asarray(rows, np.int64))]
@@ -603,7 +596,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     s_first, s_rows, s_u0, s_u1 = _shards.cut_shards(b_first, b_len, n, group_rows, file_mb << 20)
     spec = _shards.Spec(
         src_uri=src_uri, endpoint=endpoint, out=out_uri, cols=cols, derived=derived,
-        roles=[role.get(c, ks[c].role if c in ks else Role.NONE) for c in cols],
+        roles=[role.get(c, Role.NONE) for c in cols],
         transcode=transcode, group_rows=group_rows, perm=perm, refs=refs, b_follow=follow_blobs, follows=follows,
         b_col=bt.col, b_obj=bt.obj, b_off=bt.off, b_len=b_len, b_vu=bt.vu, b_first=b_first, b_srow=bt.srow,
         objects=list(objs),
@@ -1298,7 +1291,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, writer.Image | Video]",
 
 def _dataset_rows(pipe: "Pipeline") -> int:
     """The source dataset's row count (epoch_samples counts uses)."""
-    return int(pipe.attributes().rows)
+    return int(pipe._attributes().rows)
 
 
 def _page_cache_bytes() -> int | None:
@@ -1886,8 +1879,9 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
     if codec is not None:
         codec = Codec.of_any(codec, "primed_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     ks = kinds(forebay.Dataset(out, endpoint=endpoint) if endpoint else out)
-    if store is None:
-        store = (PrimeStore.OUTPUT if any(k.codec is Codec.RAW and k.role is Role.IMAGE for k in ks.values())
+    if store is None:  # (images primed to the image engine's output are stored RAW)
+        images = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+        store = (PrimeStore.OUTPUT if any(c in ks and ks[c].codec is Codec.RAW for c in images)
                  else PrimeStore.COMPACT)
     if codec is None:
         # The primed dataset's own image codec (prime_for measures JPEG or FBZC; forebay.prime keeps a lossless

@@ -21,7 +21,7 @@ r = Report("ava256")
 cams = sorted(f[3:-4] for f in os.listdir(os.path.join(cap, "image")) if f.endswith(".zip"))
 ref = R.dataset(cap, cams)
 pipe = L.pipeline(uri, cap, cams, batch=16)
-n = pipe.attributes().rows
+n = pipe.plan.attributes().rows
 v = pipe.plan.view(steps=-(-n // 16))
 r.check("every (frame, camera) once per epoch", len(np.unique(v.samples["row"][v.samples["epoch"] == 0])) == n, samples=n)
 it = iter(pipe.to_torch("cuda:0"))

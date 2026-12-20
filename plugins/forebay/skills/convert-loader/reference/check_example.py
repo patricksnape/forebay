@@ -68,7 +68,7 @@ n = len(keys)
 
 # 1. Rows and labels: one evaluation pass holds every file exactly once, each with its class.
 ev = forebay_eval()
-attr_names = ev.attributes().names
+attr_names = forebay.attributes(ds).names
 # (a labelled path template stores the codes in `label` and the folder names in `class`; a string `label` column
 # of index.table holds its own names)
 names = attr_names["class"] if "class" in attr_names else attr_names["label"]

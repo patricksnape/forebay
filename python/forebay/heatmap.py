@@ -3,9 +3,10 @@
 Runs on the GPU after the geometric augmentation, reading the transformed points where they are.
 
 ```python
-pipe.transform(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...), targets={"lmk": forebay.Role.POINTS_INDEX})
-    .heatmaps(forebay.Heatmaps(sigma=1.5, stride=4, coords=forebay.Coords.INDEX))
-# batch["heatmap"] float32 [B, K, H / 4, W / 4]
+pipe = forebay.Pipeline(plan, forebay.Image(),
+                        forebay.Tensor("lmk", role=forebay.Role.POINTS_INDEX, belongs_to="image"))
+pipe.transform(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...)).heatmaps(forebay.Heatmaps(sigma=1.5, stride=4))
+# batch["heatmap"] float32 [B, K, H / 4, W / 4], the points of "lmk" in the pixel indices Role.POINTS_INDEX says
 ```
 
 Per point a Gaussian `exp(-q / 2)` of `sigma` (input pixels) drawn on the full-resolution grid
@@ -43,9 +44,9 @@ if TYPE_CHECKING:
 class Heatmaps:
     """Render landmark points as Gaussian heatmaps, as HRNet, STAR and RwSa train with.
 
-    The stage reads the points in `column`, float32 `[B, K, 2]` after the geometric ops, and writes float32
-    heatmaps of shape `[B, K, H / stride, W / stride]` to `out`, where `(H, W)` is the size of the `image`
-    column.
+    The stage reads the points that follow `image` (the one follower of `Role.POINTS` or `Role.POINTS_INDEX`),
+    float32 `[B, K, 2]` after the geometric ops, in the coordinates their role says, and writes float32 heatmaps of
+    shape `[B, K, H / stride, W / stride]` to `out`, where `(H, W)` is the size of the `image` column.
 
     Args:
         sigma: The Gaussian's standard deviation, in input pixels.
@@ -59,14 +60,8 @@ class Heatmaps:
         snap: Reproduce HRNet's and STAR's integer-snapped windows exactly, with the peak at an integer pixel
             and the sub-pixel position dropped. With `False`, each Gaussian is centred on its point. Points on a
             contour with `along > 0` are never snapped.
-        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel
-            centre; with `CONTINUOUS`, pixel centres are at +0.5.
-        column: The batch column of the points.
-        image: The batch column whose last two dimensions give the image's `(H, W)`.
+        image: The image whose points are drawn, and whose last two dimensions give the image's `(H, W)`.
         out: The batch column the heatmaps are written to.
-
-    Raises:
-        TypeError: `coords` is a string rather than a `forebay.Coords`.
     """
     sigma: float = 1.5
     stride: int = 4
@@ -74,13 +69,10 @@ class Heatmaps:
     along: float = 0.0
     contours: tuple[tuple[bool, tuple[int, ...]], ...] = ()
     snap: bool = False
-    coords: Coords = Coords.INDEX
-    column: str = "lmk"
     image: str = "image"
     out: str = "heatmap"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "coords", Coords.of(self.coords, "Heatmaps(coords=)"))
         object.__setattr__(self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours))
 
 
@@ -105,7 +97,8 @@ def _neighbours(hm: Heatmaps, k: int) -> I32:
 BLOCK = 256
 
 
-def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap") -> K.Kernel:
+def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap",
+           coords: Coords = Coords.INDEX) -> K.Kernel:
     """Build the heatmaps of `column` as a `forebay.Kernel` declaration.
 
     Same interface as user kernels; prebuilt into the wheel.
@@ -117,6 +110,8 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
         w: Image width in pixels.
         column: Name of the float32 `[..., k, 2]` points column.
         out: Name of the heatmap column.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
+            with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
 
     Returns:
         The heatmap kernel.
@@ -133,7 +128,7 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
         args={"pts": K.In(column), "nbr": _neighbours(hm, k),
               "out": K.Out(out, DType.FLOAT32, (K.dims(column, 0, -1), oh, ow)),
               "K": k, "H": h, "W": w, "OH": oh, "OW": ow, "sigma": float(hm.sigma), "radius": float(hm.radius),
-              "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if hm.coords is Coords.INDEX else 0.5},
+              "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if coords is Coords.INDEX else 0.5},
         grid=(K.numel(column) // 2, -(-(oh * ow) // BLOCK)), constexprs={"BLOCK": BLOCK}, num_warps=4,
         name="heatmap_gaussian", variants=({column: DType.FLOAT32},))
 
@@ -143,11 +138,11 @@ def declarations() -> list[K.Kernel]:
     return [kernel(Heatmaps(), 1, 4, 4)]
 
 
-_STAGES: dict[tuple[Heatmaps, int, int, int], KernelStage] = {}
-_CPU_EXECS: dict[tuple[Heatmaps, int, int, int], _forebay.CpuHeatmapExec] = {}
+_STAGES: dict[tuple[Heatmaps, int, int, int, Coords], KernelStage] = {}
+_CPU_EXECS: dict[tuple[Heatmaps, int, int, int, Coords], _forebay.CpuHeatmapExec] = {}
 
 
-def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
+def apply(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.INDEX) -> Array:
     """Render the heatmaps of `points`.
 
     On CUDA, one Triton kernel is launched from Rust through `forebay.kernel`. For host arrays, such as NumPy or CPU
@@ -159,6 +154,8 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
         hm: The `Heatmaps` spec.
         h: The image height, in pixels.
         w: The image width, in pixels.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
+            with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
 
     Returns:
         float32 heatmaps `[..., K, h / stride, w / stride]`.
@@ -173,27 +170,28 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
 
     host = cuda_device(points) is None
     if host and not (is_host(points) and hasattr(_forebay, "CpuHeatmapExec")):
-        return apply_reference(points, hm, h, w)
+        return apply_reference(points, hm, h, w, coords)
     shape = tuple(points.shape)
     if len(shape) < 2 or shape[-1] != 2 or dtype_name(points.dtype) != "float32":
         raise ValueError(f"Heatmaps: points float32 [..., K, 2], got {dtype_name(points.dtype)} {list(shape)}")
     s = int(hm.stride)
     if h <= 0 or w <= 0 or h % s or w % s:
         raise ValueError(f"Heatmaps: image {h} x {w} is not a multiple of stride {s}")
-    key = (hm, shape[-2], int(h), int(w))
+    coords = Coords.of(coords, "heatmap.apply(coords=)")
+    key = (hm, shape[-2], int(h), int(w), coords)
     if host:
         cx = once(_CPU_EXECS, key, lambda: _forebay.CpuHeatmapExec(
             [(int(a), int(b)) for a, b in _neighbours(hm, shape[-2])], (int(h), int(w)), (int(h) // s, int(w) // s),
             float(hm.sigma), float(hm.radius), float(hm.along), bool(hm.snap),
-            0.0 if hm.coords is Coords.INDEX else 0.5))
+            0.0 if coords is Coords.INDEX else 0.5))
         return wrap_like(cx.run(host_input(points), pool=stage_pool()), points)
     from forebay.kernel import KernelStage
 
-    st = once(_STAGES, key, lambda: KernelStage([kernel(hm, shape[-2], int(h), int(w))]))
+    st = once(_STAGES, key, lambda: KernelStage([kernel(hm, shape[-2], int(h), int(w), coords=coords)]))
     return st({"pts": points})["heatmap"]
 
 
-def apply_reference(points: Array, hm: Heatmaps, h: int, w: int) -> torch.Tensor:
+def apply_reference(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.INDEX) -> torch.Tensor:
     """Make the heatmaps in torch: the full-resolution maps, then `F.interpolate`.
 
     Memory is `K x h x w` per sample: for tests and small batches.
@@ -203,6 +201,8 @@ def apply_reference(points: Array, hm: Heatmaps, h: int, w: int) -> torch.Tensor
         hm: The Heatmaps spec.
         h: Image height in pixels.
         w: Image width in pixels.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
+            with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
 
     Returns:
         float32 heatmaps `[..., K, h / stride, w / stride]`.
@@ -215,7 +215,7 @@ def apply_reference(points: Array, hm: Heatmaps, h: int, w: int) -> torch.Tensor
     p = torch.as_tensor(points).float()
     lead, K = p.shape[:-2], p.shape[-2]
     p = p.reshape(-1, K, 2)
-    if hm.coords is Coords.CONTINUOUS:
+    if coords is Coords.CONTINUOUS:
         p = p - 0.5
     nb = torch.as_tensor(_neighbours(hm, K), dtype=torch.long, device=p.device)
     c = torch.stack([p[..., 0].clamp(0, w - 1), p[..., 1].clamp(0, h - 1)], -1)
@@ -256,10 +256,12 @@ class HeatmapStage:
 
     Args:
         hm: The Heatmaps spec.
+        column: The points' key.
+        coords: The points' coordinates (their role's).
     """
 
-    def __init__(self, hm: Heatmaps) -> None:
-        self.hm = hm
+    def __init__(self, hm: Heatmaps, column: str, coords: Coords) -> None:
+        self.hm, self.column, self.coords = hm, column, coords
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the heatmaps."""
@@ -276,5 +278,5 @@ class HeatmapStage:
         """
         out = dict(batch)
         img = batch[self.hm.image]
-        out[self.hm.out] = apply(batch[self.hm.column], self.hm, img.shape[-2], img.shape[-1])
+        out[self.hm.out] = apply(batch[self.column], self.hm, img.shape[-2], img.shape[-1], self.coords)
         return out

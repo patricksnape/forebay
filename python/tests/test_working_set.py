@@ -52,13 +52,13 @@ def test_working_set_is_cached_and_invalidated(tmp_path, monkeypatch):
     first = _rows(plan)
     assert len(os.listdir(_working.CACHE_DIR)) == 1
     calls = []
-    real = forebay.Pipeline.attributes
+    real = forebay.Pipeline._attributes
 
     def spy(self):
         calls.append(1)
         return real(self)
 
-    monkeypatch.setattr(forebay.Pipeline, "attributes", spy)
+    monkeypatch.setattr(forebay.Pipeline, "_attributes", spy)
     assert _rows(plan) == first and not calls  # (a hit: no attributes loaded)
     # Re-index with other labels: the manifest changed, so the plan compiles again.
     time.sleep(0.01)

@@ -90,10 +90,10 @@ column, which writes `float32` in `[0, 1]`, or in the `Normalize` range, or anot
 | `NONE` | nothing: labels, embeddings and text are untouched |
 
 A target's role is declared on its source, as in
-`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`. Otherwise it comes from the dataset's
-column kinds ([`forebay.kinds.kinds`][forebay.kinds.kinds] and [`forebay.kinds.set_kinds`][forebay.kinds.set_kinds]),
-and a plain `image` column is an image. A key that a `.map` stage adds is named with
-`.transform(..., targets={"key": forebay.Role...})`.
+`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`, and a plain `image` column is an image. A
+key that a `.map` stage adds is declared by that stage, with
+`.map(fn, targets={"key": forebay.Target(forebay.Role..., belongs_to="image")})`. Each transform moves every
+target declared before it. A column's kind says only how its bytes decode, never its role.
 
 ```python
 --8<-- "snippets/augment_targets.py"
@@ -144,8 +144,8 @@ image (8, 3, 96, 96) mask (8, 96, 96) labels [0, 1]
 3 flip corner ( 96.5,  17.2) mask extent [60, 17, 96, 90]
 ```
 
-- Declare the targets on their sources (`role=`, `belongs_to=`) or as column kinds, so that they are known
-  when the batch is decoded.
+- Declare the targets on their sources (`role=`, `belongs_to=`), so that they are known when the batch is
+  decoded.
 - A mask image column is sized with the image's crop only when both are stored at the same size; otherwise the
   pipeline raises at the first batch. Depth, flow and other non-mask targets are read with
   [`forebay.Tensor`][forebay.Tensor], since the image decoder delivers 8-bit RGB.
@@ -279,10 +279,22 @@ pipe = (
     forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
     # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
-    .map(attach_boxes)
+    .map(
+        attach_boxes,
+        targets={
+            "boxes": forebay.Target(forebay.Role.BOXES, belongs_to="image"),
+            "cls": forebay.Target(belongs_to="boxes"),
+        },
+    )
     .mosaic(forebay.Mosaic(imgsz=640))
 )
 ```
+
+The stage finds its columns by role: the image's one `BOXES` follower, and that follower's first companion as
+the classes. Further companions, such as areas or track ids, move with the boxes. The boxes can also come from
+a source, `forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=n)` with
+`forebay.Tensor("cls", belongs_to="boxes", pad=n)`; read two such columns padded, since a pipeline runs one
+decoder for rows of different lengths.
 
 `SHORT_EDGE` needs `width` and `height` columns in the dataset, which the toy data has. The last row of the
 picture above is `Mosaic(imgsz=128)`.
@@ -296,7 +308,9 @@ against 416/s for ultralytics' `YOLODataset` with 4 workers. It is bound by JPEG
 ## Heatmaps
 
 [`Pipeline.heatmaps`][forebay.Pipeline.heatmaps] renders Gaussian landmark heatmaps from a points column
-**after** the geometric ops, so the heatmap and the image agree. It writes `float32 [B, K, H / stride,
+**after** the geometric ops, so the heatmap and the image agree. It draws the image's one points follower, in
+the coordinates its role says: `Role.POINTS` continuous (pixel centres at +0.5), `Role.POINTS_INDEX` integer
+pixel indices. It writes `float32 [B, K, H / stride,
 W / stride]` to `batch["heatmap"]` in one GPU kernel. It can reproduce the integer-snapped windows of HRNet
 and STAR exactly, and it can stretch points along face contours into a ridge.
 

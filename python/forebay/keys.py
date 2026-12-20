@@ -19,7 +19,8 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "dim_of", "tokens_of"]
+           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "dim_of", "tokens_of",
+           "kept_of"]
 
 
 class Meta(StrEnum):
@@ -202,6 +203,16 @@ def tokens_of(text: str) -> str:
     Args:
         text: The text's key."""
     return f"{text}_tokens"
+
+
+def kept_of(column: str) -> str:
+    """The key of where each kept element of follower `column` comes from (`Pipeline.mosaic`): `<column>_kept`.
+
+    Per sample, int64 `[n, 2]`: each kept element's slot and index in the batch before the stage.
+
+    Args:
+        column: The follower's key."""
+    return f"{column}_kept"
 
 
 def _derived(key: str) -> tuple[str, ...]:

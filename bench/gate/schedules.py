@@ -481,8 +481,7 @@ def _asr(L: Any, a: list[str]) -> Any:
     import reference
 
     # (Lhotse's duration bins of the dataset's durations, as check.py takes them)
-    d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(a[0]), global_batch_size=1), forebay.Audio())
-                   .attributes().values["duration"])
+    d = np.asarray(forebay.attributes(forebay.Dataset(a[0])).values["duration"])
     return L.pipeline(a[0], reference.edges(d, 10), 200.0)
 
 

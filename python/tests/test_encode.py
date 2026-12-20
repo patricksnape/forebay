@@ -81,7 +81,7 @@ def test_writer_encodes_frame_arrays_with_nvenc(tmp_path):
     plan = fb.Plan(ds, global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE,
                    units=fb.Clips(frames=24, align=fb.Align.KEYFRAME, column="video"))
     pipe = fb.Pipeline(plan, fb.Video("video"))
-    a = pipe.attributes().values
+    a = plan.attributes().values
     assert list(a["width"]) == [214, 214] and list(a["height"]) == [160, 160]  # (short side 160, even long side)
     assert list(a["frames"]) == [24, 24] and ds[0]["video_codec"] == "h264"
     assert abs(float(a["fps"][0]) - 12.0) < 0.1

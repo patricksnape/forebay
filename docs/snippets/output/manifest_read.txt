@@ -1,8 +1,9 @@
 ['penstock', 'rows.arrow', 'text.arrow', 'objects.arrow', 'fragments.arrow', 'columns.arrow', 'meta.arrow']
 image.object: uint32 not null
-image.offset: uint64 not null
+image.offset: uint32 not null
 image.len: uint32 not null
-label: int64
+shard: string
+label: int32
 16 rows; 2 objects
 {'image.object': 0, 'image.offset': 11264, 'image.len': 740, 'label': 1} -> shard-0.tar 740 bytes, JPEG: True
-[{'name': 'image', 'role': 'blob', 'codec': 'jpeg', 'kind_role': 'image'}, {'name': 'source', 'role': 'text', 'codec': None, 'kind_role': None}, {'name': 'label', 'role': 'scalar', 'codec': None, 'kind_role': None}, {'name': 'txt', 'role': 'text', 'codec': None, 'kind_role': None}]
+[{'name': 'image', 'role': 'blob', 'codec': 'jpeg'}, {'name': 'source', 'role': 'text', 'codec': None}, {'name': 'key', 'role': 'text', 'codec': None}, {'name': 'shard', 'role': 'scalar', 'codec': None}, {'name': 'label', 'role': 'scalar', 'codec': None}, {'name': 'txt', 'role': 'text', 'codec': None}]

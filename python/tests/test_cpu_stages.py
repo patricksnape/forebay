@@ -328,21 +328,22 @@ def test_mosaic_matches_reference(hsv):
             assert all(torch.equal(p, q.cpu()) for p, q in zip(bx, gbx))
 
 
-@pytest.mark.parametrize("hm", [fb.Heatmaps(sigma=1.5, stride=4),
-                                fb.Heatmaps(sigma=2.0, stride=2, along=1.0, contours=((False, (0, 1, 2, 3)), (True, (4, 5, 6)))),
-                                fb.Heatmaps(sigma=1.5, stride=4, snap=True, coords=fb.Coords.CONTINUOUS)])
-def test_heatmaps_match_reference(hm):
+@pytest.mark.parametrize(("hm", "coords"), [
+    (fb.Heatmaps(sigma=1.5, stride=4), fb.Coords.INDEX),
+    (fb.Heatmaps(sigma=2.0, stride=2, along=1.0, contours=((False, (0, 1, 2, 3)), (True, (4, 5, 6)))), fb.Coords.INDEX),
+    (fb.Heatmaps(sigma=1.5, stride=4, snap=True), fb.Coords.CONTINUOUS)])
+def test_heatmaps_match_reference(hm, coords):
     from forebay.heatmap import apply, apply_reference
 
     pts = torch.rand(2, 8, 7, 2, generator=torch.Generator().manual_seed(1)) * torch.tensor([255.0, 191.0])
-    got = apply(pts, hm, 192, 256)
-    want = apply_reference(pts, hm, 192, 256)
+    got = apply(pts, hm, 192, 256, coords)
+    want = apply_reference(pts, hm, 192, 256, coords)
     assert got.shape == want.shape == (2, 8, 7, 192 // hm.stride, 256 // hm.stride)
     tol = 2e-4 if hm.along else 1e-6  # (float32 rounding of the covariance terms)
     assert (got - want).abs().max().item() < tol
-    assert np.array_equal(apply(pts.numpy(), hm, 192, 256), got.numpy())
+    assert np.array_equal(apply(pts.numpy(), hm, 192, 256, coords), got.numpy())
     if os.environ.get("FOREBAY_GPU_TESTS") == "1" and torch.cuda.is_available():
-        assert (apply(pts.cuda(), hm, 192, 256).cpu() - got).abs().max().item() < tol
+        assert (apply(pts.cuda(), hm, 192, 256, coords).cpu() - got).abs().max().item() < tol
 
 
 @pytest.fixture(scope="module")
@@ -385,7 +386,7 @@ def test_cpu_pipeline_runs_the_stages(root):
     assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32 and b["image"].shape == (8, 3, 40, 40)
     ref = A.reference(torch.from_numpy(x["image"]), _PIPE_OPS, x["draw"])
     assert np.abs(b["image"] - ref.numpy()).max() < 2e-4
-    g = _first(base.transform(fb.RandomAffine(degrees=10), targets={"image": fb.Role.IMAGE}))
+    g = _first(base.transform(fb.RandomAffine(degrees=10)))
     assert g["image"].dtype == np.uint8 and g["image"].shape == (8, 3, 48, 48)
     t = _first(base.transform(fb.Normalize()).mixup(fb.Mixup(num_classes=2)).to_torch("cpu"))
     assert t["image"].dtype == torch.float32 and t["target"].shape == (8, 2) and t["target"].dtype == torch.float32

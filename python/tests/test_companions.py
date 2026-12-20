@@ -101,7 +101,7 @@ def test_mosaic_by_role_moves_companions(device: str, m: forebay.Mosaic) -> None
     for seed in range(3):
         b = _batch(device, seed=seed)
         got = stage(b)
-        plain = MO.MosaicStage(forebay.Mosaic(**{**m.__dict__, "boxes": "boxes", "cls": "cls"}))(b)
+        plain = MO.MosaicStage(m, "boxes", "cls")(b)
         assert np.array_equal(np.asarray(got["image"].cpu()), np.asarray(plain["image"].cpu()))
         _, _, ref_cls = MO.apply_reference(b["image"], b["image_size"], b["boxes"], b["cls"], m, b["draw"],
                                            draws=MO.params(m, b["draw"]))

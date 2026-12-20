@@ -88,7 +88,7 @@ def _check(b: dict[str, Any], countries: list[Any]) -> None:
 
 def test_ids_nulls_and_histories_are_exact_and_declared(table: forebay.Dataset) -> None:
     pipe = _pipe(table)
-    countries = pipe.attributes().names["country"]
+    countries = pipe.plan.attributes().names["country"]
     seen: list[int] = []
     for _, b in pipe.epoch(0):
         assert validate(pipe._outputs(), b) == []
@@ -126,7 +126,7 @@ def test_resume_and_two_ranks_deliver_the_straight_rows(table: forebay.Dataset) 
     for a, b in zip(resumed, straight[2:]):
         for k in a:
             np.testing.assert_array_equal(np.asarray(a[k]), np.asarray(b[k]), err_msg=k)
-    countries = first.attributes().names["country"]
+    countries = first.plan.attributes().names["country"]
     for rank in range(2):
         two = _pipe(table, last=forebay.Last.WRAP, world=2, rank=rank)
         _, b = next(iter(two.steps()))

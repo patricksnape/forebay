@@ -41,7 +41,6 @@ if TYPE_CHECKING:
 
     from forebay import _forebay
     from forebay._forebay import _DrawValue
-    from forebay import Dataset, Pack
 
 #: The draws / maps of `params`: name -> numpy array, int or bool.
 Params = dict[str, Any]  # (values mix arrays, ints and bools: one table per batch)
@@ -838,17 +837,13 @@ class Geometric:
 
     Args:
         ops: Geometric ops, in order.
-        targets: `{column: role}`; `None`: the dataset's kinds (a plain `image` column is an
-            image).
-        source: Dataset or pack the column kinds are read from when `targets` is `None`.
-
-    Raises:
-        ValueError: (on call) no targets given and no dataset to read the column kinds from.
+        targets: `{column: role}`, as the sources and stages declare them; `None`: the images alone.
+        images: The transformed image columns (`image` too when the batch has it and nothing else is named).
     """
 
     def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None,
-                 source: Dataset | Pack | None, images: Sequence[str] = ()) -> None:
-        self.ops, self.targets, self.source = tuple(ops), targets, source
+                 images: Sequence[str] = ()) -> None:
+        self.ops, self.targets = tuple(ops), targets
         self.images = tuple(images)
 
     def _targets(self, batch: Batch) -> dict[str, Role]:
@@ -858,12 +853,7 @@ class Geometric:
             resolved = {**{c: Role.IMAGE for c in self.images if c in batch}, **resolved}
             self.targets = resolved
             return resolved
-        from forebay.kinds import kinds
-
-        if self.source is None:
-            raise ValueError("geometric: no targets given and no dataset to read the column kinds from")
-        ks = kinds(self.source)
-        t = {c: ks[c].role for c in batch if c in ks and ks[c].role is not Role.NONE}
+        t: dict[str, Role] = {}
         for c in ("image", *self.images):
             if c in batch and c not in t:
                 t[c] = Role.IMAGE

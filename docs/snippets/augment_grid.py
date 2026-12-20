@@ -50,16 +50,17 @@ plain = forebay.Pipeline(plan, forebay.Image()).transform(
     forebay.Resize((128, 128))
 )
 targets = {
-    "mask": forebay.Role.MASK,
-    "boxes": forebay.Role.BOXES,
-    "points": forebay.Role.POINTS,
+    "mask": forebay.Target(forebay.Role.MASK, belongs_to="image"),
+    "boxes": forebay.Target(forebay.Role.BOXES, belongs_to="image"),
+    "points": forebay.Target(forebay.Role.POINTS, belongs_to="image"),
 }
 ROWS = {
     "original": plain,
-    "RandomScaleCrop\nHFlip": plain.map(Annotations()).transform(
+    "RandomScaleCrop\nHFlip": plain.map(
+        Annotations(), targets=targets
+    ).transform(
         forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3), stretch_p=0.0),
         forebay.HFlip(0.5),
-        targets=targets,
     ),
     "RandomAffine": plain.transform(
         forebay.RandomAffine(
@@ -93,7 +94,13 @@ ROWS = {
         .transform(
             forebay.ResizeShortestEdge(128, max_size=128, divisibility=128)
         )
-        .map(MosaicBoxes())
+        .map(
+            MosaicBoxes(),
+            targets={
+                "boxes": forebay.Target(forebay.Role.BOXES, belongs_to="image"),
+                "cls": forebay.Target(belongs_to="boxes"),
+            },
+        )
         .mosaic(forebay.Mosaic(imgsz=128))
     ),
 }

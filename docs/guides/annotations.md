@@ -72,7 +72,8 @@ that held them, until those are deleted.
 such as `sets={"meta": 1}`. It returns numpy arrays in row order, with their kinds and category names.
 `a["split"]` is an `int32` array of codes, `a.names["split"]` holds the names, and `a.label("split", code)`
 gives one name. A `Tags` attribute is an object array that holds each row's code array.
-`pipe.attributes()` does the same for a pipeline's source.
+[`plan.attributes()`][forebay.Plan.attributes] gives the attributes of what a plan samples: the rows, or one
+value per span or window for clips of a set's spans or a grid's windows.
 
 A dataset's own columns appear there too. Integer `label` and `class` columns are categories, and so are a path
 template's string fields, [`writer.Category`][forebay.writer.Category] columns, and other string columns with at
@@ -140,7 +141,7 @@ None                                    256 items per epoch
 `forebay.Fields(*names)` adds attributes to each batch; the `animal` codes counted above come from it.
 `batch[name]` holds one value per sample, in plan order. Category codes are `int64`, an annotation's numbers are
 `float64`, and a dataset's own number and bool columns keep the dtype they were written with. Codes number the sorted values (numbers in numeric order, then text), so they are the same
-whatever order the rows are in. In a `.map` stage, `pipe.attributes()` is the full table, indexed by `batch["row"]`. Side
+whatever order the rows are in. In a `.map` stage, `forebay.attributes(ds)` is the full table, indexed by `batch["row"]`. Side
 tables keyed by the *original* row of a primed dataset are indexed through
 [`forebay.source_rows(pipe)`][forebay.source_rows].
 

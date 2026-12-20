@@ -49,7 +49,7 @@ canvases plan from them, and a pipeline that keeps the images' stored size check
 
 ```text
 ['class', 'height', 'label', 'width'] 256 rows
-{'image': Kind(codec=forebay.Codec.JPEG, role=forebay.Role.IMAGE, dtype=None, shape=None)}
+{'image': Kind(codec=forebay.Codec.JPEG, dtype=None, shape=None)}
 cat <- name of the first row's class
 0 (4, 3, 64, 64) ['crop', 'draw', 'epoch', 'failures', 'flip', 'label', 'photo', 'position', 'row', 'skipped']
 ```
@@ -432,15 +432,16 @@ Credentials come from the usual AWS environment. This example needs a bucket, so
 
 A blob column holds bytes that the sources decode according to its **kind**. A [`forebay.kinds.Kind`][forebay.kinds.Kind]
 has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `TIFF`, `JPEG2000`, `FBZC`, `RAW`, `NPY`, `H264`,
-`HEVC`, `FLAC`, `WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
-transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors also carry a `dtype` and a
-`shape`, whose axes are `None` where each value has its own length: `(None, 16)` holds any number of rows
+`HEVC`, `FLAC`, `WAV`, `AAC`, `UTF8` or `OPAQUE`). A kind says how the bytes decode, never what they are: whether
+a column is an image, a mask, optical flow, points or boxes, and so how it follows an image's transforms, is
+declared on its source (`role=`, `belongs_to=`; see [Augmentation](augment.md)). Raw tensors also carry a `dtype`
+and a `shape`, whose axes are `None` where each value has its own length: `(None, 16)` holds any number of rows
 of 16 values, and `(16, None, None, None)`, as `forebay.writer.Tensor` writes it, a latent whose frames and size
 vary, each row's lengths in a column [`forebay.keys.dim_of(column, axis)`][forebay.keys.dim_of]. A source reads such
 a column under a plan that batches one shape per step (`Clips(frames=(...))` with `Buckets(batch=)`).
 
-The indexers infer the kind from the extension. For example, `.jpg` is a JPEG image, a `.flo` file read at
-offset 12 is a raw `float32` vector field, and a `.npy` file is raw rows of its array's dtype: the indexer reads
+The indexers infer the kind from the extension. For example, `.jpg` is JPEG, a `.flo` file read at
+offset 12 is raw `float32`, and a `.npy` file is raw rows of its array's dtype: the indexer reads
 each header once and records the range of the array's data, with the kind `(None, *row)`. A `.npy` file of
 another dtype or row shape than the column's first, in Fortran order or big-endian, is refused, and the error names it. `.mp4` and
 `.flac` are recognised too. Anything
@@ -460,7 +461,7 @@ carries compressed bytes. FBZC suits what JPEG cannot hold: lossless images (`ui
 
 ```text
 29406 bytes encoded of 32768 ; exact: True
-Kind(codec=forebay.Codec.JPEG, role=forebay.Role.IMAGE, dtype=None, shape=None)
+Kind(codec=forebay.Codec.JPEG, dtype=None, shape=None)
 forebay.Codec.OPAQUE
 ```
 

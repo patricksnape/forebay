@@ -67,7 +67,7 @@ Packing tools that copy (`python -m forebay.tools.ingest_images`, `ingest_video`
 `ingest_tensors`, `ingest_volumes`) are for many small objects on an object store, or for re-encoding. Every
 tool accepts `s3://` locations. Read `help(forebay.index.table)` for the exact arguments before calling it.
 
-Check the result: `forebay.Dataset("ds")` opens it, and `pipe.attributes()` (see step 4) holds its columns.
+Check the result: `forebay.Dataset("ds")` opens it, and `forebay.attributes(ds)` holds its columns.
 String columns become `int64` category codes numbered by **sorted** value, so `attrs.names["label"]` must
 equal the original class list; `ImageFolder`'s classes are sorted folder names too, so they agree.
 

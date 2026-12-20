@@ -144,7 +144,7 @@ def _bucket_of(pipe: Pipeline, b: Buckets, column: str) -> Any:
         return b.of
     from forebay import _forebay
 
-    attrs = pipe.attributes()
+    attrs = pipe._attributes()
     names = _forebay.size_columns(column, list(attrs.keys()))
     if names is None:
         raise ValueError(f"Buckets: the dataset records no sizes of column {column!r} (width / height); give of=")

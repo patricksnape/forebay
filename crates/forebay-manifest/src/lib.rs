@@ -489,7 +489,6 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
         Field::new("name", DataType::Utf8, true),
         Field::new("role", DataType::Utf8, true),
         Field::new("codec", DataType::Utf8, true),
-        Field::new("kind_role", DataType::Utf8, true),
         Field::new("dtype", DataType::Utf8, true),
         Field::new("ndim", DataType::Int32, true),
         Field::new(
@@ -508,7 +507,6 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
             Arc::new(StringArray::from_iter(
                 names.iter().map(|c| kind(c).map(|k| k.codec.name())),
             )),
-            Arc::new(StringArray::from(vec![None::<&str>; n])),
             Arc::new(StringArray::from_iter(names.iter().map(|c| {
                 if meta.blob_columns.contains(c) {
                     kind(c).and_then(|k| k.dtype.as_deref())

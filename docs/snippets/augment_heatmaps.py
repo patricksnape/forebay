@@ -28,20 +28,18 @@ plan = forebay.Plan(
 pipe = (
     forebay.Pipeline(plan, forebay.Image())
     .transform(forebay.Resize((128, 128)))
-    .map(Points())
+    # Continuous coordinates (pixel centres at +0.5), following the image.
+    .map(
+        Points(),
+        targets={
+            "points": forebay.Target(forebay.Role.POINTS, belongs_to="image")
+        },
+    )
     .transform(
-        forebay.HFlip(0.5, pairs=((0, 1),)),
-        forebay.RandomAffine(degrees=20),
-        targets={"points": forebay.Role.POINTS},
+        forebay.HFlip(0.5, pairs=((0, 1),)), forebay.RandomAffine(degrees=20)
     )
-    .heatmaps(
-        forebay.Heatmaps(
-            column="points",
-            sigma=2.0,
-            stride=4,
-            coords=forebay.Coords.CONTINUOUS,
-        )
-    )
+    # The stage draws the image's points, in the coordinates their role says.
+    .heatmaps(forebay.Heatmaps(sigma=2.0, stride=4))
     .to_torch("cuda:0")
 )
 _, b = next(iter(pipe))

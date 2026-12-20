@@ -1119,14 +1119,14 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     ks = kinds_of(spec.src_uri, spec.endpoint)
     out_kinds: dict[str, Kind] = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():
-        kd = out_kinds.get(c, Kind(role=Role.IMAGE if isinstance(how, Image) else Role.NONE))
+        kd = out_kinds.get(c, Kind())
         if isinstance(how, Video):
-            out_kinds[c] = Kind(Codec.H264, kd.role)
+            out_kinds[c] = Kind(Codec.H264)
         elif how.codec is Codec.RAW:
             assert how.geometry is not None  # (checked in Image.__post_init__)
-            out_kinds[c] = Kind(Codec.RAW, kd.role, DType.UINT8, (3, *how.geometry.out))
+            out_kinds[c] = Kind(Codec.RAW, DType.UINT8, (3, *how.geometry.out))
         else:
-            out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
+            out_kinds[c] = Kind(how.codec, kd.dtype, kd.shape)
     # The frame each resized image's followers map back to: the image's size in the first source (a prime of a
     # primed dataset keeps its source's, in the new row order), recorded once for the dataset.
     from forebay.priming import _Frame, _provenance, _provenance_table
@@ -1134,9 +1134,9 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     before = _provenance(spec.src_uri, spec.endpoint)
     frames: dict[str, _Frame] = {}
     for c, image in followers.items():
-        kd = out_kinds.get(c, Kind(role=spec.roles[cols.index(c)]))
-        if kd.role is Role.MASK:  # (a resized mask is stored losslessly)
-            out_kinds[c] = Kind(Codec.PNG, Role.MASK, kd.dtype, kd.shape)
+        kd = out_kinds.get(c, Kind())
+        if spec.roles[cols.index(c)] is Role.MASK:  # (a resized mask is stored losslessly)
+            out_kinds[c] = Kind(Codec.PNG, kd.dtype, kd.shape)
         if image in frames:
             frames[image] = replace(frames[image], followers=(*frames[image].followers, c))
             continue

@@ -740,7 +740,9 @@ class MixupMode(Option):
 
 
 class Coords(Option):
-    """Say where a pixel's centre is, for points given as `Heatmaps(coords=)` or `crop_points(coords=)`."""
+    """Say where a pixel's centre is, for points given as `forebay.heatmap.apply(coords=)` or `crop_points(coords=)`.
+
+    A pipeline's heatmaps take it from the points' role."""
     INDEX = "index"
     """Pixel indices: an integer is a pixel centre (300W, WFLW, STAR, COCO keypoints)."""
     CONTINUOUS = "continuous"
@@ -800,8 +802,8 @@ class Codec(Option):
 class Role(Option):
     """Say how a column follows the image's crops, flips and other geometric transforms.
 
-    Pass roles as `Pipeline.transform(targets={"mask": forebay.Role.MASK})`, or record them with the dataset using
-    [`set_kinds`][forebay.kinds.set_kinds]."""
+    Declare a role on the source (`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`), or on the
+    `.map` that adds the key (`map(fn, targets={"mask": forebay.Target(forebay.Role.MASK, belongs_to="image")})`)."""
     IMAGE = "image"
     """Resampled."""
     MASK = "mask"

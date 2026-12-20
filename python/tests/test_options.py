@@ -43,11 +43,12 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.RandomNoise(dist="normal"), "forebay.Dist.NORMAL")
     _rejects(lambda: fb.RandomAffine(dist="normal"), "forebay.Dist.NORMAL")
     _rejects(lambda: fb.Mixup(mode="pair"), "forebay.MixupMode.PAIR")
-    _rejects(lambda: fb.Heatmaps(coords="continuous"), "forebay.Coords.CONTINUOUS")
+    _rejects(lambda: fb.heatmap.apply(np.zeros((1, 1, 2), np.float32), fb.Heatmaps(), 4, 4, "continuous"),
+             "forebay.Coords.CONTINUOUS")
     _rejects(lambda: fb.Balance("label", multi="sum"), "forebay.Multi.SUM")
     _rejects(lambda: fb.Distinct("video", policy="strict"), "forebay.RulePolicy.STRICT")
     _rejects(lambda: fb.kinds.Kind("jpeg"), "forebay.Codec.JPEG")
-    _rejects(lambda: fb.kinds.Kind(fb.Codec.RAW, "vector_field"), "forebay.Role.VECTOR_FIELD")
+    _rejects(lambda: fb.kinds.Kind(fb.Codec.RAW, "float32"), "forebay.DType.FLOAT32")
     _rejects(lambda: fb.writer.Image("png"), "forebay.Codec.PNG")
     _rejects(lambda: fb.writer.Video(encoder="nvenc"), "forebay.options.Encoder.NVENC")
     _rejects(lambda: fb.writer.Video(gop="per-video"), "forebay.options.Gop.PER_VIDEO")
@@ -69,9 +70,9 @@ def test_subsets_are_checked():
 
 def test_wire_names_round_trip():
     assert all(m.value for e in Option.__subclasses__() for m in e)
-    k = fb.kinds.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, np.float32, (436, 1024, 2))
+    k = fb.kinds.Kind(fb.Codec.RAW, np.float32, (436, 1024, 2))
     d = k.as_dict()
-    assert d == {"codec": "raw", "role": "vector_field", "dtype": "float32", "shape": [436, 1024, 2]}
+    assert d == {"codec": "raw", "dtype": "float32", "shape": [436, 1024, 2]}
     assert fb.kinds.Kind.from_dict(d) == k
     for s in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(16), fb.Blocks(8), fb.Blocks(8, 64)):
         assert shuffle_from_wire(s.value) == s

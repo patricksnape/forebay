@@ -6,9 +6,9 @@ one draw on the stacked pair) and eraser_transform (p 0.5: 1-2 boxes, sides 50-9
 with img2's mean colour). The spatial part (scale + stretch + crop + flips) is forebay.geometric,
 checked in bench/spec/check_sintel.py.
 
-forebay: `.transform(RandomScaleCrop, HFlip, VFlip, ColorJitter(..., asymmetric=0.2),
-Occlude(p=0.5, count=(1, 2), size=(50, 100), columns=("img2",)), columns=("img1", "img2"),
-targets={..., "flow": forebay.Role.VECTOR_FIELD})`.
+forebay: the flow read as `forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1")`, then
+`.transform(RandomScaleCrop, HFlip, VFlip, ColorJitter(..., asymmetric=0.2), Occlude(p=0.5, count=(1, 2),
+size=(50, 100), columns=("img2",)), columns=("img1", "img2"))`.
 
 Check (`python zoo/flow_raft/check.py SINTEL_VIEW`):
 | | RAFT | forebay |

@@ -88,11 +88,11 @@ def test_a_prime_carries_the_sources_sets_in_its_own_row_order(tmp_path):
     forebay.index.table(src, {"image": paths, "source": paths}, files={"image": forebay.index.File()})
     ds = forebay.Dataset(src)
     _annotate(ds, paths, "meta", [float(i) for i in range(6)])
-    forebay.kinds.set_kinds(ds, {"image": forebay.kinds.Kind(forebay.Codec.PNG, forebay.Role.MASK)})
+    forebay.kinds.set_kinds(ds, {"image": forebay.kinds.Kind(forebay.Codec.PNG)})
     out = str(tmp_path / "primed")
     forebay.prime(ds, out, order=[4, 1, 5, 0, 3, 2])
     primed = forebay.Dataset(out)
     keys = row_keys(primed)[1]
     assert keys == [paths[i] for i in (4, 1, 5, 0, 3, 2)]
     assert list(forebay.attributes(primed)["q"]) == [4.0, 1.0, 5.0, 0.0, 3.0, 2.0]
-    assert forebay.kinds.kinds(primed)["image"].role is forebay.Role.MASK
+    assert forebay.kinds.kinds(primed)["image"].codec is forebay.Codec.PNG

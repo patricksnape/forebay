@@ -287,8 +287,7 @@ def test_video_arrays_are_encoded_and_read_by_the_video_lane(tmp_path: Path) -> 
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert {"duration_s", "fps", "frames", "width", "height", "video_codec", "label"} <= set(ds[0])
     clips = forebay.Clips(frames=12, align=forebay.Align.KEYFRAME, column="video")
-    attrs = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0, units=clips),
-                             forebay.Video("video")).attributes().values
+    attrs = forebay.Plan(ds, global_batch_size=3, seed=0, units=clips).attributes().values
     np.testing.assert_array_equal(np.asarray(attrs["frames"]), [12] * 3)
     np.testing.assert_array_equal(np.asarray(attrs["width"]), [48] * 3)
     np.testing.assert_array_equal(np.asarray(attrs["height"]), [32] * 3)
@@ -386,7 +385,7 @@ def test_image_and_video_columns_each_record_their_sizes(tmp_path: Path) -> None
     np.testing.assert_array_equal(np.asarray(b["image"])[2], images[2].transpose(2, 0, 1))
     clips = forebay.Clips(frames=12, align=forebay.Align.KEYFRAME, column="video")
     pipe = forebay.Pipeline(replace(plan, units=clips), forebay.Video("video"))
-    assert abs(float(pipe.attributes().values["duration_s"][0]) - 1.0) < 0.1
+    assert abs(float(pipe.plan.attributes().values["duration_s"][0]) - 1.0) < 0.1
     _, v = next(iter(pipe.to_numpy()))
     assert np.asarray(v["video"]).shape == (4, 12, 3, 32, 48)
     # The planner's units take the video column's frame size: a centre box of the short side.
@@ -421,7 +420,7 @@ def test_audio_arrays_are_encoded_losslessly_and_read_by_the_audio_lane(tmp_path
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert {"duration", "label"} <= set(ds[0])
     plan = forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE)
-    durations = forebay.Pipeline(plan, forebay.Audio()).attributes().values["duration"]
+    durations = plan.attributes().values["duration"]
     np.testing.assert_allclose(np.asarray(durations), [1.0] * 3, atol=0.01)
     _, b = next(iter(forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_numpy()))
     a = np.asarray(b["audio"]).reshape(3, -1)

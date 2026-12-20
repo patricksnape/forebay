@@ -119,7 +119,7 @@ def test_a_mask_image_column_is_resized_by_nearest_neighbour(ds):
     assert set(np.unique(b["mask_png"])) <= {0, 8}
 
 
-def test_a_mask_declared_by_its_kind_follows_decoder_sizing(tmp_path):
+def test_a_mask_declared_on_its_source_follows_decoder_sizing(tmp_path):
     from PIL import Image
 
     paths, masks = [], []
@@ -130,10 +130,9 @@ def test_a_mask_declared_by_its_kind_follows_decoder_sizing(tmp_path):
         masks.append(str(tmp_path / f"{i}.mask"))
     root = str(tmp_path / "ds")
     fb.index.table(root, {"image": paths, "mask": masks}, files={"image": fb.index.File(), "mask": fb.index.File()})
-    fb.kinds.set_kinds(root, {"mask": fb.kinds.Kind(role=fb.Role.MASK)})
-    # The mask's Kind says MASK: read with no role on its source, it still follows the decoder-side resize.
+    # The mask's source says MASK: read as a raw tensor, it follows the decoder-side resize.
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0), fb.Image(),
-                     fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16)))
+                     fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"))
          .transform(fb.Resize((8, 8))))
     _, b = next(iter(p.to_numpy()))
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)

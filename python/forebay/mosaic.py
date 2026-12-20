@@ -48,8 +48,8 @@ class Mosaic:
 
     Each output image is a mosaic of its own image and 3 partners from the batch, laid out on a `2s x 2s` canvas and
     warped back to `s x s`; the `forebay.mosaic` module describes the steps. The stage reads the `image` column,
-    `uint8 [B, 3, s, s]` with the long side letterboxed at the top left, along with `batch["image_size"]` and the box
-    and class columns, and transforms the boxes and classes with the images.
+    `uint8 [B, 3, s, s]` with the long side letterboxed at the top left, along with `batch["image_size"]` and the
+    image's boxes and classes, and transforms the boxes and classes with the images.
 
     Args:
         imgsz: The output side `s`, in pixels.
@@ -64,8 +64,8 @@ class Mosaic:
         hsv: The gains `(h, s, v)` of ultralytics' RandomHSV, applied after the warp; `None` turns it off. It uses
             OpenCV's 8-bit HSV conversion, with fixed-point tables, and one lookup table per image.
         fliplr: The probability of flipping an image and its boxes horizontally, as ultralytics' RandomFlip.
-        boxes: The batch column of each image's `[n, 4]` boxes, as `(x0, y0, x1, y1)`.
-        cls: The batch column of each image's `[n]` class ids.
+
+    `Pipeline.mosaic` finds the boxes and classes by role: the image's `BOXES` follower and its first companion.
     """
     imgsz: int = 640
     p: float = 1.0
@@ -76,8 +76,6 @@ class Mosaic:
     fill: int = 114
     hsv: tuple[float, float, float] | None = (0.015, 0.7, 0.4)
     fliplr: float = 0.5
-    boxes: str = "boxes"
-    cls: str = "cls"
 
 
 def _native(m: Mosaic) -> _forebay.MosaicSpec:
@@ -538,17 +536,27 @@ def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[
 
 
 class MosaicStage:
-    """The pipeline map stage: `batch["image"]`, the boxes and class columns replaced by their mosaics.
+    """The pipeline map stage: the image, the boxes and class columns replaced by their mosaics.
+
+    The boxes and their companions come per image, as lists of arrays (keys a `.map` adds), ragged, as every image's
+    rows end to end beside `forebay.keys.offsets_of(key)`, or padded, `(B, n, ...)` beside
+    `forebay.keys.length_of(key)` (a `Tensor` source's, `pad=n`); each is delivered as it came, a padded one padded
+    to `n` or to the longest image's rows when a mosaic holds more.
 
     Args:
         m: The Mosaic spec.
+        boxes: The key of each image's `[n, 4]` boxes, as `(x0, y0, x1, y1)`.
+        cls: The key of each image's `[n]` class ids.
         companions: More columns with one element per box (per image, like the classes), moved with the boxes.
         kept: The batch key of where each kept box comes from (`None`: not written): per image, int64 `[n, 2]`, the
             slot of the batch whose boxes it was (a mosaic takes boxes from four images) and its index in them.
+        image: The key of the images.
     """
 
-    def __init__(self, m: Mosaic, companions: tuple[str, ...] = (), kept: str | None = None) -> None:
-        self.m, self.companions, self.kept = m, tuple(companions), kept
+    def __init__(self, m: Mosaic, boxes: str, cls: str, companions: tuple[str, ...] = (), kept: str | None = None,
+                 image: str = "image") -> None:
+        self.m, self.boxes, self.cls, self.companions, self.kept = m, boxes, cls, tuple(companions), kept
+        self.image = image
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the kept boxes' sources, when asked for.
@@ -560,38 +568,103 @@ class MosaicStage:
         """Build the batch's mosaics.
 
         Args:
-            batch: Column name to array; needs `image`, `image_size`, `position` and the boxes /
-                class columns.
+            batch: Column name to array; needs the image, `image_size`, `position` and the boxes / class columns.
 
         Returns:
             A new batch with the image, boxes and class columns replaced.
         """
+        from forebay.keys import length_of, offsets_of
+
         out = dict(batch)
+        cols = (self.boxes, self.cls, *self.companions)
+        ragged = {c for c in cols if offsets_of(c) in batch}
+        padded = {c for c in cols if c not in ragged and length_of(c) in batch}
+        per = {c: _split(batch[c], batch[offsets_of(c)]) if c in ragged else
+               _unpad(batch[c], batch[length_of(c)]) if c in padded else batch[c] for c in cols}
         if not self.companions and self.kept is None:
-            img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
-                                batch[self.m.cls], self.m, batch_draws(batch))
-            out["image"], out[self.m.boxes], out[self.m.cls] = img, bx, cl
-            return out
-        # (one selection for every companion: the boxes carry their batch-wide index through the mosaic in place of
-        # the classes, and each companion is gathered at the indices kept)
-        counts = [len(b) for b in batch[self.m.boxes]]
-        first = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-        ids = [np.arange(first[i], first[i + 1], dtype=np.int64) for i in range(len(counts))]
-        img, bx, kept = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes], ids, self.m,
-                              batch_draws(batch))
-        out["image"], out[self.m.boxes] = img, bx
-        at = [np.asarray(k, np.int64) for k in kept]
-        for c in (self.m.cls, *self.companions):
-            col = batch[c]
-            if len(col) != len(counts) or any(len(v) != n for v, n in zip(col, counts)):
-                raise ValueError(f"Mosaic: companion {c!r} does not have one element per box of {self.m.boxes!r} "
-                                 "in every image")
-            flat = np.concatenate([np.asarray(v) for v in col]) if counts else np.zeros(0)
-            out[c] = [_like(flat[k], col[0] if len(col) else None) for k in at]
-        if self.kept is not None:
-            owner = np.repeat(np.arange(len(counts)), counts)
-            out[self.kept] = [np.stack([owner[k], k - first[owner[k]]], 1).astype(np.int64) for k in at]
+            img, bx, cl = apply(batch[self.image], np.asarray(batch["image_size"]), per[self.boxes], per[self.cls],
+                                self.m, batch_draws(batch))
+            out[self.image], got = img, {self.boxes: bx, self.cls: cl}
+        else:
+            # (one selection for every companion: the boxes carry their batch-wide index through the mosaic in place
+            # of the classes, and each companion is gathered at the indices kept)
+            counts = [len(b) for b in per[self.boxes]]
+            first = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+            ids = [np.arange(first[i], first[i + 1], dtype=np.int64) for i in range(len(counts))]
+            img, bx, kept = apply(batch[self.image], np.asarray(batch["image_size"]), per[self.boxes], ids, self.m,
+                                  batch_draws(batch))
+            out[self.image], got = img, {self.boxes: bx}
+            at = [np.asarray(k, np.int64) for k in kept]
+            for c in (self.cls, *self.companions):
+                col = per[c]
+                if len(col) != len(counts) or any(len(v) != n for v, n in zip(col, counts)):
+                    raise ValueError(f"Mosaic: companion {c!r} does not have one element per box of {self.boxes!r} "
+                                     "in every image")
+                flat = np.concatenate([_host(v) for v in col]) if counts else np.zeros(0)
+                got[c] = [_like(flat[k], col[0] if len(col) else None) for k in at]
+            if self.kept is not None:
+                owner = np.repeat(np.arange(len(counts)), counts)
+                out[self.kept] = [np.stack([owner[k], k - first[owner[k]]], 1).astype(np.int64) for k in at]
+        for c, v in got.items():
+            if c in padded:
+                out[c], out[length_of(c)] = _padded(v, batch[c], batch[length_of(c)])
+                continue
+            if c not in ragged:
+                out[c] = v
+                continue
+            values, offsets = _joined(v, batch[c], batch[offsets_of(c)])
+            out[c], out[offsets_of(c)] = values, offsets
+            if length_of(c) in batch:
+                out[length_of(c)] = offsets[1:] - offsets[:-1]
         return out
+
+
+def _host(v: Any) -> np.ndarray:
+    """A host array of `v` (a NumPy array or a torch tensor)."""
+    return v.detach().cpu().numpy() if hasattr(v, "detach") else np.asarray(v)
+
+
+def _split(values: Any, offsets: Any) -> list[Any]:
+    """A ragged column's rows per image."""
+    o = _host(offsets).astype(np.int64)
+    return [values[int(o[i]):int(o[i + 1])] for i in range(len(o) - 1)]
+
+
+def _unpad(values: Any, lengths: Any) -> list[Any]:
+    """A padded column's rows per image."""
+    n = _host(lengths).astype(np.int64)
+    return [values[i, :int(n[i])] for i in range(len(n))]
+
+
+def _padded(parts: list[Any], like: Any, like_lengths: Any) -> tuple[Any, Any]:
+    """Per-image rows as a padded column, `(values, lengths)`, in the library and device of `like`.
+
+    Padded with zeros to `like`'s rows, or to the longest image's."""
+    host = [_host(p) for p in parts]
+    n = np.asarray([len(p) for p in host], np.int64)
+    first = _host(like[:1])
+    out = np.zeros((len(host), max(first.shape[1], int(n.max(initial=0))), *first.shape[2:]), first.dtype)
+    for i, p in enumerate(host):
+        out[i, :len(p)] = p
+    if type(like).__module__.startswith("torch"):
+        import torch
+
+        return torch.as_tensor(out, device=like.device), torch.as_tensor(n, device=like_lengths.device).to(
+            like_lengths.dtype)
+    return out, n.astype(np.asarray(like_lengths).dtype)
+
+
+def _joined(parts: list[Any], like: Any, like_offsets: Any) -> tuple[Any, Any]:
+    """Per-image rows as a ragged column, `(values, offsets)`, in the library and device of `like`."""
+    host = [_host(p) for p in parts]
+    o = np.concatenate([[0], np.cumsum([len(p) for p in host])]).astype(np.int64)
+    flat = np.concatenate(host) if host else _host(like)[:0]
+    if type(like).__module__.startswith("torch"):
+        import torch
+
+        return (torch.as_tensor(flat.astype(_host(like[:0]).dtype), device=like.device),
+                torch.as_tensor(o, device=like_offsets.device))
+    return flat.astype(np.asarray(like).dtype), o.astype(np.asarray(like_offsets).dtype)
 
 
 def _like(a: np.ndarray, like: object) -> Any:

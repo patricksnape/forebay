@@ -85,7 +85,7 @@ def test_video_one_draw_per_clip():
     out = A.fused(x, ops, pos, frames=T)
     ref = A.reference(x, ops, pos, frames=T)
     assert (out - ref).abs().max().item() < 2e-4  # (normalised: rounding / std)
-    stage = A.Augment(ops, ("video",), None)
+    stage = A.Augment(ops, ("video",))
     got = stage({"video": x.reshape(B, T, 3, 60, 80), "draw": pos})["video"]
     assert torch.equal(got.reshape(B * T, *got.shape[2:]), out)
 
@@ -98,11 +98,11 @@ def test_a_clip_s_frames_are_cropped_and_transformed_alike():
     B, T = 6, 4
     one = images(B, 60, 80, seed=7)
     clips = one[:, None].expand(B, T, 3, 60, 80).contiguous()
-    out = A.Augment(ops, ("video",), None)({"video": clips, "draw": np.arange(B) * 13})["video"]
+    out = A.Augment(ops, ("video",))({"video": clips, "draw": np.arange(B) * 13})["video"]
     assert all(torch.equal(out[b, t], out[b, 0]) for b in range(B) for t in range(T))
     # (and the draws differ between clips: the same frame in two clips is transformed differently)
     same = one[:1].expand(2, 3, 60, 80)[:, None].expand(2, T, 3, 60, 80).contiguous()
-    two = A.Augment(ops, ("video",), None)({"video": same, "draw": np.array([1, 2])})["video"]
+    two = A.Augment(ops, ("video",))({"video": same, "draw": np.array([1, 2])})["video"]
     assert not torch.equal(two[0, 0], two[1, 0])
 
 
@@ -268,7 +268,7 @@ def test_flip_pairs_normal_affine_and_video_points():
     # Video clips [B, T, 3, H, W] with points [B, T, N, 2] through augment: one draw per clip.
     v = torch.randint(0, 255, (2, 4, 3, 32, 48), dtype=torch.uint8, device="cuda")
     p = torch.rand(2, 4, 5, 2, device="cuda") * 30
-    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), None, targets={"pts": fb.Role.POINTS})
+    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), targets={"pts": fb.Role.POINTS})
     b = st({"video": v, "pts": p, "draw": np.arange(2)})
     assert b["video"].shape == (2, 4, 3, 32, 48) and b["pts"].shape == (2, 4, 5, 2)
     f = fb.geometric.params([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], np.arange(2), 32, 48)["fwd"]

@@ -16,16 +16,17 @@ their columns by role: [`mosaic`][forebay._declare.mosaic] moves the image's `BO
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay.keys import kept_of
 from forebay.options import Coords, Role, check_option
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pack
-    from forebay.heatmap import Heatmaps
+    from forebay.heatmap import HeatmapStage, Heatmaps
     from forebay.geometric import FollowCrops
     from forebay.mosaic import Mosaic, MosaicStage
 
@@ -176,13 +177,15 @@ def _only(sources: Iterable[Source], image: str, roles: frozenset[Role], what: s
 COORDS = {Role.POINTS: Coords.CONTINUOUS, Role.POINTS_INDEX: Coords.INDEX}
 
 
-def heatmaps(hm: Heatmaps, sources: Iterable[Source]) -> Heatmaps:
-    """`hm` drawing its image's points follower, in the coordinates the follower's role says.
+def heatmaps(hm: Heatmaps, sources: Iterable[Source]) -> HeatmapStage:
+    """The heatmaps stage of `hm.image`'s points follower, in the coordinates the follower's role says.
 
     Raises:
         ValueError: The image (`hm.image`) has no points follower, or several."""
+    from forebay.heatmap import HeatmapStage
+
     s = _only(sources, hm.image, frozenset(COORDS), "Heatmaps")
-    return replace(hm, column=s.column, coords=COORDS[s.role])
+    return HeatmapStage(hm, s.column, COORDS[s.role])
 
 
 def follow_crops(sources: Iterable[Source], image: str = "image", crop_key: str = "crop") -> FollowCrops:
@@ -201,13 +204,6 @@ def follow_crops(sources: Iterable[Source], image: str = "image", crop_key: str 
     return FollowCrops(follow, image, crop_key)
 
 
-def kept_of(column: str) -> str:
-    """The batch key of the elements of follower `column` a stage kept.
-
-    Each kept element's `(slot, index)` in the batch before the stage."""
-    return f"{column}_kept"
-
-
 def mosaic(m: Mosaic, sources: Iterable[Source], image: str = "image") -> MosaicStage:
     """The mosaic stage of `image`'s boxes follower.
 
@@ -224,9 +220,9 @@ def mosaic(m: Mosaic, sources: Iterable[Source], image: str = "image") -> Mosaic
     if not comps:
         raise ValueError(f"Mosaic: the boxes {boxes!r} have no companion (the classes): declare one with "
                          f"companion('cls', belongs_to={boxes!r})")
-    return MosaicStage(replace(m, boxes=boxes, cls=comps[0]), companions=comps[1:], kept=kept_of(boxes))
+    return MosaicStage(m, boxes, comps[0], companions=comps[1:], kept=kept_of(boxes), image=image)
 
 
 def targets(sources: Iterable[Source]) -> Mapping[str, Role]:
-    """The followers as a training pipeline's `transform(targets=)`."""
+    """The targets a pipeline's transforms move: each follower's role by its batch key."""
     return {c: s.role for c, s in by_column(sources).items() if s.role in FOLLOWING}

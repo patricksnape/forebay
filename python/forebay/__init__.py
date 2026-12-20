@@ -51,7 +51,7 @@ from forebay.clips import FrameClips
 from forebay import units as _units_mod
 from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, CentreCrop, Clips, Boxes, Foreground, Grid,
                            RowOffsets, Rows, Spans, ThreeCrop, Tile, TokenWindows)
-from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Tensor, Text, Tiles, Tokens, Video
+from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Target, Tensor, Text, Tiles, Tokens, Video
 from forebay._decode import Decoder
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
@@ -175,7 +175,7 @@ __all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "tr
            "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
            "Homogeneous", "PerBatch", "Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop",
            "CentreCrop", "RowOffsets", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Image",
-           "Video", "ClipAudio", "Audio", "Tokens", "Text", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
+           "Video", "ClipAudio", "Audio", "Tokens", "Text", "Target", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
            "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
            "VideoDecode", "Fit", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",
            "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
@@ -236,7 +236,7 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
         ValueError: A field is unknown, a tags attribute, or a uint64 column with values past int64."""
     from forebay.keys import is_null_of
 
-    attrs = pipe._unit_attributes() or pipe.attributes()
+    attrs = pipe._unit_attributes() or pipe._attributes()
     out: dict[str, NDArray] = {}
     lists = _list_fields(pipe)
     for n in pipe._fields:
@@ -280,7 +280,7 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
     out: dict[str, tuple[NDArray, I64]] = {}
     src = pipe.plan.dataset
     try:  # (an attribute is never a list column: only the other names need the manifest's columns read)
-        attrs = pipe._unit_attributes() or pipe.attributes()
+        attrs = pipe._unit_attributes() or pipe._attributes()
         names = [n for n in pipe._fields if n not in attrs]
     except (FileNotFoundError, KeyError, ValueError):
         names = list(pipe._fields)
@@ -1266,9 +1266,28 @@ class Plan:
             ValueError: A name in `columns` does not exist."""
         pipe = self._pipeline()
         if isinstance(self.units, Grid):  # (a window's address: its origin on each axis)
-            origins = [c for c in pipe.attributes().keys() if c.startswith("origin_") and c not in columns]
+            origins = [c for c in pipe._attributes().keys() if c.startswith("origin_") and c not in columns]
             columns = (*columns, *origins)
         return pipe._view(steps, start, shuffle, resolve, media_sample, columns)
+
+    def attributes(self) -> Attributes | UnitAttributes:
+        """Return the attributes of what the plan samples, without reading data.
+
+        ```python
+        plan = forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=16, within="actions"))
+        a = plan.attributes()
+        a["row"], a["start"], a["end"], a["label"]          # one value per annotated span
+        ```
+
+        The dataset's columns and annotations, one value per row ([`forebay.attributes`][forebay.attributes]); for
+        clips of an annotation set's spans (`Clips(within=)`, with or without `tile=`), one value per span, with its
+        video's `row` and its `start` and `end` in seconds; for a [`Grid`][forebay.Grid], one value per window, with
+        its origin on each axis (`origin_<axis>`). These are what `where=`, weights and rules see.
+
+        Returns:
+            The attributes. Index them by name for a NumPy array."""
+        pipe = self._pipeline()  # (a grid's: its dataset of windows)
+        return pipe._unit_attributes() or pipe._attributes()
 
     def _pipeline(self) -> Pipeline:
         """The pipeline that reads this plan's unit and nothing else: its planner answers the plan's counts and view.
@@ -1754,6 +1773,8 @@ class Pipeline:
     #: The renames of the engines' batches (`forebay._bind.names`): `(engine key, batch key)` of each source named
     #: otherwise than the key its engine writes (`name=`), applied to every batch before the stages.
     _names: tuple[tuple[str, str], ...] = ()
+    #: What the keys the `.map` stages add are (`map(targets=)`), by batch key: `forebay._declare.Source`.
+    _declared: tuple[Any, ...] = ()
 
     def __init__(self, plan: Plan, *sources: Any, **fields: Any) -> None:
         for f in dataclasses.fields(self):
@@ -1793,6 +1814,15 @@ class Pipeline:
         return (f"forebay.Pipeline({type(src).__name__}({getattr(src, 'uri', src)!r}), "
                 f"global_batch_size={self.plan.global_batch_size}, units={self.plan.units!r}, "
                 f"sources=[{', '.join(srcs)}], stages={stages}, output={out})")
+
+    def _declarations(self) -> list[Any]:
+        """What the batch's keys are, by key.
+
+        The sources' images, followers and companions (`role=`, `belongs_to=`), then the keys the `.map` stages
+        declare (`map(targets=)`)."""
+        from forebay import sources as _sources
+
+        return [*_sources.declared(self._sources, by_key=True), *self._declared]
 
     def _key_of(self, engine_key: str) -> str:
         """The batch key of a key an engine writes, after the sources' names (`_names`)."""
@@ -1896,29 +1926,17 @@ class Pipeline:
         """`vd` with its stored size filled in (a video column no transform sized)."""
         return vd if vd.size is not None else replace(vd, size=self._stored_size(vd.column))
 
-    def _left_behind(self, cols: Sequence[str], targets: Mapping[str, Role | str] | None) -> dict[str, Role]:
-        """Return the spatial targets decoder-side sizing of `cols` would not handle.
+    def _left_behind(self, targets: Mapping[str, Role | str] | None) -> dict[str, Role]:
+        """Return the spatial targets decoder-side sizing would not handle.
 
-        Those are masks, points, boxes, depth, flow or camera matrices given in `targets` or read with such a kind,
-        the sized columns themselves included: the decoder resamples them as photos, which would blend mask labels
-        and leave flow values unscaled."""
+        Those are the masks, points, boxes, depth, flow or camera matrices `targets` declares (the sources' and the
+        stages' declarations), the sized columns themselves included: the decoder resamples them as photos, which
+        would blend mask labels and leave flow values unscaled."""
         from forebay.geometric import _targets_of
 
-        out: dict[str, Role] = {}
-        if targets is not None:
-            out.update({c: r for c, r in _targets_of(targets).items() if r not in (Role.IMAGE, Role.NONE)})
-        if self.plan.dataset is not None:
-            from forebay.kinds import kinds
-
-            try:
-                ks = kinds(self.plan.dataset)
-            except Exception:  # noqa: BLE001 (no kinds to read: nothing declared spatial)
-                ks = {}
-            read = ({t[0] for t in self._tensors} | set(self._fields) | {m.column for m in self._more_images}
-                    | ({self._image.column} if self._image is not None else set()) | set(cols))
-            out.update({c: ks[c].role for c in read if c in ks and ks[c].role not in (Role.IMAGE, Role.NONE)
-                        and c not in out})
-        return out
+        if targets is None:
+            return {}
+        return {c: r for c, r in _targets_of(targets).items() if r not in (Role.IMAGE, Role.NONE)}
 
     def _refuse_left_behind(self, what: str, left: Mapping[str, Role], why: str) -> None:
         """Raise for spatial targets that cannot follow decoder-side sizing (see `_left_behind`)."""
@@ -2012,7 +2030,7 @@ class Pipeline:
             t = getattr(m, "targets", None)
             if isinstance(t, Mapping) and not isinstance(m, FollowCrops):
                 stage_targets.update({e: v for k, v in t.items() if (e := self._engine_key(k)) in read})
-        left = self._left_behind([m.column for m in sized], stage_targets or None)
+        left = self._left_behind(stage_targets or None)
         followed: set[str] = set()
         for f in self._maps:
             if isinstance(f, FollowCrops):
@@ -2021,8 +2039,8 @@ class Pipeline:
         missed = {c: r for c, r in left.items() if c not in followed and not (
             c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST)}
         self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", missed,
-                                 "they were added after the chain that sizes the images; read them (or name them in "
-                                 "its targets=) before that .transform()")
+                                 "they were added after the chain that sizes the images; read them as sources (role=, "
+                                 "belongs_to=) so they follow the chain that sizes the images")
 
     def _stored_size(self, column: str) -> tuple[int, int]:
         """The one `(height, width)` every image of `column` is stored at, from the dataset's recorded sizes.
@@ -2033,7 +2051,7 @@ class Pipeline:
         if k in self._state:
             hw: tuple[int, int] = self._state[k]
             return hw
-        a = self.attributes()
+        a = self._attributes()
         names = _forebay.size_columns(column, list(a.keys()))
         if names is None:
             raise ValueError("Image: the images keep their stored size until a transform sizes them, and "
@@ -2462,6 +2480,11 @@ class Pipeline:
         if base._python is not None and base._decoder() is None:
             raise ValueError("forebay: Tensor(decoder=) on a pipeline with a .python stage or a window lane: a pipeline "
                              "has one of them")
+        held = base._decoder()
+        if held is not None and held.column != decoder.column:
+            raise ValueError(f"forebay: {held.column!r} and {decoder.column!r} are both read by a decoder (a decoder's "
+                             "format, or rows of different lengths delivered as values and offsets), and a pipeline "
+                             "runs one: read the others padded, forebay.Tensor(column, pad=n)")
         return replace(base, _python=_Python(Decoded(decoder, kind), (decoder.column,), on_error=OnError.REPLACE))
 
     def _add_tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
@@ -2689,13 +2712,10 @@ class Pipeline:
             p = replace(p, _python=_Python(FieldsOf(), ()))
         return p
 
-    def attributes(self) -> Attributes:
-        """Return the dataset's columns and annotations, one value per row.
+    def _attributes(self) -> Attributes:
+        """The dataset's columns and annotations, one value per row.
 
-        This is [`forebay.attributes`][forebay.attributes] for the pipeline's dataset.
-
-        Returns:
-            The attributes. Index them by name for a NumPy array."""
+        `forebay.attributes` of the plan's dataset; for a grid, its dataset of windows."""
         from forebay.annotations import attributes
 
         return attributes(self.plan.dataset)
@@ -2713,7 +2733,7 @@ class Pipeline:
         if not isinstance(u, (_Intervals, _TimeWindows)):
             return None
         if "_units" not in self._state:
-            self._state["_units"] = unit_attributes(self.attributes(), u)
+            self._state["_units"] = unit_attributes(self._attributes(), u)
         ua: UnitAttributes = self._state["_units"]
         return ua
 
@@ -2731,7 +2751,7 @@ class Pipeline:
         attr = by if by is not None else (self.plan.rule.attr if self.plan.rule is not None and
                                           self.plan.rule.attr is not None else "label")
         try:
-            a = self.attributes()
+            a = self._attributes()
         except (FileNotFoundError, KeyError, ValueError):  # (no attribute table)
             return None
         if attr not in a:
@@ -2779,7 +2799,7 @@ class Pipeline:
             bucket_groups = np.ascontiguousarray(self._image_buckets(), np.uint32)
             bucket_w: NDArray | None = None
             if p.where is not None or p.rows is not None or isinstance(p.weights, Term) or p.epoch_size is not None:
-                attrs: Attributes | UnitAttributes = self.attributes()
+                attrs: Attributes | UnitAttributes = self._attributes()
                 wa = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None,
                                      keep=None if p.rows is None else _working.selection(p.rows, attrs.rows))
                 if p.weights is not None and not isinstance(p.weights, Term):
@@ -2810,10 +2830,10 @@ class Pipeline:
                 self._check_label_rule(w)
             return np.ascontiguousarray(w, np.float64), rule, policy, None
         units = self._unit_attributes()
-        attrs = units or self.attributes()
+        attrs = units or self._attributes()
         keep = None
         if p.rows is not None:
-            sel = _working.selection(p.rows, self.attributes().rows)
+            sel = _working.selection(p.rows, self._attributes().rows)
             keep = sel[units.row] if units is not None else sel
         w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, keep=keep)
         if p.weights is not None and not isinstance(p.weights, Term):
@@ -2842,7 +2862,7 @@ class Pipeline:
         if rule is None or rule.attr is not None or not isinstance(rule, (Distinct, PerBatch)):
             return
         try:
-            a = self.attributes()
+            a = self._attributes()
         except (FileNotFoundError, KeyError):  # (no attribute table: the planner reads the labels itself)
             return
         if "label" not in a:
@@ -2851,7 +2871,7 @@ class Pipeline:
         _check_rule_feasible(rule, labels if w is None or len(w) != len(labels) else labels[w > 0], self.plan.global_batch_size)
 
     def transform(self, *ops: _TransformOp, columns: Sequence[str] | None = None,
-                targets: Mapping[str, Role] | None = None, dtype: DTypeArg | None = None) -> Pipeline:
+                  dtype: DTypeArg | None = None) -> Pipeline:
         """Resize, crop, flip and augment images or video, then convert them to floating point.
 
         The transforms match torchvision's, and their random draws come from the plan's seed, so a resumed run
@@ -2881,8 +2901,9 @@ class Pipeline:
         batch. The result is float32 in `[0, 1]` before `Normalize`, except that a chain of only sizing and
         geometric transforms keeps uint8 images as uint8.
 
-        Masks, boxes, points and optical flow follow the image's crop, flip and other geometric changes. forebay
-        finds them from the dataset's column kinds, or you can name them:
+        Masks, boxes, points and optical flow follow the image's crop, flip and other geometric changes: the ones
+        their sources declare (`role=`, `belongs_to=`), and the keys an earlier `.map` declares
+        (`map(targets=)`):
 
         ```python
         pipe = (
@@ -2902,8 +2923,6 @@ class Pipeline:
             *ops: The transforms, in the order above.
             columns: The batch keys to transform. The default is the pipeline's only image (an `Image` of
                 `Role.IMAGE`), or `"video"` for clips. All frames of a clip get the same draw.
-            targets: The role of each key a `.map` adds that follows the geometry, as `{key: forebay.Role}`. The
-                sources' columns follow by the roles they declare (`role=`, `belongs_to=`).
             dtype: The output type, such as `torch.bfloat16`. With no transforms, this only converts the images,
                 to `[0, 1]`.
 
@@ -2918,11 +2937,10 @@ class Pipeline:
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
-        from forebay import sources as _sources
+        from forebay import _declare
 
-        declared = _sources.roles(self._sources)
-        if declared:  # (the followers declared on the sources move with their images)
-            targets = {**declared, **(targets or {})}
+        # (the followers declared on the sources and by earlier maps move with their images)
+        targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
         cols = tuple(columns) if columns is not None else self._default_columns()
         ecols = tuple(self._engine_key(c) for c in cols)  # (the keys the engines write: their specs' columns)
         fused, rest = fuse(ops)
@@ -2947,7 +2965,7 @@ class Pipeline:
             if not any(m.column in ecols for m in specs) and not vcols:
                 raise ValueError(f"transform: {what} size image and video columns, and none of {list(cols)} is one")
             etargets = None if targets is None else {self._engine_key(k): r for k, r in targets.items()}
-            left = self._left_behind(ecols, etargets)
+            left = self._left_behind(etargets)
             follow, masks = self._followers(what, specs, ecols, left, bool(vcols))
             if specs:
                 nearest = replace(fused, interpolation=Interpolation.NEAREST)
@@ -2977,10 +2995,10 @@ class Pipeline:
         if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
             # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
             geo = cast("tuple[_GeometricOp, ...]", rest)
-            return replace(p, _maps=p._maps + (Geometric(geo, targets, self.plan.dataset, cols),))
+            return replace(p, _maps=p._maps + (Geometric(geo, targets, cols),))
         if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
             aug = cast("tuple[_AugmentOp, ...]", rest)  # (fuse() leaves no sizing transform in the rest)
-            p = replace(p, _maps=p._maps + (Augment(aug, cols, self.plan.dataset, targets, dtype),))
+            p = replace(p, _maps=p._maps + (Augment(aug, cols, targets, dtype),))
         return p
 
     def _default_columns(self) -> tuple[str, ...]:
@@ -3010,25 +3028,36 @@ class Pipeline:
         ```python
         m = forebay.Mosaic(imgsz=640)
         pipe = (
-            forebay.Pipeline(plan, forebay.Image())
+            forebay.Pipeline(
+                plan,
+                forebay.Image(),
+                forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=300),
+                forebay.Tensor("cls", belongs_to="boxes", pad=300),
+            )
             .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
-            .map(attach_boxes)  # adds batch["boxes"] and batch["cls"]
             .mosaic(m)
         )
         ```
 
-        Each image is combined with three others of its batch, and the boxes move with the pixels. See
+        Each image is combined with three others of its batch, and the boxes move with the pixels. The stage finds
+        its columns by role: the image's one `BOXES` follower (a source's, or a key a `.map` declares with
+        `targets=`), its first companion as the classes, and its other companions, which move with the boxes.
+        `batch[forebay.keys.kept_of(boxes)]` then gives each kept box's slot and index before the mosaic. See
         [`Mosaic`][forebay.Mosaic] for the settings.
 
         Args:
             m: The mosaic settings.
 
         Returns:
-            A pipeline with the stage."""
-        m = frozen(m)
-        from forebay.mosaic import MosaicStage
+            A pipeline with the stage.
 
-        return replace(self, _maps=self._maps + (MosaicStage(m),))
+        Raises:
+            ValueError: The image has no boxes follower, or several, or the boxes have no companion (the classes)."""
+        m = frozen(m)
+        from forebay import _declare
+
+        image = self._default_columns()[0]
+        return replace(self, _maps=self._maps + (_declare.mosaic(m, self._declarations(), image),))
 
     def kernel(self, *kernels: Kernel) -> Pipeline:
         """Run your own Triton kernels on each batch.
@@ -3060,23 +3089,28 @@ class Pipeline:
                 forebay.Tensor("points", role=forebay.Role.POINTS, belongs_to="image"),
             )
             .transform(forebay.RandomResizedCrop(256))
-            .heatmaps(forebay.Heatmaps(sigma=1.5, stride=4, column="points"))
+            .heatmaps(forebay.Heatmaps(sigma=1.5, stride=4))
         )
         ```
 
         Adds `batch["heatmap"]`, one map per point: float32 `(B, K, H / stride, W / stride)`. Video clips have `T`
-        after `B`. Add this stage after the transforms that move the points. See [`Heatmaps`][forebay.Heatmaps] for
-        the settings.
+        after `B`. The stage draws the one points follower of `Heatmaps(image=)` (a source's, or a key a `.map`
+        declares with `targets=`), in the coordinates its role says: `Role.POINTS` continuous, `Role.POINTS_INDEX`
+        pixel indices. Add this stage after the transforms that move the points. See [`Heatmaps`][forebay.Heatmaps]
+        for the settings.
 
         Args:
             hm: The heatmap settings.
 
         Returns:
-            A pipeline with the stage."""
-        hm = frozen(hm)
-        from forebay.heatmap import HeatmapStage
+            A pipeline with the stage.
 
-        return replace(self, _maps=self._maps + (HeatmapStage(hm),))
+        Raises:
+            ValueError: The image has no points follower, or several."""
+        hm = frozen(hm)
+        from forebay import _declare
+
+        return replace(self, _maps=self._maps + (_declare.heatmaps(hm, self._declarations()),))
 
     def mixup(self, mx: Mixup) -> Pipeline:
         """Blend pairs of images and their labels with Mixup or CutMix, as timm does.
@@ -3140,7 +3174,8 @@ class Pipeline:
         self._state["_maps_tuned"] = (t, self._maps, maps)
         return maps
 
-    def map(self, fn: Callable[[Batch], Batch], overlap: bool = True) -> Pipeline:
+    def map(self, fn: Callable[[Batch], Batch], overlap: bool = True,
+            targets: Mapping[str, Target] | None = None) -> Pipeline:
         """Call your own function on each batch.
 
         The function receives the batch dict, and returns it with entries added or changed.
@@ -3160,13 +3195,31 @@ class Pipeline:
         overlaps the training step. To benefit, it should only queue GPU work. Calls that wait for the GPU, such
         as `.item()` and `.cpu()`, hold up the loop.
 
+        A key the function adds that follows an image's geometry (boxes, points, a mask) declares what it is in
+        `targets`, as a source would with `role=` and `belongs_to=`: later transforms move it with its image, and
+        `mosaic` and `heatmaps` find it by its role.
+
         Args:
             fn: The function, from batch to batch.
             overlap: `False` runs the function on your own stream, when the batch is delivered.
+            targets: What the keys the function adds are: `{key: forebay.Target(role, belongs_to=)}`.
 
         Returns:
-            A pipeline with the stage."""
-        return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
+            A pipeline with the stage.
+
+        Raises:
+            TypeError: A target is not a `forebay.Target`.
+            ValueError: A target belongs to a key that is not declared an image (or, for a companion, a
+                follower), or a key is declared twice."""
+        from forebay import _declare
+
+        declared = list(self._declared)
+        for k, t in (targets or {}).items():
+            check_option(t, (Target,), f"map(targets={{{k!r}: ...}})")
+            declared.append(_declare.Source(k, t.role, t.belongs_to))
+        p = replace(self, _maps=self._maps + (fn,), _map_overlap=overlap, _declared=tuple(declared))
+        _declare.by_column(p._declarations())  # (checked together: each belongs to a declared image or follower)
+        return p
 
     def _lanes_max_batches_out(self) -> int:
         """Return the output buffers per column the lanes are given.
@@ -4560,7 +4613,7 @@ class Pipeline:
         if vd.sample_buckets is not None:
             return vd.sample_buckets
         if "_camera_buckets" not in self._state:
-            a = self.attributes()
+            a = self._attributes()
             names = _forebay.size_columns(vd.column, list(a.keys()))
             if names is None:
                 raise ValueError(f"Video: bucketed cameras take each clip's bucket from the first camera's "
@@ -4838,7 +4891,7 @@ class Pipeline:
         else:
             mix = cast(Mixture, p.weights)
             assert mix.proportion is not None
-            attrs = self.attributes()
+            attrs = self._attributes()
             g, _, _ = _groups(attrs, mix.attr)
             if g is None:
                 raise ValueError("Mixture over tags is ambiguous: mix over a category")
@@ -5223,7 +5276,7 @@ class Pipeline:
         if self._image is not None and not self._image.clips:
             if "_pool_sizes" not in self._state:
                 try:
-                    a = self.attributes()
+                    a = self._attributes()
                     names = _forebay.size_columns(self._image.column, list(a.keys()))
                     self._state["_pool_sizes"] = None if names is None else [
                         (int(x), int(y)) for x, y in zip(a[names[0]], a[names[1]])]
@@ -5375,9 +5428,9 @@ class Pipeline:
         if im.bucket_of is not None and not isinstance(im.bucket_of, str):
             b = np.asarray(im.bucket_of, np.int64)
         elif isinstance(im.bucket_of, str):
-            b = np.asarray(self.attributes()[im.bucket_of], np.int64)
+            b = np.asarray(self._attributes()[im.bucket_of], np.int64)
         else:
-            attrs = self.attributes()
+            attrs = self._attributes()
             names = _forebay.size_columns(im.column, list(attrs.keys()))
             if names is None:
                 raise ValueError(f"image buckets: the dataset records no sizes of column {im.column!r} (width / "
@@ -5440,7 +5493,7 @@ class Pipeline:
         if ((im is not None and (im.buckets or im.clips)) or (vd is not None and (vd.buckets or vd.sample_buckets))
                 or (au is not None and (au.buckets or au.budget is not None))):
             raise ValueError("Plan(order=) does not apply to bucketed batches or image clips (they reorder units)")
-        attrs = self.attributes()
+        attrs = self._attributes()
         if isinstance(self._units, _UnitTable):
             v = np.asarray(self._units.video, np.int64)
             ua = UnitAttributes(values={k: np.asarray(attrs[k])[v] for k in attrs.keys()}, kinds=dict(attrs.kinds),
@@ -5723,7 +5776,7 @@ class Pipeline:
         if p.weights is None:
             return ["all"]
         mix = cast(Mixture, p.weights)
-        g, _, names = _groups(self.attributes(), mix.attr)
+        g, _, names = _groups(self._attributes(), mix.attr)
         uniq = np.unique(np.asarray(g))
         return [str(names[int(u)]) if names else str(u) for u in uniq]
 
@@ -5792,7 +5845,7 @@ class Pipeline:
                     view.steps["samples"] = np.asarray([valid[int(t)] for t in view.steps["step"]])
         if columns:
             units = self._unit_attributes()
-            attrs: Attributes | UnitAttributes = units or self.attributes()
+            attrs: Attributes | UnitAttributes = units or self._attributes()
             rows = view.samples["unit"] if units is not None else view.samples["row"]
             names: dict[str, Sequence[int | str]] = {}
             for c in columns:
@@ -5822,7 +5875,7 @@ class Pipeline:
         view = PlanView(samples, per, source=self.plan.dataset.uri, batch=self.plan.local_batch_size,
                         shuffle=self.plan.shuffle, epoch_samples=mp.samples(0), kind=_options.Lane.MEDIA)
         if columns:
-            a = self.attributes()
+            a = self._attributes()
             for c in columns:
                 if c not in a:
                     raise ValueError(f"columns: unknown attribute {c!r} (have {sorted(a.keys())})")
@@ -6077,7 +6130,7 @@ class Pipeline:
         kw.update(self._image_pool_kw())
         if im.crop is Crop.SHORT_EDGE:
             assert im.crop_resize is not None  # (set from short_edge=)
-            a = self.attributes()
+            a = self._attributes()
             names = _forebay.size_columns(im.column, list(a.keys()))
             if names is None:
                 raise ValueError(f"Image: forebay.ResizeShortestEdge needs each image's size, and the dataset "

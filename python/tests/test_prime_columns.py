@@ -18,7 +18,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
         aux.append(rng.bytes(5000))
     src = str(tmp_path / "src")
     with writer.Writer(src, {"image": writer.Blob(), "aux": writer.Blob(), "label": np.int64},
-                       kinds={"image": forebay.kinds.Kind(forebay.Codec.JPEG, forebay.Role.IMAGE)}) as w:
+                       kinds={"image": forebay.kinds.Kind(forebay.Codec.JPEG)}) as w:
         w.write({"image": jpgs, "aux": aux, "label": [i % 4 for i in range(64)]})
 
     pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), global_batch_size=16, seed=0), forebay.Image()).transform(forebay.RandomResizedCrop(32), forebay.HFlip())

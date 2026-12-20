@@ -24,7 +24,7 @@ def test_index_files_records_image_sizes(tmp_path):
         _write(str(tmp_path / "img" / rel), w, h, "PNG" if rel.endswith(".png") else "JPEG")
     forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.*"), path=forebay.index.PARENT)
     ds = forebay.Dataset(str(tmp_path / "ds"))
-    attrs = forebay.Pipeline(forebay.Plan(ds)).attributes()
+    attrs = forebay.attributes(ds)
     keys = [pathlib.Path(os.path.relpath(k, tmp_path / "img")).as_posix() for k in forebay.row_keys(ds)]  # (any OS)
     assert [(int(w), int(h)) for w, h in zip(attrs["width"], attrs["height"])] == [sizes[k] for k in keys]
     # The crop box each sample drew, inside its source image, and the flip.
@@ -42,7 +42,7 @@ def test_unknown_size_leaves_no_partial_columns(tmp_path):
     _write(str(tmp_path / "img" / "a" / "1.gif"), 20, 10, "GIF")
     rows = {"image": [str(tmp_path / "img" / "a" / "0.jpg"), str(tmp_path / "img" / "a" / "1.gif")]}
     forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
-    attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
+    attrs = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
     assert "width" not in attrs and "height" not in attrs
 
 
@@ -51,7 +51,7 @@ def test_given_sizes_are_kept(tmp_path):
     _write(str(tmp_path / "img" / "0.jpg"), 20, 10, "JPEG")
     rows = {"image": [str(tmp_path / "img" / "0.jpg")], "width": [999], "height": [7]}
     forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
-    attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
+    attrs = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
     assert int(attrs["width"][0]) == 999 and int(attrs["height"][0]) == 7
 
 
@@ -61,7 +61,7 @@ def test_unreadable_header_warns_and_names_the_file(tmp_path):
     with pytest.warns(UserWarning, match=r"1 of 2 images have no readable header \(.*1\.jpg\)") as rec:
         forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.jpg"), path=forebay.index.PARENT)
     assert rec[0].filename == __file__  # points at the caller, not forebay's internals
-    attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
+    attrs = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
     assert "width" not in attrs
 
 

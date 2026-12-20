@@ -35,6 +35,12 @@ GEO = (
 )
 
 
+def lmk_of(image: str) -> dict[str, forebay.Target]:
+    """The `.map(targets=)` of the landmarks: pixel-index points of `image`,
+    which follow its transforms."""
+    return {"lmk": forebay.Target(forebay.Role.POINTS_INDEX, belongs_to=image)}
+
+
 class Landmarks:
     """Map stage that moves each frame's landmarks into output pixels.
 
@@ -99,12 +105,10 @@ def pipeline(
     p = (
         forebay.Pipeline(plan, forebay.Video(decode=decode))
         .transform(forebay.Resize((size, size)))
-        .map(Landmarks(meta, size))
+        .map(Landmarks(meta, size), targets=lmk_of("video"))
     )
     if augment:
-        p = p.transform(
-            *GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX}
-        )
+        p = p.transform(*GEO, columns=("video",))
     return p
 
 
@@ -183,12 +187,10 @@ def pipeline_precrop(
     p = (
         forebay.Pipeline(plan, forebay.Video(decode=decode))
         .transform(forebay.Resize((size, size)))
-        .map(PrecropLandmarks(meta, size))
+        .map(PrecropLandmarks(meta, size), targets=lmk_of("video"))
     )
     if augment:
-        p = p.transform(
-            *GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX}
-        )
+        p = p.transform(*GEO, columns=("video",))
     return p
 
 
@@ -267,10 +269,8 @@ def pipeline_frames(
     p = (
         forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.Resize((size, size)))
-        .map(FrameLandmarks(meta, size))
+        .map(FrameLandmarks(meta, size), targets=lmk_of("image"))
     )
     if augment:
-        p = p.transform(
-            *GEO, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX}
-        )
+        p = p.transform(*GEO, columns=("image",))
     return p

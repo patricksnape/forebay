@@ -46,12 +46,11 @@ print("images: resumed at step 5 == uninterrupted")
 # Sintel pairs + flow: joint geometry.
 geo = (fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
 def sp():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(sintel), global_batch_size=4, seed=2), fb.Image(column="img1"), fb.Image(column="img2"), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2))).transform(fb.Resize((436, 1024)), columns=["img1"]).transform(fb.Resize((436, 1024)), columns=["img2"]))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(sintel), global_batch_size=4, seed=2), fb.Image(column="img1"), fb.Image(column="img2"), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2), role=fb.Role.VECTOR_FIELD, belongs_to="img1")).transform(fb.Resize((436, 1024)), columns=["img1"]).transform(fb.Resize((436, 1024)), columns=["img2"]))
 
 
 r = take(sp().to_torch("cuda:0"), 2)
-a = take(sp().transform(*geo, fb.ColorJitter(0.3, 0.3, 0.3), columns=("img1", "img2"),
-                    targets={"img1": fb.Role.IMAGE, "img2": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD}).to_torch("cuda:0"), 2)
+a = take(sp().transform(*geo, fb.ColorJitter(0.3, 0.3, 0.3), columns=("img1", "img2")).to_torch("cuda:0"), 2)
 for x, y in zip(r, a):
     pos = np.asarray(x["draw"])
     for c in ("img1", "img2"):

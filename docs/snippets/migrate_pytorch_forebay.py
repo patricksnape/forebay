@@ -22,7 +22,7 @@ pipe = (
 print(
     pipe.plan.steps(0),
     "steps per epoch;",
-    pipe.attributes().names["class"],
+    pipe.plan.attributes().names["class"],
 )
 for epoch in range(2):
     labels = []

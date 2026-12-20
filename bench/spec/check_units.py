@@ -65,7 +65,7 @@ def lane_matches(p, view, steps=12, start=0):
 
 # 2. Clips within the set: one unit per event; unit attributes = row attributes + event columns + seconds.
 p = pipe(SET)
-ua = p._unit_attributes()
+ua = p.plan.attributes()
 assert ua.rows == n_ev and {"action", "conf", "seconds", "row", "duration_s"} <= set(ua.keys())
 v = p.plan.view(steps=12, columns=("action", "seconds"))
 sm = v.samples
@@ -92,13 +92,13 @@ for name, extra in (("default window", {}), ("window reuse 2", {"window": fb.Sto
 
 # 4. Windows within events (2 s, stride 1 s) and over whole videos.
 p = pipe(SET, fb.Tile(2.0, stride=1.0), where="action == 'run'")
-ua = p._unit_attributes()
+ua = p.plan.attributes()
 assert (ua.end - ua.start <= 2.0 + 1e-9).all()
 v = p.plan.view(steps=12, columns=("action",))
 assert (v.samples["action"] == ua.names["action"].index("run")).all()
 lane_matches(p, v)
 pw = pipe(None, fb.Tile(4.0))
-uw = pw._unit_attributes()
+uw = pw.plan.attributes()
 vw = pw.plan.view(steps=10)
 assert uw.rows == vw.epoch_samples, (uw.rows, vw.epoch_samples)
 print(f"Windows: {ua.rows} 2 s windows in events; whole-video Tile(4.0): {uw.rows} units")

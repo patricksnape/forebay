@@ -491,8 +491,8 @@ def _kind_of(name: str, t: Any) -> "Kind | None":
     if isinstance(t, Image):
         if t.codec is Codec.RAW:
             assert t.geometry is not None  # (checked in Image.__post_init__)
-            return Kind(Codec.RAW, Role.IMAGE, DType.UINT8, (3, *t.geometry.out))
-        return Kind(t.codec, Role.IMAGE)
+            return Kind(Codec.RAW, DType.UINT8, (3, *t.geometry.out))
+        return Kind(t.codec)
     if isinstance(t, Video):
         return Kind(Codec.H264)
     if isinstance(t, Audio):
@@ -569,7 +569,7 @@ class Writer:
         # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
         # `<column>_height` for each (forebay_runtime::size_columns finds either).
         sized = [c for c in self._schema_blobs if c in self._videos or (
-            (k := self.kinds.get(c)) is not None and k.role is Role.IMAGE
+            isinstance(schema[c], Image) and (k := self.kinds.get(c)) is not None
             and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC))]
         names = {c: ("width", "height") if len(sized) == 1 else (f"{c}_width", f"{c}_height") for c in sized}
         self._sizes = {c: wh for c, wh in names.items() if not set(wh) & set(schema)}

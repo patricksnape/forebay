@@ -24,7 +24,7 @@ meta = json.load(open(os.path.join(uri, "lvis_meta.json")))
 cats = meta["cats"]
 freq = {int(k): v for k, v in meta["freq"].items()}
 pipe = forebay_loader.pipeline(uri, B)
-attrs = pipe.attributes()
+attrs = pipe.plan.attributes()
 land = np.asarray([attrs.names["orient"][c] == "landscape" for c in attrs["orient"]]) if hasattr(attrs, "names") \
     else None
 r = Report("detection_lvis")
@@ -88,7 +88,7 @@ def d2_shape(h, w, short, max_size=1333):  # detectron2 ResizeShortestEdge.get_o
 
 tp = forebay_loader.train_pipeline(uri, B)
 sizes, canv_ok, pad_ok, flips, pix = [], True, True, [], []
-attrs = tp.attributes()
+attrs = tp.plan.attributes()
 from PIL import Image  # noqa: E402
 
 import zipfile  # noqa: E402

@@ -52,10 +52,9 @@ TEXTURE = (
 )
 NORM = forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True)
 # `snap` places each Gaussian as RwSa's encoder does, so the labels match it
-# exactly.
-HEATMAPS = forebay.Heatmaps(
-    sigma=1.5, stride=4, snap=True, coords=forebay.Coords.INDEX
-)
+# exactly. The landmarks are declared Role.POINTS_INDEX, so the heatmaps read
+# them as pixel indices.
+HEATMAPS = forebay.Heatmaps(sigma=1.5, stride=4, snap=True)
 # : Heatmaps stretched along the face's contours, which give an edge-map-like
 # ridge from the : landmarks alone. In a sweep, sigma 0.75 with along 0.5 came
 # closest to RwSa's edge maps : (cosine 0.80).
@@ -64,7 +63,6 @@ CONTOUR_HEATMAPS = forebay.Heatmaps(
     stride=4,
     along=0.5,
     contours=CONTOURS,
-    coords=forebay.Coords.INDEX,
     out="contour",
 )
 
@@ -126,14 +124,19 @@ def pipeline(
     p = (
         forebay.Pipeline(plan, forebay.Image())
         .transform(forebay.Resize((size, size)))
-        .map(Landmarks(landmarks(meta), size))
+        .map(
+            Landmarks(landmarks(meta), size),
+            targets={
+                "lmk": forebay.Target(
+                    forebay.Role.POINTS_INDEX, belongs_to="image"
+                )
+            },
+        )
     )
     ops = (GEO if augment else ()) + (
         TEXTURE if augment and texture else (NORM,)
     )
-    p = p.transform(
-        *ops, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX}
-    )
+    p = p.transform(*ops, columns=("image",))
     if labels:
         p = p.heatmaps(HEATMAPS)
     if contours:

@@ -13,7 +13,7 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 ```
 
 - [`forebay.Image`][forebay.Image] with `ResizeShortestEdge` resizes each image with its long side at 640 and places it at the top left, as ultralytics' `load_image` does.
-- A [`Pipeline.map`][forebay.Pipeline.map] stage attaches each image's boxes, scaled to the resized image. It looks the boxes up by the source dataset's rows through [`forebay.source_rows`][forebay.source_rows], so it still works after a primed dataset renumbers the rows.
+- A [`Pipeline.map`][forebay.Pipeline.map] stage attaches each image's boxes, scaled to the resized image. It looks the boxes up by the source dataset's rows through [`forebay.source_rows`][forebay.source_rows], so it still works after a primed dataset renumbers the rows. Its `targets=` declare the boxes a `BOXES` follower of the image and the classes their companion ([`forebay.Target`][forebay.Target]).
 - [`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`forebay.Mosaic`][forebay.Mosaic] composes the canvas on the GPU, warps with cv2's pixel convention and applies the same box rules. It also does RandomHSV, with OpenCV's 8-bit HSV conversion ported and per-image LUTs as in ultralytics, and the flip. Draws are keyed by seed and position, and mosaic partners come from the batch.
 
 ## Checked against the canonical loader

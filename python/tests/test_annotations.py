@@ -45,4 +45,4 @@ def test_lane_label_codes_a_string_column(tmp_path):
         assert np.asarray(b["label"]).tolist() == want
         if a["position"][-1] + 1 >= len(names):
             break
-    assert forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes().names["label"] == ["bird", "cat", "dog"]
+    assert plan.attributes().names["label"] == ["bird", "cat", "dog"]

@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 import forebay
+from forebay import _declare
 from forebay.kinds import Kind, set_kinds
 
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
@@ -46,8 +47,7 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> str:
             table[c].append(str(d / p))
     forebay.index.table(str(d / "ds"), table, files={c: forebay.index.File() for c in table})
     ds = forebay.Dataset(str(d / "ds"))
-    set_kinds(ds, {"mask": Kind(forebay.Codec.PNG, forebay.Role.MASK),
-                   "points": Kind(forebay.Codec.RAW, forebay.Role.POINTS, forebay.DType.FLOAT32, (None, 2))})
+    set_kinds(ds, {"points": Kind(forebay.Codec.RAW, forebay.DType.FLOAT32, (None, 2))})
     return str(d / "ds")
 
 
@@ -137,8 +137,6 @@ def test_an_ambiguous_resize_raises(source: str, tmp_path: Path) -> None:
         _prime(source, tmp_path / "a", transcode=RESIZE | {"mask": mask})
     with pytest.raises(ValueError, match="'mask', not declared"):
         _prime(source, tmp_path / "b", transcode=RESIZE | {"mask": mask}, sources=SOURCES[:1])
-    with pytest.raises(ValueError, match="declare which image it follows"):
-        _prime(source, tmp_path / "d", sources=SOURCES[:1])
     with pytest.raises(ValueError, match="not declared an image"):
         _prime(source, tmp_path / "c", sources=SOURCES[1:])
     with pytest.raises(ValueError, match="give belongs_to="):
@@ -155,7 +153,8 @@ def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations
     for row, blobs in _delivered(plain):
         s = int(forebay.source_rows(plain)[row])
         assert blobs["points"] == (Path(source).parent / f"{s}.pts").read_bytes()
-    assert forebay.sources.roles(SOURCES) == {"mask": forebay.Role.MASK, "points": forebay.Role.POINTS}
+    assert _declare.targets(forebay.sources.declared(SOURCES, by_key=True)) == {
+        "mask": forebay.Role.MASK, "points": forebay.Role.POINTS}
 
 
 def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_path: Path) -> None:
