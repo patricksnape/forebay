@@ -386,7 +386,7 @@ where
                         };
                         let t0 = std::time::Instant::now();
                         // (Both CPU work on this worker: the trace shows how busy the workers are.)
-                        let _span = forebay_runtime::trace::span(if gpu_mode {
+                        let _span = forebay_core::trace::span(if gpu_mode {
                             c"boxes.stage"
                         } else {
                             c"boxes.cut"
@@ -469,24 +469,16 @@ where
                 async move {
                     let (p, gets, reqs, want) = placed?;
                     if let (Some((e, w)), Some(rc)) = (p.window, &rc) {
-                        let t = forebay_runtime::trace::now_ns();
+                        let t = forebay_core::trace::stamp();
                         rc.wait(e, w).await;
-                        forebay_runtime::trace::record(
-                            "boxes.window.wait",
-                            t,
-                            forebay_runtime::trace::now_ns(),
-                        );
+                        t.end("boxes.window.wait");
                     }
                     let got = if reqs.is_empty() {
                         Vec::new()
                     } else {
-                        let t = forebay_runtime::trace::now_ns();
+                        let t = forebay_core::trace::stamp();
                         let got = sched.read_many(reqs).await;
-                        forebay_runtime::trace::record(
-                            "boxes.read.wait",
-                            t,
-                            forebay_runtime::trace::now_ns(),
-                        );
+                        t.end("boxes.read.wait");
                         got
                     };
                     Ok::<_, String>((p, gets, want, got))
@@ -505,7 +497,7 @@ where
                     let fr = free_io.clone();
                     // (Regions come back when their upload + GPU work retires: a long wait here means the GPU side,
                     // not IO or the workers, holds the pipeline.)
-                    let _span = forebay_runtime::trace::span(c"boxes.staging.wait");
+                    let _span = forebay_core::trace::span(c"boxes.staging.wait");
                     match tokio::task::block_in_place(move || fr.take()) {
                         Ok(s) => s,
                         Err(_) => return,
@@ -929,7 +921,7 @@ impl BoxLane {
 
     /// The next step's staged batch, in order.
     fn take(&mut self) -> Result<Arc<Staged>> {
-        let wait = forebay_runtime::trace::span(c"boxes.wait");
+        let wait = forebay_core::trace::span(c"boxes.wait");
         let t_wait = std::time::Instant::now();
         let bt = loop {
             self.retire();
@@ -1309,7 +1301,7 @@ fn gpu_step(
     bt: &Staged,
     out: (u64, u64),
 ) -> Result<(usize, usize)> {
-    let _s = forebay_runtime::trace::span(c"boxes.gpu").arg("step", bt.step);
+    let _s = forebay_core::trace::span(c"boxes.gpu").arg("step", bt.step);
     let BoxUnit::Boxes { size, .. } = &m.unit else {
         return Err(Error::Other(
             "GPU decompression gathers boxes of volumes".into(),

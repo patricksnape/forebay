@@ -2,7 +2,7 @@
 //! reads ([`rows`], [`group`]), window reads ([`window_io`]), batch delivery on the device or host with the batch's
 //! dataset fields ([`device`]), the decoded pool ([`decoded_pool`]), the cache of a remote dataset's reads
 //! ([`plan_cache`]), the dataset handle a reader opens at one manifest version ([`dataset`]), what a source holds while
-//! it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), tracing spans ([`trace`]), the debug switches and test
+//! it runs ([`footprint`]), the runtime IO knobs ([`tuning`]), the debug switches and test
 //! fault injection ([`debug`]) and the engine of a CPU decoder ([`decode`]: `ItemEngine<D>`).
 pub mod dataset;
 pub mod debug;
@@ -15,7 +15,6 @@ pub mod footprint;
 pub mod group;
 pub mod plan_cache;
 pub mod rows;
-pub mod trace;
 pub mod tuning;
 pub mod window_io;
 

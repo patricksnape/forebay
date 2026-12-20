@@ -285,7 +285,7 @@ impl BufferPool {
             }
             // (Every buffer out: the consumer holds them, or they are in batches being made.)
             if waiting.is_none() {
-                waiting = Some(crate::trace::span(c"pool.wait"));
+                waiting = Some(forebay_core::trace::span(c"pool.wait"));
             }
             g = p.cv.wait_timeout(g, Duration::from_millis(20)).unwrap().0;
         }

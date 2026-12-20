@@ -319,7 +319,7 @@ fn decode_worker(
         let pool = std::mem::replace(&mut job.pool, forebay_runtime::decoded_pool::HostUse::Miss);
         let b = &job.batch;
         let t0 = std::time::Instant::now();
-        let _s = forebay_runtime::trace::span(c"audio.decode");
+        let _s = forebay_core::trace::span(c"audio.decode");
         let n = (|| {
             use forebay_runtime::decoded_pool::HostUse;
             let hold: Option<Arc<Planes>>;
@@ -1720,7 +1720,7 @@ impl AudioLane {
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
-        let wait = forebay_runtime::trace::span(c"audio.wait");
+        let wait = forebay_core::trace::span(c"audio.wait");
         let b = loop {
             self.retire();
             if let Some(b) = self.pending.remove(&self.next) {
@@ -1741,7 +1741,7 @@ impl AudioLane {
             }
         };
         drop(wait);
-        let _up = forebay_runtime::trace::span(c"audio.upload").arg("step", b.step);
+        let _up = forebay_core::trace::span(c"audio.upload").arg("step", b.step);
         self.epochs.delivered(b.step);
         let valid = if self.cfg.budget.is_some() {
             b.real

@@ -2117,11 +2117,11 @@ fn decode_gpu_whole(
     aug: Aug,
 ) -> Option<CropDesc> {
     if g.j2k_lib.is_some() && forebay_codec::image::formats::jp2::is_jp2(img) {
-        let _g = forebay_runtime::trace::span(c"image.decode.nvjpeg2k");
+        let _g = forebay_core::trace::span(c"image.decode.nvjpeg2k");
         return decode_gpu_j2k(g, b, job.slot, img, job.draw, job.crop, aug);
     }
     if g.tiff_lib.is_some() && forebay_codec::image::formats::tiff::is_tiff(img) {
-        let _g = forebay_runtime::trace::span(c"image.decode.nvtiff");
+        let _g = forebay_core::trace::span(c"image.decode.nvtiff");
         return decode_gpu_tiff(g, b, job.slot, img, job.draw, job.crop, aug);
     }
     None
@@ -2647,7 +2647,7 @@ fn decode_worker(
             );
         }
         let t0 = std::time::Instant::now();
-        let _item = forebay_runtime::trace::span(c"image.item").arg("step", b.step);
+        let _item = forebay_core::trace::span(c"image.item").arg("step", b.step);
         begin_item(&job, aug, &extra, &stats);
         if job.crop.is_none()
             && let Some(j) = job.jpeg.as_ref()
@@ -2682,8 +2682,8 @@ fn decode_worker(
                     stats.gpu_jpeg.fetch_add(1, Relaxed);
                     return Some(d);
                 }
-                let _s = forebay_runtime::trace::span(c"image.decode.native")
-                    .arg("bytes", j.len() as u64);
+                let _s =
+                    forebay_core::trace::span(c"image.decode.native").arg("bytes", j.len() as u64);
                 decode_px(&mut native, b, j, job.draw, job.crop, aug)
             });
             record_desc(&job, d);
@@ -2698,7 +2698,7 @@ fn decode_worker(
                 } else {
                     c"image.decode.jpeg"
                 };
-                let _s = forebay_runtime::trace::span(name).arg("bytes", j.len() as u64);
+                let _s = forebay_core::trace::span(name).arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
                     return stage_frame(b, job.slot, j, job.draw, job.crop, aug);
                 }
@@ -2713,7 +2713,7 @@ fn decode_worker(
                 if let Some(g) = gj.as_mut()
                     && !forebay_codec::image::is_lossless(j, aug.format)
                 {
-                    let _g = forebay_runtime::trace::span(c"image.decode.nvjpeg");
+                    let _g = forebay_core::trace::span(c"image.decode.nvjpeg");
                     if let Some(d) = decode_gpu_jpeg(g, b, job.slot, j, job.draw, job.crop, aug) {
                         stats.gpu_jpeg.fetch_add(1, Relaxed);
                         return Some(d);
@@ -2795,8 +2795,8 @@ fn hw_decode_worker(
             }
         }
         let t0 = std::time::Instant::now();
-        let _c = forebay_runtime::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
-        let prep = forebay_runtime::trace::span(c"image.hw.prep");
+        let _c = forebay_core::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
+        let prep = forebay_core::trace::span(c"image.hw.prep");
         // Which items the engine takes (header + marker check, no nvJPEG parse); the rest decode on the CPU below.
         let mut hw: Vec<(usize, Planes)> = Vec::new();
         for (i, job) in chunk.iter().enumerate() {
@@ -2881,13 +2881,13 @@ fn hw_decode_worker(
             drop(prep);
             let ok = {
                 let _d =
-                    forebay_runtime::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
+                    forebay_core::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
                 // (exiting: no decode, the chunk goes to the CPU below)
                 GpuDecodeGuard::enter().is_some_and(|_g| bd.decode(&jp, &at_all, &stream).is_ok())
             };
             if ok {
                 let _cv =
-                    forebay_runtime::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
+                    forebay_core::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
                 // One RGB buffer and one event per batch the chunk touches (usually one or two), not per image:
                 // the upload makes the lane stream wait on each event, and per-image events / allocations cost
                 // ~1 ms per 12 images on a sandboxed driver (gVisor).
@@ -3023,7 +3023,7 @@ fn hw_decode_worker(
                 }
             }
         }
-        let _fin = forebay_runtime::trace::span(c"image.hw.finish");
+        let _fin = forebay_core::trace::span(c"image.hw.finish");
         for (i, job) in chunk.drain(..).enumerate() {
             let d = descs[i].take().or_else(|| {
                 let j = job.jpeg.as_ref()?;
@@ -3032,7 +3032,7 @@ fn hw_decode_worker(
                     ..aug
                 };
                 let _s =
-                    forebay_runtime::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
+                    forebay_core::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
                     return stage_frame(&job.batch, job.slot, j, job.draw, job.crop, a);
                 }
@@ -3071,7 +3071,7 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
         && aug.cpu_resize
     {
         // CPU resize: the clip's row of the [B, bytes] block after the images (zeros if it fails).
-        let _s = forebay_runtime::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+        let _s = forebay_core::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
         let off = aug.cpu_extra + clip * x.bytes;
         // SAFETY: [off, off + bytes) is clip `clip`'s row of the extras block, inside the region
         // (sized for it in CPU mode); only this clip's first frame writes it.
@@ -3085,13 +3085,13 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
         && x.codec == ExtraCodec::Fbzc
         && aug.gpu
     {
-        let _s = forebay_runtime::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
+        let _s = forebay_core::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
         b.gpu_extras.lock().unwrap()[*clip] =
             stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
     } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
         && let Some(mut res) = reserve(b, x.bytes)
     {
-        let _s = forebay_runtime::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+        let _s = forebay_core::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
         if decode_extra(x.codec, buf, res.buf(b, x.bytes)).is_some() {
             let off = res.done(b);
             b.extra_offs.lock().unwrap()[*clip] = Some(off);
@@ -5635,7 +5635,7 @@ impl ImageLane {
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
-        let wait = forebay_runtime::trace::span(c"image.wait");
+        let wait = forebay_core::trace::span(c"image.wait");
         let (t_wait, mut warned) = (std::time::Instant::now(), false);
         let b = loop {
             // (a delivered batch whose GPU decompression reported a corrupt chunk fails the loop at the next
@@ -5668,7 +5668,7 @@ impl ImageLane {
             }
         };
         drop(wait);
-        let _up = forebay_runtime::trace::span(c"image.upload").arg("step", b.step);
+        let _up = forebay_core::trace::span(c"image.upload").arg("step", b.step);
         let (h, w) = (b.out.0 as i32, b.out.1 as i32);
         // Resize::Cpu: the decode threads marked the failed slots; the GPU path finds them at upload.
         let subs = match self.cfg.resize {
@@ -6542,7 +6542,7 @@ impl LaneCuda {
         if plan.chunks == 0 {
             return Ok(());
         }
-        let _s = forebay_runtime::trace::span(c"image.gpu_decode").arg("step", b.step);
+        let _s = forebay_core::trace::span(c"image.gpu_decode").arg("step", b.step);
         let base = self.dstage.device_ptr(&self.stream).0;
         g.zstd
             .as_mut()

@@ -1,6 +1,6 @@
 [package]
 name = "forebay-core"
-description = "Memory arenas and refcounted buffers, measurement helpers, the CPU cache topology and run-time SIMD dispatch."
+description = "Memory arenas and refcounted buffers, measurement helpers, tracing spans, the CPU cache topology and run-time SIMD dispatch."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,5 +12,9 @@ workspace = true
 
 [dependencies]
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The trace clock (QueryPerformanceCounter: Python's time.monotonic_ns there) and thread ids.
+windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_Threading"] }

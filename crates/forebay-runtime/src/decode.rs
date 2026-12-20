@@ -829,7 +829,7 @@ where
                             .map_err(|_| Error::Other("decode: reader stopped".into()))
                             .and_then(|r| r);
                         let out = got.and_then(|r| {
-                            let _span = crate::trace::span(c"decode.step");
+                            let _span = forebay_core::trace::span(c"decode.step");
                             let mut s = decode_step(
                                 &*dec2, &pool, &*values2, failures, r.step, &r.uses, &r.bufs,
                             )?;

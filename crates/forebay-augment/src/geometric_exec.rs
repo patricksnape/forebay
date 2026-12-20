@@ -194,7 +194,7 @@ impl GeometricExec {
         size: Option<(u32, u32)>,
         params: Option<GeoParams>,
     ) -> Result<Vec<DeviceTensor>> {
-        let _span = forebay_runtime::trace::span(c"geometric.run");
+        let _span = forebay_core::trace::span(c"geometric.run");
         self.ctx.bind_to_thread()?;
         let (spec, tables) = self.batch_spec(&targets, draws, size, params)?;
         let imports = targets.into_iter().map(|(_, i)| i).collect();

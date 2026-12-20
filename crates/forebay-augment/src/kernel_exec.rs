@@ -80,7 +80,7 @@ impl KernelExec {
         tables: &[&[u8]],
         draws: &[u64],
     ) -> Result<Vec<DeviceTensor>> {
-        let _span = forebay_runtime::trace::span(c"kernel.run");
+        let _span = forebay_core::trace::span(c"kernel.run");
         self.ctx.bind_to_thread()?;
         let sp = spec;
         sp.validate(inputs.len(), tables.len()).map_err(bad)?;

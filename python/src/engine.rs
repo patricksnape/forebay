@@ -4545,23 +4545,22 @@ fn decode_lossless<'py>(
     Ok((h, w, pyo3::types::PyBytes::new(py, &v)))
 }
 
-/// Start recording engine spans in memory (forebay.trace's context manager calls this).
+/// Start recording spans in memory (forebay.trace's context manager calls this).
 #[pyfunction]
 fn trace_start(max_events: usize) {
-    forebay_runtime::trace::start(max_events)
+    forebay_core::trace::start(max_events)
 }
 
 /// Stop recording and write the spans as Chrome trace JSON to `path`; returns (spans, dropped).
 #[pyfunction]
 fn trace_dump(py: Python<'_>, path: std::path::PathBuf) -> PyResult<(usize, usize)> {
-    py.detach(|| forebay_runtime::trace::dump(&path))
-        .map_err(err)
+    py.detach(|| forebay_core::trace::dump(&path)).map_err(err)
 }
 
 /// Record a finished span (CLOCK_MONOTONIC ns: time.monotonic_ns()) on the calling thread.
 #[pyfunction]
 fn trace_record(name: &str, t0_ns: u64, t1_ns: u64) {
-    forebay_runtime::trace::record(name, t0_ns, t1_ns)
+    forebay_core::trace::record(name, t0_ns, t1_ns)
 }
 
 /// Whether Nsight Systems' NVTX injection is attached (forebay's ranges are then recorded).
@@ -4633,6 +4632,13 @@ fn substitutes(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // (under Nsight Systems every trace span is an NVTX range too)
+    if forebay_gpu::nvtx::enabled() {
+        forebay_core::trace::set_nvtx(forebay_core::trace::Nvtx {
+            push: forebay_gpu::nvtx::push,
+            pop: forebay_gpu::nvtx::pop,
+        });
+    }
     m.add_function(wrap_pyfunction!(draw_keys, m)?)?;
     m.add_function(wrap_pyfunction!(substitutes, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;

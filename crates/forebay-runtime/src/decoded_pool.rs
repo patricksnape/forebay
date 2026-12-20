@@ -362,7 +362,7 @@ impl<T> HostCell<T> {
         let mut g = self.v.lock().unwrap();
         let _span = g
             .is_none()
-            .then(|| crate::trace::span(c"pool.decoded.wait"));
+            .then(|| forebay_core::trace::span(c"pool.decoded.wait"));
         while g.is_none() {
             g = self.cv.wait(g).unwrap();
         }

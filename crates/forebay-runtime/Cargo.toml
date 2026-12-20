@@ -16,7 +16,6 @@ forebay-io = { workspace = true }
 forebay-plan = { workspace = true }
 forebay-manifest = { workspace = true }
 forebay-source = { workspace = true }
-# NVTX ranges of the trace spans (forebay_gpu::nvtx).
 forebay-gpu = { workspace = true }
 # cuFile reads of the GPU-direct cache store (plan_cache); device buffers, streams and events of batch delivery
 # (device).
@@ -27,7 +26,3 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 futures = "0.3"
 thiserror = "2"
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-# The trace clock (QueryPerformanceCounter: Python's time.monotonic_ns there) and thread ids.
-windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_Threading"] }

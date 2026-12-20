@@ -1492,7 +1492,7 @@ fn session_thread(
         };
         let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && {
-            let _s = forebay_runtime::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
+            let _s = forebay_core::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
             s.run(&mut f)
         };
         let run = t0.elapsed().as_nanos() as u64;
@@ -1665,7 +1665,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
                 _ => None,
             };
         let n = {
-            let _s = forebay_runtime::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
+            let _s = forebay_core::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
             w.decode(
                 v.codec,
                 &v.extradata,
@@ -4179,7 +4179,7 @@ impl VideoLane {
             cu.ctx.bind_to_thread()?;
         }
         let t_wait = std::time::Instant::now();
-        let wait = forebay_runtime::trace::span(c"video.wait");
+        let wait = forebay_core::trace::span(c"video.wait");
         let b = loop {
             self.retire_audio();
             if let Some(m) = self.panicked.lock().unwrap().clone() {

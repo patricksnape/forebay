@@ -1183,7 +1183,7 @@ impl Copier {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let _span = forebay_runtime::trace::span(c"tensor.gpu_decode");
+        let _span = forebay_core::trace::span(c"tensor.gpu_decode");
         let sizes = self.decode_gpu(&items)?;
         let mut done = Vec::new();
         for (q, n) in items.iter().zip(sizes) {
@@ -1530,7 +1530,7 @@ impl Copier {
 
     /// Returns the step if it is complete.
     fn handle(&mut self, m: Msg) -> Result<Option<(u64, Pending)>> {
-        let _span = forebay_runtime::trace::span(c"tensor.h2d");
+        let _span = forebay_core::trace::span(c"tensor.h2d");
         let (step, done) = match m {
             Msg::Begin {
                 step,
@@ -2824,7 +2824,7 @@ impl TensorLane {
         if let Outs::Cuda { ctx, .. } = &self.outs {
             ctx.bind_to_thread()?;
         }
-        let wait = forebay_runtime::trace::span(c"tensor.wait");
+        let wait = forebay_core::trace::span(c"tensor.wait");
         let (p, ready) = loop {
             if let Some(x) = self.pending.remove(&self.next) {
                 break x;

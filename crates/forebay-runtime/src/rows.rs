@@ -522,7 +522,7 @@ impl RowSource {
         columns: Option<&[usize]>,
         window: Option<(u32, u32)>,
     ) -> Result<Vec<Vec<Option<Buf>>>> {
-        let _span = crate::trace::span(c"rows.read");
+        let _span = forebay_core::trace::span(c"rows.read");
         if !self.cfg.read_blobs {
             return Err(Error::Other(
                 "this row source reads no blob (read_blobs: false)".into(),
