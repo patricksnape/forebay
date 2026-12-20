@@ -19,7 +19,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "is_null_of", "offsets_of", "camera_key"]
+           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "dim_of"]
 
 
 class Meta(StrEnum):
@@ -153,6 +153,17 @@ def length_of(column: str) -> str:
     Args:
         column: The column."""
     return f"{column}_len"
+
+
+def dim_of(column: str, axis: int) -> str:
+    """The column of each row's length along axis `axis` of a tensor whose shape varies there: `<column>_dim<axis>`.
+
+    `forebay.writer.Tensor` records it for every `None` axis past the first.
+
+    Args:
+        column: The tensor column.
+        axis: The axis, from 0."""
+    return f"{column}_dim{axis}"
 
 
 def is_pad_of(out: str) -> str:

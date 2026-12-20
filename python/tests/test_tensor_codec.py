@@ -78,12 +78,17 @@ def test_a_ragged_first_axis_round_trips_through_the_manifest(tmp_path: Path) ->
     assert _forebay.manifest_kinds(f"{uri}/_forebay")["bytes"] == ("raw", "uint8", [None])
 
 
-def test_a_ragged_axis_past_the_first_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"only the first axis may be ragged"):
-        Kind(Codec.RAW, dtype=DType.FLOAT32, shape=(16, None))
-    with pytest.raises(ValueError, match=r"column 'v': Tensor shape \(16, None\): only the first axis may vary"):
-        writer.write(str(tmp_path / "ds"), {"v": writer.Tensor(DType.FLOAT32, (16, None))},
-                     [{"v": [np.zeros((16, 2), np.float32)]}])
+def test_an_axis_past_the_first_varies_with_its_lengths_recorded(tmp_path: Path) -> None:
+    """The writer stores each value at its shape and records its lengths on the varying axes; read by rows, such a
+    column has no batch shape and is refused, naming the plans that batch one shape per step."""
+    assert Kind(Codec.RAW, dtype=DType.FLOAT32, shape=(16, None)).shape == (16, None)
+    values = [np.zeros((16, n), np.float32) for n in (2, 5, 3)]
+    writer.write(str(tmp_path / "ds"), {"v": writer.Tensor(DType.FLOAT32, (16, None))}, [{"v": values}])
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    assert forebay.attributes(ds)[forebay.keys.dim_of("v", 1)].tolist() == [2, 5, 3]
+    assert forebay.kinds.kinds(ds)["v"].shape == (16, None)
+    with pytest.raises(ValueError, match=r"varies past its first axis"):
+        forebay.Pipeline(forebay.Plan(ds), forebay.Tensor("v"))
 
 
 @pytest.mark.parametrize("codec", [Codec.JPEG, Codec.NPY])

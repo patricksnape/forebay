@@ -311,6 +311,10 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
         if t.column == "image":
             return p  # (the box engine's main array, `_boxes`)
         return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.UINT8, shape=list(u.shape))
+    if k is not None and k.shape is not None and None in k.shape[1:] and t.shape is None:
+        raise ValueError(f"Pipeline: {_name(t)} varies past its first axis {k.shape}: batches of one shape need a plan "
+                         "that keys samples by shape (Plan(units=forebay.Clips(frames=(...)), batching=forebay.Buckets("
+                         "batch=)))")
     ragged = k is not None and k.shape is not None and len(k.shape) > 0 and k.shape[0] is None
     if (k is not None and k.codec is Codec.NPY) or (ragged and t.pad is None and t.shape is None):
         return p._add_lane(Decoder("npy", column=t.column))
@@ -367,10 +371,7 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     mp = media_plan(plan)
     image = next((s.column for s in sources if isinstance(s, Image)), None)
     video = next((s.column for s in sources if isinstance(s, Video)), None)
-    tensors = [_media.Tensor(t.column, t.dtype if t.dtype is not None else _need(t, "dtype"),
-                             t.shape if t.shape is not None else _need(t, "shape"), sizes=t.sizes,
-                             ragged=t.pad is not None, decompress=t.decompress)
-               for t in sources if isinstance(t, Tensor)]
+    tensors = [_media_tensor(plan, t) for t in sources if isinstance(t, Tensor)]
     for s in sources:
         if not isinstance(s, (Image, Video, Tensor, Fields)):
             raise ValueError(f"Pipeline: {_name(s)} does not read a media plan's samples (Image, Video, Tensor)")
@@ -381,9 +382,26 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     return replace(out, _sources=tuple(sources), _start_step=pipe._start_step)
 
 
-def _need(t: Tensor, what: str) -> Any:
-    raise ValueError(f"Pipeline: {_name(t)} under a media plan: give {what}= (with None on each axis that varies, "
-                     "and sizes= naming the columns that size them)")
+def _media_tensor(plan: Plan, t: Tensor) -> Any:
+    """A media plan's tensor spec of `t`: its dtype and shape from the column's `Kind` unless given, each varying
+    axis sized by the writer's length column (`forebay.keys.dim_of`) unless `sizes=` names others."""
+    from forebay import _media
+    from forebay.keys import dim_of
+
+    k = _tensor_kind(plan, t)
+    dtype = t.dtype if t.dtype is not None else k.dtype if k is not None else None
+    shape = t.shape if t.shape is not None else k.shape if k is not None else None
+    if dtype is None or shape is None:
+        raise ValueError(f"Pipeline: {_name(t)} under a media plan: the column records no dtype and shape (its Kind): "
+                         "give dtype= and shape= (None on each axis that varies, with sizes= naming the columns that "
+                         "size them)")
+    if t.pad is not None:
+        if t.sizes or None in shape[1:]:
+            raise ValueError(f"Pipeline: {_name(t)} with pad=: a padded column's shape does not vary")
+        shape = (int(t.pad), *shape[1:]) if shape[0] is None else shape
+        return _media.Tensor(t.column, dtype, shape, ragged=True, decompress=t.decompress)
+    sizes = t.sizes or tuple(dim_of(t.column, a) for a, n in enumerate(shape) if n is None)
+    return _media.Tensor(t.column, dtype, shape, sizes=sizes, decompress=t.decompress)
 
 
 def media_plan(plan: Plan) -> Any:

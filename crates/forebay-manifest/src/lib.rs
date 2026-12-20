@@ -1789,17 +1789,13 @@ mod tests {
         let got = read_meta(dir.path()).unwrap();
         assert_eq!(got.kinds, meta.kinds);
         assert_eq!(got.dtypes, meta.dtypes);
-        // (a ragged axis past the first is refused, naming the column)
+        // (an axis past the first may vary: the writer records each row's lengths)
         meta.kinds.insert(
             "bare".into(),
             kind(Codec::Raw, Some("int16"), Some(vec![Some(3), None])),
         );
         write_meta(dir.path(), &meta).unwrap();
-        let e = read_meta(dir.path()).err().unwrap().to_string();
-        assert!(
-            e.contains("column \"bare\": shape (3, None): only the first axis may be ragged"),
-            "{e}"
-        );
+        assert_eq!(read_meta(dir.path()).unwrap().kinds, meta.kinds);
     }
 
     #[test]

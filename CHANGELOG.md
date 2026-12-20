@@ -271,6 +271,10 @@ All notable changes to forebay are recorded here. The format follows
 - The wheel builds every crate at full optimisation (opt-level 3) instead of building the libraries off the data
   path for size: audio decoding is about 16% faster (Ryzen 5 3600, RTX 2060 SUPER), and the wheel is larger
   (about 37 MB instead of 24 MB compressed, before its bundled libraries).
+- A `Kind`'s shape may vary on any axis: `forebay.writer.Tensor(dtype, (16, None, None, None))` writes each value
+  at its own shape and records its lengths on the varying axes in columns `forebay.keys.dim_of(column, axis)`, and
+  `forebay.Tensor(column)` under a plan that batches one shape per step (`Clips(frames=(...))` with
+  `Buckets(batch=)`) reads each step's values at its key's shape, sized by those columns.
 - The windows of a Zarr array are the plan's: `forebay.index.zarr(dataset, store, array)` indexes the array alone
   (one row, a column of kind `Kind(Codec.ZARR, dtype, shape)`), and `Plan(units=forebay.Grid(array, size=(...),
   stride=(...)))` cuts it into windows, sizes per axis in the order of the array's shape (`None`: the whole axis).

@@ -163,27 +163,19 @@ pub struct Kind {
     pub codec: Codec,
     /// A raw tensor's element type, by NumPy name (`"float32"`); `None`: variable or decoded.
     pub dtype: Option<String>,
-    /// A raw tensor's shape; its first axis is `None` when each row has its own length (ragged). `None`: variable
-    /// or decoded.
+    /// A raw tensor's shape; an axis is `None` when each row has its own length there (the first: ragged rows;
+    /// another: the writer records each row's lengths beside it). `None`: variable or decoded.
     pub shape: Option<Vec<Option<usize>>>,
 }
 
 impl Kind {
-    /// The kind of `column`, refused when an axis past the first is ragged.
+    /// The kind of `column`.
     pub fn new(
-        column: &str,
+        _column: &str,
         codec: Codec,
         dtype: Option<String>,
         shape: Option<Vec<Option<usize>>>,
     ) -> Result<Kind, String> {
-        if let Some(s) = &shape
-            && s.iter().skip(1).any(Option::is_none)
-        {
-            return Err(format!(
-                "column {column:?}: shape {}: only the first axis may be ragged (None)",
-                shape_text(s)
-            ));
-        }
         Ok(Kind {
             codec,
             dtype,
@@ -1380,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_is_ragged_in_its_first_axis_only() {
+    fn a_kind_varies_on_any_axis() {
         for c in Codec::ALL {
             assert_eq!(Codec::parse(c.name()), Some(c));
         }
@@ -1394,11 +1386,8 @@ mod tests {
         .unwrap();
         assert_eq!(k.shape, Some(vec![None, Some(16)]));
         assert!(Kind::new("x", Codec::Raw, None, Some(vec![Some(4), Some(2)])).is_ok());
-        let e = Kind::new("emb", Codec::Raw, None, Some(vec![Some(16), None])).unwrap_err();
-        assert!(
-            e.contains("column \"emb\": shape (16, None): only the first axis"),
-            "{e}"
-        );
+        let k = Kind::new("lat", Codec::Raw, None, Some(vec![Some(16), None, None])).unwrap();
+        assert_eq!(shape_text(k.shape.as_deref().unwrap()), "(16, None, None)");
         assert_eq!(shape_text(&[None]), "(None,)");
     }
 }

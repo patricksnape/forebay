@@ -83,8 +83,12 @@ class Tensor:
     Args:
         dtype: The stored type. Arrays of another type are converted when no kind of number is lost, such as float64
             to float32, and refused otherwise.
-        shape: The shape of each array. Use `None` for a first dimension that differs between rows, such as
-            `(None, 16)` for any number of rows of 16. The column's [`Kind`][forebay.kinds.Kind] records the shape.
+        shape: The shape of each array. Use `None` for a dimension that differs between rows, such as
+            `(None, 16)` for any number of rows of 16, or `(16, None, None, None)` for latents whose frames and size
+            vary. The column's [`Kind`][forebay.kinds.Kind] records the shape; when an axis past the first varies,
+            each row's length on every varying axis is recorded too, in a column
+            `forebay.keys.dim_of(column, axis)`, so a plan of samples of one shape per batch (a media plan's keys)
+            can read them.
         codec: `Codec.RAW` stores the bytes as they are. `Codec.FBZC` compresses them without loss, which helps when
             the data is compressible or the storage is remote.
 
@@ -366,7 +370,8 @@ def _tensor_bytes(name: str, t: Tensor, v: Any) -> bytes:
     dt = np.dtype(t.dtype.value if isinstance(t.dtype, DType) else t.dtype)
     if not np.can_cast(a.dtype, dt, casting="same_kind"):
         raise ValueError(f"writer: column {name!r} takes {dt} (Tensor), not {a.dtype}")
-    if a.ndim != len(t.shape) or any(s is not None and s != d for s, d in zip(t.shape, a.shape)):
+    if a.ndim != len(t.shape) or any(s is not None and s != d for s, d in zip(t.shape, a.shape)) or (
+            0 in a.shape and None in t.shape[1:]):
         raise ValueError(f"writer: column {name!r} takes arrays of shape {t.shape} (Tensor; None varies), not "
                          f"{a.shape}")
     a = np.ascontiguousarray(a, dt)
@@ -482,8 +487,6 @@ def _kind_of(name: str, t: Any) -> "Kind | None":
 
     if isinstance(t, Tensor):
         dt = t.dtype if isinstance(t.dtype, DType) else DType(np.dtype(t.dtype).name)
-        if None in t.shape[1:]:
-            raise ValueError(f"writer: column {name!r}: Tensor shape {t.shape}: only the first axis may vary (None)")
         return Kind(t.codec, dtype=dt, shape=t.shape)
     if isinstance(t, Image):
         if t.codec is Codec.RAW:
@@ -571,6 +574,16 @@ class Writer:
         names = {c: ("width", "height") if len(sized) == 1 else (f"{c}_width", f"{c}_height") for c in sized}
         self._sizes = {c: wh for c, wh in names.items() if not set(wh) & set(schema)}
         self._derived: dict[str, Any] = {}  # the columns the writer adds, with their types
+        # Tensors that vary past their first axis: each row's length per varying axis
+        from forebay.keys import dim_of
+
+        self._dims = {c: [(a, dim_of(c, a)) for a, n in enumerate(t.shape) if n is None]
+                      for c, t in schema.items() if isinstance(t, Tensor) and None in t.shape[1:]}
+        for c, dims in self._dims.items():
+            taken = [k for _, k in dims if k in schema]
+            if taken:
+                raise ValueError(f"Writer: {taken[0]!r} is the column of {c!r}'s lengths: name the column otherwise")
+            self._derived.update({k: np.int64 for _, k in dims})
         for w, h in self._sizes.values():
             self._derived.update({w: np.int32, h: np.int32})
         planner = dict(duration_s=np.float64, fps=np.float32, frames=np.int32, video_codec=str)
@@ -606,6 +619,10 @@ class Writer:
         for c, t in self.schema.items():
             if not isinstance(t, _BLOB_TYPES):
                 self._scalars[c].extend(_values(c, t, batch[c]))
+        for c, dims in self._dims.items():
+            shapes = [(_array(c, v).shape if v is not None else None) for v in batch[c]]
+            for a, key in dims:
+                self._scalars[key].extend(0 if s is None else int(s[a]) for s in shapes)
         vals = {c: [_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self._schema_blobs}
         facts = {c: [_media_facts(v) if v else (b"", {}) for v in vals[c]] for c in self._indexed}
         for c, (wn, hn) in self._sizes.items():  # (a video's from its index, an image's from its header)

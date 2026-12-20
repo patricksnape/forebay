@@ -434,8 +434,10 @@ A blob column holds bytes that the sources decode according to its **kind**. A [
 has a [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `TIFF`, `JPEG2000`, `FBZC`, `RAW`, `NPY`, `H264`,
 `HEVC`, `FLAC`, `WAV`, `AAC`, `UTF8` or `OPAQUE`) and a `Role`. The role says how the column behaves under joint geometric
 transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors also carry a `dtype` and a
-`shape`, whose first axis is `None` when each value has its own length: `(None, 16)` holds any number of rows
-of 16 values.
+`shape`, whose axes are `None` where each value has its own length: `(None, 16)` holds any number of rows
+of 16 values, and `(16, None, None, None)`, as `forebay.writer.Tensor` writes it, a latent whose frames and size
+vary, each row's lengths in a column [`forebay.keys.dim_of(column, axis)`][forebay.keys.dim_of]. A source reads such
+a column under a plan that batches one shape per step (`Clips(frames=(...))` with `Buckets(batch=)`).
 
 The indexers infer the kind from the extension. For example, `.jpg` is a JPEG image, a `.flo` file read at
 offset 12 is a raw `float32` vector field, and a `.npy` file is raw rows of its array's dtype: the indexer reads

@@ -115,19 +115,10 @@ def latent_lengths(
     return (frames - 1) // T_STRIDE + 1, height // S_STRIDE, width // S_STRIDE
 
 
-#: The cached rows' latent and text embedding: the latent's frames, height and width vary with the key.
-LATENT = forebay.Tensor(
-    "latent",
-    dtype=forebay.DType.BFLOAT16,
-    shape=(CHANNELS, None, None, None),
-    sizes=("lat_f", "lat_h", "lat_w"),
-)
-TEXT = forebay.Tensor(
-    "t5",
-    dtype=forebay.DType.BFLOAT16,
-    shape=(TEXT_MAX, TEXT_DIM),
-    pad=TEXT_MAX,
-)
+#: The cached rows' latent and text embedding: the latent's frames, height and width vary with the key (its kind
+#: says so, and the writer recorded each row's lengths), the text embedding is padded to TEXT_MAX words.
+LATENT = forebay.Tensor("latent")
+TEXT = forebay.Tensor("t5", pad=TEXT_MAX)
 
 
 def latent_pipeline(
@@ -186,8 +177,8 @@ def cache_latents(
     """The cache step: one epoch of the pixel path in plan order, each sample's stand-in latent and text embedding
     written as a row of `out_dir` (musubi-tuner's `cache_latents` + `cache_text_encoder_outputs`).
 
-    Each row records the sample's key (`frames`, `width`, `height`), its latent's lengths (`lat_f`, `lat_h`,
-    `lat_w`), the latent (stored flat) and its sum, the text embedding and its length, and the dataset row.
+    Each row records the sample's key (`frames`, `width`, `height`), the latent `[16, F', H', W']` (the writer
+    records its lengths) and its sum, the text embedding and its length, and the dataset row.
     `captions`: each caption, by the row of the dataset's source (its `source_row`, for a primed dataset)."""
     import os
 
@@ -212,16 +203,15 @@ def cache_latents(
             "width",
             "height",
             "frames",
-            "lat_f",
-            "lat_h",
-            "lat_w",
             "source_row",
             "t5_len",
         )
     }
     schema |= {
         "latent_sum": np.float64,
-        "latent": writer.Tensor(forebay.DType.BFLOAT16, (None,)),
+        "latent": writer.Tensor(
+            forebay.DType.BFLOAT16, (CHANNELS, None, None, None)
+        ),
         "t5": writer.Tensor(forebay.DType.BFLOAT16, (None, TEXT_DIM)),
     }
     with writer.Writer(out_dir, schema) as w:
@@ -240,12 +230,9 @@ def cache_latents(
                         "width": [wd],
                         "height": [h],
                         "frames": [f],
-                        "lat_f": [x.shape[1]],
-                        "lat_h": [x.shape[2]],
-                        "lat_w": [x.shape[3]],
                         "source_row": [r],
                         "latent_sum": [float(x.astype(np.float64).sum())],
-                        "latent": [x.reshape(-1)],
+                        "latent": [x],
                         "t5_len": [len(text)],
                         "t5": [text],
                     }

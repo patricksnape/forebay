@@ -28,8 +28,8 @@ SIZES = ((32, 48), (48, 32))
 TIERS = (9, 5)
 BATCH = {(f, h, w): {1: 4, 9: 2, 5: 3}[f] for f in (1, *TIERS) for h, w in SIZES}
 C, T5 = 4, 8
-LATENT = forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None, None, None), sizes=("lat_f", "lat_h", "lat_w"))
-TEXT = forebay.Tensor("t5", dtype=DType.FLOAT16, shape=(6, T5), pad=6)
+LATENT = forebay.Tensor("latent")  # (its Kind: (C, None, None, None), each row's lengths recorded by the writer)
+TEXT = forebay.Tensor("t5", pad=6)
 
 
 def _row(r: int) -> tuple[int, int, int]:
@@ -52,20 +52,21 @@ def _text(r: int) -> np.ndarray:
 
 
 def _write(out: Path, n: int = 30, codec: Codec = Codec.RAW, bad: int | None = None) -> str:
-    """`n` cached rows: sizes, frames, latent lengths, the latent (stored flat) and a ragged text embedding. `bad`:
-    a row whose latent lengths are not its key's."""
-    cols: dict[str, list[Any]] = {k: [] for k in ("width", "height", "frames", "lat_f", "lat_h", "lat_w", "latent", "t5")}
+    """`n` cached rows: sizes, frames, the latent (its shape varies on three axes) and a ragged text embedding.
+    `bad`: a row whose latent lengths are not its key's."""
+    cols: dict[str, list[Any]] = {k: [] for k in ("width", "height", "frames", "latent", "t5")}
     for r in range(n):
         f, h, w = _row(r)
         lf, lh, lw = _lengths(f, h, w)
         if r == bad:
             lh += 1
-        for k, v in zip(("width", "height", "frames", "lat_f", "lat_h", "lat_w"), (w, h, f, lf, lh, lw)):
+        for k, v in zip(("width", "height", "frames"), (w, h, f)):
             cols[k].append(v)
-        cols["latent"].append(_latent(r, (C, lf, lh, lw)).reshape(-1))
+        cols["latent"].append(_latent(r, (C, lf, lh, lw)))
         cols["t5"].append(_text(r))
-    schema = {k: np.int64 for k in ("width", "height", "frames", "lat_f", "lat_h", "lat_w")}
-    schema |= {"latent": writer.Tensor(DType.FLOAT16, (None,), codec), "t5": writer.Tensor(DType.FLOAT16, (None, T5), codec)}
+    schema = {k: np.int64 for k in ("width", "height", "frames")}
+    schema |= {"latent": writer.Tensor(DType.FLOAT16, (C, None, None, None), codec),
+               "t5": writer.Tensor(DType.FLOAT16, (None, T5), codec)}
     writer.write(str(out), schema, [cols])
     return str(out)
 
@@ -107,7 +108,7 @@ def _check(mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: in
         lat = _host(b["latent"])
         assert lat.shape == (BATCH[key], *shape), (s, lat.shape)
         text, lens = _host(b["t5"]), np.asarray(b["t5_len"])
-        assert text.shape == (BATCH[key], *TEXT.shape)
+        assert text.shape == (BATCH[key], 6, T5)
         for i, r in enumerate(rows):
             np.testing.assert_array_equal(lat[i], _latent(r, shape), err_msg=f"step {s} row {r}")
             want = _text(r)

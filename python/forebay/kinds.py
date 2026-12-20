@@ -47,12 +47,12 @@ class Kind:
         codec: The format of the bytes.
         role: How the column follows the image's crops, flips and resizes.
         dtype: For raw tensors, the type of the elements. `None` when it varies or the codec defines it.
-        shape: For raw tensors, the shape. `None` when it varies or the codec defines it. The first axis may be
-            `None` when each row has its own length: `(None, 16)` is any number of rows of 16.
+        shape: For raw tensors, the shape. `None` when it varies or the codec defines it. An axis is `None` when
+            each row has its own length: `(None, 16)` is any number of rows of 16, and `(16, None, None, None)` a
+            latent whose frames and size vary (each row's lengths in `forebay.keys.dim_of(column, axis)`).
 
     Raises:
-        TypeError: An argument has the wrong type, such as a string.
-        ValueError: An axis of `shape` past the first is `None`."""
+        TypeError: An argument has the wrong type, such as a string."""
     codec: Codec = Codec.OPAQUE
     role: Role = Role.NONE
     dtype: DType | None = None
@@ -64,10 +64,7 @@ class Kind:
         if self.dtype is not None:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
         if self.shape is not None:
-            shape = tuple(None if d is None else int(d) for d in self.shape)
-            if None in shape[1:]:
-                raise ValueError(f"Kind(shape={shape}): only the first axis may be ragged (None)")
-            object.__setattr__(self, "shape", shape)
+            object.__setattr__(self, "shape", tuple(None if d is None else int(d) for d in self.shape))
 
     def as_dict(self) -> JSON:
         """The dict form of the kind, with wire names (as columns.arrow / kinds.arrow store it)."""

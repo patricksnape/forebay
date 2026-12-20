@@ -17,15 +17,16 @@ clips across ranks.
 - Pixel path (`pixel_pipeline`, `forebay.Image("image")` and `forebay.Video("video")`): the image engine reads the image steps and the video engine the clip steps,
   each sample resized to cover its bucket and centre cropped on the GPU: `[B, frames, 3, H, W]` uint8.
 - Cache step (`cache_latents`): one epoch of the pixel path in plan order, each sample's latent and text
-  embedding written as a row (`forebay.writer`), with its key and latent lengths. The latent comes from
+  embedding written as a row (`forebay.writer`), with its key. The latent comes from
   `stand_in_vae`, a deterministic stand-in for Wan's VAE encoder (8 x 8 patch means of the first frame and of each
   run of four, `[16, F', H', W']` bf16: Wan's shape and strides), and the text embedding from `stand_in_text`
   (`[words, 4096]` bf16, seeded): the real encoders (Wan2.1_VAE, umT5-XXL) do not fit next to the loader on an
   8 GB GPU, and the entry checks the loader, not the models.
-- Latent path (`latent_pipeline`, `forebay.Tensor("latent", shape=(16, None, None, None), sizes=(...))` and
-  `forebay.Tensor("t5", pad=512)`): the cached rows, planned by the same plan from their recorded key; the
-  tensor engine reads each step's latents at its key's shape, `[B, 16, F', H', W']` (three axes vary with the
-  key, fixed within it), and the text embeddings `[B, 512, 4096]` with their lengths.
+- Latent path (`latent_pipeline`, `forebay.Tensor("latent")` and `forebay.Tensor("t5", pad=512)`): the cached
+  rows, planned by the same plan from their recorded key; the cache writes each latent at its shape
+  (`writer.Tensor(shape=(16, None, None, None))` records the lengths of the axes that vary), and the tensor engine
+  reads each step's latents at its key's shape, `[B, 16, F', H', W']` (three axes vary with the key, fixed within
+  it), and the text embeddings `[B, 512, 4096]` with their lengths.
 
 Data (`prepare.py OPENVID_TAR PD12M_DIR OUT_DIR [N_VIDEOS] [N_IMAGES]`): the first 120 clips of OpenVid-1M-wds
 train shard 000000 (CC-BY-4.0; 1920x1080, 1280x720 and 512x512 sources, 24 to 30 fps) and 600 PD12M images (CC0;
@@ -60,9 +61,6 @@ entry does not write, so only forebay's latent read is measured.
 Gaps:
 - OPEN (small): a primed image's manifest keeps its source size, whose aspect its resize rounds; musubi sizes the
   stored file. Both take the nearest bucket in width / height (`Buckets(metric=forebay.BucketMetric.ASPECT)`).
-- OPEN: the written latent is stored flat (`writer.Tensor(shape=(None,))`) with its lengths in three columns: a
-  `Kind` shape may vary only on its first axis. The switch records a varying shape and its lengths when the
-  writer writes it.
 - OPEN: musubi's `frame_extraction="head"` caches a clip of every tier a video holds (all from frame 0); the media
   plan takes one clip of the longest per video and epoch (the rule this entry follows), also from frame 0.
 - OPEN: the latent path reads tensors alone; tensors beside a media plan's pixels (a cached text embedding with
