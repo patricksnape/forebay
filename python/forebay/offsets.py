@@ -105,13 +105,16 @@ class Offsets:
         key: Batch column holding the anchor rows: `"unit"` for video units, `"row"` for row
             datasets.
         out: Output column name.
+        positions: Each anchor's index into `values`, by the anchor (`batch[key]`) itself: `values` in another
+            order than the anchors' index, such as a dataset's rows in logical episode order. `None`: the anchor
+            is the index.
 
     Raises:
         ValueError: `groups` does not have one id per row of `values`.
     """
 
     def __init__(self, values: npt.ArrayLike, deltas: Iterable[int], groups: npt.ArrayLike | None = None,
-                 key: str = "unit", out: str = "offsets") -> None:
+                 key: str = "unit", out: str = "offsets", positions: npt.ArrayLike | None = None) -> None:
         self.values = np.asarray(values)
         self.deltas = tuple(int(d) for d in deltas)
         n = len(self.values)
@@ -120,6 +123,7 @@ class Offsets:
             raise ValueError(f"offsets: {len(g)} group ids for {n} rows")
         self.start, self.end = bounds(g)
         self.key, self.out = key, out
+        self.positions = None if positions is None else np.ascontiguousarray(positions, np.int64)
         self._exec: _forebay.OffsetsExec | None = None  # (built on first use: a Rust object does not pickle)
 
     def __getstate__(self) -> dict[str, Any]:
@@ -139,6 +143,8 @@ class Offsets:
         library is imported).
         """
         anchors = np.ascontiguousarray(np.asarray(batch[self.key]).reshape(-1), np.int64)
+        if self.positions is not None:
+            anchors = self.positions[anchors]
         if self._exec is None:
             self.values = np.ascontiguousarray(self.values)
             self._exec = _exec(self.values, self.deltas, self.start, self.end)

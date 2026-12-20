@@ -642,6 +642,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.UnitTable(clamp=)` with `.video(offsets=)`: a unit that starts before the video's first frame, or
+  whose last frame is the video's last, is read at its own times, its frames outside the clamp repeating the
+  clamp's edge frame as LeRobot pads. Such a unit was moved inside the video, so its frames came a frame or two
+  late.
+
 - `forebay.prime` transcodes AVIF images (they failed as "not a png"), with the decoder the image lanes use.
 - A JPEG primed as `forebay.Codec.JPEG` keeps its source's chroma subsampling. A 4:4:4 source was encoded 4:2:0,
   which lost colour detail and could fail the prime's 30 dB verify.

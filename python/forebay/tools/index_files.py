@@ -374,8 +374,12 @@ def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media"
     d = os.path.join(dataset_uri, "_forebay_media")
     os.makedirs(d, exist_ok=True)
     cols: dict[str, list[Any]] = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
+    # (each file is read once: rows that name one video, such as one row per frame of a shared video, share its index)
+    seen: dict[str, tuple[bytes, dict[str, Any]]] = {}
     for p in paths:
-        index, s = _forebay.ingest(p)
+        if p not in seen:
+            seen[p] = _forebay.ingest(p)
+        index, s = seen[p]
         # Named by content: a file under a name is never rewritten with other bytes, so every manifest
         # version keeps the indexes it was built with (an index written again for reordered or changed videos
         # gets names of its own; identical indexes share a file).

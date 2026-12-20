@@ -592,6 +592,12 @@ fn clip_times(
         Ok(Resolved::Frames(t)) => (t.first().copied().unwrap_or(0.0), false, false),
         Err(_) => (0.0, false, false),
     };
+    // A clip of offsets kept inside an episode starts at its unit's start, even before the video's first frame or
+    // with its last frame on the video's last: the clamp keeps every frame inside the episode, so it is never short.
+    let (start, short) = match (clamp, &spacing) {
+        (Some(_), Spacing::Offsets(_)) => (sel.lo, false),
+        _ => (start, short),
+    };
     let t0 = first + start;
     let mut short = short;
     // Spacing::All: frames of the unit actually shown (the rest are padding).

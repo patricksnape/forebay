@@ -12,6 +12,11 @@ image row). No media is read.
   the span set's columns with `within=`, else the dataset's.
 - `views=` ([`ThreeCrop`][forebay._units.ThreeCrop] or [`CentreCrop`][forebay._units.CentreCrop]) adds spatial
   views: each clip becomes one unit per view, with the view's square box.
+- `at=` anchors one clip per row at the row's time in its video (`offsets=` from it), and `clamp=` keeps each
+  clip inside its episode (the rows of one `clamp` value), repeating the edge frame (LeRobot). Rows of one video are
+  its frames: each names the shared video.
+- `RowOffsets(deltas, group=, order=)` reads a column at each sample's neighbour rows in logical episode order
+  (`Tensor(rows=)` and `Fields(rows=)` at the switch), natively, with each neighbour's padding mask.
 - `Placement.EVEN` places `per_row` clips at the centres of equal parts of each span, leaving room for the clip
   (mmaction2's `SampleFrames(test_mode=True)`); `Placement.RANDOM` repeats each span `per_row` times, each clip at
   its own random start.
@@ -27,6 +32,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from forebay import ClipUnits, Dataset, Pack, UnitTable
+    from forebay.offsets import Offsets
 
 #: The four columns of a box named `crop`, in order: x0, y0, x1, y1 (source pixels).
 BOX_AXES = ("x0", "y0", "x1", "y1")
@@ -87,10 +93,26 @@ class Clips:
     column: str = "media"
     #: Frames at this rate, whatever each video's own (`None`: at `stride`).
     fps: float | None = None
+    #: The frames' times from the clip's anchor, in seconds (`.video(offsets=)`): one per frame.
+    offsets: tuple[float, ...] | None = None
+    #: A column of each row's anchor time in its video, in seconds: the clip's frames are at `at + offsets`.
+    at: str | None = None
+    #: A column grouping rows into episodes of one video: a frame before the episode's first anchor or after its
+    #: last repeats that edge frame and is padded (LeRobot).
+    clamp: str | None = None
 
     def __post_init__(self) -> None:
         if min(self.tiers) < 1 or self.stride < 1 or self.per_row < 1:
             raise ValueError(f"Clips(frames={self.frames}, stride={self.stride}, per_row={self.per_row}): at least 1")
+        if self.offsets is not None:
+            object.__setattr__(self, "offsets", tuple(float(x) for x in self.offsets))
+            if len(self.tiers) > 1 or len(self.offsets) != self.tiers[0]:
+                raise ValueError(f"Clips(offsets=): one offset per frame ({self.frames} frames)")
+        if self.at is not None and (self.offsets is None or self.within is not None or self.per_row != 1
+                                    or self.views is not None):
+            raise ValueError("Clips(at=): anchors one clip per row at offsets= (no within=, per_row= or views=)")
+        if self.clamp is not None and self.at is None:
+            raise ValueError("Clips(clamp=): clamps the episodes of anchored clips: give at= too")
         if self.crop is not None and self.views is not None:
             raise ValueError("Clips: give crop= (a box per span) or views= (boxes per clip), not both")
         if self.fps is not None and (self.stride != 1 or self.fps <= 0):
@@ -184,6 +206,8 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> UnitTable:
     if clips.crop is not None:
         crops = (_boxes(it, clips.crop, np.arange(len(row)), f"annotation set {clips.within!r}") if it is not None
                  else _boxes(attrs, clips.crop, row, "the dataset"))
+    if clips.at is not None:
+        return _anchored(attrs, clips)
     vid: list[int] = []
     st: list[float] = []
     en: list[float] = []
@@ -216,6 +240,38 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> UnitTable:
     return forebay.UnitTable(tuple(vid), tuple(st), tuple(en), tuple(box) if box else None)
 
 
+def _anchored(attrs: Any, clips: Clips) -> UnitTable:
+    """The units of `Clips(at=, offsets=, clamp=)`: one per row, its frames at the row's anchor plus the offsets.
+
+    A unit spans its frames' times and one frame period past the last, with a thousandth of a period to spare, so
+    that float rounding cannot cut it short. An episode (the rows of one `clamp` value) spans its first anchor to one
+    period past its last: the frames it may read.
+
+    Raises:
+        ValueError: A named column, or the manifest's fps column, is missing."""
+    import forebay
+
+    assert clips.at is not None and clips.offsets is not None
+    for c in (clips.at, clips.clamp, "fps"):
+        if c is not None and c not in attrs:
+            raise ValueError(f"Clips(at=): the dataset has no column {c!r}")
+    t = np.asarray(attrs[clips.at], np.float64)
+    period = 1.0 / np.asarray(attrs["fps"], np.float64)
+    off = clips.offsets
+    start = t + off[0]
+    end = start + (off[-1] - off[0]) + period * 1.001
+    clamp = None
+    if clips.clamp is not None:
+        g = np.asarray(attrs[clips.clamp])
+        _, inv = np.unique(g, return_inverse=True)
+        lo = np.full(inv.max() + 1 if len(inv) else 0, np.inf)
+        hi = np.full_like(lo, -np.inf)
+        np.minimum.at(lo, inv, t)
+        np.maximum.at(hi, inv, t + period)
+        clamp = tuple(zip(lo[inv].tolist(), hi[inv].tolist()))
+    return forebay.UnitTable(tuple(range(len(t))), tuple(start.tolist()), tuple(end.tolist()), clamp=clamp)
+
+
 def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
     """The image engine's one-frame clip units of `rows` over `ds`.
 
@@ -243,6 +299,82 @@ def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
     return forebay.ClipUnits(first=first, rows=np.ones(len(first), np.int64), box=boxes)
 
 
+@dataclass(frozen=True)
+class RowOffsets:
+    """A column read at a sample's neighbour rows: `deltas` rows from its own, within its `group`.
+
+    Neighbours are taken in logical episode order: the rows of each group in the order of the column `order`, or in
+    the dataset's row order without it (each group's rows must then be contiguous). A neighbour past either end of
+    its group repeats the group's edge row and is marked in `is_pad_of(key)` (LeRobot's `delta_timestamps`)."""
+
+    deltas: tuple[int, ...]
+    group: str
+    order: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "deltas", tuple(int(d) for d in self.deltas))
+        if not self.deltas:
+            raise ValueError("RowOffsets: give at least one delta")
+
+
+def logical_order(ds: Dataset | Pack, spec: RowOffsets) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The rows in logical episode order: (`order`, each row's place in it, the group of each row in order).
+
+    Raises:
+        ValueError: A column is missing, two rows of a group share an `order` value, or (without `order`) a
+            group's rows are not contiguous, as after a priming that permuted the rows."""
+    from forebay.annotations import _manifest_scalars
+
+    table = _manifest_scalars(ds, text=False)
+    for c in (spec.group, spec.order):
+        if c is not None and c not in table:
+            raise ValueError(f"RowOffsets: the dataset has no column {c!r}")
+    g = np.asarray(table[spec.group])
+    if spec.order is None:
+        order = np.arange(len(g))
+        runs = g[np.r_[0, np.flatnonzero(g[1:] != g[:-1]) + 1]] if len(g) else g
+        if len(np.unique(runs)) != len(runs):
+            raise ValueError(f"RowOffsets(group={spec.group!r}): the rows of a group are not contiguous (a primed or "
+                             "shuffled layout): give order= (a column that orders each group's rows, such as the "
+                             "frame index)")
+    else:
+        o = np.asarray(table[spec.order])
+        order = np.lexsort((o, g))
+        go, oo = g[order], o[order]
+        if len(order) > 1 and np.any((go[1:] == go[:-1]) & (oo[1:] == oo[:-1])):
+            raise ValueError(f"RowOffsets(order={spec.order!r}): two rows of a group share an order value")
+    positions = np.empty(len(order), np.int64)
+    positions[order] = np.arange(len(order))
+    return order, positions, g[order]
+
+
+def row_offsets(ds: Dataset | Pack, column: str, spec: RowOffsets, key: str = "row",
+                out: str | None = None) -> Offsets:
+    """The stage that adds `column` at each sample's neighbour rows (`spec`), as `batch[out]` with its padding mask.
+
+    `column` is a number column of the dataset or a list column whose lists all have one length; its values are
+    read once, here, from the manifest, and gathered natively per batch. `key` is the batch key of each sample's
+    row.
+
+    Raises:
+        ValueError: `column` is missing or its lists differ in length, or as `logical_order`."""
+    from forebay.annotations import _manifest_scalars
+    from forebay.offsets import Offsets
+
+    table = _manifest_scalars(ds, text=False)
+    if column not in table:
+        raise ValueError(f"RowOffsets: the dataset has no column {column!r}")
+    v = np.asarray(table[column])
+    if v.dtype == object:
+        lens = {len(x) for x in v}
+        if len(lens) > 1:
+            raise ValueError(f"RowOffsets: the lists of {column!r} differ in length ({sorted(lens)[:4]}): a neighbour "
+                             "row's value needs one shape")
+        v = np.stack([np.asarray(x) for x in v]) if len(v) else v.astype(np.float32)
+    order, positions, groups = logical_order(ds, spec)
+    return Offsets(v[order], spec.deltas, groups, key=key, out=out or column, positions=positions)
+
+
 def even_views(ds: Dataset | Pack, clips: int, views: ThreeCrop | CentreCrop, frames: int, stride: int,
                column: str) -> UnitTable:
     """The units of test-time multi-view evaluation.
@@ -251,5 +383,5 @@ def even_views(ds: Dataset | Pack, clips: int, views: ThreeCrop | CentreCrop, fr
     return unit_table(ds, Clips(frames, stride, per_row=clips, placement=Placement.EVEN, views=views, column=column))
 
 
-__all__: Sequence[str] = ("Placement", "ThreeCrop", "CentreCrop", "Rows", "Clips", "unit_table", "clip_units",
-                          "even_views", "box_columns")
+__all__: Sequence[str] = ("Placement", "ThreeCrop", "CentreCrop", "Rows", "Clips", "RowOffsets", "unit_table",
+                          "clip_units", "even_views", "box_columns", "logical_order", "row_offsets")
