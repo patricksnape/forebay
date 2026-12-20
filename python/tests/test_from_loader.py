@@ -56,6 +56,19 @@ def test_samples_round_trip_through_the_schema(tmp_path: Path) -> None:
     assert list(np.asarray(a["label"])) == [i % 4 for i in range(10)]
 
 
+def test_image_columns_record_their_sizes(tmp_path: Path) -> None:
+    ix = forebay.index.from_loader(str(tmp_path / "ds"), Scans(), SCHEMA)
+    a = forebay.attributes(ix.dataset)
+    assert list(np.asarray(a["image_width"])) == [5] * 10 and list(np.asarray(a["image_height"])) == [6] * 10
+    assert list(np.asarray(a["mask_width"])) == [5] * 10 and list(np.asarray(a["mask_height"])) == [6] * 10
+
+    one = forebay.index.from_loader(str(tmp_path / "one"), [(Scans()[i]["image"], i) for i in range(10)],
+                                    {"image": writer.Image(), "label": np.int64}, names=["image", "label"])
+    plan = forebay.Plan(one.dataset, global_batch_size=10, seed=0, shuffle=forebay.Shuffle.NONE)
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Image()).to_numpy()))  # (the stored size: no sizing transform)
+    assert np.asarray(b["image"]).shape == (10, 3, 6, 5)
+
+
 def test_tuples_take_names_and_workers_keep_the_order(tmp_path: Path) -> None:
     pytest.importorskip("torch")
 

@@ -761,6 +761,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.index.from_loader` records the width and height of its image columns, as `forebay.writer.Writer` does:
+  `forebay.Image()` without a sizing transform refused its datasets.
 - A manifest an indexer publishes elsewhere (`forebay.lance.index(manifest_dir=)`, `forebay.index.files(files_dir=)`, ...) reads the
   data where it is: its objects were taken as a moved dataset's and looked for under the manifest's directory.
   `forebay.lance.index` also indexes a nullable bool column, its nulls masked.

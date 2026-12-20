@@ -568,9 +568,10 @@ class Writer:
         # Each image and video column's sizes (as forebay.index.files records them), so that its lane knows them
         # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
         # `<column>_height` for each (forebay_runtime::size_columns finds either).
+        # (an image column is an `Image`, or encoded bytes whose kind is an image's: an image codec, no tensor dtype)
         sized = [c for c in self._schema_blobs if c in self._videos or (
-            isinstance(schema[c], Image) and (k := self.kinds.get(c)) is not None
-            and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC))]
+            (k := self.kinds.get(c)) is not None and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC)
+            and (isinstance(schema[c], Image) or k.dtype is None))]
         names = {c: ("width", "height") if len(sized) == 1 else (f"{c}_width", f"{c}_height") for c in sized}
         self._sizes = {c: wh for c, wh in names.items() if not set(wh) & set(schema)}
         self._derived: dict[str, Any] = {}  # the columns the writer adds, with their types
