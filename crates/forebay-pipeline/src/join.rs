@@ -17,7 +17,11 @@
 //!
 //! The coordinator drives any [`Branches`]: a runtime list of [`Branch`] objects (two virtual calls per branch per
 //! step), or a caller's own statically typed list.
+//!
+//! Trace spans (`forebay_core::trace`): `join.wait` (staging one branch's part, argument `branch`), `join.settle` and
+//! `join.resolve` (resolving and exporting one branch's part, argument `branch`).
 
+use forebay_core::trace;
 use forebay_source::example::{FailedStep, Resolution, lost, resolve};
 use forebay_source::{Branch, Decision, GroupKey, Recovery, Staged};
 
@@ -284,9 +288,13 @@ impl Join {
         self.recovery.reset();
         self.first = None;
         for i in 0..n {
-            let r = match branches.stage(i) {
-                Ok(s) => self.fold(i, s),
-                Err(e) => Err(Error::Branch(e)),
+            let r = {
+                // (the wait for branch i's part: the oldest branch holds the step)
+                let _wait = trace::span(c"join.wait").arg("branch", i as u64);
+                match branches.stage(i) {
+                    Ok(s) => self.fold(i, s),
+                    Err(e) => Err(Error::Branch(e)),
+                }
             };
             if let Err(e) = r {
                 (0..=i).for_each(|j| branches.retire(j));
@@ -295,7 +303,11 @@ impl Join {
             }
         }
         let (key, valid, slots) = self.first.expect("a join has branches");
-        let kind = match self.decide(key.step, valid) {
+        let settled = {
+            let _settle = trace::span(c"join.settle");
+            self.decide(key.step, valid)
+        };
+        let kind = match settled {
             Ok(k) => k,
             Err(e) => {
                 (0..n).for_each(|j| branches.retire(j));
@@ -310,7 +322,11 @@ impl Join {
             Kind::Zero => Decision::ZeroAll,
         };
         for i in 0..n {
-            if let Err(e) = branches.resolve_into(i, d, &mut self.recovery, out) {
+            let resolved = {
+                let _resolve = trace::span(c"join.resolve").arg("branch", i as u64);
+                branches.resolve_into(i, d, &mut self.recovery, out)
+            };
+            if let Err(e) = resolved {
                 (i + 1..n).for_each(|j| branches.retire(j));
                 self.src = src;
                 self.broken = true;

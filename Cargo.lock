@@ -1978,6 +1978,7 @@ dependencies = [
 name = "forebay-pipeline"
 version = "0.1.0-rc.3"
 dependencies = [
+ "forebay-core",
  "forebay-source",
 ]
 
@@ -1986,6 +1987,7 @@ name = "forebay-plan"
 version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
+ "forebay-core",
  "proptest",
  "pyo3",
 ]

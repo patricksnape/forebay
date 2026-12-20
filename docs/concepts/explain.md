@@ -188,15 +188,25 @@ is how you see it.
 When `explain` is not enough, look at a timeline. [`forebay.trace(path)`][forebay.trace] records what
 the sources do inside the block as Chrome trace JSON, which you can open in ui.perfetto.dev. It shows per-item decode spans on the decode threads and the sources'
 waits and uploads. On the consumer's thread it shows `python.wait`, time blocked on the loader, against
-`python.step`, your training step between batches. Under Nsight Systems the same spans appear as NVTX ranges
-in the `forebay` domain, with no `trace` needed.
+`python.step`, your training step between batches. Every span is named `<part>.<stage>`:
+
+| Spans | What they time |
+|---|---|
+| `image.*`, `video.*`, `tensor.*`, `audio.*`, `boxes.*`, `decode.*`, `rows.*`, `pool.*` | the sources' decode, reads, waits and uploads |
+| `augment.run`, `geometric.run`, `kernel.run`, `exec.*` | the built-in transforms and their copies |
+| `plan.group`, `plan.window.*`, `plan.media.*`, `media.group`, `video.clip_groups` | planning each step's samples |
+| `feed.tap.wait`, `feed.tap.plan` | sources that share one plan: waiting for it, and planning a step for all of them |
+| `join.wait`, `join.settle`, `join.resolve`, `join.lock`, `join.export` | a pipeline of several sources: waiting for each source's part (`branch` names it by index), settling failed samples, and handing the parts to Python |
+| `python.batch`, `python.per_step`, `python.join.merge`, `python.lists.gather`, `python.media.step`, `python.export`, `map.<Stage>` | Python's work on each batch: wrapping a source's arrays for the array library, plan bookkeeping, merging several sources' parts, gathering list fields, `to_numpy`'s host copies, `.map` stages |
+
+Under Nsight Systems the engine's spans appear as NVTX ranges in the `forebay` domain, with no `trace` needed.
 
 ```python
 --8<-- "snippets/explain_trace.py"
 ```
 
 ```text
-1319 events; image.decode.jpeg, image.item, image.upload, image.wait, python.step, python.wait, thread_name
+1355 events; image.decode.jpeg, image.item, image.upload, image.wait, plan.group, python.batch, python.export, python.per_step
 ```
 
 `max_events` caps the number of spans at 2,000,000 by default. Spans over the cap are dropped with a

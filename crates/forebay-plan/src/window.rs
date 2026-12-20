@@ -416,6 +416,7 @@ impl WindowPlan {
 
     /// The global batch of step `s`.
     pub fn batch(&self, s: u64) -> WindowBatch {
+        let _span = forebay_core::trace::span(c"plan.window.batch");
         let (e, k) = self.locate(s);
         let mut ep = self.epoch(e);
         let (window, uses, well_formed, real) = loop {
@@ -530,6 +531,7 @@ impl WindowPlan {
     /// Epoch `e`'s read schedule and windows (cheap: a pass over the blocks); its batches are
     /// composed on demand, window by window (Epoch::progress).
     fn prologue(&self, e: u32) -> Epoch {
+        let _span = forebay_core::trace::span(c"plan.window.epoch");
         let (cfg, lay) = (&self.cfg, &self.layout);
         let (seed, g) = (cfg.seed, cfg.global_batch as usize);
         let r = cfg.reuse.max(1) as u64;
@@ -597,6 +599,7 @@ impl WindowPlan {
 
     /// Compose epoch `e`'s next window into `p` (its batches appended; uses carried on).
     fn compose_window(&self, e: u32, ep: &Epoch, p: &mut Progress) {
+        let _span = forebay_core::trace::span(c"plan.window.compose");
         let (cfg, lay) = (&self.cfg, &self.layout);
         let (seed, g) = (cfg.seed, cfg.global_batch as usize);
         let r = cfg.reuse.max(1) as u64;

@@ -39,6 +39,7 @@ from numpy.typing import ArrayLike
 from forebay import _forebay
 from forebay import options as _options
 from forebay import _routing
+from forebay import _trace
 from forebay.keys import AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, camera_key, length_of, offsets_of
 from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
                              EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, FailedStep, Reads,
@@ -483,9 +484,12 @@ def _list_gather(pipe: Pipeline, by_unit: bool = False) -> _forebay.FieldGather 
 def _gathered(g: _forebay.FieldGather, rows: I64, valid: int | None = None) -> dict[str, NDArray]:
     """{key: host array} of the fields `g` gathers for `rows`.
 
-    The rows from `valid` on (padding) hold empty lists."""
+    The rows from `valid` on (padding) hold empty lists. Trace span `python.lists.gather`."""
+    t0 = _trace.start()
     got = g.gather(rows, len(rows) if valid is None else int(valid))
-    return {k: np.frombuffer(b, np.dtype(dt)).reshape(shape) for k, b, dt, shape in got}
+    out = {k: np.frombuffer(b, np.dtype(dt)).reshape(shape) for k, b, dt, shape in got}
+    _trace.end("python.lists.gather", t0)
+    return out
 
 
 def _nvcomp_path() -> str | None:
@@ -2309,7 +2313,7 @@ class Pipeline:
     def _iter_patches(self, lanes: list[_Lane]) -> _Gen:
         lane, batch_of = self._patch_lane(lanes)
         while True:
-            step, batch = batch_of(lane.next())
+            step, batch = _trace.next_batch(lane, batch_of)
             self._propose(step + 1)
             yield step, batch
 
@@ -3383,6 +3387,7 @@ class Pipeline:
         probe = offsets_of(next(iter(_list_fields(self)))) if lists is not None else ""
         lib = self._lib
         for item in gen:
+            t0 = _trace.start()
             if post is not None:
                 item = post(item)
             b = item[1]
@@ -3391,6 +3396,7 @@ class Pipeline:
             if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
                 got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
                 b.update({k: lib.device(v) for k, v in got.items()})
+            _trace.end("python.per_step", t0)
             yield item
 
     def _mapped(self, gen: _Gen) -> _Gen:
@@ -3430,7 +3436,7 @@ class Pipeline:
                 m = st.setdefault("map_ns", {})
                 ns, calls = m.get(type(f).__name__, (0, 0))
                 m[type(f).__name__] = (ns + (t1 - t0), calls + 1)
-            if _TRACING[0]:
+            if _trace.RECORDING[0]:
                 _forebay.trace_record(f"map.{type(f).__name__}", t0, t1)
             return out
 
@@ -4113,7 +4119,7 @@ class Pipeline:
 
         while True:
             t = time.perf_counter()
-            if _TRACING[0] or nsys:
+            if _trace.RECORDING[0] or nsys:
                 w0 = time.monotonic_ns()
                 if "step_ns" in st:  # (absent on the first traced step)
                     rec("python.step", st["step_ns"], w0)  # the consumer's time between batches
@@ -4123,7 +4129,9 @@ class Pipeline:
                 rec("python.wait", w0, st["step_ns"])
             else:
                 item = next(gen)
+            t0 = _trace.start()
             item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
+            _trace.end("python.export", t0)
             now = time.perf_counter()
             n = n_of(item)
             # (each step's failures, counted before the maps; absent for device sub-pipelines, whose batches count them)
@@ -4655,6 +4663,7 @@ class Pipeline:
         lib = self._lib
         while True:
             step, parts, failures, _ = join.next()
+            t0 = _trace.start()
             merged: Batch = {}
             for name, part, batch_of, camera in zip(names, parts, batch_ofs, cameras):
                 for k, v in batch_of(part).items():
@@ -4669,6 +4678,7 @@ class Pipeline:
                 at = merged[VideoKey.UNIT.value] if per_unit else merged[Meta.ROW.value]
                 got = _gathered(lists, np.asarray(at, np.int64), merged.get("_valid"))
                 merged.update({k: lib.device(v) for k, v in got.items()})
+            _trace.end("python.join.merge", t0)
             self._propose(step + 1)
             yield step, merged
 
@@ -4676,7 +4686,7 @@ class Pipeline:
         """The audio lane's batches."""
         lane, batch_of = self._audio_lane(lanes)
         while True:
-            step, batch = batch_of(lane.next())
+            step, batch = _trace.next_batch(lane, batch_of)
             self._propose(step + 1)
             yield step, batch
 
@@ -4714,7 +4724,7 @@ class Pipeline:
         """The tensor lane's batches."""
         lane, batch_of = self._tensor_lane(lanes)
         while True:
-            step, batch = batch_of(lane.next())
+            step, batch = _trace.next_batch(lane, batch_of)
             self._propose(step + 1)
             yield step, batch
 
@@ -4905,6 +4915,7 @@ class Pipeline:
         n_sources = len(args[4])
         while True:
             step, tokens, pos_b, src_b, win_b, ep_b, row_b, (cu_b, max_seqlen, seg_b, pid_b, loss_b) = lane.next()
+            t0 = _trace.start()
             positions = np.frombuffer(pos_b, np.int64)
             # A Last.PARTIAL epoch's last step: its real samples, a prefix of the batch (the rest is padding).
             n, seq = int(planner.valid(step)), tk.seq_len
@@ -4940,6 +4951,7 @@ class Pipeline:
                 batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
             batch[Meta.FAILURES.value] = 0
             batch["_valid"] = n
+            _trace.end("python.batch", t0)
             self._propose(step + 1)
             yield step, batch
 
@@ -4947,7 +4959,7 @@ class Pipeline:
         """The video lane's batches."""
         lane, batch_of = self._video_lane(lanes)
         while True:
-            step, batch, end_position = batch_of(lane.next())
+            step, batch, end_position = _trace.next_batch(lane, batch_of)
             self._propose(step + 1, end_position)
             yield step, batch
 
@@ -5994,7 +6006,8 @@ class Pipeline:
         while True:
             medium, frames, real, weight = native.rank_step(s, rank)
             lane, of = lane_of[medium]
-            _, batch, _ = of(lane.next())
+            _, batch, _ = _trace.next_batch(lane, of)
+            t0 = _trace.start()
             if medium == Medium.IMAGE.value and self._image is not None:
                 img = batch.pop(self._image.column)
                 batch[key] = self._lib.bytes_as(img, "uint8", (1, *img.shape[1:]))  # (a one-frame clip each)
@@ -6003,6 +6016,7 @@ class Pipeline:
             batch[MediaKey.FRAMES.value] = frames
             batch[MediaKey.REAL.value] = np.asarray(real, bool)
             batch[MediaKey.WEIGHT.value] = batch[MediaKey.REAL.value] * weight
+            _trace.end("python.media.step", t0)
             self._propose(s + 1)
             yield s, batch
             s += 1
@@ -6011,7 +6025,7 @@ class Pipeline:
         """The image lane's batches."""
         lane, batch_of = self._image_lane(lanes)
         while True:
-            step, batch, end_position = batch_of(lane.next())
+            step, batch, end_position = _trace.next_batch(lane, batch_of)
             self._propose(step + 1, end_position)
             yield step, batch
 
@@ -6200,7 +6214,6 @@ class Epochs:
 setattr(Pipeline, "__signature__", _inspect.Signature(
     [_inspect.Parameter("plan", _inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Plan")]))
 
-_TRACING = [False]
 #: Stored bytes per source uri (None: not local / unknown).
 _DATA_BYTES: dict[str, int | None] = {}
 
@@ -6283,18 +6296,19 @@ def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generato
     ```
 
     Open the file at [ui.perfetto.dev](https://ui.perfetto.dev). It shows the work of the decode threads and the
-    uploads. On your own thread, `python.wait` is time spent waiting for data, and `python.step` is your training
-    step. Nsight Systems shows the same events without this call.
+    uploads, the planning of each step, the join of several sources and Python's work on each batch. On your own
+    thread, `python.wait` is time spent waiting for data, and `python.step` is your training step. Nsight Systems
+    shows the engine's events without this call.
 
     Args:
         path: The file to write, in Chrome's trace format.
         max_events: The most events to record. Later ones are dropped, with a warning."""
     _forebay.trace_start(max_events)
-    _TRACING[0] = True
+    _trace.RECORDING[0] = True
     try:
         yield
     finally:
-        _TRACING[0] = False
+        _trace.RECORDING[0] = False
         _, dropped = _forebay.trace_dump(str(path))
         if dropped:
             import warnings

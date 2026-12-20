@@ -399,6 +399,8 @@ impl std::error::Error for FeedError {}
 /// handed to every branch as the same [`Arc`]; it is dropped once every live branch has taken it. Taking never
 /// waits (a branch ahead of the others computes the next group itself), so the taps are [`ReadyFeed`]s when the
 /// feed is. How far one branch runs ahead is bounded by its own lookahead: the joined step needs every branch.
+/// Trace spans: `feed.tap.wait` (a branch waiting for the shared feed's lock) and `feed.tap.plan` (the branch that
+/// takes a group first computing it, under the lock).
 pub fn fanout<F>(feed: F, branches: usize) -> Vec<Tap<F>>
 where
     F: Feed<Handle = Group<<F as Feed>::Selection>>,
@@ -443,7 +445,11 @@ where
     type Error = FeedError;
 
     fn take_group(&mut self) -> Result<Arc<Group<F::Selection>>, FeedError> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = {
+            // (another branch may hold the lock while it plans the next group)
+            let _wait = forebay_core::trace::span(c"feed.tap.wait");
+            self.inner.lock().unwrap()
+        };
         let i = g.next[self.me].ok_or_else(|| FeedError("a closed tap".into()))?;
         if let Some((at, e)) = &g.failed
             && i >= *at
@@ -453,18 +459,24 @@ where
         let k = (i - g.base) as usize;
         let h = match g.queue.get(k) {
             Some(h) => h.clone(),
-            None => match g.feed.take_group() {
-                Ok(grp) => {
-                    let h = Arc::new(grp);
-                    g.queue.push_back(h.clone());
-                    h
+            None => {
+                let taken = {
+                    let _plan = forebay_core::trace::span(c"feed.tap.plan");
+                    g.feed.take_group()
+                };
+                match taken {
+                    Ok(grp) => {
+                        let h = Arc::new(grp);
+                        g.queue.push_back(h.clone());
+                        h
+                    }
+                    Err(e) => {
+                        let e = e.to_string();
+                        g.failed = Some((i, e.clone()));
+                        return Err(FeedError(e));
+                    }
                 }
-                Err(e) => {
-                    let e = e.to_string();
-                    g.failed = Some((i, e.clone()));
-                    return Err(FeedError(e));
-                }
-            },
+            }
         };
         g.next[self.me] = Some(i + 1);
         g.trim();

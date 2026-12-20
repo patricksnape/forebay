@@ -23,7 +23,8 @@ pub trait GroupPlan {
     fn next_group(&self, cursor: &mut Self::Cursor) -> Result<Group<Self::Selection>>;
 }
 
-/// A planner and its cursor as a feed: each `take_group` is the planner's next group, computed in the call.
+/// A planner and its cursor as a feed: each `take_group` is the planner's next group, computed in the call (trace span
+/// `plan.group`).
 pub struct PlanFeed<P: GroupPlan> {
     plan: P,
     cursor: P::Cursor,
@@ -47,6 +48,7 @@ impl<P: GroupPlan> Feed for PlanFeed<P> {
     type Error = Error;
 
     fn take_group(&mut self) -> Result<Group<P::Selection>> {
+        let _span = forebay_core::trace::span(c"plan.group");
         self.plan.next_group(&mut self.cursor)
     }
 }

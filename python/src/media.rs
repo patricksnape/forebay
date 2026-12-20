@@ -413,6 +413,7 @@ impl Feed for MediaRowGroups {
     type Error = String;
 
     fn take_group(&mut self) -> Result<Group<RowSelection>, String> {
+        let _span = forebay_core::trace::span(c"media.group");
         let (local, _, ps) = self
             .batches
             .next()

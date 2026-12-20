@@ -406,7 +406,8 @@ enum Adapter<'a> {
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
 /// they hold the same examples, settles their failures once (a failed example is replaced, whole, in every lane, or
 /// the step follows `failed_step`) and returns `(step, [each lane's batch, as its own next() returns it], failures,
-/// valid)`. The lanes keep their own `stop()` and `close()`.
+/// valid)`. The lanes keep their own `stop()` and `close()`. Trace spans: `join.lock` (taking the lanes), the
+/// coordinator's (`forebay_pipeline::join`), and `join.export` (the parts as Python objects, the GIL held).
 #[pyclass(module = "forebay._forebay")]
 pub struct Join {
     members: Vec<Member>,
@@ -489,6 +490,7 @@ impl Join {
         let join = &self.join;
         let (joined, parts, pools) = py
             .detach(|| {
+                let locked = forebay_core::trace::span(c"join.lock");
                 let mut join = join.lock().unwrap();
                 let mut guards: Vec<Guard<'_>> = locks
                     .iter()
@@ -501,6 +503,7 @@ impl Join {
                         LaneLock::Audio(m) => Guard::Audio(m.lock().unwrap()),
                     })
                     .collect();
+                drop(locked);
                 let closed = |kind: &str| format!("forebay: the {kind} lane is closed");
                 // (each decode lane's buffers, for the values its part hands to Python)
                 let pools: Vec<_> = guards
@@ -560,6 +563,7 @@ impl Join {
                 Ok::<_, forebay_pipeline::join::Error<LaneError>>((joined, out, pools))
             })
             .map_err(err)?;
+        let _export = forebay_core::trace::span(c"join.export");
         let mut pools = pools.into_iter();
         let decoders = refs.iter().filter_map(|r| match r {
             Ref::Decode(l) => Some(l),

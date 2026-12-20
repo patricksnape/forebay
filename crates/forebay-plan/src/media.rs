@@ -349,6 +349,7 @@ impl MediaPlan {
 
     /// Global step `s`: its epoch and the step.
     pub fn step(&self, s: u64) -> (u32, MediaStep) {
+        let _span = forebay_core::trace::span(c"plan.media.step");
         let e = self.epoch_of_step(s);
         let k = s - self.epoch_first_step(e);
         (e, self.epoch(e)[k as usize].clone())
@@ -365,6 +366,7 @@ impl MediaPlan {
         if let Some(x) = self.cache.lock().unwrap().get(&e) {
             return x.clone();
         }
+        let _span = forebay_core::trace::span(c"plan.media.epoch");
         let carry = self.carry(e);
         let (steps, out) = self.plan_epoch(e, &carry);
         let steps = Arc::new(steps);

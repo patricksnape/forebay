@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
 
 import numpy as np
 
+from forebay import _trace
 from forebay.keys import Meta, is_null_of, length_of, offsets_of
 from forebay.options import DType
 
@@ -243,6 +244,6 @@ def iter_decoded(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     """
     lane, batch_of = decode_lane(pipe, lanes)
     while True:
-        step, b = batch_of(lane.next())
+        step, b = _trace.next_batch(lane, batch_of)
         pipe._propose(step + 1)
         yield step, b

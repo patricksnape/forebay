@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from forebay import _trace
 from forebay.keys import Meta
 from forebay.options import DType
 from forebay.tools._indexed import Indexed
@@ -301,7 +302,7 @@ def iter_windows(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any
     """
     lane, batch_of = window_lane(pipe, lanes)
     while True:
-        step, b = batch_of(lane.next())
+        step, b = _trace.next_batch(lane, batch_of)
         pipe._propose(step + 1)
         yield step, b
 

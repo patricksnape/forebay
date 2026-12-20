@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.trace` records the planner (`plan.group`, `plan.window.*`, `plan.media.*`), the plan shared by several
+  sources (`feed.tap.wait`, `feed.tap.plan`), the join of several sources (`join.wait` per source, `join.settle`,
+  `join.resolve`, `join.lock`, `join.export`) and Python's work on each batch (`python.batch`, `python.per_step`,
+  `python.join.merge`, `python.lists.gather`, `python.media.step`, `python.export`) beside the sources' spans; Nsight
+  Systems shows the engine's as NVTX ranges. With no trace and no Nsight a span costs one atomic load.
 - `forebay.Codec.VOLUME` and `forebay.Codec.ZARR` mark chunked arrays: `forebay.tools.ingest_volumes` records
   `VOLUME` for a volume's `image` and `label`, and `forebay.index.zarr` records `ZARR` for the array it indexes.
   A `.tensor` of such a column beside `.patches` or `.windows` is each box's (or window's) piece of the array, cut by

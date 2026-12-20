@@ -2219,6 +2219,7 @@ impl forebay_source::Feed for ClipGroups {
     type Error = Error;
 
     fn take_group(&mut self) -> Result<forebay_source::Group<ClipSelection>> {
+        let _span = forebay_core::trace::span(c"video.clip_groups");
         let items: Vec<_> = self.items.by_ref().take(self.batch as usize).collect();
         let Some(&(q0, ..)) = items.first() else {
             return Err(Error::Other("video plan: no more clips".into()));
