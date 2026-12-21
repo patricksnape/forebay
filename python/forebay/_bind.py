@@ -397,6 +397,7 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
         buckets=buckets,
         bucket_of=bucket_of,
         pixels=src.pixels,
+        mask=src.role is Role.MASK,
         jpeg2000=src.jpeg2000,
         tiff=src.tiff,
     )
@@ -739,12 +740,12 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
     for s in sources:
         if isinstance(s, Fields):
             if s.rows is None:
-                p = p._add_fields(*s.names)
+                p = p._add_fields(*s.names, missing=s.missing)
             else:
                 from forebay.offsets import Offsets
 
                 stages: list[Offsets] = [
-                    _units.row_offsets(plan.dataset, n, s.rows, key="row", out=k)
+                    _units.row_offsets(plan.dataset, n, s.rows, "row", k, s.missing)
                     for n, k in zip(s.names, s.keys)
                 ]
                 p = replace(p, _maps=p._maps + tuple(stages))

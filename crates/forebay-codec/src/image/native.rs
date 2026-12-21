@@ -6,6 +6,9 @@
 //! (opaque) or dropped to reach the requested count; any other change of channel count is an error. Depths: 8 to
 //! 16 bits scales by 257, 16 to 8 keeps the high byte, and float keeps the stored values (8- and 16-bit samples as
 //! their integers, floats as stored); floats convert to an integer depth by rounding and clamping.
+//!
+//! A layout with [`Pixels::values`] (masks) keeps every sample's integer instead: a palette PNG gives its indices, a
+//! grey PNG below 8 bits its samples unscaled, 8 bits widen to 16 unchanged, and 16 bits never narrow to 8.
 
 use crate::image::{Error, Result, formats};
 
@@ -32,12 +35,15 @@ impl Depth {
 pub struct Pixels {
     pub channels: u32,
     pub depth: Depth,
+    /// Samples are values (a mask's classes), never scaled or looked up in a palette.
+    pub values: bool,
 }
 
 impl Pixels {
     pub const RGB8: Pixels = Pixels {
         channels: 3,
         depth: Depth::U8,
+        values: false,
     };
 
     /// Bytes per pixel.
@@ -96,6 +102,77 @@ fn png_info(b: &[u8]) -> Result<Info> {
         alpha,
         depth,
     })
+}
+
+/// The bit depth of a PNG whose samples decoding to 8 bits would change: a palette's indices or grey below 8 bits.
+pub(crate) fn png_small(b: &[u8]) -> Option<u8> {
+    if b.len() < 33 || !crate::image::is_png(b) {
+        return None;
+    }
+    let (bits, colour) = (b[24], b[25]);
+    (colour == 3 || (colour == 0 && bits < 8)).then_some(bits)
+}
+
+/// CRC-32 of a PNG chunk's type and data.
+fn png_crc(b: &[u8]) -> u32 {
+    !b.iter().fold(u32::MAX, |c, &x| {
+        (0..8).fold(c ^ x as u32, |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
+    })
+}
+
+/// The stored samples of a PNG that [`png_small`] names: its indices, or its grey levels unscaled. The decoder
+/// reads the same image declared 8-bit-or-less grey, without its palette and transparency.
+fn png_values(b: &[u8], bits: u8) -> Result<Native> {
+    let mut v = b[..33].to_vec();
+    v[25] = 0;
+    let crc = png_crc(&v[12..29]);
+    v[29..33].copy_from_slice(&crc.to_be_bytes());
+    let mut p = 33;
+    while p + 12 <= b.len() {
+        let n = u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]) as usize;
+        let end = (p + 12).saturating_add(n).min(b.len());
+        if !matches!(&b[p + 4..p + 8], b"PLTE" | b"tRNS") {
+            v.extend_from_slice(&b[p..end]);
+        }
+        p = end;
+    }
+    let mut grey = decode_native(&v, &mut None)?;
+    let scale = match bits {
+        1 => 255,
+        2 => 85,
+        4 => 17,
+        _ => 1,
+    };
+    if let Samples::U8(s) = &mut grey.samples
+        && scale > 1
+    {
+        s.iter_mut().for_each(|x| *x /= scale);
+    }
+    Ok(grey)
+}
+
+/// [`info`] of an image read as values ([`Pixels::values`]): a palette PNG stores one channel, its indices.
+pub fn info_values(b: &[u8]) -> Result<Info> {
+    let mut i = info(b)?;
+    if png_small(b).is_some() {
+        (i.channels, i.alpha) = (1, false);
+    }
+    Ok(i)
+}
+
+/// A mask's samples as stored, interleaved, native endian: (samples, what they are).
+pub fn decode_values(b: &[u8]) -> Result<(Vec<u8>, Info)> {
+    let i = info_values(b)?;
+    let px = Pixels {
+        channels: i.channels,
+        depth: i.depth,
+        values: true,
+    };
+    let mut out = vec![0; i.width as usize * i.height as usize * px.bytes()];
+    decode(b, px, &mut out, &mut None)?;
+    Ok((out, i))
 }
 
 fn tiff_layout(
@@ -419,7 +496,11 @@ pub fn decode(
     out: &mut [u8],
     jpeg: &mut Option<crate::image::Decoder>,
 ) -> Result<(u32, u32)> {
-    convert(decode_native(b, jpeg)?, px, out)
+    let n = match png_small(b) {
+        Some(bits) if px.values => png_values(b, bits)?,
+        _ => decode_native(b, jpeg)?,
+    };
+    convert(n, px, out)
 }
 
 /// Write packed 8-bit RGB (`width` x `height`, e.g. an AVIF the engine decoded) to `out` in `px`, as [`decode`].
@@ -463,6 +544,22 @@ fn convert(n: Native, px: Pixels, out: &mut [u8]) -> Result<(u32, u32)> {
             format!("output {} < {} bytes", out.len(), px_n * px.bytes()),
         ));
     }
+    if px.values {
+        // (a colour image has no one value per pixel)
+        let colour = channels - n.info.alpha as u32;
+        if colour != 1 && px.channels == 1 {
+            return Err(Error::Format(
+                "mask",
+                format!("the image stores {colour} colour channels, not one value per pixel"),
+            ));
+        }
+        if depth == Depth::U16 && px.depth == Depth::U8 {
+            return Err(Error::Format(
+                "mask",
+                "the image stores 16-bit values, and the column is read as 8-bit".into(),
+            ));
+        }
+    }
     let map = channel_map(&n.info, px.channels)?;
     let c = channels as usize;
     let alpha_max = |d: Depth| match d {
@@ -489,7 +586,7 @@ fn convert(n: Native, px: Pixels, out: &mut [u8]) -> Result<(u32, u32)> {
             }
             Depth::U16 => {
                 let x = match src {
-                    Depth::U8 => v as u16 * 257,
+                    Depth::U8 if !px.values => v as u16 * 257,
                     _ => v.round().clamp(0.0, 65535.0) as u16,
                 };
                 o[at..at + 2].copy_from_slice(&x.to_ne_bytes());
@@ -546,7 +643,105 @@ mod tests {
     const RGB16: Pixels = Pixels {
         channels: 3,
         depth: Depth::U16,
+        values: false,
     };
+
+    /// A PNG of `w` x `h` with one byte per sample packed to `bits`, of `colour` type, with these extra chunks.
+    fn png(
+        w: usize,
+        h: usize,
+        bits: usize,
+        colour: u8,
+        samples: &[u8],
+        extra: &[(&[u8; 4], &[u8])],
+    ) -> Vec<u8> {
+        let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+            out.extend((data.len() as u32).to_be_bytes());
+            let body = [kind.as_slice(), data].concat();
+            out.extend(&body);
+            out.extend(png_crc(&body).to_be_bytes());
+        };
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut head = Vec::new();
+        head.extend((w as u32).to_be_bytes());
+        head.extend((h as u32).to_be_bytes());
+        head.extend([bits as u8, colour, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &head);
+        for (k, d) in extra {
+            chunk(&mut out, k, d);
+        }
+        let mut raw = Vec::new();
+        for row in samples.chunks(w) {
+            raw.push(0);
+            for group in row.chunks(8 / bits) {
+                let byte = group
+                    .iter()
+                    .enumerate()
+                    .fold(0u8, |b, (i, &s)| b | s << (8 - bits * (i + 1)));
+                raw.push(byte);
+            }
+        }
+        // zlib with one stored block
+        let mut z = vec![0x78, 0x01, 1];
+        z.extend((raw.len() as u16).to_le_bytes());
+        z.extend((!(raw.len() as u16)).to_le_bytes());
+        z.extend(&raw);
+        let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &x| {
+            let a = (a + x as u32) % 65521;
+            (a, (b + a) % 65521)
+        });
+        z.extend((b << 16 | a).to_be_bytes());
+        chunk(&mut out, b"IDAT", &z);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn values_are_a_palette_images_indices_and_low_bit_grey_unscaled() {
+        let palette: Vec<u8> = (0..16).flat_map(|i| [i * 16, 255 - i, 7]).collect();
+        for bits in [1, 2, 4, 8] {
+            let (w, h) = (9, 5);
+            let max = if bits == 8 { 16 } else { 1 << bits };
+            let v: Vec<u8> = (0..w * h).map(|i| (i * 7 % max) as u8).collect();
+            let entries = max.min(16) * 3;
+            let indexed = png(
+                w,
+                h,
+                bits,
+                3,
+                &v,
+                &[(b"PLTE", &palette[..entries]), (b"tRNS", &[0])],
+            );
+            let (got, i) = decode_values(&indexed).unwrap();
+            assert_eq!(
+                (got, i.channels, i.depth),
+                (v.clone(), 1, Depth::U8),
+                "{bits}"
+            );
+            let grey = png(w, h, bits, 0, &v, &[]);
+            assert_eq!(decode_values(&grey).unwrap().0, v, "{bits}");
+        }
+    }
+
+    #[test]
+    fn values_widen_unscaled_and_refuse_what_would_change_them() {
+        let v: Vec<u16> = vec![0, 100, 2000, 65535];
+        let b = tiff::<colortype::Gray16>(2, 2, &v);
+        let (got, i) = decode_values(&b).unwrap();
+        assert_eq!((u16s(&got), i.depth), (v, Depth::U16));
+        let mask = |depth| Pixels {
+            channels: 1,
+            depth,
+            values: true,
+        };
+        let e = run(&b, mask(Depth::U8)).unwrap_err().to_string();
+        assert!(e.contains("16-bit values"), "{e}");
+        let b = tiff::<colortype::Gray8>(2, 1, &[3, 250]);
+        assert_eq!(u16s(&run(&b, mask(Depth::U16)).unwrap()), [3, 250]);
+        let b = tiff::<colortype::RGB8>(1, 1, &[1, 2, 3]);
+        let e = run(&b, mask(Depth::U8)).unwrap_err().to_string();
+        assert!(e.contains("not one value per pixel"), "{e}");
+    }
 
     #[test]
     fn sixteen_bit_rgb_is_kept_exactly_and_narrows_to_the_high_byte() {
@@ -571,6 +766,7 @@ mod tests {
         let one = Pixels {
             channels: 1,
             depth: Depth::U8,
+            values: false,
         };
         assert_eq!(run(&b, one).unwrap(), g);
     }
@@ -585,6 +781,7 @@ mod tests {
         let four = Pixels {
             channels: 4,
             depth: Depth::U8,
+            values: false,
         };
         assert_eq!(run(&b, four).unwrap(), rgba);
         let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -600,7 +797,8 @@ mod tests {
                 &b3,
                 Pixels {
                     channels: 1,
-                    depth: Depth::U8
+                    depth: Depth::U8,
+                    values: false,
                 }
             )
             .is_err()
@@ -618,6 +816,7 @@ mod tests {
             Pixels {
                 channels: 1,
                 depth: Depth::F32,
+                values: false,
             },
         )
         .unwrap();

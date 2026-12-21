@@ -12,6 +12,7 @@ pipe = (
     forebay.Pipeline(
         forebay.Plan(src, global_batch_size=4, seed=0, units=clips),
         forebay.Video("video"),
+        forebay.Fields("label"),
     )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
@@ -39,6 +40,7 @@ primed = (
             units=clips,
         ),
         forebay.Video("video"),
+        forebay.Fields("label"),
     )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")

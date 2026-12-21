@@ -837,9 +837,6 @@ pub struct ImageBatch {
     pub step: u64,
     /// uint8 [B, 3, H, W].
     pub images: BatchTensor,
-    pub labels: Vec<i64>,
-    /// `labels` on the lane's GPU (None on the CPU).
-    pub label_tensor: Option<BatchTensor>,
     /// Planner positions of the items (for logging / traces) and their dataset rows.
     pub positions: Vec<u64>,
     pub rows: Vec<u64>,
@@ -918,7 +915,6 @@ struct Batch {
     descs: Mutex<Vec<CropDesc>>,
     left: AtomicUsize,
     fails: AtomicUsize,
-    labels: Vec<i64>,
     positions: Vec<u64>,
     /// Each slot's draw key (Job::draw).
     draws: Vec<u64>,
@@ -1312,7 +1308,11 @@ fn undecodable(blob: &[u8], aug: Aug) -> Why {
         return Why::decode("the image is empty (0 bytes)");
     }
     let retry = || -> forebay_codec::image::Result<()> {
-        if forebay_codec::image::is_lossless(blob, aug.format) {
+        if aug.px != Pixels::RGB8 && !forebay_codec::image::avif::is_avif(blob) {
+            let i = forebay_codec::image::native::info(blob)?;
+            let mut out = vec![0; i.width as usize * i.height as usize * aug.px.bytes()];
+            forebay_codec::image::native::decode(blob, aug.px, &mut out, &mut None)?;
+        } else if forebay_codec::image::is_lossless(blob, aug.format) {
             let (w, h) = forebay_codec::image::lossless_size(blob, aug.format)?;
             let mut rgb = vec![0; w as usize * h as usize * 3];
             forebay_codec::image::lossless_decode_rgb(blob, aug.format, &mut rgb, &mut Vec::new())?;
@@ -3296,7 +3296,7 @@ struct LaneCuda {
     inflight: VecDeque<Inflight>,
     /// Status location of the batch being assembled (decode_gpu -> finish).
     pending_status: Option<(usize, usize)>,
-    /// The batches' labels and fields on the GPU.
+    /// The batches' fields on the GPU.
     uploads: forebay_runtime::device::Uploads,
 }
 
@@ -4671,7 +4671,7 @@ where
         };
         let cwin_sched = cwin.as_ref().map(|(_, rc)| rc.scheduler().clone());
         let io = if let (Some(wp), None) = (planner.model.window.clone(), &clips) {
-            let (sched2, idx2) = (sched.clone(), idx.clone());
+            let sched2 = sched.clone();
             let (idx3, objects3) = (idx.clone(), objects.clone());
             // (next-use placement when the images' sizes are known ahead, as the planner's model runs it)
             let mut placement = dpool.as_ref().map(|_| {
@@ -4859,7 +4859,6 @@ where
                         descs: Mutex::new(descs0),
                         left: AtomicUsize::new(jobs),
                         fails: AtomicUsize::new(0),
-                        labels: b.uses.iter().map(|x| idx2.get(x.unit).label).collect(),
                         positions: (pos0..pos0 + k as u64).collect(),
                         draws: b
                             .uses
@@ -5134,7 +5133,6 @@ where
                         descs: Mutex::new(descs0),
                         left: AtomicUsize::new(jobs),
                         fails: AtomicUsize::new(0),
-                        labels: rows.iter().map(|&r| idx2.get(r).label).collect(),
                         positions: pos.clone(),
                         draws: draws.clone(),
                         rows: rows.clone(),
@@ -5371,7 +5369,6 @@ where
                         descs: Mutex::new(vec![zero_desc(); batch]),
                         left: AtomicUsize::new(batch),
                         fails: AtomicUsize::new(0),
-                        labels: items.iter().map(|it| idx.get(it.row).label).collect(),
                         positions: items.iter().map(|it| it.position).collect(),
                         draws: items.iter().map(|it| it.draw).collect(),
                         rows: items.iter().map(|it| it.row).collect(),
@@ -5767,15 +5764,6 @@ impl ImageLane {
     fn extra_zeroed(&self, b: &Batch, c: usize) -> bool {
         let t = self.clip_frames(b);
         b.zeroed.lock().unwrap().contains(&(c * t))
-    }
-
-    /// Each example's label, under the substitutes `ex`: an image's, or a clip's (its first frame's).
-    fn example_labels(&self, b: &Batch, ex: Option<&[usize]>) -> Vec<i64> {
-        let labels = forebay_source::example::gather(&b.labels, ex);
-        match self.clip_frames(b) {
-            1 => labels,
-            t => labels.into_iter().step_by(t).collect(),
-        }
     }
 
     /// Image slots per example: a clip's frames, else 1.
@@ -6299,12 +6287,9 @@ impl ImageLane {
         w: i32,
         subs: Option<&[usize]>,
     ) -> Result<(ImageBatch, Arc<CudaEvent>)> {
-        // (a failed example's label and fields are its substitute's, as its pixels are)
+        // (a failed example's fields are its substitute's, as its pixels are)
         let ex = subs;
-        let labels = self.example_labels(&b, ex);
         let rows = forebay_source::example::gather(&b.rows, ex);
-        let n_labels = labels.len();
-        let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
         let fields = forebay_runtime::device::field_tensors(
             &self.cfg.fields,
             &rows,
@@ -6329,15 +6314,6 @@ impl ImageLane {
             cu.ctx.ordinal() as i32,
         );
         let mut r = self.batch_of(&b, BatchTensor::Cuda(images), subs);
-        r.label_tensor = Some(BatchTensor::Cuda(DeviceTensor::owned(
-            cu.ctx.clone(),
-            labels,
-            cu.stream.clone(),
-            vec![n_labels as i64],
-            None,
-            DType::I64,
-            ready.clone(),
-        )));
         r.fields.extend(forebay_runtime::device::field_batch(
             fields,
             Some((&cu.ctx, &cu.stream, &ready)),
@@ -6406,8 +6382,6 @@ impl ImageLane {
         ImageBatch {
             step: b.step,
             images,
-            labels: self.example_labels(b, ex),
-            label_tensor: None,
             fields: Vec::new(),
             image_sizes: match (&self.cfg.crop, &self.cfg.item_sizes) {
                 (CropMode::ShortEdge(se), Some(sz)) if b.units.is_empty() => rows
@@ -6726,9 +6700,9 @@ impl JoinPart for ReportedImage {
         &self.batch.zeroed
     }
 
-    /// `Gather` copies each failed slot's image, extra bytes, label and fields from its donor on the lane's stream
+    /// `Gather` copies each failed slot's image, extra bytes and fields from its donor on the lane's stream
     /// (in place: a donor never failed) and gathers the slots' identity, crops and flips; `Zero` zeroes its
-    /// slots' image and extra bytes (their labels and fields stay the planned examples': [`Decision::Zero`]).
+    /// slots' image and extra bytes (their fields stay the planned examples': [`Decision::Zero`]).
     fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<ImageBatch> {
         let mut b = self.batch;
         let valid = b.valid as usize;
@@ -6743,16 +6717,12 @@ impl JoinPart for ReportedImage {
                     .map(|i| (i, src[i]))
                     .collect();
                 b.images.copy_slots(&moves)?;
-                if let Some(t) = &mut b.label_tensor {
-                    t.copy_slots(&moves)?;
-                }
                 if let Some(t) = &mut b.extra {
                     t.copy_slots(&moves)?;
                 }
                 for (_, t) in &mut b.fields {
                     t.copy_slots(&moves)?;
                 }
-                gather_slots(&mut b.labels, src);
                 gather_slots(&mut b.positions, src);
                 gather_slots(&mut b.rows, src);
                 gather_slots(&mut b.crops, src);

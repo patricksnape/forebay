@@ -25,7 +25,7 @@ The same pipeline runs on the CPU, including on machines with no NVIDIA driver. 
 
 ```python
 pipe = (
-    forebay.Pipeline(plan, forebay.Image())
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize()
     )

@@ -14,7 +14,7 @@ classes. Every eighth image is held out for evaluation, and both sets are indexe
 ```text
 device cuda:0, autocast torch.float16
 epoch 0: step 6 loss 0.674 val acc 0.59
-checkpoint: {'step': 10, 'position': 320, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': '368cc3d57d76b218', 'plan_fields': {'format': '2', 'dataset': '224 rows, keys 9e80ba2ff75616951f708192ba92c650', 'global_batch_size': '32', 'seed': '0', 'shuffle': '"Shuffle.GLOBAL"', 'units': '{"class":"Rows","crop":null,"jitter":[0.0,0.0],"within":null}', 'batching': 'null', 'weights': 'null', 'window': 'null', 'rule': 'null', 'where': 'null', 'rows': 'null', 'epoch_size': 'null', 'last': '"Last.WRAP"', 'order': 'null', 'draws': '"Draws.PER_USE"'}, 'data': 'ba5d361f03a0eafa'}
+checkpoint: {'step': 10, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': 'cc4e6510f98c0c47', 'plan_fields': {'format': '2', 'dataset': '224 rows, keys 9b581321165aa4c962fd329468d29130', 'global_batch_size': '32', 'seed': '0', 'shuffle': '"Shuffle.GLOBAL"', 'units': '{"class":"Rows","crop":null,"jitter":[0.0,0.0],"within":null}', 'batching': 'null', 'weights': 'null', 'window': 'null', 'rule': 'null', 'where': 'null', 'rows': 'null', 'epoch_size': 'null', 'last': '"Last.WRAP"', 'order': 'null', 'draws': '"Draws.PER_USE"'}, 'data': 'c681c5311eb9c3bc'}
 epoch 1: step 13 loss 0.628 val acc 0.75
 epoch 2: step 20 loss 0.778 val acc 0.84
 again, from the checkpoint:

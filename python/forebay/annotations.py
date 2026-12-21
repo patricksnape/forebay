@@ -1035,6 +1035,35 @@ class Attributes:
         return self.names[attr][code]
 
 
+def _listed_attributes(ds: _Ds) -> Attributes | None:
+    """The `label` of a source without a manifest; None for a dataset with one.
+
+    A pack's is each image's class number, from its index. A folder of videos' is each video's first
+    sub-directory, from listing the folder."""
+    from forebay import Pack, SourceKind, _forebay
+
+    if isinstance(ds, Pack):
+        index = _table.get(ds.pack_dir.rstrip("/") + "/images.idx", ds.endpoint)
+        # (each image's u64 offset, u32 length and u32 label)
+        label = np.frombuffer(index, "<u4").reshape(-1, 4)[:, 3].astype(np.int64)
+        classes, codes = np.unique(label, return_inverse=True)
+        return Attributes(
+            {"label": codes.astype(np.int32)},
+            {"label": AttrKind.CATEGORY},
+            {"label": classes.tolist()},
+            {},
+            len(label),
+            {"label": label},
+        )
+    if ds.kind is not SourceKind.FOLDER:
+        return None
+    data, names = _forebay.video_folder_labels(ds.dataset_dir, ds.endpoint, ds.region)
+    videos = np.frombuffer(data, np.int64)
+    return Attributes(
+        {"label": videos}, {"label": AttrKind.CATEGORY}, {"label": names}, {}, len(videos)
+    )
+
+
 # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set.
 _CACHE: dict[tuple[object, ...], Any] = {}
 
@@ -1161,7 +1190,8 @@ def attributes(
     """Every committed annotation set of a dataset, as numpy arrays aligned to its rows.
 
     Checks each set against the dataset (version, row-key fingerprint); re-joins by key if the
-    dataset changed.
+    dataset changed. A folder of videos (`SourceKind.FOLDER`) has one attribute, `label`: each
+    video's first sub-directory.
 
     Args:
         ds: The dataset or pack.
@@ -1178,6 +1208,9 @@ def attributes(
     """
     from forebay.tools import _manifest as M
 
+    listed = _listed_attributes(ds)
+    if listed is not None:
+        return listed if include else listed.values
     avail = {} if ds._root.startswith(("http://", "https://")) else _set_versions(ds)
     ep = _endpoint(ds)
     current = M.manifest_path(ds._root.rstrip("/") + "/_forebay", ep) if avail else ""

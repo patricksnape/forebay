@@ -6,7 +6,9 @@ plan = forebay.Plan(
     seed=0,
     shuffle=forebay.Shuffle.NONE,
 )
-base = forebay.Pipeline(plan, forebay.Image()).transform(
+base = forebay.Pipeline(
+    plan, forebay.Image(), forebay.Fields("label")
+).transform(
     forebay.Resize((128, 128)), forebay.Normalize((0.5,) * 3, (0.25,) * 3)
 )
 

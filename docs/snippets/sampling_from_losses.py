@@ -26,7 +26,7 @@ for epoch in range(4):
         last=forebay.Last.PARTIAL,
     )
     pipe = (
-        forebay.Pipeline(plan, forebay.Image())
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
         .transform(forebay.RandomResizedCrop(24), forebay.HFlip())
         .to_torch("cuda:0")
     )

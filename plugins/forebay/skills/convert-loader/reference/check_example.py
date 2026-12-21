@@ -54,12 +54,12 @@ assert "width" in forebay.attributes(ds), "no image sizes: index with index.tabl
 
 def forebay_train(seed=0):
     plan = forebay.Plan(ds, global_batch_size=64, seed=seed)
-    return forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(SIZE, scale=SCALE, ratio=RATIO), forebay.HFlip(), forebay.Normalize(MEAN, STD))
+    return forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(forebay.RandomResizedCrop(SIZE, scale=SCALE, ratio=RATIO), forebay.HFlip(), forebay.Normalize(MEAN, STD))
 
 
 def forebay_eval():
     plan = forebay.Plan(ds, global_batch_size=64, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
-    return (forebay.Pipeline(plan, forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU))
+    return (forebay.Pipeline(plan, forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU), forebay.Fields("label"))
             .transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(MEAN, STD)))
 
 

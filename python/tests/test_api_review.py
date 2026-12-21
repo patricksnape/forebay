@@ -119,7 +119,10 @@ def test_row_selections_checkpoint_by_membership(ds):
 
 def test_batch_schema_describes_the_next_batch_and_changes_nothing(ds):
     p = fb.Pipeline(
-        _plan(ds), fb.Image(), fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16))
+        _plan(ds),
+        fb.Image(),
+        fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16)),
+        fb.Fields("label"),
     ).to_numpy()
     s = p.batch_schema()
     assert s.step == 0 and {

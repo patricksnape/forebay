@@ -157,6 +157,7 @@ __all__ = [
     "manifest_open",
     "manifest_blob_bytes",
     "manifest_kinds",
+    "video_folder_labels",
     "decode_blob",
     "png_to_fbzc",
     "decode_lossless",
@@ -1354,15 +1355,13 @@ class DeviceView:
 #: A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered
 #: zeroed with their planned identity.
 _Settled: TypeAlias = tuple[list[tuple[int, int]], list[int]]
-#: ImageLane.next: (step, images, labels, positions, (rows, failures, crops (float32 x, y, w, h per
-#: image, as bytes), flips (one byte per image; empty when not drawn), extra, units, epochs, valid
-#: items, labels on the GPU (None on the CPU)), [(field, tensor)], short-edge (height, width) per
-#: item (empty otherwise), failed examples (`_Settled`)); labels, positions, rows, units, epochs and
-#: sizes as int64 buffers.
+#: ImageLane.next: (step, images, positions, (rows, failures, crops (float32 x, y, w, h per image,
+#: as bytes), flips (one byte per image; empty when not drawn), extra, units, epochs, valid items),
+#: [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
+#: (`_Settled`)); positions, rows, units, epochs and sizes as int64 buffers.
 _NextBatch: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
-    bytearray,
     bytearray,
     tuple[
         bytearray,
@@ -1373,21 +1372,19 @@ _NextBatch: TypeAlias = tuple[
         bytearray,
         bytearray,
         int,
-        GpuTensor | None,
     ],
     list[tuple[str, GpuTensor | HostTensor]],
     bytearray,
     _Settled,
 ]
-#: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (failures, failed examples
+#: VideoLane.next: (step, frames, audio, rows, positions, starts, (failures, failed examples
 #: (`_Settled`), bucket, short, frame index, crop rects, units, feature windows and their rows,
-#: epochs, real clips), labels on the GPU (None on the CPU), [(field, tensor)]); per-clip values as
-#: little-endian buffers (int64; starts float64, crops float32).
+#: epochs, real clips), [(field, tensor)]); per-clip values as little-endian buffers (int64; starts
+#: float64, crops float32).
 _NextClips: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
     GpuTensor | HostTensor | None,
-    bytearray,
     bytearray,
     bytearray,
     bytearray,
@@ -1403,7 +1400,6 @@ _NextClips: TypeAlias = tuple[
         bytearray,
         int,
     ],
-    GpuTensor | None,
     list[tuple[str, GpuTensor | HostTensor]],
 ]
 #: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field,
@@ -1515,7 +1511,7 @@ class ImageLane:
         item_sizes: Sequence[tuple[int, int]] | None = ...,
         interpolation: str = ...,
         fields: Sequence[_FieldArg] | None = ...,
-        pixels: tuple[int, str] | None = ...,
+        pixels: tuple[int, str, bool] | None = ...,
         jpeg2000: str = ...,
         nvjpeg2k_lib: str | None = ...,
         tiff: str = ...,
@@ -1610,7 +1606,7 @@ class ImagePlanner:
         window_plan: WindowPlan | None = ...,
         gpu_pool_mb: int = ...,
         pool_sizes: Sequence[tuple[int, int]] | None = ...,
-        pixels: tuple[int, str] | None = ...,
+        pixels: tuple[int, str, bool] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -2687,6 +2683,13 @@ def manifest_kinds(dir: str) -> dict[str, tuple[str, str | None, list[int | None
 
     Each is (codec, dtype, shape)."""
 
+def video_folder_labels(
+    uri: str, endpoint: str | None = ..., region: str = ...
+) -> tuple[bytearray, list[str]]:
+    """Each video's class in the folder `uri`, and the classes' names.
+
+    The classes are int64, by first sub-directory, -1 for a video in none."""
+
 def build_pack(root: str, out: str, shuffle_seed: int | None = ...) -> int: ...
 def encode_blob(
     data: bytes,
@@ -2861,10 +2864,11 @@ def image_size(data: bytes) -> tuple[int, int]:
 
     Read from its header."""
 
-def image_info(data: bytes) -> tuple[int, int, int, bool, str]:
+def image_info(data: bytes, values: bool = ...) -> tuple[int, int, int, bool, str]:
     """Return what an image stores, from its header.
 
-    (width, height, channels, alpha, depth "u8" / "u16" / "f32")."""
+    (width, height, channels, alpha, depth "u8" / "u16" / "f32"). `values`: as a mask, whose palette
+    image stores one channel, its indices."""
 
 def encode_image(
     pixels: Buffer,

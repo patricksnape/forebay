@@ -34,7 +34,7 @@ def _folder(tmp_path, n=40):
         Image.fromarray(a).save(img / f"{i:03d}.jpg", quality=90)
     root = str(tmp_path / "ds")
     os.makedirs(root)
-    fb.index.files(root, str(tmp_path / "img" / "**" / "*.jpg"))
+    fb.index.files(root, str(tmp_path / "img" / "**" / "*.jpg"), fields_from_path=fb.index.PARENT)
     return root
 
 
@@ -42,6 +42,7 @@ def _pipe(root, **kw):
     return fb.Pipeline(
         fb.Plan(fb.Dataset(root), global_batch_size=8, seed=1, shuffle=fb.Shuffle.NONE),
         fb.Image(**kw),
+        fb.Fields("label"),
     ).transform(fb.Resize(56), fb.CenterCrop(48))
 
 
@@ -161,7 +162,7 @@ def test_numpy_needs_no_torch(tmp_path):
 import sys
 sys.modules["torch"] = None; sys.modules["jax"] = None
 import forebay as fb
-p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, shuffle=fb.Shuffle.NONE), fb.Image())
+p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, shuffle=fb.Shuffle.NONE), fb.Image(), fb.Fields("label"))
      .transform(fb.Resize(56), fb.CenterCrop(48), fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
 it = iter(p)
 _, b = next(it)

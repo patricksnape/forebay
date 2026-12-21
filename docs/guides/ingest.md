@@ -51,7 +51,7 @@ canvases plan from them, and a pipeline that keeps the images' stored size check
 ['class', 'height', 'label', 'width'] 256 rows
 {'image': Kind(codec=forebay.Codec.JPEG, dtype=None, shape=None)}
 cat <- name of the first row's class
-0 (4, 3, 64, 64) ['crop', 'draw', 'epoch', 'failures', 'flip', 'label', 'photo', 'position', 'row', 'skipped']
+0 (4, 3, 64, 64) ['crop', 'draw', 'epoch', 'failures', 'flip', 'photo', 'position', 'row']
 ```
 
 The column argument names the blob column. The same name is the batch key, and it is the column that

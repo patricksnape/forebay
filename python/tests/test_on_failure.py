@@ -362,7 +362,9 @@ class Case:
 
 
 def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
-    return forebay.Pipeline(p, forebay.Image(), *more).transform(forebay.Resize((8, 8)))
+    return forebay.Pipeline(p, forebay.Image(), forebay.Fields("label"), *more).transform(
+        forebay.Resize((8, 8))
+    )
 
 
 def _video(
@@ -372,7 +374,9 @@ def _video(
         name=name, audio=forebay.ClipAudio(rate=8000, seconds=0.25) if audio else None
     )
     cameras = [s.key for s in (video, *more) if isinstance(s, forebay.Video)]
-    return forebay.Pipeline(p, video, *more).transform(forebay.Resize((16, 16)), columns=cameras)
+    return forebay.Pipeline(p, video, forebay.Fields("label"), *more).transform(
+        forebay.Resize((16, 16)), columns=cameras
+    )
 
 
 _FEAT = forebay.Tensor("feat", dtype=DType.FLOAT32, shape=(2,), rate=8, seconds=0.25)

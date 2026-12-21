@@ -54,7 +54,7 @@ class Images(L.LightningDataModule):
         # position as checkpoint state (Lightning saves state_dict() and calls
         # load_state_dict() on resume).
         self.train = forebay.Epochs(
-            forebay.Pipeline(train, forebay.Image())
+            forebay.Pipeline(train, forebay.Image(), forebay.Fields("label"))
             .transform(
                 forebay.RandomResizedCrop(64),
                 forebay.HFlip(),
@@ -72,7 +72,7 @@ class Images(L.LightningDataModule):
             last=forebay.Last.PARTIAL,
         )
         self.val = forebay.Epochs(
-            forebay.Pipeline(val, forebay.Image())
+            forebay.Pipeline(val, forebay.Image(), forebay.Fields("label"))
             .transform(
                 forebay.Resize(73),
                 forebay.CenterCrop(64),

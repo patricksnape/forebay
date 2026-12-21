@@ -9,7 +9,7 @@ GPU, the same stages run natively on the CPU with the same draws ([On the CPU](#
 
 ```python
 train = (
-    forebay.Pipeline(plan, forebay.Image())
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.RandomResizedCrop(224),
         forebay.HFlip(),
@@ -130,7 +130,8 @@ before the batch exists. Forebay then applies each sample's crop box and flip to
 the batch is decoded and before any other stage: masks, depth and flow are resampled to the images' size, and
 points, boxes and camera matrices are mapped. A mask read as an image column, with
 [`forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`][forebay.Image], is sized by the decoder itself with
-nearest neighbour ([`Interpolation.NEAREST`][forebay.Interpolation]), so its labels are never blended.
+nearest neighbour ([`Interpolation.NEAREST`][forebay.Interpolation]), so its labels are never blended, and it is
+delivered as `(B, 1, H, W)` with the values its files store.
 
 ```python
 --8<-- "snippets/augment_follow.py"
@@ -211,7 +212,7 @@ forebay.RandAugment(), ...)`.
 
 ```python
 pipe = (
-    forebay.Pipeline(plan, forebay.Image())
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     # in the decoder
     .transform(
         forebay.RandomResizedCrop(224),
@@ -276,7 +277,7 @@ images letterboxed by `ResizeShortestEdge` plus your per-image boxes and classes
 
 ```python
 pipe = (
-    forebay.Pipeline(plan, forebay.Image())
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
     # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
     .map(

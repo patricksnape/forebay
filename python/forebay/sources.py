@@ -137,8 +137,9 @@ class Image:
     Args:
         column: The image column.
         name: Its key in the batch. `None`: the column's name.
-        role: `Role.IMAGE`, or `Role.MASK` for label maps that follow another image (resized by
-            nearest neighbour).
+        role: `Role.IMAGE`, or `Role.MASK` for a mask of classes that follows another image. A mask
+            is resized by nearest neighbour and delivered as `(B, 1, H, W)` in the type its files
+            store: a palette PNG gives its indices, and a 16-bit PNG its 16-bit values.
         belongs_to: With `Role.MASK`: the image it follows, by its name.
         format: `ImageFormat.AUTO` detects each image's format; `FBZC` reads images forebay stored
             losslessly.
@@ -150,7 +151,8 @@ class Image:
         jpeg_share: With `Jpeg.HARDWARE`, the fraction of images sent to the JPEG engine.
         resize_on: Where images are resized. `ResizeOn.AUTO` uses the output device.
         dct_scaling: Let the CPU JPEG decoder shrink large images while decoding, which is faster.
-        pixels: Other channels or data types than 8-bit RGB ([`Pixels`][forebay.Pixels]).
+        pixels: Other channels or data types than 8-bit RGB ([`Pixels`][forebay.Pixels]). A mask
+            whose classes are stored as colours needs `pixels=forebay.Pixels()`.
         jpeg2000: The JPEG 2000 decoder. `Jpeg2000.GPU` uses nvJPEG2000 and needs a CUDA output.
         tiff: The TIFF decoder. `Tiff.GPU` uses nvTIFF and needs a CUDA output.
         select: Cut each row's images into tiles ([`Tiles`][forebay.Tiles]): a vision-language
@@ -492,9 +494,10 @@ class Fields:
 
     | column | in the batch | missing values |
     |---|---|---|
-    | integer, bool | the stored type | 0, and True in `batch[forebay.keys.is_null_of(name)]` |
+    | integer | the stored type | `missing`, and True in `batch[forebay.keys.is_null_of(name)]` |
+    | bool | bool | False, and True in `batch[forebay.keys.is_null_of(name)]` |
     | floating point | the stored type | NaN |
-    | string | int64 codes, numbering the sorted values | -1 |
+    | string | int64 codes, numbering the sorted values | `missing` |
     | number list | the lists end to end, and `batch[forebay.keys.offsets_of(name)]` | empty list |
 
     int8, uint32 and uint64 columns are widened to int16, int64 and int64, and numbers from
@@ -506,19 +509,30 @@ class Fields:
         rows: Read each column at the sample's neighbour rows ([`RowOffsets`][forebay.RowOffsets]):
             `(B, len(deltas), ...)`, with the padding mask `batch[forebay.keys.is_pad_of(name)]`.
         name: For one column: its key in the batch, when not the column's name.
+        missing: The integer delivered for a missing integer or class. Set it to the class your loss
+            ignores: -100 for PyTorch's `cross_entropy`. A pipeline raises if a value is missing
+            and the column's type cannot hold this number, such as -1 in an unsigned column.
 
     Raises:
-        ValueError: No column is named, or `name=` is given with several."""
+        ValueError: No column is named, or `name=` is given with several.
+        TypeError: `missing` is not an integer."""
 
     names: tuple[str, ...]
     rows: RowOffsets | None
     name: str | None
+    missing: int
 
     def __init__(
-        self, *names: str, rows: RowOffsets | None = None, name: str | None = None
+        self,
+        *names: str,
+        rows: RowOffsets | None = None,
+        name: str | None = None,
+        missing: int = -1,
     ) -> None:
         if not names:
             raise ValueError("forebay.Fields: name at least one column")
+        if isinstance(missing, bool) or not isinstance(missing, int):
+            raise TypeError(f"forebay.Fields(missing=) is an integer, not {missing!r}")
         check_option(rows, (RowOffsets, type(None)), "Fields(rows=)")
         _name(name, "Fields")
         if name is not None and len(names) > 1:
@@ -529,6 +543,7 @@ class Fields:
         object.__setattr__(self, "names", tuple(names))
         object.__setattr__(self, "rows", rows)
         object.__setattr__(self, "name", name)
+        object.__setattr__(self, "missing", missing)
 
     @property
     def keys(self) -> tuple[str, ...]:

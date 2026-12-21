@@ -38,7 +38,6 @@ the same clips. The batch holds:
 | key | what |
 |---|---|
 | `video` | `uint8 [B, T, 3, H, W]` |
-| `label` | the dataset's label column (the first sub-directory of a folder source) |
 | `row`, `position`, `unit` | the video's dataset row, the sample's position in the epoch, and the span or window it came from (see [Spans and windows](#spans-and-windows-what-an-epoch-is-made-of)) |
 | `start` | the clip's start in seconds: the presentation time of its first frame (with `offsets`, the anchor) |
 | `frame` | `int64 [B, T]`: the source frame number of each output frame, `-1` for a padded one |
@@ -279,9 +278,9 @@ re-encode on the way into a packed dataset instead, run
 ## Folders of videos with no ingest
 
 `forebay.Dataset("videos/", kind=forebay.SourceKind.FOLDER)` reads a plain folder of video files, local or
-`s3://`, with labels from the first sub-directory. The examples above use it. There is no ingest step. The
-first time a video is touched, forebay reads its packet table, builds its media index (keyframes, frame
-timeline and byte offsets), and caches it in `~/.cache/forebay/index`. An S3 object is downloaded whole,
+`s3://`, with no ingest step. The examples above use it. `forebay.Fields("label")` delivers each video's first
+sub-directory as its label. The first time a video is touched, forebay reads its packet table, builds its media
+index (keyframes, frame timeline and byte offsets), and caches it in `~/.cache/forebay/index`. An S3 object is downloaded whole,
 once, to do this. `explain()` reports the cost and what ingesting would save:
 
 ```text
@@ -409,7 +408,7 @@ stay synchronised.
 ```
 
 ```text
-{'front': (2, 4, 3, 32, 32), 'label': (2,), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front_frame': (2, 4), 'front_crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side_frame': (2, 4), 'side_crop': (2, 4), 'draw': (2,)}
+{'front': (2, 4, 3, 32, 32), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front_frame': (2, 4), 'front_crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side_frame': (2, 4), 'side_crop': (2, 4), 'draw': (2,)}
 rows [3, 1] start [1.69, 1.31]
 ```
 

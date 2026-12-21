@@ -44,7 +44,7 @@ def forebay_pipeline(args, rank, world_size, decode=fb.VideoDecode.NVDEC, raw=Fa
     clips = fb.Clips(frames=args.num_frames, spread=sec, within=first_seconds(ds, sec))
     plan = fb.Plan(ds, global_batch_size=args.batch_size * world_size, world_size=world_size, rank=rank, seed=0,
                    units=clips)
-    pipe = (fb.Pipeline(plan, fb.Video(decode=decode))
+    pipe = (fb.Pipeline(plan, fb.Video(decode=decode), fb.Fields("label"))
             .transform(fb.Resize((args.frame_height, args.frame_width)))
             .to_torch(f"cuda:{int(os.environ.get('LOCAL_RANK', 0))}"))
     return pipe if raw else as_spdl_batches(pipe)

@@ -46,9 +46,9 @@ plan = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
 )
 # Decode only: 128x128 uint8 images.
-plain = forebay.Pipeline(plan, forebay.Image()).transform(
-    forebay.Resize((128, 128))
-)
+plain = forebay.Pipeline(
+    plan, forebay.Image(), forebay.Fields("label")
+).transform(forebay.Resize((128, 128)))
 targets = {
     "mask": forebay.Target(forebay.Role.MASK, belongs_to="image"),
     "boxes": forebay.Target(forebay.Role.BOXES, belongs_to="image"),

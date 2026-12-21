@@ -34,7 +34,7 @@ def root(tmp_path_factory):
         Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=95)
     out = str(tmp / "ds")
     os.makedirs(out)
-    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"))
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), fields_from_path=fb.index.PARENT)
     return out
 
 
@@ -49,7 +49,9 @@ def _pipe(root, last, shuffle=fb.Shuffle.GLOBAL, world_size=1, rank=0, batch=B, 
         rank=rank,
         **kw,
     )
-    return fb.Pipeline(plan, fb.Image()).transform(fb.Resize(32), fb.CenterCrop(32))
+    return fb.Pipeline(plan, fb.Image(), fb.Fields("label")).transform(
+        fb.Resize(32), fb.CenterCrop(32)
+    )
 
 
 def _epoch(p, epochs=1):

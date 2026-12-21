@@ -25,7 +25,6 @@ pub(crate) struct Row {
     pub media: (u32, u64, u64),
     /// (object, offset, length) of the precomputed index blob; None = build it (folder source).
     pub index: Option<(u32, u64, u32)>,
-    pub label: i64,
     /// Seconds / pixels when known up front (manifest columns, or after indexing); NaN / 0 if not.
     pub duration: f64,
     pub width: u32,
@@ -34,7 +33,7 @@ pub(crate) struct Row {
     pub feat: Vec<(u32, u64, u64)>,
 }
 
-/// The lane's videos: a folder source holds its rows; a manifest source reads each row's locations and label from
+/// The lane's videos: a folder source holds its rows; a manifest source reads each row's locations from
 /// the manifest when it is planned or read (its arrays are memory-mapped, shared by every process on the machine),
 /// keeping only what planning needs of every video (duration and frame size).
 pub(crate) enum VideoRows {
@@ -44,7 +43,6 @@ pub(crate) enum VideoRows {
         media: usize,
         index: usize,
         feats: Vec<usize>,
-        labels: Option<forebay_manifest::IntColumn>,
         /// Per video: (duration s, width, height), NaN / 0 when unknown.
         meta: Vec<(f64, u32, u32)>,
     },
@@ -67,7 +65,6 @@ impl VideoRows {
                 media,
                 index,
                 feats,
-                labels,
                 meta,
             } => {
                 let (l, i) = (m.location_index(r, *media), m.location_index(r, *index));
@@ -75,7 +72,6 @@ impl VideoRows {
                 Row {
                     media: (l.0, l.1, l.2 as u64),
                     index: Some(i),
-                    label: labels.as_ref().map_or(-1, |v| v.get(r)),
                     duration,
                     width,
                     height,
@@ -133,7 +129,19 @@ pub struct IndexStats {
 }
 
 /// Objects, rows and class names of a folder source.
-pub(crate) type Listing = (Vec<Arc<str>>, Vec<Row>, Vec<String>);
+pub(crate) type Listing = (Vec<Arc<str>>, Vec<Row>, Vec<i64>, Vec<String>);
+
+/// Each file's position in the sorted `classes`, -1 for a file in none.
+fn class_codes(names: &[Option<String>], classes: &[String]) -> Vec<i64> {
+    names
+        .iter()
+        .map(|n| {
+            n.as_ref()
+                .and_then(|n| classes.binary_search(n).ok())
+                .map_or(-1, |c| c as i64)
+        })
+        .collect()
+}
 
 const MEDIA_EXT: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm"];
 
@@ -182,21 +190,37 @@ pub(crate) fn folder_rows(dir: &Path) -> Result<Listing> {
         .collect();
     let rows = files
         .iter()
-        .zip(&names)
         .enumerate()
-        .map(|(i, ((_, len), name))| Row {
+        .map(|(i, (_, len))| Row {
             media: (i as u32, 0, *len),
             index: None,
-            label: name
-                .as_ref()
-                .map_or(-1, |n| classes.binary_search(n).unwrap() as i64),
             duration: f64::NAN,
             width: 0,
             height: 0,
             feat: Vec::new(),
         })
         .collect();
-    Ok((objects, rows, classes))
+    let labels = class_codes(&names, &classes);
+    Ok((objects, rows, labels, classes))
+}
+
+/// The videos of the folder `uri` (local, or `s3://bucket/prefix`) as a folder source lists them: each one's class
+/// (its first sub-directory, -1 for a video in none) and the classes' names, sorted.
+pub fn folder_labels(
+    uri: &str,
+    endpoint: Option<&str>,
+    region: &str,
+) -> Result<(Vec<i64>, Vec<String>)> {
+    let remote =
+        forebay_io::remote_store(uri, endpoint, region).map_err(|e| Error::Read(e.to_string()))?;
+    let (_, _, labels, classes) = match remote {
+        Some(r) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(s3_folder_rows(&r.store, &r.prefix))?,
+        None => folder_rows(Path::new(uri))?,
+    };
+    Ok((labels, classes))
 }
 
 /// List `s3://bucket/prefix/` media objects (sorted keys), labelled like [`folder_rows`].
@@ -234,21 +258,18 @@ pub(crate) async fn s3_folder_rows(
     let objects = metas.iter().map(|(k, _)| Arc::from(k.as_str())).collect();
     let rows = metas
         .iter()
-        .zip(&names)
         .enumerate()
-        .map(|(i, ((_, len), name))| Row {
+        .map(|(i, (_, len))| Row {
             media: (i as u32, 0, *len),
             index: None,
-            label: name
-                .as_ref()
-                .map_or(-1, |n| classes.binary_search(n).unwrap() as i64),
             duration: f64::NAN,
             width: 0,
             height: 0,
             feat: Vec::new(),
         })
         .collect();
-    Ok((objects, rows, classes))
+    let labels = class_codes(&names, &classes);
+    Ok((objects, rows, labels, classes))
 }
 
 /// A row's media bytes (object, offset, length): rows of one video share its index.

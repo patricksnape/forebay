@@ -15,7 +15,7 @@ plan = forebay.Plan(
 )
 
 # 2. The framework's device goes into the output.
-pipe = forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_torch(device)
+pipe = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(*ops).to_torch(device)
 
 # 3. A trainer that expects a DataLoader gets a forebay.Epochs.
 train_loader = forebay.Epochs(pipe)

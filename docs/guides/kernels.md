@@ -22,7 +22,7 @@ deterministic like the built-in ops:
 ```
 
 ```text
-['bright', 'crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
+['bright', 'crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'position', 'row']
 torch.float32 (8, 3, 64, 64) from torch.uint8
 gain [0.605, 1.469, 1.308, 0.907]
 matches the keyed draw: True

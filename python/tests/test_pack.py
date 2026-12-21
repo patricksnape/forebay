@@ -23,7 +23,9 @@ def test_pack_iterates(tmp_path):
     assert n == 40
     p = (
         fb.Pipeline(
-            fb.Plan(fb.Pack(str(tmp_path / "pack")), global_batch_size=8, seed=0), fb.Image()
+            fb.Plan(fb.Pack(str(tmp_path / "pack")), global_batch_size=8, seed=0),
+            fb.Image(),
+            fb.Fields("label"),
         )
         .transform(fb.RandomResizedCrop(32), fb.HFlip())
         .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
@@ -34,6 +36,8 @@ def test_pack_iterates(tmp_path):
         assert b["image"].shape == (8, 3, 32, 32) and b["image"].any()
         # Replayed from each image's header: a pack records no sizes.
         crop = np.asarray(b["crop"])
+        # One class directory: class 0.
+        assert b["label"].tolist() == [0] * 8
         assert np.isfinite(crop).all() and (crop[:, 2:] > 0).all()
         seen += [int(r) for r in np.asarray(b["row"])]
         if i == 4:

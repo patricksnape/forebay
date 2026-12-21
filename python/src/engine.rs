@@ -1123,18 +1123,16 @@ pub(crate) fn close_lane<L: Engine<Error: std::fmt::Display + Send> + Send>(
     .map_err(err)
 }
 
-/// (step, images, labels, positions, (rows, failures, crops as f32 x, y, w, h per image
-/// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items, labels on the GPU
-/// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
-/// ([`Settled`])); labels, positions, rows, units, epochs and sizes as int64 buffers.
 /// A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered zeroed with their
 /// planned identity (see `forebay_source::example`).
 type Settled = (Vec<(usize, usize)>, Vec<usize>);
 
+/// (step, images, positions, (rows, failures, crops as f32 x, y, w, h per image (bytes), flips as one byte per image
+/// (empty: not drawn), extra, units, epochs, valid items), [(field, tensor)], short-edge (height, width) per item
+/// (empty otherwise), failed examples ([`Settled`])); positions, rows, units, epochs and sizes as int64 buffers.
 pub(crate) type NextBatch<'py> = (
     u64,
     LaneTensor,
-    Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     (
         Bound<'py, PyByteArray>,
@@ -1145,7 +1143,6 @@ pub(crate) type NextBatch<'py> = (
         Bound<'py, PyByteArray>,
         Bound<'py, PyByteArray>,
         u64,
-        Option<LaneTensor>,
     ),
     Vec<(String, LaneTensor)>,
     Bound<'py, PyByteArray>,
@@ -1324,10 +1321,11 @@ fn device_of(device: Option<usize>) -> forebay_runtime::device::Device {
 }
 
 /// The image lane's configuration from the Python arguments (ImageLane and ImagePlanner).
-/// An image lane's sample layout from its wire form, (channels, "u8" / "u16" / "f32"); None: 8-bit RGB.
-fn parse_pixels(p: Option<(u32, String)>) -> PyResult<forebay_codec::image::native::Pixels> {
+/// An image lane's sample layout from its wire form, (channels, "u8" / "u16" / "f32", whether samples are values);
+/// None: 8-bit RGB.
+fn parse_pixels(p: Option<(u32, String, bool)>) -> PyResult<forebay_codec::image::native::Pixels> {
     use forebay_codec::image::native::{Depth, Pixels};
-    let Some((channels, depth)) = p else {
+    let Some((channels, depth, values)) = p else {
         return Ok(Pixels::RGB8);
     };
     let depth = match depth.as_str() {
@@ -1340,7 +1338,11 @@ fn parse_pixels(p: Option<(u32, String)>) -> PyResult<forebay_codec::image::nati
             )));
         }
     };
-    Ok(Pixels { channels, depth })
+    Ok(Pixels {
+        channels,
+        depth,
+        values,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1573,7 +1575,7 @@ impl ImageLane {
         item_sizes: Option<Vec<(u32, u32)>>,
         interpolation: &str,
         fields: Option<FieldArgs<'_>>,
-        pixels: Option<(u32, String)>,
+        pixels: Option<(u32, String, bool)>,
         jpeg2000: &str,
         nvjpeg2k_lib: Option<std::path::PathBuf>,
         tiff: &str,
@@ -1896,7 +1898,6 @@ pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) ->
     (
         b.step,
         LaneTensor::from(b.images),
-        i64_buffer(py, b.labels.iter().copied()),
         i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
         (
             i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
@@ -1907,7 +1908,6 @@ pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) ->
             i64_buffer(py, b.units.iter().map(|&u| u as i64)),
             i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
             b.valid,
-            b.label_tensor.map(LaneTensor::from),
         ),
         b.fields
             .into_iter()
@@ -1918,8 +1918,8 @@ pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) ->
     )
 }
 
-/// (step, frames, audio, labels, rows, positions, starts, meta, labels on the GPU (None on the CPU)): labels, rows
-/// and positions as int64 buffers, starts as float64.
+/// (step, frames, audio, rows, positions, starts, meta, [(field, tensor)]): rows and positions as int64 buffers,
+/// starts as float64.
 pub(crate) type NextClips<'py> = (
     u64,
     LaneTensor,
@@ -1927,9 +1927,7 @@ pub(crate) type NextClips<'py> = (
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
-    Bound<'py, PyByteArray>,
     ClipMeta<'py>,
-    Option<LaneTensor>,
     Vec<(String, LaneTensor)>,
 );
 
@@ -2061,7 +2059,7 @@ impl ImagePlanner {
         window_plan: Option<PyRef<'_, WindowPlan>>,
         gpu_pool_mb: usize,
         pool_sizes: Option<Vec<(u32, u32)>>,
-        pixels: Option<(u32, String)>,
+        pixels: Option<(u32, String, bool)>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -2951,7 +2949,6 @@ impl VideoLane {
 /// A video lane's batch as `VideoLane.next` returns it.
 pub(crate) fn video_next(py: Python<'_>, b: forebay_video::video::VideoBatch) -> NextClips<'_> {
     let audio = b.audio.map(LaneTensor::from);
-    let label_tensor = b.label_tensor.map(LaneTensor::from);
     let fields: Vec<(String, LaneTensor)> = b
         .fields
         .into_iter()
@@ -2961,7 +2958,6 @@ pub(crate) fn video_next(py: Python<'_>, b: forebay_video::video::VideoBatch) ->
         b.step,
         LaneTensor::from(b.frames),
         audio,
-        i64_buffer(py, b.labels.iter().copied()),
         i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
         i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
         le_buffer(py, b.starts.iter().map(|s| s.to_le_bytes())),
@@ -2980,7 +2976,6 @@ pub(crate) fn video_next(py: Python<'_>, b: forebay_video::video::VideoBatch) ->
             i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
             b.valid,
         ),
-        label_tensor,
         fields,
     )
 }
@@ -4411,6 +4406,21 @@ fn manifest_blob_bytes(py: Python<'_>, dir: &str) -> PyResult<u64> {
     })
 }
 
+/// Each video's class in the folder `uri` (its first sub-directory, -1 for none; int64 buffer) and the classes' names.
+#[pyfunction]
+#[pyo3(signature = (uri, endpoint=None, region="us-east-1"))]
+fn video_folder_labels<'py>(
+    py: Python<'py>,
+    uri: &str,
+    endpoint: Option<&str>,
+    region: &str,
+) -> PyResult<(Bound<'py, PyByteArray>, Vec<String>)> {
+    let (labels, classes) = py
+        .detach(|| forebay_video::folder_labels(uri, endpoint, region))
+        .map_err(err)?;
+    Ok((i64_buffer(py, labels.into_iter()), classes))
+}
+
 /// (codec, dtype, shape) of a column's kind as the manifest reader sees it; a ragged axis is None.
 type KindT = (&'static str, Option<String>, Option<Vec<Option<usize>>>);
 
@@ -4670,6 +4680,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(manifest_open, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_blob_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(video_folder_labels, m)?)?;
     m.add_function(wrap_pyfunction!(decode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
@@ -4971,10 +4982,21 @@ fn quiesce(py: Python<'_>) {
 
 /// What an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32").
 #[pyfunction]
-fn image_info(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32, u32, bool, &'static str)> {
-    use forebay_codec::image::native::Depth;
+#[pyo3(signature = (data, values=false))]
+fn image_info(
+    py: Python<'_>,
+    data: &[u8],
+    values: bool,
+) -> PyResult<(u32, u32, u32, bool, &'static str)> {
+    use forebay_codec::image::native::{Depth, info, info_values};
     let i = py
-        .detach(|| forebay_codec::image::native::info(data))
+        .detach(|| {
+            if values {
+                info_values(data)
+            } else {
+                info(data)
+            }
+        })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let depth = match i.depth {
         Depth::U8 => "u8",

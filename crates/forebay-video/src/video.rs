@@ -351,9 +351,6 @@ pub struct VideoBatch {
     pub step: u64,
     /// uint8 [B, T, 3, H, W].
     pub frames: BatchTensor,
-    pub labels: Vec<i64>,
-    /// `labels` on the lane's GPU (None on the CPU).
-    pub label_tensor: Option<BatchTensor>,
     pub rows: Vec<u64>,
     /// The epoch of each clip (its position's).
     pub epochs: Vec<u32>,
@@ -458,7 +455,6 @@ fn manifest_rows(
             _ => return None,
         })
     };
-    let labels = m.int_column("label");
     let fb: Vec<usize> = feats
         .iter()
         .map(|c| {
@@ -467,7 +463,7 @@ fn manifest_rows(
             })
         })
         .collect::<Result<_>>()?;
-    // (planning needs every video's duration and frame size; locations and labels are read per row)
+    // (planning needs every video's duration and frame size; locations are read per row)
     let sizes =
         forebay_runtime::size_columns(blob, |c| m.meta.scalar_columns.iter().any(|x| x == c));
     let size = |r: u64, i: usize| -> u32 {
@@ -492,7 +488,6 @@ fn manifest_rows(
             media: mb,
             index: ib,
             feats: fb,
-            labels,
             meta,
         },
     ))
@@ -1038,7 +1033,6 @@ struct Batch {
     copies: Mutex<Vec<CudaEvent>>,
     left: AtomicUsize,
     fails: AtomicUsize,
-    labels: Mutex<Vec<i64>>,
     rows: Mutex<Vec<u64>>,
     units: Mutex<Vec<u64>>,
     positions: Mutex<Vec<u64>>,
@@ -1775,7 +1769,7 @@ struct VideoCuda {
     feat_inflight: std::collections::VecDeque<(CudaEvent, usize, Arc<PinnedRegion>)>,
     /// Decoded pool: the kernels hits are converted with (on the lane stream).
     pool_kernels: Option<crate::video_pool::Kernels>,
-    /// The batches' labels and fields on the GPU.
+    /// The batches' fields on the GPU.
     uploads: forebay_runtime::device::Uploads,
 }
 
@@ -3063,11 +3057,11 @@ fn open_video(
             (o, r, Vec::new())
         }
         (SourceKind::Folder, Some((_, prefix)), Some(st)) => {
-            let (o, r, c) = rt.block_on(s3_folder_rows(st, prefix))?;
+            let (o, r, _, c) = rt.block_on(s3_folder_rows(st, prefix))?;
             (o, VideoRows::Owned(r), c)
         }
         (SourceKind::Folder, _, _) => {
-            let (o, r, c) = folder_rows(std::path::Path::new(&cfg.uri))?;
+            let (o, r, _, c) = folder_rows(std::path::Path::new(&cfg.uri))?;
             (o, VideoRows::Owned(r), c)
         }
     };
@@ -3932,7 +3926,6 @@ impl VideoLane {
                         copies: Mutex::new(Vec::new()),
                         left: AtomicUsize::new(bb),
                         fails: AtomicUsize::new(0),
-                        labels: Mutex::new(vec![-1; bb]),
                         rows: Mutex::new(vec![0; bb]),
                         units: Mutex::new(vec![0; bb]),
                         positions: Mutex::new(vec![0; bb]),
@@ -3965,7 +3958,6 @@ impl VideoLane {
                     }
                     batch.feat_len.lock().unwrap()[k][slot] = n;
                 }
-                batch.labels.lock().unwrap()[slot] = rows2.get(row).label;
                 batch.rows.lock().unwrap()[slot] = row;
                 batch.units.lock().unwrap()[slot] = it.unit;
                 batch.positions.lock().unwrap()[slot] = it.position;
@@ -4201,7 +4193,7 @@ impl VideoLane {
         }
         // A failed clip is replaced, whole, by another example of the batch (forebay_source::example): its frames on
         // the lane stream (host: a copy), audio in the pinned buffer before its upload, features, and below its
-        // label, row, unit, position, start, frame numbers, crop and fields.
+        // row, unit, position, start, frame numbers, crop and fields.
         let failed = b.failed.lock().unwrap().clone();
         // (fed by a media plan: every slot is the plan's, its fillers included)
         let valid = if self.media {
@@ -4280,7 +4272,6 @@ impl VideoLane {
         let gather =
             |v: &Mutex<Vec<u64>>| forebay_source::example::gather(&v.lock().unwrap(), subs);
         let (rows, units, positions) = (gather(&b.rows), gather(&b.units), gather(&b.positions));
-        let labels = forebay_source::example::gather(&b.labels.lock().unwrap(), subs);
         let starts = forebay_source::example::gather(&b.starts.lock().unwrap(), subs);
         let crops = forebay_source::example::gather(&b.crops.lock().unwrap(), subs);
         let frame_index = {
@@ -4310,7 +4301,7 @@ impl VideoLane {
         } else {
             &rows
         };
-        let (frames, audio, label_tensor, fields) = match (&mut self.cuda, out) {
+        let (frames, audio, fields) = match (&mut self.cuda, out) {
             (Some(cu), BatchOut::Cuda(out)) => {
                 // Audio: one H2D of the batch's pinned [B, C, S] buffer (released once the copy is
                 // done).
@@ -4330,7 +4321,6 @@ impl VideoLane {
                     }
                     _ => None,
                 };
-                let label_buf = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
                 let fields = forebay_runtime::device::field_tensors(
                     &self.cfg.fields,
                     field_idx,
@@ -4345,15 +4335,6 @@ impl VideoLane {
                     Some((&cu.ctx, &cu.stream, &ready)),
                 )?;
                 let ordinal = cu.ctx.ordinal() as i32;
-                let label_tensor = BatchTensor::Cuda(DeviceTensor::owned(
-                    cu.ctx.clone(),
-                    label_buf,
-                    cu.stream.clone(),
-                    vec![labels.len() as i64],
-                    None,
-                    DType::I64,
-                    ready.clone(),
-                ));
                 let audio = audio.map(|(dst, pool, c, n)| {
                     BatchTensor::Cuda(DeviceTensor::new(
                         dst,
@@ -4374,7 +4355,7 @@ impl VideoLane {
                     ready,
                     ordinal,
                 ));
-                (frames, audio, Some(label_tensor), fields)
+                (frames, audio, fields)
             }
             (None, BatchOut::Host(region)) => {
                 // The host regions themselves are the batch: back to the lane once dropped.
@@ -4405,7 +4386,7 @@ impl VideoLane {
                     )?,
                     None,
                 )?;
-                (BatchTensor::Host(frames), audio, None, fields)
+                (BatchTensor::Host(frames), audio, fields)
             }
             _ => {
                 return Err(Error::Other(
@@ -4462,8 +4443,6 @@ impl VideoLane {
         Ok(VideoBatch {
             step: b.step,
             frames,
-            labels,
-            label_tensor,
             fields,
             rows,
             units,
@@ -4643,9 +4622,9 @@ impl forebay_source::JoinPart for ReportedVideo {
         &self.batch.zeroed
     }
 
-    /// `Gather` copies each failed slot's frames, audio, tensor windows, label and fields from its donor (on the
+    /// `Gather` copies each failed slot's frames, audio, tensor windows and fields from its donor (on the
     /// lane's stream; host: in place) with its identity, frame numbers and crop; `Zero` zeroes its slots'
-    /// frames, audio and tensor windows (their labels and fields stay the planned clips': [`Decision::Zero`]).
+    /// frames, audio and tensor windows (their fields stay the planned clips': [`Decision::Zero`]).
     ///
     /// [`Decision::Zero`]: forebay_source::Decision::Zero
     fn resolve(
@@ -4669,7 +4648,6 @@ impl forebay_source::JoinPart for ReportedVideo {
                     .collect();
                 for t in std::iter::once(&mut b.frames)
                     .chain(b.audio.as_mut())
-                    .chain(b.label_tensor.as_mut())
                     .chain(b.feats.iter_mut().map(|(t, _)| t))
                     .chain(b.fields.iter_mut().map(|(_, t)| t))
                 {
@@ -4678,7 +4656,6 @@ impl forebay_source::JoinPart for ReportedVideo {
                 for (_, n) in &mut b.feats {
                     *n = gather(n, Some(src));
                 }
-                b.labels = gather(&b.labels, Some(src));
                 b.rows = gather(&b.rows, Some(src));
                 b.units = gather(&b.units, Some(src));
                 b.positions = gather(&b.positions, Some(src));

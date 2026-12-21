@@ -29,13 +29,13 @@ def take(p, n):
 
 
 def imgs(uri, **plan):
-    return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=32, shuffle=fb.Shuffle.NONE, **plan), fb.Image()).transform(fb.Resize(110), fb.CenterCrop(96)).to_torch("cuda:0"), 6)
+    return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=32, shuffle=fb.Shuffle.NONE, **plan), fb.Image(), fb.Fields("label")).transform(fb.Resize(110), fb.CenterCrop(96)).to_torch("cuda:0"), 6)
 
 
 ref, got = imgs(b), imgs(out, where="dataset == 'nette'")
 assert all(torch.equal(x["image"], y["image"]) and torch.equal(x["label"], y["label"]) for x, y in zip(ref, got))
 print("where dataset == 'nette': == Imagenette alone (pixels, labels)")
-p = (fb.Pipeline(fb.Plan(fb.Dataset(out), global_batch_size=64, weights=fb.Mixture("dataset", proportion={"in": 0.25, "nette": 0.75})), fb.Image()).transform(fb.RandomResizedCrop(96), fb.HFlip()).to_torch("cuda:0"))
+p = (fb.Pipeline(fb.Plan(fb.Dataset(out), global_batch_size=64, weights=fb.Mixture("dataset", proportion={"in": 0.25, "nette": 0.75})), fb.Image(), fb.Fields("label")).transform(fb.RandomResizedCrop(96), fb.HFlip()).to_torch("cuda:0"))
 v = p.plan.view(steps=60, columns=("dataset",))
 share = np.mean(v.samples["dataset"] == attrs.names["dataset"].index("nette"))
 print(f"Mixture 25/75: nette share {share:.3f} over {len(v.samples['dataset'])} samples")

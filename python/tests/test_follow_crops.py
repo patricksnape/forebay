@@ -34,7 +34,7 @@ def ds(tmp_path_factory):
         m = np.zeros((S, S), np.uint8)
         m[y0 : y0 + 24, x0 : x0 + 24] = 7
         Image.fromarray(img).save(d / f"{i}.png")
-        Image.fromarray(np.repeat(m[..., None], 3, 2)).save(d / f"{i}_m.png")
+        Image.fromarray(m).save(d / f"{i}_m.png")
         (d / f"{i}.mask").write_bytes(m.tobytes())
         # (pixel-index corners of the square, and the square as a continuous xyxy box)
         pts = np.array([[x0, y0], [x0 + 23, y0], [x0, y0 + 23], [x0 + 23, y0 + 23]], np.float32)
@@ -140,7 +140,7 @@ def test_a_mask_stored_at_another_size_is_refused(tmp_path):
     paths, masks = [], []
     for i in range(4):
         Image.fromarray(np.full((32, 32, 3), 9, np.uint8)).save(tmp_path / f"{i}.png")
-        Image.fromarray(np.zeros((16, 16, 3), np.uint8)).save(tmp_path / f"{i}_m.png")
+        Image.fromarray(np.zeros((16, 16), np.uint8)).save(tmp_path / f"{i}_m.png")
         paths.append(str(tmp_path / f"{i}.png"))
         masks.append(str(tmp_path / f"{i}_m.png"))
     root = str(tmp_path / "ds")

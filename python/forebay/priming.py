@@ -2525,10 +2525,7 @@ def primed_pipeline(
             (m.column, DType.UINT8, list(lane[m.column]["tensor"]), False, Decompress.CPU)
             for m in ims
         )
-        fields = p2._fields + (("label",) if "label" not in p2._fields and _has_label(src) else ())
-        return replace(
-            p2, _image=None, _more_images=(), _tensors=p2._tensors + tensors, _fields=fields
-        )
+        return replace(p2, _image=None, _more_images=(), _tensors=p2._tensors + tensors)
     if p2._image is not None and p2._image.column in lane:
         p2 = replace(p2, _image=replace(p2._image, **lane[p2._image.column]))
     p2 = replace(
@@ -2569,12 +2566,3 @@ def _for_measuring(p: "Pipeline") -> "Pipeline":
     except RuntimeError:
         return p.to_torch("cuda:0")
     return p
-
-
-def _has_label(ds: "Dataset") -> bool:
-    from forebay import attributes
-
-    try:
-        return "label" in attributes(ds)
-    except Exception:  # noqa: BLE001
-        return False

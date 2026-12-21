@@ -27,4 +27,5 @@ def pipeline(
     return forebay.Pipeline(
         forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed),
         forebay.Image(),
+        forebay.Fields("label"),
     ).transform(forebay.Resize((32, 32)), *flip, forebay.Normalize(MEAN, STD))

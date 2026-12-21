@@ -80,11 +80,11 @@ def _check(b: dict[str, Any], countries: list[Any]) -> None:
         u = _user(r)
         assert bool(b[is_null_of("user_id")][i]) == (u is None)
         # Exact: past float64's 2**53.
-        assert int(b["user_id"][i]) == (0 if u is None else u)
+        assert int(b["user_id"][i]) == (-1 if u is None else u)
         assert int(b["item_id"][i]) == 2**62 + r
         a = _age(r)
         assert bool(b[is_null_of("age")][i]) == (a is None) and int(b["age"][i]) == (
-            0 if a is None else a
+            -1 if a is None else a
         )
         s = _score(r)
         assert np.isnan(b["score"][i]) if s is None else b["score"][i] == s

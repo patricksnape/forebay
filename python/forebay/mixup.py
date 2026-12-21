@@ -482,7 +482,15 @@ class MixupStage:
 
         Returns:
             A new batch with the mixed images and the soft targets.
-        """
+
+        Raises:
+            ValueError: The batch has no label column."""
+        if self.mx.label not in batch:
+            raise ValueError(
+                f"forebay.Mixup: the batch has no {self.mx.label!r} to make targets from; read the "
+                f"classes with forebay.Fields({self.mx.label!r}) in the Pipeline, or name their "
+                "key with Mixup(label=)"
+            )
         out = dict(batch)
         x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, batch_draws(batch))
         out[self.mx.column], out[self.mx.key] = x, t

@@ -518,7 +518,7 @@ def test_cpu_pipeline_runs_the_stages(root):
     """A CPU pipeline (no to_*(): NumPy) runs augment / geometric / mixup natively; the batch equals
     the reference ops applied to the plain uint8 batch."""
     base = fb.Pipeline(
-        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image()
+        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image(), fb.Fields("label")
     ).transform(fb.RandomResizedCrop(48), fb.HFlip())
     x = _first(base)
     b = _first(base.transform(*_PIPE_OPS))

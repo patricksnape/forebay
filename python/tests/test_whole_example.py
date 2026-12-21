@@ -105,7 +105,7 @@ def _image_pipe(
         rank=rank,
         last=last,
     )
-    p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid", "hist")).transform(
+    p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label", "uid", "hist")).transform(
         forebay.RandomResizedCrop(8), forebay.HFlip()
     )
     return p.to_numpy(tuning=tuning) if device == "cpu" else p.to_torch("cuda:0", tuning=tuning)
@@ -232,9 +232,9 @@ def test_images_and_tensors_replace_an_example_in_every_lane(
     }
     writer.write(str(tmp_path / "ds"), schema, [rows])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=6, seed=4)
-    p = forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("t", pad=2)).transform(
-        forebay.Resize((8, 8))
-    )
+    p = forebay.Pipeline(
+        plan, forebay.Image(), forebay.Tensor("t", pad=2), forebay.Fields("label")
+    ).transform(forebay.Resize((8, 8)))
     pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
     failures = 0
     for _, b in _epoch(pipe):
@@ -348,7 +348,7 @@ def test_a_dropped_pipeline_with_work_in_flight_exits(images: str) -> None:
     r = _subprocess(f"""
         import forebay
         plan = forebay.Plan(forebay.Dataset({images!r}), global_batch_size=6, seed=4)
-        pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid")).transform(forebay.Resize((8, 8)))
+        pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label", "uid")).transform(forebay.Resize((8, 8)))
                 .to_numpy())
         gen = pipe.steps()
         next(gen)
@@ -465,7 +465,7 @@ def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
         units=forebay.Clips(frames=4, group="track", crop="box"),
     )
     pipe = (
-        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid", "hist"))
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label", "uid", "hist"))
         .transform(forebay.Resize((8, 8)))
         .to_numpy()
     )
@@ -485,7 +485,7 @@ def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
             for f in range(4):
                 assert (b["image"][c, f] == 10 * rows[c, f]).all()
         np.testing.assert_array_equal(np.asarray(b["uid"]), 2**53 + rows)
-        np.testing.assert_array_equal(np.asarray(b["label"]), rows[:, 0] % 3)
+        np.testing.assert_array_equal(np.asarray(b["label"]), rows % 3)
         _check_lists(b, rows)
         # (one position, epoch and draw key per clip: a replaced clip repeats its substitute's)
         assert b["position"].shape == b["draw"].shape == b["epoch"].shape == (3,)
@@ -561,7 +561,7 @@ def _video_steps(
     plan = forebay.Plan(
         forebay.Dataset(ds), global_batch_size=3, seed=3, units=forebay.Clips(frames=2)
     )
-    fields = forebay.Fields("uid", "hist")
+    fields = forebay.Fields("label", "uid", "hist")
     p = (
         forebay.Pipeline(
             plan, forebay.Video(name="media"), forebay.Video("side", name="side"), fields

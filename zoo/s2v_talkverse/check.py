@@ -106,7 +106,7 @@ for _, (_, b) in zip(range(N), it):
         ref_img.append(float(((d["input_image"].reshape(fv[0].shape) - fv[0]).abs() * 255).mean()))
         if pix_mean[-1] > 4:
             print(f"  row {row}: forebay max {float(fv.max()):.3f}, TalkVerse max {float(tv.max()):.3f}, failures "
-                  f"{b['failures']}, skipped {b['skipped']}, replaced {b['replaced']}, short {b['short']}")
+                  f"{b['failures']}, replaced {b['replaced']}, short {b['short']}")
             per = diff.mean(dim=(1, 2, 3))
             print(f"  row {row} start {f0}: mean {pix_mean[-1]:.1f} levels; worst frames "
                   f"{per.topk(3).indices.tolist()} ({per.topk(3).values.round().tolist()}), first {per[:3].tolist()}")

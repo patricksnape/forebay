@@ -174,7 +174,7 @@ def _forebay_pipeline(a: argparse.Namespace, world_size: int, rank: int):
     import forebay
 
     return (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0,
-                                          world_size=world_size, rank=rank), forebay.Image(jpeg=forebay.Jpeg(a.jpeg))).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
+                                          world_size=world_size, rank=rank), forebay.Image(jpeg=forebay.Jpeg(a.jpeg)), forebay.Fields("label")).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
                                                        forebay.HFlip()))
 
 
@@ -378,7 +378,7 @@ def check(a: argparse.Namespace) -> int:
     plan = forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0)
 
     def view(n, r, steps):
-        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image()).transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image(), forebay.Fields("label")).transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         sm = p.plan.view(steps=steps).samples
         return [sm["row"][sm["step"] == s].tolist() for s in range(steps)]
 
@@ -391,7 +391,7 @@ def check(a: argparse.Namespace) -> int:
         ok &= same
 
     def rows(n, r, k, state=None):
-        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image()).transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
+        p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image(), forebay.Fields("label")).transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
         if state is not None:
             p.load_state_dict(state)
         it = iter(p)

@@ -33,7 +33,7 @@ import forebay
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 indexed = forebay.index.files("data/ds", "data/images/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)  # nothing copied
 plan = forebay.Plan(indexed.dataset, global_batch_size=256, seed=0)       # every step's samples, from the seed
-pipe = (forebay.Pipeline(plan, forebay.Image())                         # a source: decode; nothing else
+pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))  # sources: decode an image, read a column
         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # torchvision's transforms, in order
                    forebay.Normalize(MEAN, STD))
         .to_torch("cuda:0"))

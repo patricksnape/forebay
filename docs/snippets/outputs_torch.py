@@ -4,7 +4,7 @@ import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=16, seed=0)
 pipe = (
-    forebay.Pipeline(plan, forebay.Image())
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.RandomResizedCrop(128), forebay.HFlip(), forebay.Normalize()
     )

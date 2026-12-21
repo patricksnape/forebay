@@ -56,7 +56,8 @@ class Output:
         slicing: How a sample is cut from it.
         dtype: Its element type, where the pipeline fixes it (`None`: the dataset's or the stage's).
         place: Where it lives.
-        null_mask: The key of its null mask, for values with nulls (0 at each null).
+        null_mask: The key of its null mask, for values with nulls.
+        null_value: The value at each null (`Fields(missing=)`; False for bools).
         mask_of: For a null mask, the key whose nulls it marks.
         of: For `OFFSETS`, the output whose samples the offsets index; for `LONGEST`, the `OFFSETS`
             output.
@@ -68,6 +69,7 @@ class Output:
     dtype: DType | None = None
     place: Place = Place.HOST
     null_mask: str | None = None
+    null_value: int = 0
     mask_of: str | None = None
     of: str | None = None
     span: int | None = None
@@ -182,8 +184,8 @@ def validate(outputs: Mapping[str, Output], batch: Mapping[str, Any]) -> list[st
                     rows = np.diff(_host(batch[o.offsets or ""]).astype(np.int64))
                     if rows[m].any():
                         bad.append(f"{k}: rows at a null")
-                elif _host(v)[m].any():
-                    bad.append(f"{k}: a value other than 0 at a null")
+                elif (_host(v)[m] != o.null_value).any():
+                    bad.append(f"{k}: a value other than {o.null_value} at a null")
     for k, o in outputs.items():
         if o.slicing is Slicing.LONGEST and o.of is not None and k in batch and o.of in batch:
             longest = int(np.diff(_host(batch[o.of]).astype(np.int64)).max(initial=0))

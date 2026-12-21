@@ -248,7 +248,9 @@ reads it over the same plan. Each source decodes its own column, and the batch h
 or an image and its mask. A second image's keys are its name, by default its column (`other`), and its crop box
 (`other_crop`, `forebay.keys.meta_of("other", forebay.keys.ImageKey.CROP)`); `forebay.Image("other", name="b")`
 delivers `b` and `b_crop`. A mask is an image with a role: `forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`
-follows the image's crops and flips, resized by nearest neighbour.
+follows the image's crops and flips, resized by nearest neighbour. It is delivered as `(B, 1, H, W)` with the values its
+files store: the indices of a palette PNG (the format of Pascal VOC's masks), or the 8- or 16-bit samples of a grey
+PNG or TIFF. Masks that store classes as colours need `pixels=forebay.Pixels()`, which delivers `(B, 3, H, W)`.
 
 ```python
 --8<-- "snippets/images_pairs.py"

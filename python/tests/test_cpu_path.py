@@ -47,7 +47,9 @@ def root(tmp_path_factory):
 
 def _pipe(root, batch=8, ops=(fb.RandomResizedCrop(48), fb.HFlip()), **kw):
     return fb.Pipeline(
-        fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=3), fb.Image(**kw)
+        fb.Plan(fb.Dataset(root), global_batch_size=batch, seed=3),
+        fb.Image(**kw),
+        fb.Fields("label"),
     ).transform(*ops)
 
 
@@ -81,7 +83,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image()).transform(fb.RandomResizedCrop(48), fb.HFlip())
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image(), fb.Fields("label")).transform(fb.RandomResizedCrop(48), fb.HFlip())
         it = iter(p)
         _, b = next(it)
         x = b["image"]
@@ -232,7 +234,7 @@ def test_cuda_device_without_gpu_raises(root):
     out = _run(
         f"""
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image()).transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image(), fb.Fields("label")).transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
         try:
             next(iter(p))
         except RuntimeError as e:
@@ -279,7 +281,8 @@ def test_cpu_normalize_map(tmp_path):
         plan = fb.Plan(fb.Dataset("data/ds"), global_batch_size=64, seed=0)
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255
-        pipe = (fb.Pipeline(plan, fb.Image()).transform(fb.RandomResizedCrop(224), fb.HFlip())
+        pipe = (fb.Pipeline(plan, fb.Image(), fb.Fields("label"))
+                .transform(fb.RandomResizedCrop(224), fb.HFlip())
                 .map(lambda b: {{**b, "image": (b["image"] - mean) / std}})
                 .to_numpy())
         for step, batch in pipe:
@@ -410,7 +413,7 @@ def _sized(sized, mode, batch=8, **kw):
     plan = fb.Plan(
         fb.Dataset(sized), global_batch_size=batch, seed=4, window=window, batching=batching
     )
-    return fb.Pipeline(plan, fb.Image(**kw)).transform(*ops)
+    return fb.Pipeline(plan, fb.Image(**kw), fb.Fields("label")).transform(*ops)
 
 
 _BUCKETS = [(32, 64), (48, 48), (64, 32)]

@@ -31,7 +31,7 @@ plan = forebay.Plan(
     rank=rank,
 )
 pipe = (
-    forebay.Pipeline(plan, forebay.Image())
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.RandomResizedCrop(224),
         forebay.HFlip(),

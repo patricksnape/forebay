@@ -57,8 +57,8 @@ def _expected() -> dict[str, np.ndarray]:
     }
     # uint32 widens to int64.
     out["u32"] = np.asarray([r["u32"] for r in rows], np.int64)
-    # 0 at a null.
-    out["maybe"] = np.asarray([0 if r["maybe"] is None else r["maybe"] for r in rows], np.int64)
+    # -1 at a null.
+    out["maybe"] = np.asarray([-1 if r["maybe"] is None else r["maybe"] for r in rows], np.int64)
     out["maybe_is_null"] = np.asarray([r["maybe"] is None for r in rows])
     return out
 
@@ -468,11 +468,11 @@ def _check_nullable(b: dict, ids: list[int | None]) -> None:
     from forebay.keys import is_null_of
 
     null = [v is None for v in ids]
-    assert b["id_"].dtype == np.int64 and b["id_"].tolist() == [0 if v is None else v for v in ids]
+    assert b["id_"].dtype == np.int64 and b["id_"].tolist() == [-1 if v is None else v for v in ids]
     assert b[is_null_of("id_")].dtype == np.bool_ and b[is_null_of("id_")].tolist() == null
     assert b["flag"].dtype == np.bool_ and b[is_null_of("flag")].tolist() == null
     assert b["small"].dtype == np.int32 and b["small"].tolist() == [
-        0 if v is None else 7 for v in ids
+        -1 if v is None else 7 for v in ids
     ]
 
 
@@ -520,7 +520,9 @@ def test_a_nullable_id_category_codes_a_null_as_minus_one(tmp_path: Path) -> Non
     assert a.kinds["camera_id"] is forebay.options.AttrKind.CATEGORY
     assert a.names["camera_id"] == [2**53, 2**53 + 1] and a["camera_id"].tolist() == [1, -1, 0]
     b = _deliver(d, ("camera_id",))
-    assert b["camera_id"].tolist() == [2**53 + 1, 0, 2**53] and b["camera_id_is_null"].tolist() == [
+    assert b["camera_id"].tolist() == [2**53 + 1, -1, 2**53] and b[
+        "camera_id_is_null"
+    ].tolist() == [
         False,
         True,
         False,
@@ -544,7 +546,7 @@ def test_index_table_keeps_nullable_integers(tmp_path: Path) -> None:
     keys = ("id_", "id__is_null", "flag", "flag_is_null", "small", "small_is_null")
     got = _deliver(forebay.Dataset(str(tmp_path / "pd")))
     assert {k: got[k].tolist() for k in keys} == {k: b[k].tolist() for k in keys}
-    assert b["id_"].tolist() == [2**53, 2**53 + 1, 0] and b["id__is_null"].tolist() == [
+    assert b["id_"].tolist() == [2**53, 2**53 + 1, -1] and b["id__is_null"].tolist() == [
         False,
         False,
         True,
@@ -557,7 +559,7 @@ def test_index_table_keeps_nullable_integers(tmp_path: Path) -> None:
     # Narrowed to int32 on disk, delivered as int64: index.table's ints.
     assert b["small"].tolist() == [
         7,
-        0,
+        -1,
         7,
     ]
 
@@ -568,12 +570,12 @@ def test_a_column_of_only_nulls_and_an_empty_one(tmp_path: Path) -> None:
     with writer.Writer(str(tmp_path / "w"), {"t": writer.Blob(), "id_": np.int64}) as w:
         w.write({"t": [b"x"] * 2, "id_": [None, None]})
     b = _deliver(forebay.Dataset(str(tmp_path / "w")), ("id_",))
-    assert b["id_"].tolist() == [0, 0] and b["id__is_null"].tolist() == [True, True]
+    assert b["id_"].tolist() == [-1, -1] and b["id__is_null"].tolist() == [True, True]
     d = _indexed(
         tmp_path, {"id_": np.ma.MaskedArray([2**53 + 1, 0, 2**53], mask=[False, True, False])}
     )
     b = _deliver(d, ("id_",))
-    assert b["id_"].tolist() == [2**53 + 1, 0, 2**53] and b["id__is_null"].tolist() == [
+    assert b["id_"].tolist() == [2**53 + 1, -1, 2**53] and b["id__is_null"].tolist() == [
         False,
         True,
         False,
@@ -612,7 +614,7 @@ def test_nullable_integers_survive_union_and_priming(tmp_path: Path) -> None:
     )
     ids = [*_IDS, None, 2**60 + 1]
     b = _deliver(forebay.Dataset(out))
-    assert b["id_"].tolist() == [0 if v is None else v for v in ids]
+    assert b["id_"].tolist() == [-1 if v is None else v for v in ids]
     assert b["id__is_null"].tolist() == [v is None for v in ids]
     assert b["small"].dtype == np.int32 and b["small_is_null"].tolist() == [
         False,
@@ -623,7 +625,7 @@ def test_nullable_integers_survive_union_and_priming(tmp_path: Path) -> None:
     ]
     forebay.prime(forebay.Dataset(out), str(tmp_path / "p"))
     b = _deliver(forebay.Dataset(str(tmp_path / "p")))
-    assert b["id_"].tolist() == [0 if v is None else v for v in ids]
+    assert b["id_"].tolist() == [-1 if v is None else v for v in ids]
     assert b["id__is_null"].tolist() == [v is None for v in ids]
 
 

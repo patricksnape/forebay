@@ -271,7 +271,7 @@ def image_pipe(
     ds: forebay.Dataset, last: str, tuning: forebay.Tuning | None = None, device: str | None = None
 ) -> forebay.Pipeline:
     plan = forebay.Plan(ds, global_batch_size=5, seed=9, last=LASTS[last])
-    p = forebay.Pipeline(plan, forebay.Image()).transform(
+    p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(
         forebay.RandomResizedCrop(16), forebay.HFlip()
     )
     return p.to_torch(device, tuning=tuning) if device else p.to_numpy(tuning=tuning)
@@ -358,9 +358,9 @@ GOLDEN: dict[str, str] = {
     "tensor-fbzc-global-wrap": "cbe684d0b023b5ea",
     "tensor-fbzc-global-drop": "9ed143963ea4d62d",
     "tensor-fbzc-global-partial": "76ed9f9ae91ec172",
-    "fields-wrap": "2b009b10b1c12d20",
-    "fields-drop": "2efb6bc3a9623d6b",
-    "fields-partial": "479a83920900ce98",
+    "fields-wrap": "8b03a6b24451ec02",
+    "fields-drop": "c573985e93a33ef2",
+    "fields-partial": "76c602e13d7446a5",
     "image-wrap": "daf024a0a32970e3",
     "image-drop": "c1f86e66595654e1",
     "image-partial": "1f2719270f41d92d",
@@ -537,7 +537,7 @@ def test_batches_match_their_declared_outputs(data: Data, case: str) -> None:
         broken = dict(b)
         broken["id_"] = np.where(b["id__is_null"], 7, b["id_"])
         if b["id__is_null"].any():
-            assert validate(outputs, broken) == ["id_: a value other than 0 at a null"]
+            assert validate(outputs, broken) == ["id_: a value other than -1 at a null"]
 
 
 @gpu

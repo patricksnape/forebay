@@ -26,4 +26,5 @@ def pipeline(data: str, batch: int = 64, seed: int = 0) -> forebay.Pipeline:
     return forebay.Pipeline(
         plan,
         forebay.Image(pixels=forebay.Pixels(channels=1)),
+        forebay.Fields("label"),
     ).transform(forebay.Normalize(MEAN, STD))

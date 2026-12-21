@@ -60,7 +60,10 @@ def _pipe(
         forebay.Dataset(ds), global_batch_size=batch, seed=3, world_size=world, rank=rank, last=last
     )
     p = forebay.Pipeline(
-        plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))
+        plan,
+        forebay.Image(),
+        forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,)),
+        forebay.Fields("label"),
     ).transform(forebay.Resize((12, 12)))
     return (
         p.to_numpy(on_failure=on_failure)

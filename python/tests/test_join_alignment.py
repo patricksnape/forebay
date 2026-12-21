@@ -64,7 +64,10 @@ def _joined(ds: str, order: list[int], prefetch: int | None = None) -> forebay.P
     )
     return (
         forebay.Pipeline(
-            plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))
+            plan,
+            forebay.Image(),
+            forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,)),
+            forebay.Fields("label"),
         )
         .transform(forebay.Resize((12, 12)))
         .to_numpy(tuning=tuning)
@@ -258,7 +261,10 @@ def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str)
         units=forebay.Clips(frames=2),
     )
     pipe = forebay.Pipeline(
-        plan, forebay.Video(name="media"), forebay.Video("side", name="side")
+        plan,
+        forebay.Video(name="media"),
+        forebay.Video("side", name="side"),
+        forebay.Fields("label"),
     ).to_numpy()
     steps = list(pipe.epoch(0))
     assert [s for s, _ in steps] == [0, 1]

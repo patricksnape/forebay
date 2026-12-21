@@ -94,7 +94,7 @@ plan = forebay.Plan(forebay.Dataset("ds"), global_batch_size=GLOBAL_BATCH, seed=
 
 ```python
 pipe = (
-    forebay.Pipeline(plan, forebay.Image())    # decode, on native threads
+    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))  # decode, and read a column
     .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # in the decoder
                forebay.ColorJitter(0.4, 0.4, 0.4), forebay.Normalize(MEAN, STD))  # one fused GPU pass
     .to_torch("cuda:0")

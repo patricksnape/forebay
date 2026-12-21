@@ -90,7 +90,7 @@ def pipeline(dataset: str, train: bool) -> forebay.Pipeline:
             forebay.Normalize(*STATS),
         )
     return (
-        forebay.Pipeline(plan, forebay.Image())
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
         .transform(*ops)
         .to_torch(targs.device)
     )

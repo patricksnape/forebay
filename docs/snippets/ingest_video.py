@@ -12,6 +12,7 @@ pipe = (
             units=forebay.Clips(frames=8),
         ),
         forebay.Video(),
+        forebay.Fields("label"),
     )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
@@ -46,6 +47,7 @@ pipe = (
             units=forebay.Clips(frames=8, column="video"),
         ),
         forebay.Video("video"),
+        forebay.Fields("label"),
     )
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")

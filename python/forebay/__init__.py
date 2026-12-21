@@ -517,17 +517,20 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
     Values are per unit under Intervals / TimeWindows.
     A dataset's own number and bool column keeps the dtype it was written with; a category is its
     int64 codes; an annotation's number is float64. int8, uint32 and uint64, which not every array
-    library carries, widen to int16 and int64. An integer or bool column with nulls is its values, 0
-    at each null, plus a bool field `forebay.keys.is_null_of(name)`, True at each null.
+    library carries, widen to int16 and int64. An integer column with nulls is its values, with the
+    field's `missing=` at each null (False for a bool column), plus a bool field
+    `forebay.keys.is_null_of(name)`, True at each null. A category's missing values are `missing=`.
 
     Raises:
-        ValueError: A field is unknown, a tags attribute, or a uint64 column with values past
-            int64."""
+        ValueError: A field is unknown, a tags attribute, a uint64 column with values past int64, or
+            its dtype cannot hold `missing=` where a value is missing."""
+    from forebay._units import filled
     from forebay.keys import is_null_of
 
     attrs = pipe._unit_attributes() or pipe._attributes()
     out: dict[str, NDArray] = {}
     lists = _list_fields(pipe)
+    missing = dict(pipe._missing)
     for n in pipe._fields:
         if n in lists:
             continue
@@ -558,9 +561,12 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
             raise ValueError(
                 f"fields: {n!r} is uint64 with values past int64, which a batch cannot carry"
             )
-        out[n] = np.ascontiguousarray(
-            v if null is None else np.where(null, 0, v).astype(v.dtype), dt
-        )
+        out[n] = np.ascontiguousarray(v, dt)
+        fill = missing.get(n, -1)
+        if null is not None:
+            out[n] = filled(n, out[n], null, fill)
+        elif kind is _options.AttrKind.CATEGORY and n not in attrs.stored and fill != -1:
+            out[n] = filled(n, out[n], out[n] < 0, fill)
         if null is not None:
             out[is_null_of(n)] = np.ascontiguousarray(null, bool)
     return out
@@ -979,8 +985,12 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
     return int(t["frame_kb"][0]) if "frame_kb" in t else 64
 
 
-def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
-    """The channels the first image of `column` stores, from its header (`Pixels(channels=None)`).
+def _stored_pixels(
+    source: Dataset | Pack | None, column: str, values: bool = False
+) -> tuple[int, bool, DType]:
+    """The channels, whether the last is alpha, and the dtype the first image of `column` stores.
+
+    From its header. `values`: read as a mask, whose palette image stores one channel.
 
     Raises:
         ValueError: There is no manifest to read the image from, or its header is not one forebay
@@ -1000,7 +1010,8 @@ def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
     objs = _objects_at(objs, meta["dataset_uri"], source._root)
     obj, off, ln = (int(np.asarray(rows[f"{column}_{k}"])[0]) for k in ("object", "offset", "len"))
     data = _read(_obj_uri(source._root, objs[obj]), off, ln, getattr(source, "endpoint", None))
-    return int(_forebay.image_info(data)[2])
+    _, _, channels, alpha, depth = _forebay.image_info(data, values)
+    return channels, alpha, next(d for d, w in _PIXEL_DTYPES.items() if w == depth)
 
 
 def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
@@ -2000,12 +2011,6 @@ class Pixels:
         """Whether this is the default layout, 8-bit RGB."""
         return self.channels == 3 and self.dtype is DType.UINT8
 
-    def _wire(self, channels: int) -> tuple[int, str] | None:
-        """The engine's wire form, with `channels` resolved: None for 8-bit RGB."""
-        if channels == 3 and self.dtype is DType.UINT8:
-            return None
-        return channels, _PIXEL_DTYPES[self.dtype]
-
 
 _PIXEL_DTYPES = {DType.UINT8: "u8", DType.UINT16: "u16", DType.FLOAT32: "f32"}
 
@@ -2038,7 +2043,10 @@ class _Image:
     sized_by: str = ""
     #: CenterCrop alone: the centre of the stored size (crop_resize filled in at build).
     stored_crop: bool = False
-    pixels: Pixels = Pixels()
+    #: None: a mask's one channel, in the type its images store.
+    pixels: Pixels | None = Pixels()
+    #: Samples are values (`Role.MASK`): never scaled, and a palette image gives its indices.
+    mask: bool = False
     jpeg2000: Jpeg2000 = Jpeg2000.CPU
     tiff: Tiff = Tiff.CPU
     #: Clips of one frame that are samples of `Rows(crop=)`: delivered as images `[B, 3, H, W]`.
@@ -2249,6 +2257,8 @@ class Pipeline:
     #: The .map stages (batch -> batch): fn, Augment, Geometric, Text, ...
     _maps: tuple[Callable[[Batch], Batch], ...] = ()
     _fields: tuple[str, ...] = ()
+    #: What a missing value of each field is delivered as (`Fields(missing=)`), where not -1.
+    _missing: tuple[tuple[str, int], ...] = ()
     _map_overlap: bool = True
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
@@ -2350,6 +2360,7 @@ class Pipeline:
         pixels: Pixels | None = None,
         jpeg2000: Jpeg2000 = Jpeg2000.CPU,
         tiff: Tiff = Tiff.CPU,
+        mask: bool = False,
     ) -> Pipeline:
         """Read a column of images (`forebay.Image`, bound by `forebay._bind`)."""
         resize_on = ResizeOn.of(resize_on, "Image(resize_on=)")
@@ -2372,19 +2383,24 @@ class Pipeline:
             if not isinstance(clips, FrameClips):
                 raise TypeError(f"Image(clips=): expected FrameClips (got {type(clips).__name__})")
             clips = clips.windowed()
-        pixels = Pixels() if pixels is None else pixels
-        if not isinstance(pixels, Pixels):
+        if pixels is None and not mask:
+            pixels = Pixels()
+        if not isinstance(pixels, (Pixels, type(None))):
             raise TypeError(
                 f"Image(pixels=): expected forebay.Pixels (got {type(pixels).__name__})"
             )
-        if not pixels.rgb8:
+        if pixels is None or not pixels.rgb8:
+            read = "role=forebay.Role.MASK" if pixels is None else f"pixels={pixels!r}"
             for bad, why in (
                 (jpeg is not Jpeg.CPU, f"jpeg={jpeg!r}"),
                 (format is not ImageFormat.AUTO, "FBZC"),
                 (clips is not None, "clips"),
             ):
                 if bad:
-                    raise ValueError(f"Image(pixels={pixels!r}): {why} decodes 8-bit RGB only")
+                    raise ValueError(
+                        f"Image({read}): {why} decodes 8-bit RGB only"
+                        + ("; read it with pixels=forebay.Pixels()" if pixels is None else "")
+                    )
         bk = None if buckets is None else tuple((int(h), int(w)) for h, w in buckets)
         # No transform yet: the stored size (None, resolved at build), or the largest bucket.
         size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
@@ -2408,6 +2424,7 @@ class Pipeline:
             Interpolation.BILINEAR,
             float(jpeg_share),
             pixels=pixels,
+            mask=mask,
             jpeg2000=jpeg2000,
             tiff=tiff,
         )
@@ -2714,24 +2731,42 @@ class Pipeline:
                 f"transform: Normalize: {what} differ in their pixels; normalise them separately"
             )
         px = specs[0].pixels
+        assert px is not None
         channels = (
             px.channels
             if px.channels is not None
-            else _stored_channels(self.plan.dataset, specs[0].column)
+            else _stored_pixels(self.plan.dataset, specs[0].column)[0]
         )
         stage = PixelNormalize(
             cast("Normalize", rest[0]), tuple(m.column for m in specs), channels, px.dtype
         )
         return replace(self, _maps=self._maps + (stage,))
 
-    def _pixels_wire(self, im: _Image) -> tuple[int, str] | None:
-        """The image engine's sample layout on the wire (`channels=None`: from the first header)."""
+    def _pixels_wire(self, im: _Image) -> tuple[int, str, bool] | None:
+        """The image engine's sample layout on the wire (`channels=None`: from the first header).
+
+        Raises:
+            ValueError: A mask column's first image stores colours."""
+        if im.pixels is None:
+            # A mask: one channel, in the type its first image stores.
+            k = f"_mask_dtype:{im.column}"
+            if k not in self._state:
+                channels, alpha, stored = _stored_pixels(self.plan.dataset, im.column, True)
+                if channels - alpha != 1:
+                    raise ValueError(
+                        f"Image({im.column!r}, role=forebay.Role.MASK): the first image stores "
+                        f"{channels - alpha} colour channels, and a mask holds one value per "
+                        "pixel; read colours with pixels=forebay.Pixels() and map them to classes "
+                        "in a .map"
+                    )
+                self._state[k] = stored
+            return 1, _PIXEL_DTYPES[self._state[k]], True
         if im.pixels.rgb8:
             return None
-        channels = im.pixels.channels
-        if channels is None:
-            channels = _stored_channels(self.plan.dataset, im.column)
-        return im.pixels._wire(channels)
+        n = im.pixels.channels
+        if n is None:
+            n = _stored_pixels(self.plan.dataset, im.column, im.mask)[0]
+        return n, _PIXEL_DTYPES[im.pixels.dtype], im.mask
 
     def _resolved(self, im: _Image) -> _Image:
         """Return `im` with its stored size filled in.
@@ -2844,14 +2879,8 @@ class Pipeline:
 
         Raises:
             ValueError: A column, field or stage output has the name of a key forebay writes."""
-        from forebay.keys import ImageKey
-
         owned = self._reserved()
-        # The image and video lanes' label is the label column: .fields("label") names the same.
-        same = {ImageKey.LABEL.value} if self._patches is None else set()
         for key, what in self._named():
-            if key in same and what == ".fields(...) name":
-                continue
             if key in owned:
                 raise ValueError(
                     f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's "
@@ -3636,11 +3665,13 @@ class Pipeline:
         overrides: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}
         return replace(self, _tuning=tuning, **overrides)
 
-    def _add_fields(self, *names: str) -> Pipeline:
+    def _add_fields(self, *names: str, missing: int = -1) -> Pipeline:
         """Deliver dataset columns (`forebay.Fields`)."""
         from forebay.python_stage import FieldsOf, _Python
 
         p = replace(self, _fields=self._fields + tuple(names))
+        if missing != -1:
+            p = replace(p, _missing=self._missing + tuple((n, missing) for n in names))
         if names and not p._has_lane() and p._python is None:
             p = replace(p, _python=_Python(FieldsOf(), ()))
         return p
@@ -3651,7 +3682,14 @@ class Pipeline:
         `forebay.attributes` of the plan's dataset; for a grid, its dataset of windows."""
         from forebay.annotations import attributes
 
-        return attributes(self.plan.dataset)
+        src = self.plan.dataset
+        if isinstance(src, Dataset) and src.kind is SourceKind.FOLDER:
+            # Listed once per pipeline.
+            if "_folder" not in self._state:
+                self._state["_folder"] = attributes(src)
+            listed: Attributes = self._state["_folder"]
+            return listed
+        return attributes(src)
 
     def _unit_attributes(self) -> UnitAttributes | None:
         """Return the attributes of each unit, when the plan samples annotated spans.
@@ -4011,7 +4049,7 @@ class Pipeline:
         native = [
             m
             for m in ([p._image] if p._image is not None else []) + list(p._more_images)
-            if m.column in ecols and not m.pixels.rgb8
+            if m.column in ecols and not m.mask and m.pixels is not None and not m.pixels.rgb8
         ]
         if native:
             return p._pixel_stages(native, rest, dtype)
@@ -5129,6 +5167,7 @@ class Pipeline:
             out[K.length_of(n)] = Output(sample, DType.INT64, Place.OUTPUT)
         if self._fields:
             values = _resolve_fields(self)
+            missing = dict(self._missing)
             for n in self._fields:
                 if n in lists:
                     continue
@@ -5139,6 +5178,7 @@ class Pipeline:
                     DType(values[n].dtype.name),
                     Place.OUTPUT,
                     null_mask=mask if nullable else None,
+                    null_value=missing.get(n, -1) if values[n].dtype.kind != "b" else 0,
                 )
                 if nullable:
                     out[mask] = Output(sample, DType.BOOL, Place.OUTPUT, mask_of=n)
@@ -6107,7 +6147,6 @@ class Pipeline:
             Meta.POSITION.value,
             Meta.EPOCH.value,
             Meta.DRAW.value,
-            ImageKey.LABEL.value,
             "_valid",
             _ZEROED,
         }
@@ -6587,7 +6626,7 @@ class Pipeline:
         lanes.append(lane)
 
         def of(got: Any) -> _Step:
-            step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = got
+            step, frames, audio, row_b, pos_b, start_b, meta, field_ts = got
             (
                 failures,
                 (replaced, zeroed),
@@ -6605,11 +6644,6 @@ class Pipeline:
             batch = {
                 VideoKey.VIDEO.value: lib.wrap(frames),
                 **({VideoKey.AUDIO.value: lib.wrap(audio)} if audio is not None else {}),
-                VideoKey.LABEL.value: (
-                    lib.wrap(label_t)
-                    if label_t is not None
-                    else lib.device(np.frombuffer(label_b, np.int64), "int64")
-                ),
                 Meta.ROW.value: rows,
                 Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                 Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
@@ -6897,7 +6931,9 @@ class Pipeline:
         `Tuning.image.gpu_pool_mb`, and each row's (width, height) from the dataset's attributes
         when it has them: the pool then evicts by next use, and plan_view models its hits (none
         without them)."""
-        if self.plan.window is None:
+        im = self._image
+        # (the pool holds 8-bit RGB: a mask is decoded every time)
+        if self.plan.window is None or (im is not None and im.mask and im.pixels != Pixels()):
             return {}
         mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None else 0
         if not mb:
@@ -8031,7 +8067,6 @@ class Pipeline:
             (
                 step,
                 images,
-                label_b,
                 pos_b,
                 (
                     row_b,
@@ -8042,14 +8077,12 @@ class Pipeline:
                     unit_b,
                     epoch_b,
                     valid,
-                    label_t,
                 ),
                 field_ts,
                 size_b,
                 (_, zeroed),
             ) = got
             img = lib.wrap(images)
-            labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
             positions: I64 = np.frombuffer(pos_b, np.int64)
             units = np.frombuffer(unit_b, np.int64)
@@ -8085,9 +8118,6 @@ class Pipeline:
                 **({x.blob: xt} if x is not None and extra is not None else {}),
                 ImageKey.CROP.value: crops,
                 im.column: img,
-                ImageKey.LABEL.value: lib.wrap(label_t)
-                if label_t is not None
-                else lib.device(labels, "int64"),
                 Meta.POSITION.value: positions,
                 Meta.ROW.value: rows,
                 **({ImageKey.UNIT.value: units} if im.clips else {}),

@@ -16,9 +16,22 @@ All notable changes to forebay are recorded here. The format follows
   sample lists that step's.
 - `to_torch(on_failure=forebay.OnFailure.ZERO)` sets each failed sample to zero in place, with `batch["valid"]` False,
   instead of replacing it: use it for evaluation.
+- `forebay.Fields("label", missing=-100)` sets what a missing integer or class is delivered as (default -1), for a loss
+  that ignores that class.
+- `forebay.attributes` of a folder of videos (`SourceKind.FOLDER`) has each video's `label`, its first sub-directory, and
+  `forebay.Fields("label")` delivers it.
 
 ### Changed
 
+- `batch["label"]` is delivered only when the pipeline reads it: add `forebay.Fields("label")` beside the image or video
+  source. It has the type `Fields` delivers (a float label keeps its fraction); the label
+  image and video batches always held was cast to int64, and was -1 for a dataset without one.
+- An image column read with `role=forebay.Role.MASK` is delivered as `(B, 1, H, W)` with the values its files store, in
+  their type. It was 8-bit RGB: a palette PNG gave its colours instead of its class indices, and a 16-bit PNG its high
+  bytes. Index masks with `[:, 0]` as before; for masks that store classes as colours, pass `pixels=forebay.Pixels()`.
+  `forebay.prime` stores a palette mask's indices.
+- A missing value of an integer column read by `forebay.Fields` is -1, not 0, which is often a class. A pipeline raises
+  if the column's type cannot hold it.
 - `to_torch(on_failure=forebay.OnFailure...)` replaces `failed_step=forebay.FailedStep...`, in every `to_*` method.
   `REPLACE` is `RAISE`, and `REPLACE_OR_ZERO` is `DELIVER`.
 - An image or video that cannot be read is replaced by another sample of its batch, as one that cannot be decoded always
@@ -33,7 +46,7 @@ All notable changes to forebay are recorded here. The format follows
 - `position` in `state_dict()`, `start_position=` of `batch_at`, and `start_step=` and `start_position=` of `item_at`: a step
   always starts at its planned position. A state saved by 0.1.0rc4 after a skipped sample resumes at its step's planned
   samples.
-- `forebay.arrays.Library.zero_slots`.
+- `forebay.arrays.Library.zero_slots`, `forebay.keys.ImageKey.LABEL` and `forebay.keys.VideoKey.LABEL`.
 
 ### Fixed
 
@@ -48,6 +61,7 @@ All notable changes to forebay are recorded here. The format follows
 - `forebay.index.table` refuses a column whose rows hold nested lists or 2-D arrays, such as boxes, which it stored
   corrupted.
 - Iterating or indexing a `Dataset` with a column of lists returns each row's list; it raised.
+- Reading some columns of a dataset's tables no longer fails when they are not its first columns.
 - An image, audio or box pipeline whose reads all fail raises with the reads' error, not `engine stopped`.
 
 ## [0.1.0rc4] - 2026-12-21

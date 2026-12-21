@@ -5,7 +5,7 @@
 //! Images become 8-bit RGB and resize by area averaging when shrinking (OpenCV's INTER_AREA; bilinear when growing). Masks keep
 //! what they store (gray, gray + alpha, RGB or RGBA; 8 or 16 bits per sample) and resize by nearest
 //! neighbour, so labels are never blended; they are written as PNG.
-use crate::image::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, png_size};
+use crate::image::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, native, png_size};
 use fast_image_resize as fir;
 use turbojpeg_sys as tj;
 use zune_core::bit_depth::BitDepth;
@@ -110,6 +110,17 @@ fn decode_mask(data: &[u8]) -> Result<Mask> {
     let err = |e: zune_png::error::PngDecodeErrors| Error::Png(format!("{e:?}"));
     if !crate::image::is_png(data) {
         return Err(Error::Png("masks are PNG".into()));
+    }
+    if native::png_small(data).is_some() {
+        // (a palette's indices, or grey levels unscaled, as the image lane reads a mask)
+        let (data, i) = native::decode_values(data)?;
+        return Ok(Mask {
+            data,
+            width: i.width,
+            height: i.height,
+            colorspace: ColorSpace::Luma,
+            depth: BitDepth::Eight,
+        });
     }
     let opts = DecoderOptions::default().set_byte_endian(zune_core::bit_depth::ByteEndian::BE);
     let mut d =

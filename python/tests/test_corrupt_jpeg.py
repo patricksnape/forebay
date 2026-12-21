@@ -84,7 +84,7 @@ _CHECK = """
     import json, numpy as np, forebay
     plan = forebay.Plan(forebay.Dataset({ds!r}), global_batch_size=8, seed=1)
     tuning = forebay.Tuning(loader=forebay.tuning.Loader(threads={threads}))
-    pipe = forebay.Pipeline(plan, forebay.Image(jpeg=forebay.Jpeg.{jpeg})).transform(forebay.RandomResizedCrop(16),
+    pipe = forebay.Pipeline(plan, forebay.Image(jpeg=forebay.Jpeg.{jpeg}), forebay.Fields("label")).transform(forebay.RandomResizedCrop(16),
                                                                        forebay.HFlip())
     pipe = pipe.to_numpy(tuning=tuning) if {device!r} == "cpu" else pipe.to_torch("cuda:0", tuning=tuning)
     host = lambda v: v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v)

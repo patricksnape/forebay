@@ -24,7 +24,7 @@ def check(name, pipe, steps=12, frames=1):
 
 
 for sh in (fb.Shuffle.GLOBAL, fb.Blocks(64, 16)):
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(f"{D}/in500/val/lance"), global_batch_size=64, shuffle=sh), fb.Image()).transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=4))))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(f"{D}/in500/val/lance"), global_batch_size=64, shuffle=sh), fb.Image(), fb.Fields("label")).transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=4))))
     check(f"ImageNet val {sh}", pipe, steps=40)
 
 from loadbench.loaders import tracking  # noqa: E402  (clip units of W7)
@@ -56,7 +56,7 @@ for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
 K = f"{D}/k400/lance/val320g05"
 for align in (fb.Align.RANDOM, fb.Align.KEYFRAME):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(K), global_batch_size=8, units=fb.Clips(frames=16, stride=4, align=align)),
-                        fb.Video()).transform(fb.Resize((224, 224)))
+                        fb.Video(), fb.Fields("label")).transform(fb.Resize((224, 224)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     view = pipe.plan.view(steps=12, resolve=True)
     rows, starts = [], []
@@ -81,9 +81,9 @@ for i, (_, b) in enumerate(other):
         break
 assert rows == view.samples["row"].tolist(), "audio shuffle override: rows differ"
 print(f"audio Plan.view(shuffle=fb.Runs(16)) matches a runs:16 pipeline ({len(rows)} clips); {view}")
-base = (fb.Pipeline(fb.Plan(fb.Dataset(K), global_batch_size=8, units=fb.Clips(frames=16, stride=4)), fb.Video()).transform(fb.Resize((224, 224))).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
+base = (fb.Pipeline(fb.Plan(fb.Dataset(K), global_batch_size=8, units=fb.Clips(frames=16, stride=4)), fb.Video(), fb.Fields("label")).transform(fb.Resize((224, 224))).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 other = (fb.Pipeline(fb.Plan(fb.Dataset(K), global_batch_size=8, shuffle=fb.Blocks(8, 4), units=fb.Clips(frames=16, stride=4)),
-                     fb.Video()).transform(fb.Resize((224, 224)))
+                     fb.Video(), fb.Fields("label")).transform(fb.Resize((224, 224)))
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 view = base.plan.view(steps=8, shuffle=fb.Blocks(8, 4))
 rows = []

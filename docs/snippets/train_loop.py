@@ -37,7 +37,7 @@ def train_pipe() -> forebay.Pipeline:
         forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0
     )
     return (
-        forebay.Pipeline(plan, forebay.Image())
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
         .transform(
             forebay.RandomResizedCrop(SIZE),
             forebay.HFlip(),
@@ -59,7 +59,7 @@ def eval_pipe() -> forebay.Pipeline:
         last=forebay.Last.PARTIAL,
     )
     return (
-        forebay.Pipeline(plan, forebay.Image())
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
         .transform(
             forebay.Resize(RESIZE),
             forebay.CenterCrop(SIZE),

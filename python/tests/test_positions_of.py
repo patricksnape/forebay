@@ -2,6 +2,8 @@
 positions), and the sample and batch there, before training reaches them: the same samples and
 random draws as the run."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -175,7 +177,8 @@ def test_a_failed_read_moves_no_other_sample(tmp_path):
                 break
     # The warning, and the pipeline afterwards, name the file and the reason.
     (failed, again) = pipe.failed_samples()
-    assert (failed.step, failed.row, failed.source, failed.path) == (0, 0, "image", paths[0])
+    assert (failed.step, failed.row, failed.source) == (0, 0, "image")
+    assert failed.path is not None and Path(failed.path) == Path(paths[0])
     assert (again.step, again.row) == (1, 0) and failed.stage is forebay.errors.Stage.READ
     assert paths[0] in str(warned[0].message) and failed.reason in str(warned[0].message)
     assert live[0]["row"][1:].tolist() == [1, 2, 3] and live[0]["row"][0] in (1, 2, 3)

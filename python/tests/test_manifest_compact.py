@@ -40,6 +40,7 @@ def test_the_engine_reads_compact_locations(tmp_path):
     pipe = forebay.Pipeline(
         forebay.Plan(out.dataset, global_batch_size=12, shuffle=forebay.Shuffle.NONE),
         forebay.Image(),
+        forebay.Fields("label"),
     )
     it = pipe.to_numpy().steps()
     _, b = next(it)

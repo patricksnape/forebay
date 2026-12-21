@@ -7,6 +7,7 @@ pub mod video_color;
 mod video_cpu;
 pub(crate) mod video_pool;
 mod video_source;
+pub use video_source::folder_labels;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -13,7 +13,7 @@ plan = forebay.Plan(
     units=forebay.Clips(frames=8, stride=2),
 )
 pipe = (
-    forebay.Pipeline(plan, forebay.Video())
+    forebay.Pipeline(plan, forebay.Video(), forebay.Fields("label"))
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )

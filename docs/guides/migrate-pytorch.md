@@ -348,7 +348,7 @@ names, as `ImageFolder` does:
 4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
 epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.17 std 1.11 labels [64, 64, 64, 64]
 epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.05 std 1.13 labels [64, 64, 64, 64]
-batch keys: ['crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
+batch keys: ['crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row']
 ```
 
 What corresponds to what:

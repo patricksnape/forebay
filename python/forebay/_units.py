@@ -20,6 +20,7 @@ from forebay.units import CentreCrop, Clips, RowAt, RowOffsets, Rows, ThreeCrop,
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pack, _UnitTable
+    from forebay._typing import NDArray
     from forebay.clips import ClipUnits
     from forebay.offsets import Offsets
 
@@ -263,8 +264,32 @@ def logical_order(
     return order, positions, g[order]
 
 
+def filled(name: str, values: NDArray, null: NDArray, missing: int) -> NDArray:
+    """`values` with `missing` where `null` is True; a bool column's missing values are False.
+
+    Raises:
+        ValueError: A value is missing and the column's dtype cannot hold `missing`."""
+    if not null.any():
+        return values
+    if values.dtype.kind == "b":
+        missing = 0
+    elif not np.iinfo(values.dtype).min <= missing <= np.iinfo(values.dtype).max:
+        raise ValueError(
+            f"forebay.Fields({name!r}): {int(null.sum()):,} values are missing, and the column's "
+            f"{values.dtype} cannot hold missing={missing}: pass Fields({name!r}, missing=) a "
+            f"value from {np.iinfo(values.dtype).min} to {np.iinfo(values.dtype).max}, or store "
+            "the column in a signed type"
+        )
+    return np.where(null, values.dtype.type(missing), values)
+
+
 def row_offsets(
-    ds: Dataset | Pack, column: str, spec: RowOffsets, key: str = "row", out: str | None = None
+    ds: Dataset | Pack,
+    column: str,
+    spec: RowOffsets,
+    key: str = "row",
+    out: str | None = None,
+    missing: int = -1,
 ) -> Offsets:
     """The stage that adds `column` at each sample's neighbour rows (`spec`), as `batch[out]`.
 
@@ -280,7 +305,10 @@ def row_offsets(
     table = _manifest_scalars(ds, text=False)
     if column not in table:
         raise ValueError(f"RowOffsets: the dataset has no column {column!r}")
-    v = np.asarray(table[column])
+    held = table[column]
+    v = np.asarray(np.ma.getdata(held))
+    if isinstance(held, np.ma.MaskedArray) and v.dtype.kind in "biu":
+        v = filled(column, v, np.ma.getmaskarray(held), missing)
     if v.dtype == object:
         lens = {len(x) for x in v}
         if len(lens) > 1:
