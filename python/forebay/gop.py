@@ -1,9 +1,11 @@
 """GOP selection for video primes: pick the keyframe interval from how a pipeline reads its clips.
 
-    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5
-    (seconds), short_side=320 report = forebay.gop.choose_gop(pipe, spec)                    # the
-    table, without priming forebay.prime(source, dataset_dir, transcode={"media": spec})          #
-    re-encodes media, rebuilds media_index
+    # Or gop=0.5 (seconds), short_side=320.
+    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)
+    # The table, without priming.
+    report = forebay.gop.choose_gop(pipe, spec)
+    # Re-encodes media and rebuilds media_index.
+    forebay.prime(source, dataset_dir, transcode={"media": spec})
 
 Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
 several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off

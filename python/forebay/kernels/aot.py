@@ -1,4 +1,4 @@
-"""Compile forebay's Triton kernels ahead of time for Rust's launcher (forebay-gpu's triton module).
+r"""Compile forebay's Triton kernels ahead of time for forebay-gpu's launcher.
 
 Outputs cubin / PTX plus the launch metadata (name, num_warps, shared memory, the parameter count
 including Triton's scratch pointers, the source's sha256).
@@ -9,7 +9,7 @@ including Triton's scratch pointers, the source's sha256).
     # tools/build_wheel.sh)
     python -m forebay.kernels.aot --baseline DIR
     # a kernel cache to ship (forebay.kernels.cache(DIR, compile=False))
-    python -m forebay.kernels.aot bundle DIR [--ptx | --arch 80 --arch 90]
+    python -m forebay.kernels.aot bundle DIR [--ptx | --arch 80 --arch 90] \
         --kernels pkg.mod:KERNELS [--builtins]
 """
 

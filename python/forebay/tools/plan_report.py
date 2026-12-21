@@ -1,4 +1,4 @@
-"""A standard HTML report comparing sampling strategies for one pipeline.
+r"""A standard HTML report comparing sampling strategies for one pipeline.
 
 What each does to the
 labels over N epochs (diversity, clustering, pattern reuse) against what it costs to read.
@@ -9,9 +9,9 @@ the report shows the batches training will actually see.
     from forebay.tools.plan_report import compare, DEFAULT_STRATEGIES
     compare(pipe, DEFAULT_STRATEGIES, epochs=3, html_path="plan_report.html")
 
-    python -m forebay.tools.plan_report DATASET_DIR [--batch 256] [--epochs 3]
-        [--html-path plan_report.html]
-        [--endpoint URL] [--latency-ms 25] [--bandwidth-gbps 1] [--concurrency 64]
+    python -m forebay.tools.plan_report DATASET_DIR [--batch 256] [--epochs 3] \
+        [--html-path plan_report.html] \
+        [--endpoint URL] [--latency-ms 25] [--bandwidth-gbps 1] [--concurrency 64] \
         [--decode-ms 0.8 --decode-threads 10]
 
 Metrics (per strategy):

@@ -1,6 +1,6 @@
-"""Build a forebay video dataset from media files or folders.
+r"""Build a forebay video dataset from media files or folders.
 
-    python -m forebay.tools.ingest_video DATASET_DIR FILE_OR_DIR [...] [--gop S] [--short-side N]
+    python -m forebay.tools.ingest_video DATASET_DIR FILE_OR_DIR [...] [--gop S] [--short-side N] \
         [--encoder x264|nvenc] [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--endpoint URL]
 
 Each row keeps the container bytes verbatim (in the media files, never one object per file) plus

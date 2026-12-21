@@ -119,6 +119,8 @@ def test_distributions():
     h, w = bx[on, 2] / 256, bx[on, 3] / 256
     # Sides are floored to whole pixels.
     assert h.min() >= 0.1 - 1 / 256 and h.max() < 0.4
+    # The width is the height plus up to aspect_jitter (0.1).
+    assert np.abs(w - h).max() <= 0.1 + 1 / 256
 
 
 def test_bgr_reverses_channels():

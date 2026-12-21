@@ -1,10 +1,10 @@
-"""Ingest parquet with embedded media into a forebay dataset.
+r"""Ingest parquet with embedded media into a forebay dataset.
 
 For Hugging Face image / audio datasets, LAION / DataComp-style
 tables with image bytes.
 
-    python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image
-    [--blob audio]
+    python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image \
+        [--blob audio]
 
 Parquet stores binary values inside encoded (usually compressed) pages, so they cannot be read as
 byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into forebay's media

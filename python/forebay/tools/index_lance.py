@@ -1,8 +1,7 @@
-"""Index a Lance dataset in place: write its forebay manifest (CLI form of `forebay.lance.index`).
+r"""Index a Lance dataset in place: write its forebay manifest (CLI form of `forebay.lance.index`).
 
-    python -m forebay.tools.index_lance LANCE_DIR [--blob image ...] [--column label ...]
-    [--manifest-dir DIR] [--version N]
-        [--endpoint URL]
+    python -m forebay.tools.index_lance LANCE_DIR [--blob image ...] [--column label ...] \
+        [--manifest-dir DIR] [--version N] [--endpoint URL]
 
 Without `--blob`, every blob and binary column is indexed; without `--column`, every column of
 numbers, booleans or strings is carried. Needs pylance (`pip install 'forebay[lance]'`).

@@ -1,6 +1,6 @@
-"""Measure this machine's decode and transfer costs for forebay.explain().
+r"""Measure this machine's decode and transfer costs for forebay.explain().
 
-    python -m forebay.tools.calibrate [--video FILE ...]
+    python -m forebay.tools.calibrate [--video FILE ...] \
         [--json-path ~/.cache/forebay/calibration.json]
 
 explain() estimates gains from per-machine constants. Without a calibration they are the defaults

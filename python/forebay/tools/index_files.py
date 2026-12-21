@@ -1,12 +1,13 @@
-"""Index files as a forebay dataset, zero copy: a glob, a list of paths, or a table.
+r"""Index files as a forebay dataset, zero copy: a glob, a list of paths, or a table.
 
 A table's columns are files / byte ranges.
 
 From the command line:
 
-    python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' [--fields-from-path
-    image-folder | '{class}/{_}' --label class] python -m forebay.tools.index_files MANIFEST_DIR
-    paths.txt            # one path / URL per line
+    python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' \
+        [--fields-from-path image-folder | '{class}/{_}' --label class]
+    # One path / URL per line:
+    python -m forebay.tools.index_files MANIFEST_DIR paths.txt
 
 From Python:
 
