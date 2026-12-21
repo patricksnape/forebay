@@ -1,6 +1,7 @@
 """fb.Tuning: units, save / load, unknown keys; the pipeline forwards it to every lane's
 arguments."""
 
+import os
 import types
 import pytest
 
@@ -177,12 +178,15 @@ def test_tune_ram_budget_stops_trials():
             hold = []
             la = self._tuning.loader.lookahead if self._tuning else None
             mb = 40 if la and la >= 64 else 0
+            # Random bytes: macOS compresses resident pages, and a page that is almost all zeros
+            # barely counts towards its RSS.
+            noise = os.urandom(mb << 20)
             for i in range(10_000):
                 if mb:
                     # Fresh mmap pages add to RSS even late in a run, where a bytearray could reuse
                     # heap memory that earlier tests left resident.
                     hold.append(mmap.mmap(-1, mb << 20))
-                    hold[-1][::4096] = b"\1" * len(range(0, mb << 20, 4096))
+                    hold[-1][:] = noise
                 yield i, {}
 
     rep = tune(
