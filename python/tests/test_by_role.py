@@ -105,7 +105,8 @@ def test_mosaic_finds_the_boxes_and_classes_by_role(tmp_path: Path) -> None:
         np.testing.assert_allclose(gb[i], np.asarray(ref_boxes[i]), atol=1e-3)
         np.testing.assert_array_equal(gc[i], np.asarray(ref_cls[i]))
 
-    def attach(b: dict) -> dict:  # (the same boxes and classes, added by a map as lists)
+    # The same boxes and classes, added by a map as lists.
+    def attach(b: dict) -> dict:
         rows = np.asarray(b["row"])
         b["bx"] = [torch.from_numpy(boxes[int(r)]) for r in rows]
         b["cl"] = [torch.from_numpy(cls[int(r)]) for r in rows]

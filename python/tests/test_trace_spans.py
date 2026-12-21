@@ -127,7 +127,8 @@ def test_a_media_plan_traces_its_steps_and_its_feeds(tmp_path: Path) -> None:
             rows["video"].append(str(tmp_path / f"v{r}.mp4"))
             rows["image"].append(None)
             for k in ("frames", "fps", "width", "height"):
-                rows[k].append(None)  # (the video's own, from its index)
+                # The video's own, from its index.
+                rows[k].append(None)
         else:
             Image.new("RGB", (64, 48), (r, r, r)).save(tmp_path / f"i{r}.png")
             rows["image"].append(str(tmp_path / f"i{r}.png"))

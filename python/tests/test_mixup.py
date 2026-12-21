@@ -12,7 +12,8 @@ def test_mixup_matches_timm_given_the_same_draws():
     mx = fb.Mixup(num_classes=10)
     x = torch.rand(8, 3, 32, 48)
     y = torch.arange(8) % 10
-    for start in range(0, 400, 8):  # many steps: mixup and cutmix both occur
+    # Many steps: mixup and cutmix both occur.
+    for start in range(0, 400, 8):
         pos = np.arange(start, start + 8)
         pr = M.params(mx, pos, 32, 48)
         out, t = M.apply(x, y, mx, pos)
@@ -36,8 +37,10 @@ def test_mixup_statistics():
         cut.append(pr["cutmix"][0])
         if not pr["cutmix"][0]:
             lams_mix.append(pr["lam"][0])
-    assert abs(np.mean(cut) - 0.5) < 0.03  # switch_prob
-    lm = np.asarray(lams_mix)  # Beta(0.8, 0.8): mean 0.5, var 1 / (4 (2a + 1)) = 0.0962
+    # Matches switch_prob.
+    assert abs(np.mean(cut) - 0.5) < 0.03
+    # Beta(0.8, 0.8): mean 0.5, var 1 / (4 (2a + 1)) = 0.0962.
+    lm = np.asarray(lams_mix)
     assert abs(lm.mean() - 0.5) < 0.02 and abs(lm.var() - 0.25 / 2.6) < 0.01
 
 

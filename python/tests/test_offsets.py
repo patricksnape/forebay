@@ -44,7 +44,8 @@ def test_stage_host_and_gpu_agree():
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
     like = torch.zeros(1, device="cuda")
-    for _ in range(3):  # (uploads reuse pinned staging once their copies finished)
+    # Uploads reuse pinned staging once their copies finished.
+    for _ in range(3):
         gpu = st({"unit": anchors, "x": like})
         assert gpu["offsets"].device.type == "cuda" and gpu["offsets_is_pad"].dtype == torch.bool
         assert np.array_equal(gpu["offsets"].cpu().numpy(), want_v)

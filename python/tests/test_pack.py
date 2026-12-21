@@ -17,7 +17,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_pack_iterates(tmp_path):
-    _folder(tmp_path)  # tmp_path/img/a/*.jpg (an ImageFolder tree)
+    # tmp_path/img/a/*.jpg (an ImageFolder tree).
+    _folder(tmp_path)
     n = fb.writer.build_pack(str(tmp_path / "pack"), str(tmp_path / "img"))
     assert n == 40
     p = (
@@ -31,7 +32,8 @@ def test_pack_iterates(tmp_path):
     seen = []
     for i, (_, b) in enumerate(it):
         assert b["image"].shape == (8, 3, 32, 32) and b["image"].any()
-        crop = np.asarray(b["crop"])  # (replayed from each image's header: a pack records no sizes)
+        # Replayed from each image's header: a pack records no sizes.
+        crop = np.asarray(b["crop"])
         assert np.isfinite(crop).all() and (crop[:, 2:] > 0).all()
         seen += [int(r) for r in np.asarray(b["row"])]
         if i == 4:

@@ -202,7 +202,6 @@ def test_a_derived_key_that_is_a_column_of_the_dataset_raises_naming_both(tmp_pa
     ds = forebay.Dataset(path)
     with pytest.raises(ValueError, match="'other_crop', which is also a column of the dataset"):
         forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Image("other"))
-    named = forebay.Pipeline(
-        _plan(ds), forebay.Image(), forebay.Image("other", name="b")
-    )  # (b_crop: no clash)
+    # b_crop: no clash.
+    named = forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Image("other", name="b"))
     assert "b_crop" in _first(named)

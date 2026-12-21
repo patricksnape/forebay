@@ -94,7 +94,8 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
             rows["video"].append(str(p))
             rows["image"].append(None)
             for k in ("frames", "fps", "width", "height"):
-                rows[k].append(None)  # (the video's own, from its index)
+                # The video's own, from its index.
+                rows[k].append(None)
         else:
             p = d / f"i{r}.png"
             Image.fromarray(np.full((h, w, 3), _level(r, 0), np.uint8)).save(p)
@@ -186,11 +187,12 @@ def _check_steps(
             continue
         idx = _host(b["frame"]).reshape(len(rows), f)
         for i, r in enumerate(rows.tolist()):
+            # Frames at the clip's rate.
             assert (np.diff(idx[i]) == SRC_FPS / FPS).all(), (
                 s,
                 r,
                 idx[i],
-            )  # (frames at the clip's rate)
+            )
             ref = refs.setdefault(r, _reference_frames(ds, r))
             np.testing.assert_allclose(means[i], ref[idx[i]], atol=2.0, err_msg=f"step {s} row {r}")
 

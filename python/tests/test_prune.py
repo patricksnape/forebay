@@ -37,9 +37,8 @@ def test_prune_keeps_the_newest_and_recent_versions(tmp_path):
         )
     man = ds.dataset_dir + "/_forebay"
     assert M.versions(man) == [1, 2, 3]
-    assert (
-        ds.prune() == []
-    )  # (their successors were published moments ago: a job may still read them)
+    # Their successors were published moments ago: a job may still read them.
+    assert ds.prune() == []
     listed = ds.prune(min_age=NOW, dry_run=True)
     assert [os.path.basename(u) for u, _ in listed] == [
         "v00000001.penstock",
@@ -47,13 +46,15 @@ def test_prune_keeps_the_newest_and_recent_versions(tmp_path):
         "v00000001.claim",
         "v00000002.claim",
     ]
-    assert M.versions(man) == [1, 2, 3]  # (a dry run deletes nothing)
+    # A dry run deletes nothing.
+    assert M.versions(man) == [1, 2, 3]
     assert ds.prune(min_age=NOW) == listed
     assert M.versions(man) == [3] and sorted(os.listdir(man)) == [
         "v00000003.claim",
         "v00000003.penstock",
     ]
-    assert all(os.path.exists(p) for p in paths)  # (files indexed in place are never deleted)
+    # Files indexed in place are never deleted.
+    assert all(os.path.exists(p) for p in paths)
     assert forebay.attributes(ds).rows == 6
     assert ds.prune(min_age=NOW, keep=1) == []
 
@@ -63,18 +64,17 @@ def test_prune_deletes_media_only_old_versions_used(tmp_path):
     out = str(tmp_path / "primed")
     forebay.prime(ds, out, order=[0, 1, 2, 3, 4, 5])
     first = sorted(os.listdir(os.path.join(out, "data")))
-    forebay.prime(ds, out, order=[5, 4, 3, 2, 1, 0])  # (another plan: new media files)
+    # Another plan: new media files.
+    forebay.prime(ds, out, order=[5, 4, 3, 2, 1, 0])
     primed = forebay.Dataset(out)
     second = sorted(set(os.listdir(os.path.join(out, "data"))) - set(first))
     assert first and second
-    removed = {
-        os.path.normpath(u) for u, _ in primed.prune(min_age=NOW)
-    }  # (forebay's paths use '/' everywhere)
+    # forebay's paths use '/' everywhere.
+    removed = {os.path.normpath(u) for u, _ in primed.prune(min_age=NOW)}
     assert {os.path.normpath(os.path.join(out, "data", f)) for f in first} <= removed
     assert sorted(os.listdir(os.path.join(out, "data"))) == second
-    assert not os.path.exists(
-        os.path.join(out, "_forebay", "prime")
-    )  # (the finished prime's working files)
+    # The finished prime's working files.
+    assert not os.path.exists(os.path.join(out, "_forebay", "prime"))
     assert all(os.path.exists(p) for p in paths)
     pipe = (
         forebay.Pipeline(

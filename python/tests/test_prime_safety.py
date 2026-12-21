@@ -21,9 +21,8 @@ def _ds(tmp_path, n=16, size=(80, 100)):
         a = np.stack([(x * 2 + i * 10) % 256, (y * 3) % 256, ((x + y) * 1.5) % 256], -1)
         a = (a + rng.integers(0, 40, a.shape)).clip(0, 255).astype(np.uint8)
         p = tmp_path / f"{i}.png"
-        Image.fromarray(a).save(
-            p, compress_level=0
-        )  # (uncompressed: a replacement has the same length)
+        # Uncompressed: a replacement has the same length.
+        Image.fromarray(a).save(p, compress_level=0)
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
     forebay.index.table(
@@ -87,9 +86,8 @@ def test_lossless_source_stays_lossless_without_nvcomp(tmp_path, monkeypatch):
     specs, lane, notes = forebay.priming.plan_prime(_pipe(ds))
     assert specs["image"].codec is forebay.Codec.PNG and lane["image"] == {}
     assert "PNG" in notes[0]
-    specs, _, _ = forebay.priming.plan_prime(
-        _pipe(ds), codec=forebay.Codec.JPEG
-    )  # (asked for: lossy)
+    # Asked for: lossy.
+    specs, _, _ = forebay.priming.plan_prime(_pipe(ds), codec=forebay.Codec.JPEG)
     assert specs["image"].codec is forebay.Codec.JPEG
 
 
@@ -104,7 +102,8 @@ def test_a_failed_verify_leaves_the_last_version_current(tmp_path, monkeypatch):
     before = M.versions(f"{out}/_forebay")
     real = priming._image_job
 
-    def off_by_one(data, spec, role):  # (a transcode that drifts from the source)
+    # A transcode that drifts from the source.
+    def off_by_one(data, spec, role):
         b, st = real(data, spec, role)
         px = priming._pixels(b, False).copy()
         px[0, 0] ^= 1
@@ -134,9 +133,8 @@ def test_the_loader_check_withdraws_a_drifting_prime(tmp_path, monkeypatch):
         return bytes([b[0] ^ 1]) + b[1:], st
 
     monkeypatch.setattr(priming, "_image_job", drift)
-    monkeypatch.setattr(
-        priming, "_verify_image", lambda *a: (True, [])
-    )  # (only the loader check can see it)
+    # Only the loader check can see it.
+    monkeypatch.setattr(priming, "_verify_image", lambda *a: (True, []))
     with pytest.raises(priming.VerifyFailed, match="image"):
         forebay.priming.prime_for(
             pipe, out, store=forebay.options.PrimeStore.OUTPUT, verify=4, group_rows=4
@@ -150,7 +148,8 @@ def test_a_replaced_source_object_is_primed_again(tmp_path):
     forebay.prime(ds, out, file_mb=0, group_rows=4)
     n = os.path.getsize(paths[3])
     Image.fromarray(np.full((80, 100, 3), 200, np.uint8)).save(paths[3], compress_level=0)
-    assert os.path.getsize(paths[3]) == n  # (same length, different pixels)
+    # Same length, different pixels.
+    assert os.path.getsize(paths[3]) == n
     rep = forebay.prime(ds, out, file_mb=0, group_rows=4)
     assert not any(x.startswith("resumed") for x in rep.notes)
     got = _images(
@@ -169,7 +168,8 @@ def test_shards_reject_a_source_changed_after_planning(tmp_path):
     ds, paths = _ds(tmp_path, n=8)
     out = str(tmp_path / "out")
     shards = priming.shard(ds, out, file_mb=0, group_rows=4)
-    os.utime(paths[0])  # (touched: the plan no longer describes it)
+    # Touched: the plan no longer describes it.
+    os.utime(paths[0])
     with pytest.raises(RuntimeError, match="changed since the prime was planned"):
         priming.run(shards[0])
 
@@ -182,7 +182,8 @@ def test_commit_refuses_a_missing_shard_and_pending_lists_it(tmp_path):
     data = sorted(os.listdir(f"{out}/data"))
     os.unlink(f"{out}/data/{data[1]}")
     assert [s.index for s in priming.pending(out)] == [1]
-    with open(f"{out}/data/{data[1]}", "wb") as f:  # (a truncated file: present, the wrong size)
+    # A truncated file: present, the wrong size.
+    with open(f"{out}/data/{data[1]}", "wb") as f:
         f.write(b"x")
     with pytest.raises(RuntimeError, match="missing or not the size"):
         priming.commit(out)
@@ -283,6 +284,5 @@ def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
     primed = priming.primed_pipeline(pipe, out)
     _, b = next(iter(primed.to_torch("cuda:0")))
     assert tuple(b["image"].shape[:2]) == (8, 3)
-    assert (
-        int(b["failures"]) == 0
-    )  # (the prime keeps the source's PNG, and the lane reads it as PNG)
+    # The prime keeps the source's PNG, and the lane reads it as PNG.
+    assert int(b["failures"]) == 0

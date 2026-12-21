@@ -19,22 +19,20 @@ def test_a_penstock_is_a_zip_with_aligned_arrow_members(tmp_path):
     assert [n for n, _, _, _ in index] == ["penstock", "rows.arrow", "meta.arrow", "empty"]
     assert index[0][1:3] == (38, 11) and p.read_bytes()[38:49] == b"penstock 1\n"
     assert all(off % 64 == 0 for _, off, _, _ in index[1:])
-    z = zipfile.ZipFile(p)  # any ZIP tool reads it
-    assert {n: crc for n, _, _, crc in index} == {
-        i.filename: i.CRC for i in z.infolist()
-    }  # (the members' CRC-32)
+    # Any ZIP tool reads it.
+    z = zipfile.ZipFile(p)
+    # The members' CRC-32.
+    assert {n: crc for n, _, _, crc in index} == {i.filename: i.CRC for i in z.infolist()}
     assert z.testzip() is None and z.read("rows.arrow") == rows and z.read("meta.arrow") == b"meta"
     assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist())
-    assert list(_table.read(f"{p}/rows.arrow")["label"]) == list(
-        range(10000)
-    )  # (a path through the penstock)
+    # A path through the penstock.
+    assert list(_table.read(f"{p}/rows.arrow")["label"]) == list(range(10000))
     pa = pytest.importorskip("pyarrow")
     import pyarrow.ipc as ipc
 
     _, off, length, _ = index[1]
-    buf = pa.memory_map(
-        str(p)
-    ).read_buffer()  # a member decodes from its byte range, without a copy
+    # A member decodes from its byte range, without a copy.
+    buf = pa.memory_map(str(p)).read_buffer()
     assert ipc.open_file(buf.slice(off, length)).read_all()["label"].to_pylist() == list(
         range(10000)
     )

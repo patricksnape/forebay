@@ -61,7 +61,7 @@ NAMES = (
 GEOMETRIC: set[str] = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
 from forebay._forebay import DrawOp as _D  # noqa: E402
 
-_OP = int(_D.RandAugment)  # (the draw op ids are defined in Rust)
+_OP = int(_D.RandAugment)
 
 
 @dataclass(frozen=True)
@@ -132,7 +132,8 @@ def decisions(
         mag = np.full(n, float(ra.m))
         if ra.mstd == float("inf"):
             mag = u(k + 2) * ra.m
-        elif ra.mstd > 0:  # Box-Muller
+        elif ra.mstd > 0:
+            # Box-Muller.
             z = np.sqrt(-2 * np.log(np.maximum(u(k + 2), 1e-300))) * np.cos(2 * np.pi * u(k + 3))
             mag = ra.m + ra.mstd * z
         mags[:, j] = np.clip(mag, 0.0, ra.mmax)
@@ -220,7 +221,6 @@ def draws_reference(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tupl
     return np.where(applied, chosen, -1), args
 
 
-# ---------------------------------------------------------------------------------------------
 # PIL arithmetic on uint8 tensors (the reference; one image [3, H, W] at a time).
 
 
@@ -293,7 +293,8 @@ def pil_op(
     if name == "SharpnessIncreasing":
         k = torch.tensor([[1, 1, 1], [1, 5, 1], [1, 1, 1]], dtype=torch.float32, device=dev)
         xf = x.float()[:, None]
-        sm = torch.nn.functional.conv2d(xf, k[None, None]) / 13.0  # [3, 1, H-2, W-2]
+        # [3, 1, H-2, W-2].
+        sm = torch.nn.functional.conv2d(xf, k[None, None]) / 13.0
         deg = x.clone()
         deg[:, 1:-1, 1:-1] = (sm[:, 0] + 0.5).floor().clamp(0, 255).to(torch.uint8)
         return _blend(deg, x, arg)
@@ -321,7 +322,8 @@ def pil_op(
             if not step:
                 continue
             n = step // 2
-            cum = torch.cumsum(h, 0) - h  # sum of h[:i]
+            # Sum of h[:i].
+            cum = torch.cumsum(h, 0) - h
             lut[c] = ((n + cum) // step).clamp(max=255)
         return _lut(x, lut)
     if name in GEOMETRIC:
@@ -402,7 +404,6 @@ def pil_affine(x: torch.Tensor, m: Sequence[float], fill: Sequence[float]) -> to
     return out.trunc().clamp(0, 255).to(torch.uint8)
 
 
-# ---------------------------------------------------------------------------------------------
 # Batched (the pipeline path): per layer, the images of each op together.
 
 
@@ -456,8 +457,7 @@ def _affine_b(x: torch.Tensor, m: torch.Tensor, fill: Sequence[float]) -> torch.
     sx = M[:, 0] * xx + M[:, 1] * yy + M[:, 2] - 0.5
     sy = M[:, 3] * xx + M[:, 4] * yy + M[:, 5] - 0.5
     x0f, y0f = torch.floor(sx), torch.floor(sy)
-    # float64 like pil_affine: a 1-level difference here is amplified by a following Solarize /
-    # Equalize (127 vs 128 at the threshold).
+    # float64 like pil_affine: a following Solarize / Equalize amplifies a 1-level difference.
     fx, fy = (sx - x0f)[:, None], (sy - y0f)[:, None]
     x0, y0 = x0f.long(), y0f.long()
     flat = x.reshape(n, 3, H * W).double()
@@ -518,7 +518,8 @@ def _op_b(x: torch.Tensor, name: str, a: torch.Tensor, fill: Sequence[float]) ->
         lo = torch.where(nz, v, 256).min(2).values
         hi = torch.where(nz, v, -1).max(2).values
         scale = 255.0 / (hi - lo).clamp(min=1).double()
-        offset = -lo.double() * scale  # PIL: v * scale + offset, in this order
+        # PIL: v * scale + offset, in this order.
+        offset = -lo.double() * scale
         lut = (v.double()[None, None] * scale[..., None] + offset[..., None]).trunc().clamp(0, 255)
         lut = torch.where((hi > lo)[..., None], lut.long(), v[None, None].expand(k, 3, 256))
         return _lut_b(x, lut)

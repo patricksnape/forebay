@@ -34,14 +34,14 @@ def _encoded(a: np.ndarray, fmt: str, **kw) -> bytes:
     return out.getvalue()
 
 
-@pytest.mark.parametrize("subsampling", [0, 2])  # (Pillow: 0 is 4:4:4, 2 is 4:2:0)
+# Pillow: 0 is 4:4:4, 2 is 4:2:0.
+@pytest.mark.parametrize("subsampling", [0, 2])
 def test_a_transcoded_jpeg_keeps_its_sources_chroma_subsampling(subsampling):
     src = _encoded(_colour(0), "JPEG", quality=98, subsampling=subsampling)
     out, _, _ = _forebay.transcode_image(src, False, None, "jpeg", quality=95)
     assert JpegImagePlugin.get_sampling(Image.open(io.BytesIO(out))) == subsampling
-    if (
-        subsampling == 0
-    ):  # (a 4:4:4 source keeps its full-resolution colour: 4:2:0 would lose it, under 30 dB)
+    # A 4:4:4 source keeps its full-resolution colour: 4:2:0 would lose it, under 30 dB.
+    if subsampling == 0:
         ref, _, _ = _forebay.transcode_image(src, False, None, "png")
         assert _psnr(_pixels(out), _pixels(ref)) > 30.0
 

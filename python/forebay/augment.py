@@ -135,9 +135,7 @@ class RandomGamma:
         """`gamma` as a list of `(lo, hi)` ranges."""
         g = self.gamma
         lo, hi = g[0], g[1]
-        if not isinstance(lo, (tuple, list)) and not isinstance(
-            hi, (tuple, list)
-        ):  # (one (lo, hi) range)
+        if not isinstance(lo, (tuple, list)) and not isinstance(hi, (tuple, list)):
             return [(float(lo), float(hi))]
         return [(float(a), float(b)) for a, b in cast("tuple[tuple[float, float], ...]", g)]
 
@@ -350,7 +348,7 @@ _ORDER: tuple[tuple[type, ...], ...] = (
     (Occlude,),
 )
 # Draw op ids (forebay.geometric uses 1-4).
-from forebay._forebay import DrawOp as _D  # noqa: E402 (the draw op ids, defined in Rust)
+from forebay._forebay import DrawOp as _D  # noqa: E402
 
 _OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = (
     int(_D.ColorJitter),
@@ -623,7 +621,8 @@ def params_reference(
     if er is not None:
         area = ch * cw
         lr = (math.log(er.ratio[0]), math.log(er.ratio[1]))
-        done = ~(u(_OP_ERASE, 0) < er.p)  # not applied: nothing to find
+        # Not applied: nothing to find.
+        done = ~(u(_OP_ERASE, 0) < er.p)
         for t in range(10):
             ea = area * (er.scale[0] + (er.scale[1] - er.scale[0]) * u(_OP_ERASE, 1 + 4 * t))
             ar = np.exp(lr[0] + (lr[1] - lr[0]) * u(_OP_ERASE, 2 + 4 * t))
@@ -648,9 +647,8 @@ def params_reference(
         key = np.floor(u(_OP_ERASE, 59) * 2.0**32).astype(np.int64)
     out["erase_value"], out["erase_key"] = ev, key
     oc = _one(ops, Occlude)
-    boxes = np.zeros(
-        (n, max(oc.count) if oc is not None else 0, 4), np.int64
-    )  # y0, x0, h, w (h 0: none)
+    # Boxes as y0, x0, h, w; h 0 means none.
+    boxes = np.zeros((n, max(oc.count) if oc is not None else 0, 4), np.int64)
     if oc is not None:
         on = u(_OP_OCCLUDE, 0) < oc.p
         cnt = oc.count[0] + np.floor(u(_OP_OCCLUDE, 1) * (oc.count[1] - oc.count[0] + 1)).astype(
@@ -708,7 +706,8 @@ def _occlude_reference(
 
     if boxes.size == 0 or not (boxes[..., 2] > 0).any():
         return y
-    mean = y.float().mean(dim=(2, 3))  # [N, C], before any box is filled (RAFT)
+    # [N, C], taken before any box is filled (as RAFT does).
+    mean = y.float().mean(dim=(2, 3))
     if fill is not None:
         mean = torch.as_tensor(np.asarray(fill, np.float32), device=y.device).expand_as(mean)
     H, W = y.shape[2], y.shape[3]
@@ -768,7 +767,6 @@ def _value3(er: RandomErasing) -> list[float]:
     return _per_channel(er.value)
 
 
-# ---------------------------------------------------------------------------------------------
 # Reference: torchvision op by op (the oracle).
 
 
@@ -823,7 +821,8 @@ def reference(
 
     N, _, H, W = x.shape
     ra = _one(ops, RandAugment)
-    if ra is not None:  # uint8, op by op (PIL semantics), before the float photometric ops
+    # RandAugment runs on uint8, op by op (PIL semantics), before the float photometric ops.
+    if ra is not None:
         from forebay.randaugment import apply_reference as ra_apply
 
         x = ra_apply(x, ra, draw_keys, frames)
@@ -903,7 +902,6 @@ def reference(
     return out
 
 
-# ---------------------------------------------------------------------------------------------
 # The Rust executor.
 
 _EXECS: dict[tuple[tuple[AugOp, ...], str, int], _forebay.AugmentExec] = {}
@@ -928,7 +926,7 @@ def _exec(ops: Sequence[AugOp], dtype: DTypeArg | None, device: int) -> _forebay
         from forebay.kernels import ensure_compiled
         from forebay.randaugment import _native_ra
 
-        ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
+        ensure_compiled(device)
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
         ra = _one(ops, RandAugment)
         return _forebay.AugmentExec(
@@ -1021,7 +1019,8 @@ def fused(
                 x,
             )
     if ex is None:
-        if x.ndim == 5:  # clips: one draw per clip
+        # Clips: one draw per clip.
+        if x.ndim == 5:
             B, T = x.shape[:2]
             y = reference(x.reshape(B * T, *x.shape[2:]), ops, draw_keys, T, column, occlude)
             out = y.reshape(B, T, *y.shape[1:])
@@ -1092,13 +1091,13 @@ class Augment:
             and batch[cols[0]].ndim == 5
             and pos.size == batch[cols[0]].shape[0] * batch[cols[0]].shape[1]
         )
-        if lead:  # (image clips carry a position per frame: a clip draws by its first frame's)
+        # Image clips draw by their first frame's position.
+        if lead:
             pos = pos.reshape(batch[cols[0]].shape[:2])[:, 0]
         if not cols:
             raise ValueError(f"augment: none of {self.columns} in the batch ({sorted(batch)})")
         oc = _one(self.ops, Occlude)
         for k, c in enumerate(cols):
-            # (clips [B, T, 3, H, W]: one draw per clip)
             out[c] = fused(
                 batch[c],
                 self.ops,
@@ -1115,7 +1114,7 @@ class Augment:
             from forebay.geometric import _spatial
 
             tg = dict(others)
-            size = _spatial(batch[cols[0]], Role.IMAGE)  # the augmented column's input size
+            size = _spatial(batch[cols[0]], Role.IMAGE)
             g = apply(dict(batch), self._geo, tg, pos, size=size)
             out.update({k: g[k] for k in others})
         return out

@@ -67,8 +67,7 @@ class Meta(StrEnum):
     the other `to_*` methods): mask the loss with it."""
 
 
-#: The internal batch key of the slots an engine delivered zeroed (a step whose every sample failed,
-#: under `FailedStep.DELIVER`). The pipeline turns it into `Meta.VALID`; no stage sees it.
+#: Slots an engine delivered zeroed (`FailedStep.DELIVER`); becomes `Meta.VALID`.
 _ZEROED = "_zeroed"
 
 

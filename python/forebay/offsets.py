@@ -150,9 +150,8 @@ class Offsets:
         self.start, self.end = bounds(g)
         self.key, self.out = key, out
         self.positions = None if positions is None else np.ascontiguousarray(positions, np.int64)
-        self._exec: _forebay.OffsetsExec | None = (
-            None  # (built on first use: a Rust object does not pickle)
-        )
+        # Built on first use: a Rust object does not pickle.
+        self._exec: _forebay.OffsetsExec | None = None
 
     def __getstate__(self) -> dict[str, Any]:
         d = dict(self.__dict__)
@@ -180,9 +179,8 @@ class Offsets:
         like = next((x for x in batch.values() if library(x) in ("torch", "jax", "cupy")), None)
         dev = cuda_device(like) if like is not None else None
         if dev is not None and self.values.dtype.name in _DTYPES:
-            dv, dpad = self._exec.device(
-                anchors, dev
-            )  # (gathered on the host, one pinned upload on the stage's stream)
+            # Gathered on the host, one pinned upload on the stage's stream.
+            dv, dpad = self._exec.device(anchors, dev)
             out[self.out], out[is_pad_of(self.out)] = wrap_like(dv, like), wrap_like(dpad, like)
             return out
         v, pad = _host(self._exec, self.values, anchors, len(self.deltas))
@@ -204,10 +202,10 @@ def _as_like(a: np.ndarray, like: object) -> Any:
     if lib == "jax":
         import jax
 
-        arr: Any = like  # (a jax.Array: typed by the optional dependency, not here)
+        arr: Any = like
         return jax.device_put(a, next(iter(arr.devices())))
     import cupy
 
-    cp: Any = like  # (a cupy array)
+    cp: Any = like
     with cp.device:
         return cupy.asarray(a)

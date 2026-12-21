@@ -50,7 +50,7 @@ def randaugment_hist(x_ptr, h_ptr, need_ptr, HW, BLOCK: tl.constexpr):
 @triton.jit
 def _blendf(a, b, f):
     v = a + f * (b - a)
-    v = tl.where(v < 0.0, tl.math.ceil(v), tl.math.floor(v))  # trunc
+    v = tl.where(v < 0.0, tl.math.ceil(v), tl.math.floor(v))
     return tl.minimum(tl.maximum(v, 0.0), 255.0)
 
 
@@ -75,12 +75,13 @@ def randaugment_apply(
     if kind == K_NONE:
         for c in tl.static_range(3):
             tl.store(ob + c * HW + offs, tl.load(base + c * HW + offs, mask=m, other=0), mask=m)
-    elif kind == K_LUT:  # LUT
+    elif kind == K_LUT:
         lb = lut_ptr + img * 3 * 256
         for c in tl.static_range(3):
             vi = tl.load(base + c * HW + offs, mask=m, other=0).to(tl.int32)
             tl.store(ob + c * HW + offs, tl.load(lb + c * 256 + vi, mask=m, other=0), mask=m)
-    elif kind == K_GEO:  # PIL affine, bilinear, edge-clamped taps, fill outside, truncated
+    elif kind == K_GEO:
+        # PIL affine: bilinear, edge-clamped taps, fill outside, truncated.
         mb = mat_ptr + img * 6
         xx = ox.to(tl.float64) + 0.5
         yy = oy.to(tl.float64) + 0.5
@@ -105,7 +106,8 @@ def randaugment_apply(
             vg = tl.where(inside, vg, tl.load(fill_ptr + c).to(tl.float64))
             vg = tl.minimum(tl.maximum(tl.math.floor(vg), 0.0), 255.0)
             tl.store(ob + p + offs, vg.to(tl.uint8), mask=m)
-    else:  # blends with a degenerate image (float32, PIL Image.blend)
+    else:
+        # Blends with a degenerate image (float32, PIL Image.blend).
         f = tl.load(f_ptr + img)
         r = tl.load(base + offs, mask=m, other=0).to(tl.int64)
         g = tl.load(base + HW + offs, mask=m, other=0).to(tl.int64)
@@ -122,7 +124,8 @@ def randaugment_apply(
                 d = gray
             elif kind == K_CONTRAST:
                 d = tl.zeros_like(v) + mean
-            else:  # SMOOTH 3x3 [1 1 1; 1 5 1; 1 1 1] / 13, edges unchanged
+            else:
+                # SMOOTH: 3x3 [1 1 1; 1 5 1; 1 1 1] / 13, edges unchanged.
                 xl = tl.maximum(ox - 1, 0)
                 xr = tl.minimum(ox + 1, W - 1)
                 yu = tl.maximum(oy - 1, 0)
@@ -149,7 +152,8 @@ def randaugment_lut(hist, code, arg, out):
     c = tl.program_id(1)
     v = tl.arange(0, 256)
     k = tl.load(code + i)
-    a = tl.load(arg + i).to(tl.int64)  # (the args as .long(): truncation)
+    # The args as .long(): truncation.
+    a = tl.load(arg + i).to(tl.int64)
     t = v.to(tl.int64)
     if k == L_INVERT:
         t = 255 - t
@@ -170,7 +174,7 @@ def randaugment_lut(hist, code, arg, out):
             offset = -lo.to(tl.float64) * scale
             # (two roundings, as torch: a fused multiply-add truncated to the other integer)
             r = libdevice.add_rn(libdevice.mul_rn(v.to(tl.float64), scale), offset)
-            r = tl.where(r < 0, -tl.floor(-r), tl.floor(r))  # (trunc)
+            r = tl.where(r < 0, -tl.floor(-r), tl.floor(r))
             r = tl.minimum(tl.maximum(r, 0.0), 255.0).to(tl.int64)
             t = tl.where(hi > lo, r, t)
         else:

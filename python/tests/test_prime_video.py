@@ -55,7 +55,8 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
     ).transform(fb.Resize((64, 64)))
     specs, _, _ = fb.priming.plan_prime(p)
     assert list(specs) == ["front"]
-    r = fb.priming.prime_for(p, "primed", verify=0)  # (testsrc patterns fall under the PSNR floor)
+    # testsrc patterns fall under the PSNR floor.
+    r = fb.priming.prime_for(p, "primed", verify=0)
     it = iter(r.pipeline.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     _, b = next(it)
     it.close()
@@ -141,7 +142,8 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
 
     monkeypatch.chdir(tmp_path)
     os.makedirs("videos")
-    sizes = [(160, 120), (96, 128), (128, 96)]  # (w, h)
+    # (w, h).
+    sizes = [(160, 120), (96, 128), (128, 96)]
     for i, (w, h) in enumerate(sizes):
         # (smooth and position-coded: red = x, green = y; a crop off by a few pixels shows)
         src = (
@@ -197,9 +199,8 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
     )
     p = fb.Pipeline(plan, fb.Video())
     specs, _, notes = fb.priming.plan_prime(p)
-    assert specs["media"].short_side is not None and specs["media"].short_side < 96, (
-        notes
-    )  # (a downscale)
+    # A downscale.
+    assert specs["media"].short_side is not None and specs["media"].short_side < 96, notes
     r = fb.priming.prime_for(p, "primed")
     to_source = fb.source_rows(r.pipeline)
     tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2))
@@ -224,9 +225,9 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
         for x in fb.Dataset("primed").sql("SELECT _row, width FROM labels")
     }
     for (ra, sa, va, ca), (rb, sb, vb, cb) in zip(a, b):
-        assert ra == rb and abs(sa - sb) < 1e-6  # (the same unit, the same start)
+        # The same unit, the same start.
+        assert ra == rb and abs(sa - sb) < 1e-6
         assert va.shape == vb.shape and np.abs(va.astype(int) - vb.astype(int)).mean() < 3
         s = primed_w[ra] / sizes[ra][0]
-        assert np.allclose(
-            cb, ca * s, atol=1.0
-        )  # (x, y, w, h of the crop, in the primed video's pixels)
+        # x, y, w, h of the crop, in the primed video's pixels.
+        assert np.allclose(cb, ca * s, atol=1.0)

@@ -113,12 +113,14 @@ def geometric_warp(
             v += tl.where(
                 m, tl.load(cb + y1 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_se, 0.0
             )
-        if VECTOR and c < 2:  # (the vector: kept until both components are sampled)
+        # The vector is kept until both components are sampled.
+        if VECTOR and c < 2:
             if c == 0:
                 v0 = v
             else:
                 v1 = v
-        else:  # (other channels, e.g. a vector field's validity: sampled and filled as is)
+        else:
+            # Other channels (a vector field's validity): sampled and filled as is.
             if AFFINE:
                 v = tl.where(inside, v, tl.load(p + 16 + tl.minimum(c, 2)).to(tl.float32))
             out = dst + b * d_b + c * d_c + oyi * d_h + oxi * d_w
@@ -171,9 +173,8 @@ def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK:
     K points per row group; a flipped sample's point k is its point perm[k] (HFlip's pairs)."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
-    b = tl.where(
-        live, r // per_sample, 0
-    )  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
+    # Dead lanes read sample 0's map: _fwd_rows loads unmasked.
+    b = tl.where(live, r // per_sample, 0)
     k = r % K
     fl = tl.load(flip + b, mask=live, other=0)
     sr = r - k + tl.where(fl != 0, tl.load(perm + k, mask=live, other=0).to(tl.int64), k)
@@ -194,9 +195,8 @@ def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
     the four mapped corners."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
-    f = (
-        fwd + tl.where(live, r // per_sample, 0) * 9
-    )  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
+    # Dead lanes read sample 0's map: _fwd_rows loads unmasked.
+    f = fwd + tl.where(live, r // per_sample, 0) * 9
     q = src + r * D
     x0 = tl.load(q, mask=live, other=0.0)
     y0 = tl.load(q + 1, mask=live, other=0.0)

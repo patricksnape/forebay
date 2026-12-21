@@ -142,9 +142,8 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     ext = path_or_ext.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()
     k = _BY_EXT.get(ext, Kind())
     if ext == "flo" and offset != 12:
-        return Kind(
-            Codec.OPAQUE
-        )  # the whole file (header + payload): only a forebay.Python reader knows it
+        # The whole file (header + payload): only a forebay.Python reader knows it.
+        return Kind(Codec.OPAQUE)
     return k
 
 

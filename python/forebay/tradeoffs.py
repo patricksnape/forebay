@@ -95,7 +95,8 @@ def default_candidates(pipe: Pipeline) -> list[Candidate]:
     from forebay import Runs, Shuffle, StorageWindow
 
     cands: list[Candidate] = []
-    if pipe.plan.rule is None:  # a rule needs a window plan: no classic candidates then
+    # A rule needs a window plan: no classic candidates then.
+    if pipe.plan.rule is None:
         cands.append({"shuffle": Shuffle.GLOBAL, "window": None})
         if pipe._video is None and pipe._patches is None:
             cands.append({"shuffle": Runs(min(64, pipe.plan.local_batch_size)), "window": None})
@@ -124,7 +125,8 @@ def _pareto(rows: list[TradeoffRow]) -> None:
 
     def key(r: TradeoffRow) -> tuple[float, float, float]:
         div = r.get("diversity")
-        div = r.get("diversity_min", div)  # (a plan is as good as its worst window)
+        # A plan is as good as its worst window.
+        div = r.get("diversity_min", div)
         return (r["samples_per_s"], -r["gets_per_sample"], div if div is not None else 0.0)
 
     ks = [key(r) for r in rows]
@@ -152,8 +154,8 @@ class Tradeoffs(list[TradeoffRow]):
         )
         lines = [head]
         for r in self:
-
-            def f(v: object, fmt: str) -> str:  # (a float, or None: not applicable)
+            # v: a float, or None when not applicable.
+            def f(v: object, fmt: str) -> str:
                 if v is None or (isinstance(v, float) and math.isnan(v)):
                     return "-".rjust(
                         int("".join(ch for ch in fmt.split(".")[0] if ch.isdigit()) or 0)

@@ -193,7 +193,8 @@ def _kinds(plan: Plan) -> dict[str, Kind]:
         return {}
     try:
         return kinds(ds)
-    except Exception:  # noqa: BLE001 (an unreadable manifest, as a store without credentials: no kinds recorded)
+    except Exception:  # noqa: BLE001
+        # An unreadable manifest (a store without credentials) records no kinds.
         return {}
 
 
@@ -248,7 +249,8 @@ def video_units(plan: Plan, clips: Clips) -> Any:
         return _units.unit_table(ds, clips)
     if clips.tile is not None:
         t = clips.tile
-        assert t.seconds is not None  # (Clips: a video's windows are in seconds)
+        # Clips: a video's windows are in seconds.
+        assert t.seconds is not None
         if clips.within is None:
             return _Segments(t.seconds, t.stride, t.min_tail)
         return TimeWindows(t.seconds, t.stride, clips.within, t.min_tail)
@@ -446,7 +448,7 @@ def _tensor_kind(plan: Plan, t: Tensor) -> Kind | None:
 
 def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
     from forebay import DType
-    from forebay._decode import Decoder  # noqa: F401 (the decoder spec)
+    from forebay._decode import Decoder  # noqa: F401
 
     if t.decoder is not None:
         return p._add_lane(replace(t.decoder, column=t.column))
@@ -454,7 +456,8 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
     u = plan.units
     if isinstance(u, Clips):
         if not has_video:
-            return p  # (frames stored as rows: the clip's tensor column, `_image_clips`)
+            # Frames stored as rows: the clip's tensor column (`_image_clips`).
+            return p
         clip_dtype = t.dtype or (k.dtype if k is not None else None) or DType.FLOAT32
         kshape = k.shape if k is not None else None
         clip_shape = (
@@ -462,9 +465,7 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
             if t.shape is not None
             else (kshape[1:] if kshape is not None and t.rate is not None else kshape)
         )
-        if (
-            t.pad is not None and clip_shape is not None and t.rate is None
-        ):  # (rows of the clip's item, padded)
+        if t.pad is not None and clip_shape is not None and t.rate is None:
             clip_shape = (
                 (int(t.pad), *clip_shape[1:])
                 if clip_shape and clip_shape[0] is None
@@ -504,7 +505,7 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
                 "forebay.Boxes(size=(96, 96, 96)))"
             )
         if t.column == "image":
-            return p  # (the box engine's main array, `_boxes`)
+            return p
         return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.UINT8, shape=list(u.shape))
     if k is not None and k.shape is not None and None in k.shape[1:] and t.shape is None:
         raise ValueError(
@@ -754,9 +755,8 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
                 p,
                 _maps=p._maps + (TextStage(s.column, s.ops, plan.dataset, s.tokenizer, key=s.key),),
             )
-            if (
-                not p._has_lane() and p._python is None
-            ):  # (text alone: the plan's rows, read by the rows engine)
+            # Text alone: the rows engine reads the plan's rows.
+            if not p._has_lane() and p._python is None:
                 from forebay.python_stage import FieldsOf, _Python
 
                 p = replace(p, _python=_Python(FieldsOf(), ()))
@@ -770,7 +770,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             "forebay.Image or forebay.Video"
         )
     p = replace(p, _names=names(p, sources))
-    p._check_lanes()  # (whether the sources' engines combine: raises when the pipeline is made)
+    p._check_lanes()
     check_derived(p)
     return p
 
@@ -813,9 +813,8 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     for vd in ([p._video] if p._video is not None else []) + list(p._more_videos):
         for feat in vd.feats:
             add(length_of(feat[0]), f"the lengths of tensor {feat[0]!r}")
-    for eng in (
-        p._decoders
-    ):  # (a decoder's outputs: the first is its source's key, the others derived from it)
+    # A decoder's first output is its source's key; the rest derive from it.
+    for eng in p._decoders:
         outs = eng.decoder.outputs(eng.kind)
         for i, o in enumerate(outs):
             if i:
@@ -857,7 +856,8 @@ def check_derived(p: Pipeline) -> None:
         return
     try:
         meta = M.read_meta(ds.dataset_dir.rstrip("/") + "/_forebay", ds.endpoint)
-    except Exception:  # noqa: BLE001 (an unreadable manifest: reading the dataset raises in its own words)
+    except Exception:  # noqa: BLE001
+        # An unreadable manifest: reading the dataset raises in its own words.
         return
     columns = set(meta["blob_columns"]) | set(meta["scalar_columns"])
     for key, what in derived_keys(p).items():
@@ -917,9 +917,7 @@ def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
         for e, k in zip(engine_keys(p, s), keys(s)):
             if e != k:
                 out.append((e, k))
-        if (
-            isinstance(s, Tensor) and s.decoder is not None
-        ):  # (a decoder's further outputs: `field_of(key, output)`)
+        if isinstance(s, Tensor) and s.decoder is not None:
             outs = replace(s.decoder, column=s.column).outputs(
                 _kinds_of(p.plan.dataset).get(s.column)
             )

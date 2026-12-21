@@ -442,9 +442,8 @@ class Tokenizer:
 
     def __reduce__(
         self,
-    ) -> tuple[
-        Callable[..., Tokenizer], tuple[str, int, int, int]
-    ]:  # (rebuilt from its tokenizer.json: e.g. for worker processes)
+        # Rebuilt from its tokenizer.json, e.g. for worker processes.
+    ) -> tuple[Callable[..., Tokenizer], tuple[str, int, int, int]]:
         return (_from_json, (self._json, self.max_length, self.pad_id, self.threads))
 
 
@@ -463,9 +462,11 @@ def _worker_init(tokenizer: Callable[[Sequence[str]], Array]) -> None:
 
 def _worker_tokenize(texts: Sequence[str]) -> tuple[str, NDArray]:
     tokenizer = _WORKER_TOKENIZER[0]
-    assert tokenizer is not None  # (set by _worker_init)
+    # Set by _worker_init.
+    assert tokenizer is not None
     out = tokenizer(texts)
-    if hasattr(out, "numpy"):  # a torch tensor: sent back as an array (no shared-memory handles)
+    # A torch tensor goes back as an array: no shared-memory handles.
+    if hasattr(out, "numpy"):
         return "torch", out.numpy()
     return "array", np.asarray(out)
 
@@ -511,14 +512,14 @@ class Text:
         self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
         self._strings: StringColumn | None = None
-        self._native: _forebay.TextOps | None = (
-            None  # (built on first use: a Rust object does not pickle)
-        )
+        # Built on first use: a Rust object does not pickle.
+        self._native: _forebay.TextOps | None = None
         self._pool: Pool | None = None
 
     def __getstate__(self) -> dict[str, Any]:
         d = dict(self.__dict__)
-        d["_pool"] = None  # (a process pool does not pickle; a copy starts its own)
+        # A process pool does not pickle; a copy starts its own.
+        d["_pool"] = None
         d["_native"] = None
         return d
 
@@ -531,11 +532,13 @@ class Text:
     def __del__(self) -> None:
         try:
             self.close()
-        except Exception:  # (interpreter shutdown)
+        except Exception:
+            # Interpreter shutdown.
             pass
 
     def _tokenize(self, texts: list[str]) -> Array:
-        assert self.tokenizer is not None  # (only called with a tokenizer)
+        # Only called with a tokenizer.
+        assert self.tokenizer is not None
         if self.workers <= 0 or len(texts) < 2 * self.workers:
             return self.tokenizer(texts)
         if self._pool is None:
@@ -543,12 +546,8 @@ class Text:
             import sys
             import types
 
-            # spawn: the parent holds a CUDA context, which a forked child must not inherit. A
-            # spawned child re-runs the parent's main script unless it is guarded by
-            # `if __name__ == "__main__"` (an unguarded training script would start again in
-            # every worker): the workers start while __main__ is a stub, so they import only
-            # forebay and the tokenizer's own module. multiprocessing.Pool starts every worker in
-            # its constructor (concurrent.futures spawns on demand, some after the stub is gone).
+            # spawn: a fork must not inherit the CUDA context. Workers start while __main__ is a
+            # stub, so an unguarded script is not re-run; Pool starts them all in its constructor.
             main = sys.modules["__main__"]
             sys.modules["__main__"] = types.ModuleType("__main__")
             try:
@@ -601,9 +600,8 @@ class Text:
                 ),
                 None,
             )
-            if (
-                isinstance(toks, np.ndarray) and like is not None
-            ):  # (as an array of the batch's library)
+            # As an array of the batch's library.
+            if isinstance(toks, np.ndarray) and like is not None:
                 from forebay.arrays import wrap_like
 
                 toks = wrap_like(np.ascontiguousarray(toks), like)

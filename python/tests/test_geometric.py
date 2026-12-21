@@ -11,11 +11,11 @@ from forebay.geometric import HFlip, RandomScaleCrop, VFlip, apply, params  # no
 
 def batch(B=16, H=120, W=200):
     yy, xx = torch.meshgrid(torch.arange(H), torch.arange(W), indexing="ij")
-    img = (
-        torch.stack([xx, yy, torch.zeros_like(xx)]).to(torch.uint8)[None].repeat(B, 1, 1, 1)
-    )  # NCHW
+    # NCHW.
+    img = torch.stack([xx, yy, torch.zeros_like(xx)]).to(torch.uint8)[None].repeat(B, 1, 1, 1)
     # A float coordinate image (depth role keeps values): exact source x / y.
-    coords = torch.stack([xx, yy], -1).float()[None].repeat(B, 1, 1, 1) + 0.5  # NHWC, pixel centres
+    # NHWC, pixel centres.
+    coords = torch.stack([xx, yy], -1).float()[None].repeat(B, 1, 1, 1) + 0.5
     flow = torch.zeros(B, H, W, 2)
     flow[..., 0], flow[..., 1] = 1.0, 2.0
     mask = ((xx // 10 + yy // 10) % 2).to(torch.uint8)[None].repeat(B, 1, 1)

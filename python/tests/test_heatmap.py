@@ -72,13 +72,12 @@ CONTOURS = ((False, (0, 1, 2, 3, 4)), (True, (5, 6, 7, 8)))
 )
 def test_executor_equals_reference(hm, coords):
     rng = np.random.default_rng(1)
-    pts = torch.as_tensor(
-        rng.uniform(-5, 133, (3, 2, 10, 2)), dtype=torch.float32, device="cuda"
-    )  # (clips)
+    pts = torch.as_tensor(rng.uniform(-5, 133, (3, 2, 10, 2)), dtype=torch.float32, device="cuda")
     got = apply(pts, hm, 128, 96, coords)
     ref = apply_reference(pts, hm, 128, 96, coords)
     assert got.shape == (3, 2, 10, 128 // hm.stride, 96 // hm.stride)
-    assert (got - ref).abs().max() < 2e-4  # (float32 rounding of the covariance terms)
+    # float32 rounding of the covariance terms.
+    assert (got - ref).abs().max() < 2e-4
 
 
 def test_peak_on_the_point():
@@ -100,7 +99,8 @@ def test_contour_stretches_along_the_tangent():
         "neighbours merge into a ridge along the contour"
     )
     assert float(iso.amax(0)[64, 24:100].min()) < 0.01, "isotropic points stay separate"
-    x = int(xs[5])  # one interior point: across the contour its own profile keeps sigma
+    # One interior point: across the contour its own profile keeps sigma.
+    x = int(xs[5])
     assert torch.allclose(maps[5, 50:79, x], iso[5, 50:79, x], atol=1e-6), (
         "across the contour: sigma unchanged"
     )

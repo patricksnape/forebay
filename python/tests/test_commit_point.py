@@ -65,7 +65,8 @@ def _images(ds: str) -> forebay.Pipeline:
 
 
 def _raise_on_step_1(batch: dict[str, Any]) -> dict[str, Any]:
-    if batch["tokens"][0, 0] == 8 * 64:  # (step 1's first window starts at id 512)
+    # Step 1's first window starts at id 512.
+    if batch["tokens"][0, 0] == 8 * 64:
         raise RuntimeError("bad batch")
     return batch
 
@@ -133,7 +134,8 @@ def test_an_exceeded_failure_limit_leaves_the_checkpoint_at_its_step(
     assert state["step"] == 1 and state["position"] == 4
     stats = pipe.stats()
     assert stats["steps"] == 1 and stats["samples"] == 4
-    assert pipe._state["stats"]["failures"] == 1  # (the refused batch's failure is still reported)
+    # The refused batch's failure is still reported.
+    assert pipe._state["stats"]["failures"] == 1
     _check_resume(_images(ds).to_numpy(), _images(ds).to_numpy(), state)
 
 

@@ -86,7 +86,8 @@ def test_user_kernel_chain_tables_and_dtypes():
     for dt in (torch.uint8, torch.float32, torch.float16):
         x = (torch.arange(5 * 3 * 7 * 9, device="cuda") % 200).to(dt).view(5, 3, 7, 9)
         out = K.run(ks, {"img": x})
-        assert set(out) == {"s"}  # (y: scratch)
+        # y is scratch.
+        assert set(out) == {"s"}
         t = torch.as_tensor(table, device="cuda")[torch.arange(x.numel(), device="cuda") % 4]
         assert torch.allclose(
             out["s"], (x.float().reshape(-1) * 2 + t).view(5, -1).sum(1), rtol=1e-5
@@ -99,16 +100,16 @@ def test_strided_inputs_are_made_contiguous():
 
 
 def test_keyed_draws_equal_the_built_in_ones():
-    keys = np.array(
-        [0, 5, 1 << 40, 123456789, -1, -(1 << 62)], np.int64
-    )  # (draw keys are int64 bit patterns)
+    # Draw keys are int64 bit patterns.
+    keys = np.array([0, 5, 1 << 40, 123456789, -1, -(1 << 62)], np.int64)
     k = K.Kernel(
         draws,
         args={"keys": K.DRAWS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
         grid=(K.samples(),),
         constexprs={"OP": 300},
     )
-    got = K.run(k, {"d": torch.zeros(1, device="cuda")}, draws=keys)["u"]  # (d: picks the GPU)
+    # d picks the GPU.
+    got = K.run(k, {"d": torch.zeros(1, device="cuda")}, draws=keys)["u"]
     assert np.array_equal(got.cpu().numpy(), fb.random.uniform(keys, 300, 3))
 
 
@@ -143,7 +144,8 @@ def test_disk_cache_bundle_and_load_only(tmp_path):
         assert set(kernels.ensure_compiled(0).values()) == {"cached"}
         assert torch.allclose(K.run(k, {"x": x})["s"], x.sum(1), rtol=1e-5)
         with pytest.raises(kernels.KernelNotCached, match="bundle"):
-            K.run(rows(block=32), {"x": x})  # (not in the bundle: a loud error, no compile)
+            # Not in the bundle: a loud error, no compile.
+            K.run(rows(block=32), {"x": x})
         # One portable PTX bundle (sm_75, the oldest target): the driver compiles it for this GPU.
         kernels.cache(cache)
         kernels.bundle(portable, [k], ptx=True)
@@ -153,7 +155,8 @@ def test_disk_cache_bundle_and_load_only(tmp_path):
             c = k.compile({"x": "float32"}, arch)
         assert c["source"] == "ptx"
         with pytest.warns(RuntimeWarning, match="baseline PTX"):
-            kernels.ensure_compiled(0)  # (built-ins absent: the wheel's PTX serves, fallback=True)
+            # Built-ins absent: the wheel's PTX serves (fallback=True).
+            kernels.ensure_compiled(0)
         with pytest.raises(kernels.KernelNotCached, match="fallback=False"):
             kernels.cache(portable, compile=False, fallback=False)
             kernels.ensure_compiled(0)

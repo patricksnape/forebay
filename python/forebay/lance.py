@@ -219,7 +219,8 @@ def index(
             if (pa.types.is_list(t) or pa.types.is_large_list(t)) and (
                 pa.types.is_string(t.value_type) or pa.types.is_large_string(t.value_type)
             ):
-                vals[c].extend(col.to_pylist())  # (lists of strings: several captions per row)
+                # Lists of strings: several captions per row.
+                vals[c].extend(col.to_pylist())
             elif pa.types.is_list(t) or pa.types.is_large_list(t):
                 vals[c].extend(np.asarray([] if v is None else v) for v in col.to_pylist())
             elif pa.types.is_string(t) or pa.types.is_large_string(t):
@@ -271,7 +272,6 @@ def blob_path(data_dir: str, data_file_key: str, blob_id: int) -> str:
     return f"{data_dir}/{data_file_key}/{rev:032b}.blob"
 
 
-# ---------------------------------------------------------------------------------------------
 # legacy (0.x) data files
 
 
@@ -304,7 +304,8 @@ def _metadata(msg: bytes) -> tuple[list[int], int]:
                 page_table = v
         elif wire == 2:
             n, i = _varint(msg, i)
-            if field == 2:  # packed batch_offsets
+            # Packed batch_offsets.
+            if field == 2:
                 end = i + n
                 while i < end:
                     v, i = _varint(msg, i)

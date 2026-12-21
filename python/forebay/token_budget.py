@@ -142,9 +142,8 @@ def _steps_for(planner: Any, samples: int, batch: int, partial: bool) -> int:
         return math.ceil(samples / batch)
     steps_e = int(planner.epoch_first_step(1)) - int(planner.epoch_first_step(0))
     per_epoch = (steps_e - 1) * batch + int(planner.valid(steps_e - 1))
-    whole = (
-        samples - 1
-    ) // per_epoch  # (epochs passed whole; then the rest, 1 to per_epoch samples, in the next)
+    # Epochs passed whole; the rest (1 to per_epoch samples) falls in the next.
+    whole = (samples - 1) // per_epoch
     return whole * steps_e + math.ceil((samples - whole * per_epoch) / batch)
 
 
@@ -188,7 +187,8 @@ def token_budget(pipe: Pipeline, tokens: int, epochs: int | None = None) -> Toke
     names = pipe._token_source_names()
     total = sum(samples)
     epochs_made, e, at = 0.0, 0, 0
-    while at < steps:  # (epochs can differ in steps: whole ones, then the share of the last)
+    # Epochs can differ in steps: whole ones, then the share of the last.
+    while at < steps:
         a, b = planner.epoch_first_step(e), planner.epoch_first_step(e + 1)
         n = b - a
         if n <= 0:

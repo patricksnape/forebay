@@ -147,9 +147,8 @@ def test_anchored_clips_match_lerobot(video: str, tmp_path: Path, mode: str) -> 
     for b in _batches(ds, mode=mode):
         for i, u in enumerate(b["unit"].tolist()):
             frames, pad = _lerobot(u)
-            luma = (
-                b["video"][i].reshape(len(OFFSETS), -1).astype(np.float64).mean(1)
-            )  # (T, ...) grey frames
+            # (T, ...) grey frames.
+            luma = b["video"][i].reshape(len(OFFSETS), -1).astype(np.float64).mean(1)
             np.testing.assert_allclose((luma - 16) / STEP, frames, atol=0.4)
             got = b["frame"][i]
             np.testing.assert_array_equal(got < 0, pad)

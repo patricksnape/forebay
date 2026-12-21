@@ -180,8 +180,10 @@ def _mmaction(
     offsets = [int(avg / 2.0 + avg * i) for i in range(clips)] if n > ori - 1 else [0] * clips
     scale = short / min(w, h)
     nw, nh = int(w * scale + 0.5), int(h * scale + 0.5)
-    if nh == short:  # landscape: crops along x
-        step = (nw - short) // 2  # (ThreeCrop: offsets 0, 2 * step, step)
+    # Landscape: crops along x.
+    if nh == short:
+        # ThreeCrop: offsets 0, 2 * step, step.
+        step = (nw - short) // 2
         xs = [0, 2 * step, step] if crops == 3 else [step]
         pos = [(x, 0) for x in xs]
     else:
@@ -300,7 +302,8 @@ def test_face_boxes_are_landmarks_rwsas_one_frame_clips(images: str) -> None:
         {k: np.asarray(v) for k, v in b.items() if hasattr(v, "shape")}
         for _, b in pipe.to_numpy().epoch(0)
     ]
-    for b in clips:  # (one-frame clips: the frame axis is the rows' samples')
+    # One-frame clips: the frame axis holds the rows' samples.
+    for b in clips:
         b["image"], b["crop"], b["row"] = b["image"][:, 0], b["crop"][:, 0], b["row"][:, 0]
     _same(public, clips)
 

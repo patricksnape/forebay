@@ -34,9 +34,8 @@ def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
     for i in range(6):
         if paths == "outside_relative_to_cwd":
             f = f"elsewhere/{i}.bin"
-            ref = os.path.abspath(
-                f
-            )  # (index_table resolves relative file paths against the dataset)
+            # index_table resolves relative file paths against the dataset.
+            ref = os.path.abspath(f)
         else:
             f = f"data/ds/files/{i}.bin"
             ref = os.path.abspath(f) if paths == "inside_absolute" else f"files/{i}.bin"

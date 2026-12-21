@@ -199,9 +199,7 @@ def _index_table(
                         "column of the table"
                     )
                 cols[k] = v
-    # Local video file columns: a media index per file in a sidecar `<column>_index` (under the
-    # dataset directory), and the first video column's planner columns (duration, fps, ...). A row
-    # with no video (None: an image row in a mixed dataset) keeps the table's own planner values.
+    # Local video file columns: a media index per file, and the first's planner columns.
     files = dict(files)
     if "://" not in dataset_uri:
         first_video = True
@@ -230,8 +228,7 @@ def _index_table(
                             else [x if v is None else v for v, x in zip(mine, vv)]
                         )
                     first_video = False
-    # Local image file columns: the first one's `width` and `height` from each header, so batches
-    # report each sample's crop and flip (`batch["crop"]`) and short-edge/bucket planning has sizes.
+    # Local image file columns: width / height from headers, for crop reporting and planning.
     if "://" not in dataset_uri and "width" not in cols and "height" not in cols:
         for c in files:
             vals = [v for v in cols[c] if isinstance(v, str)]
@@ -246,7 +243,6 @@ def _index_table(
                 if sizes is not None:
                     cols["width"], cols["height"] = [w for w, _ in sizes], [h for _, h in sizes]
                 break
-    # Resolve every file value to (uri, offset, length or None).
     refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
         root = spec.files_dir or dataset_uri
@@ -314,7 +310,8 @@ def _index_table(
         sc["source"] = [str(x) for x in cols[key]]
     elif first is not None:
         sc["source"] = [r[0] if r else None for r in refs[first]]
-    else:  # (a table of values alone: its rows are their own keys)
+    else:
+        # A table of values alone: its rows are their own keys.
         sc["source"] = [str(i) for i in range(n)]
     for c in keep:
         if c != "source":
@@ -512,8 +509,7 @@ def _media_indexes(
         if p not in seen:
             seen[p] = _forebay.ingest(p)
         index, s = seen[p]
-        # Named by content: a file is never rewritten with other bytes, so every manifest version
-        # keeps the indexes it was built with; identical indexes share a file.
+        # Named by content: never rewritten, so every manifest version keeps its indexes.
         f = os.path.join(d, f"{column}-{hashlib.sha256(index).hexdigest()[:32]}.fbix")
         if not os.path.exists(f):
             tmp = f"{f}.{os.getpid()}.tmp"

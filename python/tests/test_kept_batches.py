@@ -47,7 +47,8 @@ def _keep(pipe: fb.Pipeline, device: str, n: int = KEPT, timeout: float = 120) -
                 _, b = next(it)
                 kept.append(b)
                 copies.append({k: _host(v) for k, v in b.items()})
-        except BaseException as e:  # (re-raised on the test's thread)
+        except BaseException as e:
+            # Re-raised on the test's thread.
             errors.append(e)
 
     t = threading.Thread(target=run, daemon=True)

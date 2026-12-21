@@ -103,7 +103,8 @@ def test_dlpack_batches_equal_torch(tmp_path):
     assert v.released
     with pytest.raises(RuntimeError, match="released"):
         v.ptr  # noqa: B018
-    v.release()  # (idempotent)
+    # Idempotent.
+    v.release()
     assert np.array_equal(b.cpu().numpy(), ref[1])
 
 
@@ -114,12 +115,14 @@ def test_export_rejects_ambiguous_stream_and_reinterprets(tmp_path):
     t = b["image"]
     with pytest.raises(ValueError, match="ambiguous"):
         t.export(0)
-    for bad in (0, -5):  # (__dlpack__ validates the stream like export, before handing over)
+    # __dlpack__ validates the stream like export, before handing over.
+    for bad in (0, -5):
         with pytest.raises(ValueError):
             t.__dlpack__(stream=bad)
     with pytest.raises(ValueError, match="bytes"):
         t.reinterpret("float32", [7])
-    u = t.reinterpret("int32", [8, 3 * 48 * 48 // 4])  # (the failed call left `t` usable)
+    # The failed call left `t` usable.
+    u = t.reinterpret("int32", [8, 3 * 48 * 48 // 4])
     assert u.dtype == "int32" and u.shape == [8, 3 * 48 * 48 // 4]
     with pytest.raises(RuntimeError, match="already exported"):
         t.nbytes  # noqa: B018
@@ -187,13 +190,13 @@ def test_a_stage_reads_labels_in_place():
             .transform(fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)))
             .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, num_classes=4))
         )
-        got = _first(
-            p.to_numpy(0)
-        )  # (to_numpy copies every GPU tensor, the labels included, once mixed)
+        # to_numpy copies every GPU tensor, the labels included, once mixed.
+        got = _first(p.to_numpy(0))
         assert all(isinstance(b["label"], np.ndarray) and b["target"].shape == (8, 4) for b in got)
         b = _first(p.to_dlpack(0), n=1)[0]
         t = b["label"]
         assert isinstance(t, _forebay.GpuTensor)
         raw = np.empty(t.nbytes, np.uint8)
-        t.copy_to_host(raw)  # (still the batch's: not exported by the stage)
+        # Still the batch's: not exported by the stage.
+        t.copy_to_host(raw)
         assert np.array_equal(raw.view(np.int64), got[0]["label"])

@@ -309,7 +309,8 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
             json.dump({**side, "size": size, "stride": stride, "counts": counts}, f)
         try:
             os.rename(tmp, dest)
-        except OSError:  # (another process built it first: the same windows)
+        except OSError:
+            # Another process built it first: the same windows.
             shutil.rmtree(tmp, ignore_errors=True)
     return forebay.Dataset(dest)
 

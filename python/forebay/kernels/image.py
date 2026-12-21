@@ -61,8 +61,7 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         # tap counts are this program's scalars).
         fsx = tl.maximum(sx, 1.0)
         fsy = tl.maximum(sy, 1.0)
-        # (taps [floor(c - 2f + 0.5), floor(c + 2f + 0.5)): never more than ceil(4f) of them;
-        # the + 2 this had read 49 taps a pixel for CLIP's ~1.1x downscale, where 25 cover it)
+        # (taps [floor(c - 2f + 0.5), floor(c + 2f + 0.5)): never more than ceil(4f))
         ntx = tl.minimum(tl.ceil(4.0 * fsx).to(tl.int32), 24)
         nty = tl.minimum(tl.ceil(4.0 * fsy).to(tl.int32), 24)
         ccx = cx + (ox.to(tl.float32) + 0.5) * sx
@@ -96,8 +95,7 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         g = g * norm
         bl = bl * norm
     if MODE == 2:
-        # Area averaging over the footprint [x0, x0 + sx) x [y0, y0 + sy): each source pixel weighs
-        # its overlap (the tap counts are per-item scalars of this program).
+        # Area averaging: each source pixel in [x0, x0 + sx) x [y0, y0 + sy) weighs its overlap.
         fx0 = cx + ox.to(tl.float32) * sx
         fy0 = cy + dy.to(tl.float32) * sy
         ax0 = libdevice.floor(fx0)
@@ -116,7 +114,8 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
                 xi = tl.minimum(tl.maximum(xx, 0.0), wf - 1.0).to(tl.int32)
                 take = live & (wx * wy > 0.0)
                 if pad:
-                    take = take & xin & yin  # (padded: black outside the image)
+                    # Padded: black outside the image.
+                    take = take & xin & yin
                 wgt = tl.where(take, wx * wy, 0.0)
                 pp = img + (yi * w + xi).to(tl.int64) * 3
                 r += wgt * tl.load(pp, mask=take, other=0).to(tl.float32)
@@ -139,9 +138,8 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         r = tl.load(pp, mask=take, other=0).to(tl.float32)
         g = tl.load(pp + 1, mask=take, other=0).to(tl.float32)
         bl = tl.load(pp + 2, mask=take, other=0).to(tl.float32)
-    nyb = tl.where(
-        MODE == 0, ny, 0
-    )  # (the bilinear footprint average: bicubic, area and nearest computed above)
+    # Bilinear footprint average.
+    nyb = tl.where(MODE == 0, ny, 0)
     for j in range(0, nyb):
         for i in range(0, nx):
             x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5

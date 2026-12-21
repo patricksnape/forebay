@@ -100,7 +100,8 @@ def test_to_torch_keeps_tuned_knobs(tmp_path):
     q = p.tuned(t).to_torch("cpu")
     assert q._tuning == t and q._threads == 12 and q._lookahead == 8
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=3)))._threads == 3
-    assert p.to_torch("cpu")._threads is None  # default: this machine's cores
+    # Default: this machine's cores.
+    assert p.to_torch("cpu")._threads is None
     from forebay.host import cores
 
     assert p.to_torch("cpu")._worker_threads() == cores()
@@ -115,9 +116,8 @@ def test_to_torch_prefetch_knob(tmp_path):
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4))
     # Auto: no map stages -> 2 ahead on helper threads, off the training loop's thread.
     assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 2
-    txt = fb.Pipeline(
-        p.plan, fb.Text("txt", tokenizer=lambda texts: texts)
-    )  # (a Python tokenizer holds the GIL: inline)
+    # A Python tokenizer holds the GIL: inline.
+    txt = fb.Pipeline(p.plan, fb.Text("txt", tokenizer=lambda texts: texts))
     assert txt._prefetch_depth() == 0
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2)))._prefetch == 2
     assert (
@@ -125,9 +125,8 @@ def test_to_torch_prefetch_knob(tmp_path):
         .to_torch("cpu")
         ._prefetch
         == 2
-    )  # kept
-    # forebay's own stages run 2 ahead on the GPU and CPU (native, GIL released); a user .map keeps
-    # the stages inline.
+    )
+    # forebay's own stages run 2 ahead (native, GIL released); a user .map keeps them inline.
     aug = fb.Pipeline(p.plan, fb.Image()).transform(
         fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3)
     )
@@ -160,13 +159,12 @@ def test_tune_ram_budget_stops_trials():
     @dataclass
     class Plan:
         local_batch_size: int = 1
-        dataset: object = field(
-            default_factory=lambda: types.SimpleNamespace(_root="/data")
-        )  # (local)
+        dataset: object = field(default_factory=lambda: types.SimpleNamespace(_root="/data"))
 
     @dataclass
     class FakePipe:
-        _device: object = 0  # (a GPU pipeline: tune does not warn)
+        # A GPU pipeline: tune does not warn.
+        _device: object = 0
         _tuning: object = None
         _lookahead: int = 4
         plan: Plan = field(default_factory=Plan)
@@ -196,7 +194,8 @@ def test_tune_ram_budget_stops_trials():
         min_seconds=0.05,
         ram_budget_gb=0.2,
     )
-    assert [t.value for t in rep.trials] == [8, 64]  # (128 skipped after 64 went over)
+    # 128 skipped after 64 went over.
+    assert [t.value for t in rep.trials] == [8, 64]
     assert all(isinstance(t, Trial) for t in rep.trials)
     assert rep.trials[0].rejected is None and rep.trials[0].ram_gb < 0.2
     assert rep.trials[1].rejected.startswith("stopped") and not rep.trials[1].kept
@@ -222,7 +221,8 @@ def test_stage_knobs_come_from_tuning(tmp_path):
         fb.Tuning(text={fb.keys.tokens_of("caption"): fb.tuning.Text(workers=2)})
     )._maps_tuned()
     assert isinstance(stage, Text) and stage.workers == 2
-    assert txt._maps[0].workers == 0  # (the pipeline's own stage is untouched: the tuned copy runs)
+    # The pipeline's own stage is untouched: the tuned copy runs.
+    assert txt._maps[0].workers == 0
     with pytest.raises(ValueError, match=r"no forebay\.Text source tokenizes into \['caption'\]"):
         txt.tuned(fb.Tuning(text={"caption": fb.tuning.Text(workers=2)}))._maps_tuned()
     assert "text.caption_tokens.workers" in default_grid(txt)
@@ -268,9 +268,7 @@ def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
     @dataclass
     class Plan:
         local_batch_size: int = 1
-        dataset: object = field(
-            default_factory=lambda: types.SimpleNamespace(_root="/data")
-        )  # (local)
+        dataset: object = field(default_factory=lambda: types.SimpleNamespace(_root="/data"))
 
     @dataclass
     class FakePipe:

@@ -42,9 +42,10 @@ from forebay.tools._indexed import Indexed, indexed
 _BATCH = 256
 
 
+# Module-level, so DataLoader workers can pickle it.
 def _identity(
     x: Any,
-) -> Any:  # (the DataLoader's collate: a module-level function, picklable for its workers)
+) -> Any:
     return x
 
 
@@ -180,7 +181,8 @@ def _check_iter(
         pairs = list(zip(a, b))
     for j, (x, y) in enumerate(pairs):
         if y is None:
-            assert key is not None  # (only a key's match can be missing)
+            # Only a key's match can be missing.
+            assert key is not None
             raise ValueError(
                 f"from_loader: key {x[key]!r} of the first pass is not among the second pass's "
                 f"first {count} samples: pass deterministic=True if the order alone differs"

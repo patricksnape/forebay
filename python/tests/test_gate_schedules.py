@@ -75,7 +75,8 @@ def test_compare_finds_a_changed_row_and_tolerates_moved_pixels(
         status: int = schedules.compare(old, new, 0.01, 0.5)
         return status
 
-    def pixels(e: dict[str, Any]) -> None:  # (a decoded value moved within the tolerance)
+    # A decoded value moved within the tolerance.
+    def pixels(e: dict[str, Any]) -> None:
         e["image"]["digest"] = "0" * 24
         e["image"]["stats"]["mean"] += 0.1
 

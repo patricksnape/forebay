@@ -79,7 +79,8 @@ def _check(b: dict[str, Any], countries: list[Any]) -> None:
     for i, r in enumerate(rows):
         u = _user(r)
         assert bool(b[is_null_of("user_id")][i]) == (u is None)
-        assert int(b["user_id"][i]) == (0 if u is None else u)  # (exact: past float64's 2**53)
+        # Exact: past float64's 2**53.
+        assert int(b["user_id"][i]) == (0 if u is None else u)
         assert int(b["item_id"][i]) == 2**62 + r
         a = _age(r)
         assert bool(b[is_null_of("age")][i]) == (a is None) and int(b["age"][i]) == (
@@ -93,9 +94,8 @@ def _check(b: dict[str, Any], countries: list[Any]) -> None:
     assert off[0] == 0 and len(off) == len(rows) + 1
     np.testing.assert_array_equal(b[length_of("history")], np.diff(off))
     for i, r in enumerate(rows):
-        assert b["history"][off[i] : off[i + 1]].tolist() == (
-            _history(r) or []
-        )  # (a missing list is empty)
+        # A missing list is empty.
+        assert b["history"][off[i] : off[i + 1]].tolist() == (_history(r) or [])
 
 
 def test_ids_nulls_and_histories_are_exact_and_declared(table: forebay.Dataset) -> None:

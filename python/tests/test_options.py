@@ -122,7 +122,8 @@ def test_wire_names_round_trip():
     assert fb.kinds.Kind.from_dict(d) == k
     for s in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(16), fb.Blocks(8), fb.Blocks(8, 64)):
         assert shuffle_from_wire(s.value) == s
-    assert fb.Crop("center") is fb.Crop.CENTER  # (explicit parsing of a wire name: configs, CLIs)
+    # Explicit parsing of a wire name: configs, CLIs.
+    assert fb.Crop("center") is fb.Crop.CENTER
 
 
 def test_dtypes_from_libraries():
@@ -183,7 +184,7 @@ def test_structured_specs_not_strings_or_tuples():
         (256, 256), (224, 224)
     )
     assert geometry(fb.Resize((224, 224))) == Whole((224, 224))
-    assert geometry(fb.RandomResizedCrop(224), fb.HFlip()) is None  # (random crops)
+    assert geometry(fb.RandomResizedCrop(224), fb.HFlip()) is None
     assert ShortSide(256, (224, 224)).size(480, 640) == (256, 342)
 
 

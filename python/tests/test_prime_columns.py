@@ -30,15 +30,13 @@ def test_prime_for_skips_unread_columns(tmp_path):
         forebay.Plan(forebay.Dataset(src), global_batch_size=16, seed=0), forebay.Image()
     ).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     out = str(tmp_path / "prime")
-    rep = forebay.priming.prime_for(
-        pipe, out, codec=forebay.Codec.JPEG, verify=0
-    )  # (noise: under the 30 dB floor)
+    # Noise: under the 30 dB floor.
+    rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)
     assert rep.columns == ["image"]
     from forebay.tools import _manifest as M
 
-    m = M.read_rows(
-        forebay.Dataset(out).manifest_path()
-    )  # (a primed manifest is grouped: locations from its index)
+    # A primed manifest is grouped: locations from its index.
+    m = M.read_rows(forebay.Dataset(out).manifest_path())
     assert not [c for c in m if c.startswith("aux.")]
     off, ln = (np.asarray(m[f"image_{k}"], np.int64) for k in ("offset", "len"))
     order = np.argsort(off)

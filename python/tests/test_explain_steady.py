@@ -31,7 +31,8 @@ def test_steady_excludes_startup():
     s = _steady(st)
     assert s["startup"] == 5.0 and s["t0"] == 5.0 and s["samples"] == 512 and s["steps"] == 2
     assert list(s["waits"]) == [0.1, 0.1] and abs(s["wait_s"] - 0.2) < 1e-9
-    assert st["t0"] == 0.0  # (the pipeline's own stats are untouched)
+    # The pipeline's own stats are untouched.
+    assert st["t0"] == 0.0
 
 
 def test_steady_single_batch_unchanged():
@@ -66,7 +67,8 @@ def test_map_note_reports_stage_share():
     r = Report()
     _map_note(_ahead(0), st, _Verdict.of(st), r)
     assert any("consumer's thread: Augment 4.00 ms" in s for s in r.summary)
-    assert r.findings and "57%" in r.findings[0].title  # 4 of a 7 ms wait
+    # 4 of a 7 ms wait.
+    assert r.findings and "57%" in r.findings[0].title
 
 
 def test_map_note_makes_no_finding_for_prefetched_stages():
@@ -147,7 +149,8 @@ def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe,
     next(it)
     it.close()
     st = token_pipe._state["stats"]
-    n = steps + 1  # (the first batch: start-up, left out of the steady state)
+    # The first batch: start-up, left out of the steady state.
+    n = steps + 1
     st.update(
         t0=0.0,
         first=0.01,

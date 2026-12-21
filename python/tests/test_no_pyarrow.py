@@ -9,6 +9,7 @@ import textwrap
 
 
 def test_core_workflow_without_pyarrow(tmp_path):
+    # The subprocess's code stays unwrapped: wrapping it would change the string.
     code = textwrap.dedent(f"""
         import sys
         sys.modules["pyarrow"] = None          # any import of pyarrow now fails
@@ -48,7 +49,7 @@ def test_core_workflow_without_pyarrow(tmp_path):
         forebay.text.CACHE_DIR = f"{{root}}/cache"
         assert column_strings(fb.Dataset(f"{{root}}/t"), "caption") == [f"a photo {{i}}" for i in range(6)]
         print("ok")
-    """)  # noqa: E501 (the subprocess's code: wrapping it changes the string)
+    """)  # noqa: E501
     r = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,

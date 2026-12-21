@@ -97,9 +97,8 @@ def test_training_epochs_and_source_epochs(
     assert view["epoch"].tolist() == [e for e in range(3) for _ in range(n)]
     assert view["source_epoch"].reshape(3, n).tolist() == source_epochs
     assert view["real"].all() and view["source"].tolist() == [0] * 3 * n
-    assert [(pipe._steps(e), pipe._samples(e)) for e in range(3)] == [
-        (n, n)
-    ] * 3  # (training epochs)
+    # Training epochs.
+    assert [(pipe._steps(e), pipe._samples(e)) for e in range(3)] == [(n, n)] * 3
     spans = _bounds()
     seen: dict[int, list[int]] = {}
     for i in range(3 * n):
@@ -111,7 +110,8 @@ def test_training_epochs_and_source_epochs(
         assert sum(min(DOCS[d], SEQ + 1) for d in docs) <= SEQ + 1
         seen.setdefault(int(view["source_epoch"][i]), []).extend(docs)
     for e, docs in seen.items():
-        if e < max(seen):  # (the last source epoch reached may be partly used)
+        # The last source epoch reached may be partly used.
+        if e < max(seen):
             assert sorted(docs) == list(range(len(DOCS))), e
 
 
@@ -126,9 +126,8 @@ def test_preview_delivery_and_resume_agree_on_one_packing(corpus: str, seed: int
     view = pipe._packed_view(steps=2 * n, start=0)
     it = pipe.steps()
     next(it)
-    assert pipe._state["stats"]["lanes"][0].token_plan.same(
-        shared
-    )  # (the live lane reads the pipeline's plan)
+    # The live lane reads the pipeline's plan.
+    assert pipe._state["stats"]["lanes"][0].token_plan.same(shared)
     it.close()
     got = [b for e in range(2) for b in _epoch(pipe, e)]
     for i, b in enumerate(got):
@@ -183,14 +182,14 @@ def test_each_source_epoch_is_packed_once(tmp_path: Path) -> None:
     forebay.index.tokens(str(tmp_path / "ds"), str(tmp_path / "a.bin"))
     pipe = _pipe(str(tmp_path / "ds"), 1)
     shared = pipe._shared_token_plan()
-    assert shared.packs == 1  # (the first pass fixes a training epoch's length)
+    # The first pass fixes a training epoch's length.
+    assert shared.packs == 1
     n = pipe._steps(0)
     assert n > 200
     pipe.view(steps=2 * n)
     view = pipe._packed_view(steps=2 * n, start=0)
-    assert (
-        shared.packs == len(set(view["source_epoch"].tolist())) == 3
-    )  # (training epoch 1 reaches source epoch 2)
+    # Training epoch 1 reaches source epoch 2.
+    assert shared.packs == len(set(view["source_epoch"].tolist())) == 3
     for e in range(2):
         pipe._epoch_bounds(e)
         _epoch(pipe, e)

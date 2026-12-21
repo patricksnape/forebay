@@ -135,9 +135,8 @@ def test_clouds_arrive_ragged_by_row_and_match_their_declarations(clouds: str) -
     for _, b in pipe.epoch(0):
         assert validate(pipe._outputs(), b) == []
         assert b["cloud"].dtype == np.float32 and b["cloud"].shape[1:] == (3,)
-        assert (
-            field_of("cloud", "intensity") in b and "intensity" not in b
-        )  # (named after the source)
+        # Named after the source.
+        assert field_of("cloud", "intensity") in b and "intensity" not in b
         _check_clouds(b)
         seen += np.asarray(b["row"]).tolist()
     assert sorted(seen) == list(range(ROWS))
@@ -162,7 +161,8 @@ def test_a_corrupt_cloud_is_replaced_whole_and_counted(corrupt: str) -> None:
     rows = np.asarray(b["row"]).tolist()
     assert 2 not in rows and 5 not in rows and len(rows) == ROWS
     assert b["failures"] == 2
-    _check_clouds(b)  # (each slot's points, label and row are one example)
+    # Each slot's points, label and row are one example.
+    _check_clouds(b)
 
 
 def test_a_step_whose_every_cloud_is_corrupt_fails(tmp_path: Path) -> None:
@@ -213,10 +213,10 @@ def test_indexed_npy_files_decode_ragged_and_a_missing_file_is_null(tmp_path: Pa
     rows, off = np.asarray(b["row"]), np.asarray(b[offsets_of("emb")])
     for i, r in enumerate(rows):
         want = np.zeros((0, 2), np.int64) if r == 3 else arrays[r]
-        np.testing.assert_array_equal(b["emb"][off[i] : off[i + 1]], want)  # (exact past 2**53)
-    np.testing.assert_array_equal(
-        b[is_null_of("emb")], (rows == 3) | (rows == 0)
-    )  # (row 0: no rows, no bytes)
+        # Exact past 2**53.
+        np.testing.assert_array_equal(b["emb"][off[i] : off[i + 1]], want)
+    # Row 0: no rows, no bytes.
+    np.testing.assert_array_equal(b[is_null_of("emb")], (rows == 3) | (rows == 0))
     with pytest.raises(ValueError, match=r'unknown option "dtype"'):
         forebay.Pipeline(
             plan, forebay.Tensor("emb", decoder=forebay.Decoder("npy", options={"dtype": "int64"}))
@@ -241,7 +241,8 @@ def test_npy_refuses_opaque_bytes_and_counts_a_part_row_corrupt(tmp_path: Path) 
     ):
         forebay.Pipeline(plan, forebay.Tensor("emb"))
     rows = [np.full((1 + r % 3, 2), r, np.float32).tobytes() for r in range(8)]
-    rows[5] = rows[5][:-4]  # (not whole rows)
+    # Not whole rows.
+    rows[5] = rows[5][:-4]
     kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 2))
     writer.write(
         str(tmp_path / "rows"), {"emb": writer.Blob()}, [{"emb": rows}], kinds={"emb": kind}
@@ -337,9 +338,8 @@ def _io(summary: str) -> tuple[int, float]:
 
 
 def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> None:
-    # 256 shuffled 8 KiB rows in one local file: a step's rows lie ~128 KiB apart, beyond the local
-    # 16 KiB gap, so an epoch reads about the rows' bytes; a 4 MiB gap merges each step into one
-    # read of most of the file. Read-ahead past the epoch varies with timing, so bounds are loose.
+    # 256 shuffled 8 KiB rows in one file: a step's rows lie ~128 KiB apart, past the 16 KiB local
+    # gap; a 4 MiB gap merges each step into one read. Read-ahead varies, so bounds are loose.
     data = [np.full((2048,), r, np.float32) for r in range(256)]
     writer.write(
         str(tmp_path / "ds"),
@@ -441,7 +441,8 @@ def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(
         rng.standard_normal((int(n), 64)).astype(np.float32).tobytes()
         for n in rng.integers(0, 200, 96)
     ]
-    rows[7] = rows[7][:-4]  # (not whole rows: replaced whole, from another example of its step)
+    # Not whole rows: replaced whole, from another example of its step.
+    rows[7] = rows[7][:-4]
     kind = forebay.kinds.Kind(forebay.Codec.RAW, dtype=forebay.DType.FLOAT32, shape=(None, 64))
     writer.write(
         str(tmp_path / "rows"), {"emb": writer.Blob()}, [{"emb": rows}], kinds={"emb": kind}

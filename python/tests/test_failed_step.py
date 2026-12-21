@@ -37,14 +37,16 @@ gpu = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
 )
 media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
-pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")  # (the failures are the point)
+# The failures are the point.
+pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")
 
 ROWS = 10
 BAD = (4, 5, 8, 9)
 #: The joined dataset's rows whose image fails, and whose tensor fails: each lane alone replaces its
 #: own failures, but together they lose the steps of rows (4, 5) and (8, 9).
 BAD_IMAGE, BAD_TENSOR = (4, 8), (5, 9)
-LOST = (2, 4)  # (the steps of BAD in batches of two)
+# The steps of BAD in batches of two.
+LOST = (2, 4)
 #: Frames stored as image rows, two per track, and the failing ones (one in each of the last two).
 FRAMES, BAD_FRAMES = 8, (4, 7)
 
@@ -609,9 +611,8 @@ def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(
         assert validate(outputs, b) == [], (name, step)
         rows = np.asarray(b["row"])
         rows = rows[:, 0] if rows.ndim > 1 else rows
-        np.testing.assert_array_equal(
-            rows, [2 * step, 2 * step + 1]
-        )  # (the planned examples, failed or not)
+        # The planned examples, failed or not.
+        np.testing.assert_array_equal(rows, [2 * step, 2 * step + 1])
         np.testing.assert_array_equal(np.asarray(b["position"]), [2 * step, 2 * step + 1])
         assert _check(name, b) == (2 if step in LOST else 0), step
         assert b["valid"].tolist() == [step not in LOST] * 2, step
@@ -768,10 +769,11 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
         np.testing.assert_array_equal(np.asarray(b["unit"]), [2, 3])
         _uid(b)
         assert int(b["failures"]) == 2 and not np.asarray(b["image"]).any()
+        # One per clip.
         assert a["valid"].tolist() == [True, True] and b["valid"].tolist() == [
             False,
             False,
-        ]  # (one per clip)
+        ]
 
 
 def test_engines_that_never_zero_deliver_valid_all_true(data: Data, tmp_path: Path) -> None:

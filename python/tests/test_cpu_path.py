@@ -170,8 +170,8 @@ def test_host_tensor_dlpack_and_buffer(root):
     with pytest.raises(BufferError, match="already exported"):
         memoryview(t)
     with pytest.raises(RuntimeError, match="already exported"):
-        np.asarray(t)  # (not a silent 0-d object array)
-    # np.from_dlpack, reinterpret and copy_to_host.
+        # Not a silent 0-d object array.
+        np.asarray(t)
     n = np.from_dlpack(bs[1]["image"])
     assert np.array_equal(n, ref[1]["image"])
     t2 = bs[2]["image"]
@@ -214,9 +214,8 @@ def test_gpu_only_options_raise_on_cpu(root):
 
 def test_gpu_stages_and_other_lanes_raise_on_cpu(root):
     p = _pipe(root)
-    stages = [
-        (p.kernel(*fb.mixup.kernels(fb.Mixup(num_classes=2))), "KernelStage")
-    ]  # (user Triton kernels)
+    # User Triton kernels.
+    stages = [(p.kernel(*fb.mixup.kernels(fb.Mixup(num_classes=2))), "KernelStage")]
     for q, name in stages:
         with pytest.raises(RuntimeError, match=f"{name} stage runs on a CUDA device only"):
             _take(q, 1)
@@ -317,9 +316,8 @@ def test_cpu_lane_equals_gpu_lane_cpu_resize(root, ops):
 
 @gpu
 def test_cpu_lane_close_to_gpu_resize(root):
-    # The GPU lane's crop_resize kernel (footprint-averaged bilinear) differs from the CPU's
-    # antialiased convolution: same crops, pixels within a few levels (RTX 2060 SUPER: mean 0.81,
-    # p99 6, max 30).
+    # The GPU crop_resize kernel (footprint bilinear) differs from the CPU's antialiased
+    # convolution: pixels within a few levels (RTX 2060 SUPER: mean 0.81, p99 6, max 30).
     cpu = np.concatenate([b["image"] for b in _take(_pipe(root), 4)]).astype(np.int16)
     dev = np.concatenate([b["image"] for b in _take(_pipe(root).to_numpy(0), 4)]).astype(np.int16)
     d = np.abs(cpu - dev)
@@ -459,7 +457,8 @@ def test_image_modes_on_cpu(sized, mode):
         _sized(sized, mode).to_numpy(None, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))), 6
     )
     for a, c in zip(bs, again):
-        assert np.array_equal(a["image"], c["image"])  # (deterministic whatever the threads)
+        # Deterministic whatever the threads.
+        assert np.array_equal(a["image"], c["image"])
     if mode in ("letterbox", "center_letterbox"):
         x = np.concatenate([b["image"] for b in bs])
         # Non-square images get black bars: whole black rows or columns at the edges.
@@ -472,7 +471,8 @@ def test_image_modes_on_cpu(sized, mode):
             assert b["image"].shape[2:] == _BUCKETS[b["bucket"]]
     if mode.startswith("short_edge"):
         if mode == "short_edge_window":
-            assert len({b["image"].shape for b in bs}) >= 2  # (per-batch canvases)
+            # Per-batch canvases.
+            assert len({b["image"].shape for b in bs}) >= 2
         for b in bs:
             h, w = b["image"].shape[2:]
             assert h % 16 == 0 and w % 16 == 0 and h <= 96 and w <= 96
@@ -496,7 +496,8 @@ def test_clips_on_cpu(clipds, extra):
         assert b["row"].shape == (3, 4) and b["crop"].shape == (3, 4, 4) and b["unit"].shape == (3,)
         assert b["failures"] == 0 and x.std() > 0
         rows = np.asarray(b["row"])
-        assert (np.diff(rows, axis=1) <= 1).all()  # (consecutive frames)
+        # Consecutive frames.
+        assert (np.diff(rows, axis=1) <= 1).all()
         if extra is not None:
             f = b[extra]
             assert isinstance(f, np.ndarray) and f.dtype == np.float32 and f.shape == (3, 2, 4, 4)

@@ -46,7 +46,8 @@ from forebay._typing import F64, JSON, NDArray
 from forebay.options import ViewKind, ShuffleSpec
 
 if TYPE_CHECKING:
-    import pandas as pd  # (not imported at run time: to_pandas imports it)
+    # Not imported at run time: to_pandas imports it.
+    import pandas as pd
 
 SqlValue: TypeAlias = int | float | str | bool | None
 """A value as `PlanView.sql` takes and returns it."""
@@ -302,7 +303,8 @@ class PlanView:
                 labels_per_batch_mean=float(np.mean(per_batch)),
             )
             want = self.intended() if self.intended is not None else None
-            if want is not None:  # (labels the plan uses that the viewed steps never reach)
+            # Labels the plan uses that the viewed steps never reach.
+            if want is not None:
                 out["labels_missing"] = int(
                     np.setdiff1d(np.flatnonzero(np.asarray(want) > 0), labels).size
                 )
@@ -418,9 +420,11 @@ class PlanView:
             )
         if decode_ms_per_sample is not None:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
-            if "chunks" in st and "pool_hits" in st:  # patches: decompression scales with chunks
+            # Patches: decompression scales with chunks.
+            if "chunks" in st and "pool_hits" in st:
                 dec = dec * (st["chunks"] - st["pool_hits"]) / np.maximum(st["chunks"], 1)
-            elif "pool_hits" in st and self.kind is ViewKind.IMAGE:  # images: hits are not decoded
+            elif "pool_hits" in st and self.kind is ViewKind.IMAGE:
+                # Images: pool hits are not decoded.
                 dec = dec * (st["samples"] - st["pool_hits"]) / np.maximum(st["samples"], 1)
         elif self.kind is ViewKind.VIDEO:
             pp, ref_px, fps, nvdec_src = _nvdec()

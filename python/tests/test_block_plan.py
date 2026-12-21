@@ -21,9 +21,8 @@ def clustered(tmp_path_factory):
 
 
 def test_a_block_plan_that_clusters_classes_is_not_chosen(clustered, monkeypatch):
-    monkeypatch.setattr(
-        priming, "_mem_available_mb", lambda: 1024
-    )  # (pools of up to 64 MB: no pool holds all)
+    # Pools of up to 64 MB: no pool holds all.
+    monkeypatch.setattr(priming, "_mem_available_mb", lambda: 1024)
     pipe = forebay.Pipeline(
         forebay.Plan(clustered, global_batch_size=32, seed=0),
         forebay.Tensor("t", dtype=forebay.DType.UINT8, shape=(256 << 10,)),

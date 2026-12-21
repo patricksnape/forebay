@@ -22,7 +22,8 @@ def test_worker_init_runs_once_per_thread_and_feeds_fn(tmp_path: Path) -> None:
     made: list[tuple[int, int, int]] = []
     lock = threading.Lock()
 
-    class Scale:  # (a stateful object each thread owns)
+    # A stateful object each thread owns.
+    class Scale:
         def __init__(self, worker: Worker) -> None:
             self.worker, self.calls = worker, 0
             with lock:
@@ -50,7 +51,8 @@ def test_worker_init_runs_once_per_thread_and_feeds_fn(tmp_path: Path) -> None:
         seen += b["w"].tolist()
     ids = [m[0] for m in made]
     assert len(made) <= 4 and sorted(ids) == list(range(len(made))) and all(m[1] == 4 for m in made)
-    assert len({m[2] for m in made}) == len(made)  # (one per thread)
+    # One per thread.
+    assert len({m[2] for m in made}) == len(made)
     assert set(seen) <= set(ids)
 
 

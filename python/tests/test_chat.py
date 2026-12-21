@@ -152,9 +152,8 @@ def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     _, b = next(iter(pipe))
     t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
-    assert sorted(t[:, 1:][lm == 1].tolist()) == sorted(
-        [7, 1, 8, 1] * len(t)
-    )  # (one document of 10 ids per sample of 17)
+    # One document of 10 ids per sample of 17.
+    assert sorted(t[:, 1:][lm == 1].tolist()) == sorted([7, 1, 8, 1] * len(t))
 
 
 def _words() -> object:
@@ -191,7 +190,8 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
     for step, b in pipe.epoch(0):
         t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
         for row, m in zip(t, lm):
-            if row[0] == 7:  # (a long prompt's sample: w5 is id 7)
+            # A long prompt's sample: w5 is id 7.
+            if row[0] == 7:
                 assert not m.any()
     # Long enough for every document: nothing is cut.
     whole = forebay.Pipeline(

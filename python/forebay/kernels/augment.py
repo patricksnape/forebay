@@ -11,8 +11,7 @@ compiles to a few variants (MODE, output dtype) that can be prebuilt and launche
 import triton
 import triton.language as tl
 
-# The op switches are defined once, in Rust (forebay_plan::augment::AugFlag); Triton reads globals
-# only as constexprs.
+# The op switches are defined in Rust (AugFlag); Triton reads globals only as constexprs.
 from forebay._forebay import AugFlag
 
 F_GEOM = tl.constexpr(int(AugFlag.Geom))
@@ -50,9 +49,11 @@ def _hue(r, g, b, hf):
     hr = tl.where(neq_r, 0.0, bc - gc)
     hb = tl.where(neq_r & (maxc != g), gc + 4.0 - rc, 0.0)
     h = (hr + hg + hb) * (1.0 / 6.0) + 1.0
-    h = h - tl.floor(h)  # fmod(h, 1) of a positive h
+    # fmod(h, 1) for a positive h.
+    h = h - tl.floor(h)
     h = h + hf
-    h = h - tl.floor(h)  # remainder(h, 1)
+    # remainder(h, 1).
+    h = h - tl.floor(h)
     v = maxc
     h6 = h * 6.0
     i = tl.floor(h6)
@@ -82,7 +83,8 @@ def _hue(r, g, b, hf):
 
 
 @triton.jit
-def _h32(x):  # uint32 values held in uint64
+# uint32 values held in uint64.
+def _h32(x):
     x = x ^ (x >> 16)
     x = (x * 0x7FEB352D) & 0xFFFFFFFF
     x = x ^ (x >> 15)
@@ -314,7 +316,8 @@ def augment_blur(x_ptr, y_ptr, on_ptr, sig_ptr, ks_ptr, H, W, T, AXIS, K, BOX, B
 
     Per sample a Gaussian (sigma, ks taps) or a box (ks
     taps of weight 1), K the largest ks; reflect-101 borders; tap j at offset j - ks // 2."""
-    plane = tl.program_id(0).to(tl.int64)  # (image, channel)
+    # One program per (image, channel) plane.
+    plane = tl.program_id(0).to(tl.int64)
     blk = tl.program_id(1)
     s = (plane // 3) // T
     offs = blk * BLOCK + tl.arange(0, BLOCK)

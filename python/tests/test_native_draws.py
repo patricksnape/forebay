@@ -58,9 +58,8 @@ def _cases():
     for g in geo_sets:
         for a in aug_sets:
             for _ in range(3):
-                pos = rng.integers(
-                    -(2**63), 2**63 - 1, int(rng.integers(1, 40)), endpoint=True
-                )  # (draw keys: 64 bits)
+                # Draw keys: 64 bits.
+                pos = rng.integers(-(2**63), 2**63 - 1, int(rng.integers(1, 40)), endpoint=True)
                 yield g, a, pos
 
 

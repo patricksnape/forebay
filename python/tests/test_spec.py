@@ -17,12 +17,15 @@ from forebay.spec import (
 
 def attrs():
     n = 1000
-    g = np.arange(n) % 10  # 10 groups of 100
-    split = (np.arange(n) % 10 == 0).astype(np.int32)  # 1 = heldout (10%)
+    # 10 groups of 100.
+    g = np.arange(n) % 10
+    # 1 = heldout (10%).
+    split = (np.arange(n) % 10 == 0).astype(np.int32)
     q = np.linspace(0, 1, n)
     tags = np.empty(n, object)
     for i in range(n):
-        tags[i] = np.asarray([0, 1] if i < 20 else [0], np.int32)  # tag 1 on 2% of rows
+        # Tag 1 on 2% of rows.
+        tags[i] = np.asarray([0, 1] if i < 20 else [0], np.int32)
     return Attributes(
         {"g": g.astype(np.int32), "split": split, "q": q, "tags": tags},
         {

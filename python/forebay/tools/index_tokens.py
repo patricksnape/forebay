@@ -203,8 +203,7 @@ def index_tokens(
     first_token: list[int] = []
     owner: list[int] = []
     loss_rows: list[tuple[int, int, int]] = []
-    # Each file's document arrays as (object, offset, bytes) in its index file. None: the file has
-    # none (its end still ends a document).
+    # Each file's document arrays: (object, offset, bytes) in its index file, or None.
     docs: list[dict[str, tuple[int, int, int]]] = []
     for i, (uri, size) in enumerate(listed):
         fmt = format or _format_of(uri)
@@ -216,7 +215,8 @@ def index_tokens(
                 raise ValueError(
                     f"{idx}: {sequences} sequences: split the file (its index arrays pass 4 GiB)"
                 )
-            o = len(listed) + len(idx_objects)  # (index objects follow the token files)
+            # Index objects follow the token files.
+            o = len(listed) + len(idx_objects)
             idx_objects.append(M.object_name(idx))
             file_docs = {
                 "doc_lengths": (o, _MEGATRON_HEAD, 4 * sequences),

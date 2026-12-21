@@ -305,7 +305,8 @@ def _order(
         )
     if isinstance(order, str):
         if any(order == o.value for o in PrimeOrder) and order not in rows_tbl:
-            PrimeOrder.of(order, "prime(order=)")  # (raises, naming the member)
+            # Raises, naming the member.
+            PrimeOrder.of(order, "prime(order=)")
         col = _table.tolist(rows_tbl[order])
         return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
     raise ValueError(
@@ -335,10 +336,10 @@ def _plan_order(pipe: "Pipeline", n: int) -> I64:
         if whole._more_images or (whole._tensors and whole._image is not None)
         else []
     )
-    planner = (
-        lanes[0][1] if lanes else whole
-    )._planner()  # (several lanes plan the same rows: the first)
-    if hasattr(planner, "first_use_order"):  # (in Rust: the planner's steps, a bit per row)
+    # Several lanes plan the same rows: take the first.
+    planner = (lanes[0][1] if lanes else whole)._planner()
+    # In Rust: the planner's steps, a bit per row.
+    if hasattr(planner, "first_use_order"):
         return np.frombuffer(planner.first_use_order(n, a, b, step), np.int64)
     seen = np.zeros(n, bool)
     parts: list[I64] = []
@@ -446,10 +447,11 @@ def _follow_plan(
             )
     follow = np.full(n_blobs, -1, np.int64)
     follows: dict[str, str] = {}
+    # Companions are copied: a resize leaves them unchanged.
     for (
         c,
         d,
-    ) in decl.items():  # (a companion is copied as it is: a resize does not change it)
+    ) in decl.items():
         if (
             d.role not in _declare.FOLLOWING
             or d.belongs_to is None
@@ -520,7 +522,8 @@ def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict
     nh, nw = _target_size(h, w, spec)
     size = None if (nh, nw) == (h, w) else (nw, nh)
     if spec.codec is Codec.RAW:
-        assert spec.geometry is not None  # (checked in Image.__post_init__)
+        # Checked in Image.__post_init__.
+        assert spec.geometry is not None
         oh, ow = spec.geometry.out
         out, _, _ = _forebay.transcode_image(data, mask, size, "raw", out=(oh, ow))
         return out, {"height": oh, "width": ow}
@@ -625,7 +628,8 @@ def prime(
             "(open a directory as forebay.Dataset(dataset_dir))"
         )
     src, out = source, dataset_dir
-    if file_mb is None:  # (a file is built in memory; on a store it is held until uploaded)
+    # A file is built in memory; on a store it is held until uploaded.
+    if file_mb is None:
         file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
     out = location(out)
     from forebay import Pipeline
@@ -640,7 +644,8 @@ def prime(
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     n_src = rows_tbl.num_rows
     cols = list(columns or meta["blob_columns"])
-    for c in list(cols):  # (a video column's media index goes with it, copied or rebuilt)
+    # A video column's media index goes with it, copied or rebuilt.
+    for c in list(cols):
         ic = f"{c}_index"
         if ic in meta["blob_columns"] and ic not in cols:
             cols.insert(cols.index(c) + 1, ic)
@@ -653,7 +658,8 @@ def prime(
                 "of arrays a Writer encodes; a re-encode keeps the video's own"
             )
     ks = _kinds_at(src_uri, endpoint)
-    role = {c: Role.IMAGE for c in cols}  # (the declared sources say otherwise: `_follow_plan`)
+    # Unless the declared sources say otherwise (`_follow_plan`).
+    role = {c: Role.IMAGE for c in cols}
     for c, v in transcode.items():
         k = ks.get(c)
         if (
@@ -671,7 +677,8 @@ def prime(
     if rows is not None:
         perm = perm[np.isin(perm, np.asarray(rows, np.int64))]
     videos = {c: v for c, v in transcode.items() if isinstance(v, Video)}
-    derived: dict[str, str] = {}  # index column -> its video column
+    # Index column -> its video column.
+    derived: dict[str, str] = {}
     for c in videos:
         ic = f"{c}_index"
         if ic not in meta["blob_columns"]:
@@ -731,7 +738,8 @@ def prime(
     from forebay import sources as _src
 
     decl = _src.declared(sources)
-    if decl:  # (every follower of a resized image is resized with it, once)
+    # Each follower is resized with its image, once.
+    if decl:
         follow_blobs, follows, declared = _follow_plan(
             decl, transcode, rows_tbl, perm, cols, refs, len(bt.len), ks
         )
@@ -848,7 +856,8 @@ def prime(
             shutil.rmtree(d, ignore_errors=True)
     uri_of = [_obj_uri(src_uri, o) for o in objs]
 
-    def check(staged: M.Staged) -> None:  # (on the version before it is published)
+    # Runs on the version before it is published.
+    def check(staged: M.Staged) -> None:
         if verify:
             # (resized followers are not checked: their image's check covers the resize)
             rep.verify = _verify(
@@ -969,14 +978,19 @@ ESTIMATE_SAMPLE = 32
 class _Blobs:
     """A prime's unique blobs, in write order (`_blob_table`)."""
 
-    col: I64  # the column index of each blob's first use
+    #: The column index of each blob's first use.
+    col: I64
     obj: I64
     off: I64
     len: I64
-    vu: I64  # a derived index blob: its video's blob (-1 otherwise)
-    first: I64  # each blob's first primed row
-    srow: I64  # a video blob: its first source row (-1 otherwise)
-    refs: dict[str, I64]  # per column, each primed row's blob
+    #: A derived index blob's video blob (-1 otherwise).
+    vu: I64
+    #: Each blob's first primed row.
+    first: I64
+    #: A video blob's first source row (-1 otherwise).
+    srow: I64
+    #: Per column, each primed row's blob.
+    refs: dict[str, I64]
     src_bytes: int
 
 
@@ -1137,12 +1151,12 @@ def _verify_image(
     nh, nw = _target_size(h, w, t)
     size = None if (nh, nw) == (h, w) else (nw, nh)
     if t.codec is Codec.RAW:
-        assert t.geometry is not None  # (checked in Image.__post_init__)
+        # Checked in Image.__post_init__.
+        assert t.geometry is not None
         raw, _, _ = _forebay.transcode_image(src, mask, size, "raw", out=t.geometry.out)
         return primed == raw, []
-    ref, _, _ = _forebay.transcode_image(
-        src, mask, size, "png"
-    )  # (lossless: the resized source pixels)
+    # Lossless: the resized source pixels.
+    ref, _, _ = _forebay.transcode_image(src, mask, size, "png")
     want, got = _pixels(ref, mask), _pixels(primed, mask)
     if got.shape != want.shape:
         return False, []
@@ -1227,7 +1241,8 @@ def _obj_uri(src_uri: str, obj: str) -> str:
     """A store-relative object name as a URI in the dataset's store."""
     scheme, store, _ = M.split(src_uri)
     if scheme == "file":
-        return os.path.join(os.sep, obj)  # (Windows: the object's own drive, C:/...)
+        # Windows: the object's own drive, C:/...
+        return os.path.join(os.sep, obj)
     return f"{scheme}://{store}/{obj}"
 
 
@@ -1274,9 +1289,8 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     if p2._video is None and not p2._more_videos and not isinstance(p2._units, forebay._UnitTable):
         return p2
     vcol = (p2._video or next(iter(p2._more_videos), None) or forebay._Video()).column
-    scale = _video_scales(
-        pipe.plan.dataset, src, rows, vcol
-    )  # (per primed row: primed / source size, x and y)
+    # Per primed row: primed / source size, x and y.
+    scale = _video_scales(pipe.plan.dataset, src, rows, vcol)
 
     def boxes(
         bx: Sequence[Sequence[float]], at: Sequence[int]
@@ -1299,9 +1313,8 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     ut = p2._units
     if isinstance(ut, forebay._UnitTable):
         new = {int(r): i for i, r in enumerate(rows)}
-        keep = [
-            k for k, v in enumerate(ut.video) if int(v) in new
-        ]  # (units of videos not primed are dropped)
+        # Units of videos not primed are dropped.
+        keep = [k for k, v in enumerate(ut.video) if int(v) in new]
         at = [new[int(ut.video[k])] for k in keep]
         ut = forebay._UnitTable(
             video=tuple(at),
@@ -1345,15 +1358,18 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
     """Return the deterministic resize of image engine spec `im`, or None (random crops).
 
     The result is a Letterbox / ShortSide / Squash / Whole."""
-    assert im.size is not None  # (a built pipeline's spec: Pipeline._finalized)
+    # A built pipeline's spec (Pipeline._finalized).
+    assert im.size is not None
     oh, ow = im.size
-    cr = im.crop_resize  # (the image source stores an int crop_resize as a 1-tuple: the short side)
+    # An int crop_resize is stored as a 1-tuple (the short side).
+    cr = im.crop_resize
     if im.crop is Crop.NONE:
         return Letterbox((oh, ow), (oh, ow)) if im.letterbox else Whole((oh, ow))
     if im.crop is Crop.CENTER and cr is not None:
         if len(cr) == 1:
             return ShortSide(cr[0], (oh, ow))
-        rh, rw = cr  # ((h, w): the resize before the centre crop)
+        # (h, w): the resize before the centre crop.
+        rh, rw = cr
         return Letterbox((rh, rw), (oh, ow)) if im.letterbox else Squash((rh, rw), (oh, ow))
     return None
 
@@ -1396,8 +1412,7 @@ def plan_prime(
         assert im.size is not None
         oh, ow = im.size
         g = _lane_geometry(im)
-        # Keep a lossless source lossless: FBZC with nvCOMP, else PNG (JPEG only for a lossy source
-        # or when `codec` asks).
+        # Keep lossless sources lossless (FBZC with nvCOMP, else PNG); JPEG only if lossy or asked.
         col_codec = codec or (
             Codec.FBZC if nvcomp else Codec.JPEG if im.column in lossy else Codec.PNG
         )
@@ -1477,9 +1492,8 @@ def _lossy_columns(pipe: "Pipeline") -> set[str]:
     known = {c for c in cols if c in ks and ks[c].codec not in (Codec.OPAQUE, Codec.AUTO)}
     out = {c for c in known if ks[c].codec in lossy}
     unknown = [c for c in cols if c not in known]
-    if (
-        unknown
-    ):  # (a packed source, Lance / Parquet / WebDataset, often records no codec: look at the bytes)
+    # Packed sources often record no codec: sniff the bytes.
+    if unknown:
         sniffed = _sniff_codecs(pipe.plan.dataset, unknown)
         out |= {c for c in unknown if sniffed.get(c) in lossy}
     return out
@@ -1510,7 +1524,8 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
     uri, endpoint = src._root, getattr(src, "endpoint", None)
     try:
         rows_tbl, objs, meta = _read_manifest(uri, endpoint)
-    except Exception:  # noqa: BLE001 (no manifest to read: nothing is known)
+    except Exception:  # noqa: BLE001
+        # No manifest to read: nothing is known.
         return {}
     objs = _objects_at(objs, meta["dataset_uri"], uri)
     n = rows_tbl.num_rows
@@ -1529,7 +1544,8 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
                 codec_of(_read(_obj_uri(uri, objs[int(o[r])]), int(off[r]), 16, endpoint))
                 for r in picks
             }
-        except Exception:  # noqa: BLE001 (unreadable: leave the column unknown)
+        except Exception:  # noqa: BLE001
+            # Unreadable: leave the column unknown.
             continue
         if len(found) == 1 and (k := found.pop()) is not None:
             out[c] = k
@@ -1548,7 +1564,8 @@ def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
     from forebay.annotations import attributes
     from forebay.options import VideoCrop
 
-    assert vd.size is not None  # (a built pipeline's spec: Pipeline._finalized)
+    # A built pipeline's spec (Pipeline._finalized).
+    assert vd.size is not None
     shapes = [tuple(b[1:]) for b in vd.buckets] if vd.buckets else [tuple(vd.size)]
     jitter = any(vd.crop_jitter) or vd.crop is VideoCrop.UNITS
     head = 1.43 if jitter else 1.0
@@ -1567,12 +1584,14 @@ def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
             continue
         if vd.sample_buckets is not None:
             oh, ow = shapes[vd.sample_buckets[v]]
-        else:  # (the bucket nearest the video's aspect, as the lane picks it)
+        else:
+            # The bucket nearest the video's aspect, as the lane picks it.
             oh, ow = min(shapes, key=lambda s: abs(np.log((s[0] / s[1]) / (h / w))))
         bw, bh = (
             (boxes[v][2] - boxes[v][0], boxes[v][3] - boxes[v][1]) if boxes is not None else (w, h)
         )
-        scale = max(ow / bw, oh / bh) * head  # (output pixels per source pixel)
+        # Output pixels per source pixel.
+        scale = max(ow / bw, oh / bh) * head
         need = max(need, min(w, h) * scale)
         src_short = max(src_short, min(w, h))
     if need == 0 or need >= src_short:
@@ -1615,9 +1634,11 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
         if im.clips is not None and im.clips.extra is not None:
             add(im.clips.extra.blob)
     for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
-        add(vd.column)  # (its index column follows it into the primed dataset)
+        # Its index column follows it into the primed dataset.
+        add(vd.column)
         for f in vd.feats:
-            add(f[0])  # (the tensor columns read with each clip)
+            # The tensor columns read with each clip.
+            add(f[0])
     if pipe._audio is not None:
         add(pipe._audio.blob)
     for name, *_ in pipe._tensors:
@@ -1662,7 +1683,8 @@ def choose_frames(
 
     from forebay.tuning import measure
 
-    n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
+    # Dataset rows: epoch_samples counts uses.
+    n = _dataset_rows(pipe)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
     work = tempfile.mkdtemp(prefix="forebay-frames-", dir=temp_dir)
     table: list[tuple[int, float, int]] = []
@@ -1743,7 +1765,8 @@ def choose_codec(
     from forebay import _table
     from forebay.tuning import measure
 
-    n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
+    # Dataset rows: epoch_samples counts uses.
+    n = _dataset_rows(pipe)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
     remote = (
         dataset_dir is not None and "://" in dataset_dir and not dataset_dir.startswith("file://")
@@ -1846,8 +1869,7 @@ def prime_for(
         os.makedirs(kw["temp_dir"], exist_ok=True)
     pre: list[str] = []
     has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
-    # JPEG is a candidate only when every image column already is lossy (JPEG / AVIF / WebP); a
-    # lossless source (PNG flow / depth frames) must stay exact: FBZC.
+    # JPEG only when every image column is already lossy; lossless sources stay exact (FBZC).
     lossy = _lossy_columns(pipe)
     lossy_ok = has_images and all(
         x.column in lossy for x in (pipe._image, *pipe._more_images) if x is not None
@@ -1865,7 +1887,8 @@ def prime_for(
         codec, table = choose_codec(
             pipe, temp_dir=kw.get("temp_dir"), dataset_dir=dataset_dir, endpoint=kw.get("endpoint")
         )
-        n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
+        # Dataset rows: epoch_samples counts uses.
+        n = _dataset_rows(pipe)
         cache = _page_cache_bytes()
         pre.append(
             "image codec measured: "
@@ -1916,7 +1939,7 @@ def prime_for(
     if _shard_only:
         rep.notes = pre + notes
         return rep
-    if kw.get("dry_run"):  # (nothing was written: no primed dataset to open, check or describe)
+    if kw.get("dry_run"):
         rep.notes = notes
         return rep
     # (this call's version, withdrawn if the loader check fails or cannot run)
@@ -2266,9 +2289,8 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
         ValueError: The task belongs to an earlier prime of the same output.
         RuntimeError: A task of the second pass ran before the first pass was complete, or a source
             file changed."""
-    spec = _shards.load_task(
-        shard.dataset_dir, shard.endpoint, shard.index, shard.stage
-    )  # (its own slice of the plan)
+    # Its own slice of the plan.
+    spec = _shards.load_task(shard.dataset_dir, shard.endpoint, shard.index, shard.stage)
     if spec.fingerprint != shard.fingerprint:
         raise ValueError(
             f"shard {shard.index} is from another prime of {shard.dataset_dir} (re-shard)"
@@ -2277,9 +2299,8 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
         if _shards.stage_done(spec, shard.index):
             return 0
         return _shards.run_stage(spec, shard.index, workers, temp_dir)
-    if _shards.shard_done(
-        spec, shard.index
-    ):  # (its own two objects: a retry costs the same at any shard count)
+    # Its own two objects: a retry costs the same at any shard count.
+    if _shards.shard_done(spec, shard.index):
         return 0
     if spec.stages and len(_shards.done_stages(spec)) < spec.stages:
         raise RuntimeError(
@@ -2331,7 +2352,7 @@ def _mem_available_mb() -> int:
 
 def block_plan(
     pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY
-) -> "tuple[StorageWindow, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
+) -> "tuple[StorageWindow, TradeoffRow] | None":
     """Choose a window plan that reads `pipe`'s primed dataset in whole blocks, or keep its plan.
 
     A primed dataset is laid out for its pipeline, and reading it item by item wastes that layout:
@@ -2368,9 +2389,7 @@ def block_plan(
         or pipe._decoders
     ):
         return None
-    # The window arena holds four pools (the previous window, this one, two prefetched): pools whose
-    # arena would take more than a quarter of the available memory are not candidates (RAFT's prime
-    # with a 1 GB pool held ~4 GB of host memory and, with its page cache, hit a 12 GB limit).
+    # The arena holds four pools: cap them at a quarter of available memory (RAFT hit 12 GB).
     avail_mb = _mem_available_mb()
     pools = [pool for pool in (32, 64, 128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
     cands = [
@@ -2379,9 +2398,7 @@ def block_plan(
         for block in (2, 8, 16)
     ]
     rows = tradeoffs(pipe, cands, steps=200, print_report=False)
-    # Blocks must at least halve the requests (items read one GET each): samples of several MB
-    # (RAFT: 0.89 GETs per sample in 8 MB blocks) gain nothing for the arena's memory.
-    # (judged by its worst window: a plan must not cluster anywhere in the epoch, nor on any rank)
+    # Blocks must at least halve the requests, judged by the worst window on any rank.
     ok = [
         r
         for r in rows
@@ -2390,9 +2407,8 @@ def block_plan(
     ]
     if not ok:
         return None
-    if all(
-        r["diversity_min"] is None for r in ok
-    ):  # no labels to judge mixing: the least memory, then fewest GETs
+    # No labels to judge mixing: the least memory, then fewest GETs.
+    if all(r["diversity_min"] is None for r in ok):
         w8 = [
             r
             for r in ok
@@ -2479,7 +2495,8 @@ def primed_pipeline(
     if codec is not None:
         codec = Codec.of_any(codec, "primed_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     ks = _kinds_at(dataset_dir, endpoint)
-    if store is None:  # (images primed to the image engine's output are stored RAW)
+    # Images primed to the image engine's output are stored RAW.
+    if store is None:
         images = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         store = (
             PrimeStore.OUTPUT
@@ -2487,8 +2504,7 @@ def primed_pipeline(
             else PrimeStore.COMPACT
         )
     if codec is None:
-        # The primed dataset's own codec, not plan_prime's default, which could differ and fail
-        # every item.
+        # The primed dataset's own codec: plan_prime's default could differ and fail every item.
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         got = {
             ks[c].codec

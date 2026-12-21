@@ -46,13 +46,11 @@ if TYPE_CHECKING:
     from forebay import Pipeline, _DeviceArg, _forebay, _Lane
     from forebay.plan_view import PlanView
 
-#: What fn receives: a dict of the keys above (row, position, epoch, copy, draw, read, blob columns,
-#: fields): values of many types (Any: user code reads them by key).
+#: What fn receives: the keys above (row, position, epoch, copy, draw, read, blobs, fields).
 Sample: TypeAlias = dict[str, Any]
 #: One planned use: (row, position, epoch, copy, draw key).
 _Use: TypeAlias = tuple[int, int, int, int, int]
-#: A step read: (step, its uses, per use the read columns' blobs (None: unreadable), whether the
-#: batch is empty: its one use is padding, run only to give the empty batch its structure).
+#: (step, uses, per use its blobs (None: unreadable), whether it is an empty batch's padding).
 _Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | None"]], bool]
 #: fn's result for one sample, and the error that replaced it (on_error=REPLACE).
 _Result: TypeAlias = tuple[Any, Exception | None]
@@ -115,9 +113,8 @@ class _Python:
     worker_init: Callable[[Worker], Any] | None = None
 
 
-def default_collate(
-    items: Sequence[Any], pinned: bool = False
-) -> Any:  # (the collated structure of fn's returns)
+# Returns the collated structure of fn's returns.
+def default_collate(items: Sequence[Any], pinned: bool = False) -> Any:
     """Collate the results of `fn` into a batch.
 
     Numpy arrays and torch tensors are stacked, numbers become a numpy array, dicts and tuples
@@ -182,19 +179,20 @@ def _none_of(obj: Any) -> Any:
         return tuple(_none_of(v) for v in obj)
     if isinstance(obj, list):
         return []
-    if getattr(obj, "ndim", 0) >= 1:  # (NumPy arrays, torch tensors)
+    if getattr(obj, "ndim", 0) >= 1:
         return obj[:0]
     return obj
 
 
-def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
+def _to_device(obj: Any, dev: torch.device) -> Any:
     import torch
 
     if isinstance(obj, dict):
         return {k: _to_device(v, dev) for k, v in obj.items()}
     if isinstance(obj, tuple):
         return tuple(_to_device(v, dev) for v in obj)
-    cpu = dev.type == "cpu"  # (a CPU destination: no pinned staging, which needs CUDA)
+    # A CPU destination: no pinned staging, which needs CUDA.
+    cpu = dev.type == "cpu"
     if isinstance(obj, np.ndarray) and obj.dtype != object:
         t = torch.from_numpy(obj)
         return t if cpu else pinned_copy(t).to(dev, non_blocking=True)
@@ -225,7 +223,8 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
         region=p.dataset.region,
     )
     kw.update(pipe._spec_kw())
-    if spec is None:  # (decoded and raw byte columns: their decode lanes' rows)
+    # Decoded and raw byte columns: their decode lanes' rows.
+    if spec is None:
         cols = [d.decoder.column for d in pipe._decoders] + list(pipe._bytes)
         return _forebay.RowSource(p.dataset._root, p.local_batch_size, cols, **kw)
     # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
@@ -251,7 +250,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
     spec = pipe._python
     from forebay._decode import iter_decoded
 
-    if spec is None:  # (a decoded or raw byte column: its decode engine reads and decodes)
+    # Its decode engine reads and decodes.
+    if spec is None:
         yield from iter_decoded(pipe, engines)
         return
     src = row_source(pipe)
@@ -263,9 +263,9 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
     if pipe._fields:
         from forebay import _resolve_fields
 
-        fields = _resolve_fields(pipe)  # (typed as the built-in engines deliver them)
-    # (samples hold the scalar fields; list fields are gathered natively after this stage:
-    # `Pipeline._per_step`)
+        # Typed as the built-in engines deliver them.
+        fields = _resolve_fields(pipe)
+    # (list fields are gathered natively after this stage: `Pipeline._per_step`)
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 
@@ -279,7 +279,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         return [dict(zip(names, r)) for r in got]
 
     timing = pipe._state.setdefault("python_stage", {"read_s": 0.0, "fn_s": 0.0, "collate_s": 0.0})
-    timing_lock = threading.Lock()  # (the reader and worker threads add to `timing` at once)
+    # The reader and worker threads add to `timing` at once.
+    timing_lock = threading.Lock()
 
     def add_time(name: str, t0: float) -> None:
         dt = time.perf_counter() - t0
@@ -291,8 +292,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
     q: queue.Queue[_Item | BaseException] = queue.Queue(maxsize=max(1, lookahead))
     start = pipe._start_step or 0
 
-    # Several steps' reads at once (read() releases the GIL), handed on in step order: one step at a
-    # time left the IO idle while each step's slowest read finished.
+    # Several steps read at once, handed on in step order, so IO never idles on one slow read.
     n_ahead = max(1, steps_in_flight)
     rpool = ThreadPoolExecutor(max_workers=n_ahead, thread_name_prefix="forebay-python-io")
 
@@ -307,8 +307,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         empty = False
         if planner is not None:
             n = int(planner.valid(s))
-            # (a rank with no real items at a partial epoch's end still delivers an empty batch with
-            # the function's structure: one padding use runs for it, then the batch is cut to none)
+            # (an empty rank still runs one padding use, for the batch's structure)
             empty = n == 0 and len(uses) > 0
             uses = uses[: max(n, 1 if empty else 0)]
         t = time.perf_counter()
@@ -331,7 +330,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                         break
                     except queue.Full:
                         pass
-        except BaseException as e:  # surfaced to the consumer, unless it is gone
+        except BaseException as e:
+            # Surfaced to the consumer, unless it is gone.
             while not stop.is_set():
                 try:
                     q.put(e, timeout=0.1)
@@ -360,7 +360,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         st = state() if spec.worker_init is not None else None
         try:
             return (spec.fn(sample) if spec.worker_init is None else spec.fn(sample, st)), None
-        except Exception as e:  # noqa: BLE001 (user code)
+        except Exception as e:  # noqa: BLE001
+            # User code can raise anything.
             if spec.on_error is OnError.RAISE:
                 raise
             return None, e
@@ -381,9 +382,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             if pipe._device is None
             else f"cuda:{pipe._device}"
         )
-    fails_out = pipe._state.get(
-        "_fails"
-    )  # (each step's failures, beside the batch: any collate's output)
+    # Each step's failures, beside the batch: any collate's output.
+    fails_out = pipe._state.get("_fails")
 
     def submit() -> None:
         item = q.get()
@@ -433,12 +433,14 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                 )
                 for i in fails:
                     outs[i] = outs[subs[i]]
-                    delivered[i] = uses[subs[i]]  # (its identity: the sample the slot holds)
+                    # Its identity: the sample the slot holds.
+                    delivered[i] = uses[subs[i]]
             if empty:
+                # The padding use gave the structure; nothing of it is delivered.
                 fails, delivered = (
                     [],
                     [],
-                )  # (the padding use gave the structure; nothing of it is delivered)
+                )
             if fails_out is not None:
                 fails_out.append(len(fails))
             t = time.perf_counter()
@@ -472,9 +474,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
         rpool.shutdown(wait=False, cancel_futures=True)
-        # Read-ahead steps hold views of the source's buffers and these closures form a cycle: drop
-        # the steps now so memory frees on close, not at the next GC. The reader can put one more
-        # step into the room a drain makes, so drain again once it has stopped.
+        # Drop read-ahead steps now (a cycle holds their buffers); drain again once the reader
+        # stops.
         inflight.clear()
         for _ in range(2):
             while True:
@@ -505,9 +506,8 @@ def _iter_fields(pipe: Pipeline, src: _forebay.RowSource) -> Generator[tuple[int
     def plan_step(s: int) -> tuple[int, NDArray]:
         cols = np.frombuffer(src.step_columns(s), np.int64).reshape(5, -1)
         n = cols.shape[1] if planner is None else min(int(planner.valid(s)), cols.shape[1])
-        return s, cols[
-            :, :n
-        ].copy()  # (writable, and only the delivered uses: a partial epoch's real ones)
+        # Writable, and only the delivered uses: a partial epoch's real ones.
+        return s, cols[:, :n].copy()
 
     _, _, ahead_n = knobs(pipe)
     pool = ThreadPoolExecutor(max_workers=max(1, ahead_n), thread_name_prefix="forebay-python-io")
@@ -557,11 +557,12 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
     for i, uses in enumerate(per):
         rows = [u[0] for u in uses]
+        # Fields alone read no blob.
         by = (
             [0] * len(rows)
             if spec is not None and isinstance(spec.fn, FieldsOf)
             else src.row_bytes(rows)
-        )  # (fields alone read no blob)
+        )
         for j, (u, b) in enumerate(zip(uses, by)):
             for k, v in zip(
                 ("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes"),
@@ -571,7 +572,8 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
         st["step"].append(s0 + i)
         st["samples"].append(len(uses))
         st["bytes"].append(sum(by))
-        st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
+        # Upper bound: reads before coalescing.
+        st["gets"].append(float(len(uses)))
         st["fetched"].append(float(sum(by)))
     columns: dict[str, Sequence[Any] | NDArray] = {
         **sm,

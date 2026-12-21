@@ -150,7 +150,8 @@ def uniform(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: 
     mk = _mix_int(((op << 8) | k) * 0x632BE59BD9B4E019 & _MASK)
     if isinstance(draws, (int, np.integer)) or not np.ndim(draws):
         return (_mix_int((int(cast("int", draws)) & _MASK) ^ mk) >> 11) / float(1 << 53)
-    if len(draws) <= 16:  # (a batch: Python ints beat numpy's per-ufunc cost on a few values)
+    # Python ints beat numpy's per-ufunc cost on few values.
+    if len(draws) <= 16:
         return np.array(
             [(_mix_int((int(q) & _MASK) ^ mk) >> 11) / float(1 << 53) for q in draws], np.float64
         )
@@ -192,9 +193,8 @@ _GLOBAL_RNG_LOCK = threading.Lock()
 def _bits(keys: npt.NDArray[np.uint64], start: int, count: int) -> npt.NDArray[np.uint64]:
     """A `Random`'s raw 64 bits of draws `start .. start + count` per key: `(len(keys), count)`."""
     n = np.arange(start, start + count, dtype=np.uint64)
-    opkeys = (np.uint64(RANDOM_OP << 8) + n) * np.uint64(
-        0x632BE59BD9B4E019
-    )  # ((op << 8) | k): wraps mod 2^64
+    # ((op << 8) | k), wrapping mod 2^64.
+    opkeys = (np.uint64(RANDOM_OP << 8) + n) * np.uint64(0x632BE59BD9B4E019)
     return _mix(keys[:, None] ^ _mix(opkeys)[None, :])
 
 

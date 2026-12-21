@@ -37,7 +37,8 @@ def test_a_pyarrow_table_indexes_as_its_rows(tmp_path: Any, expected: Any) -> No
 
 def test_a_pandas_dataframe_indexes_as_its_rows(tmp_path: Any, expected: Any) -> None:
     pd = pytest.importorskip("pandas")
-    pytest.importorskip("pyarrow")  # (pandas exports its Arrow stream through pyarrow)
+    # pandas exports its Arrow stream through pyarrow.
+    pytest.importorskip("pyarrow")
     df = pd.DataFrame(
         {
             "name": pd.array(ROWS["name"], dtype="string"),
@@ -45,7 +46,8 @@ def test_a_pandas_dataframe_indexes_as_its_rows(tmp_path: Any, expected: Any) ->
             "count": pd.array(ROWS["count"], dtype="Int64"),
             "kind": pd.Categorical(ROWS["kind"]),
         },
-        index=[10, 20, 30],  # (an index is not a column of the table)
+        # An index is not a column of the table.
+        index=[10, 20, 30],
     )
     assert _records(str(tmp_path / "ds"), df) == expected
 

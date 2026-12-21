@@ -25,7 +25,8 @@ def workdir(tmp_path_factory):
 
 
 def _run(argv: list[str], cwd: pathlib.Path, launcher: list[str] | None = None) -> str:
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}  # (CPU processes: the examples' --cpu form)
+    # CPU processes: the examples' --cpu form.
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
     r = subprocess.run(
         [*(launcher or [sys.executable]), *argv],
         cwd=cwd,
@@ -83,8 +84,7 @@ def test_transformers_trainer(workdir):
     s = str(SNIPPETS / "trainer_transformers.py")
     first = _run([s, "--cpu"], workdir, TORCHRUN)
     assert _disjoint(first, 2) and first.count("batches of 16") == 2, first
-    # Resumed in one process: the Trainer's optimizer state, saved on "cpu:0", does not load back
-    # in several (torch.load has no "cpu:0" location); that limit is the Trainer's, not forebay's.
+    # One process: the Trainer's optimizer state saved on "cpu:0" doesn't load across several.
     _run([s, "--cpu"], workdir)
     again = _run([s, "--cpu", "--resume", "ckpt-hf/checkpoint-5"], workdir)
     assert _resumed_same(again, 1), again

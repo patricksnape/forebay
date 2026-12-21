@@ -41,7 +41,8 @@ def test_raw_bytes_alone_deliver_lists_of_bytes(tmp_path: Path) -> None:
 def test_raw_bytes_come_with_the_tensor_lanes_samples(tmp_path: Path) -> None:
     plan = _plan(tmp_path, seed=3)
 
-    def lengths(b: forebay.Batch) -> forebay.Batch:  # (a .map working on the batch's payloads)
+    # A .map working on the batch's payloads.
+    def lengths(b: forebay.Batch) -> forebay.Batch:
         b["note_len"] = np.asarray([len(v) for v in b["note"]])
         return b
 

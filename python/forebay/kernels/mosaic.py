@@ -61,8 +61,7 @@ def mosaic_compose(img, out, prm, rect, lut, tabs, flip, S, CW, fill, HSV, BLOCK
     xo = offs % S
     xs = tl.where(tl.load(flip + b) != 0, S - 1 - xo, xo)
     p = prm + b * 6
-    # The source point and grid_sample's normalised grid in float32 (IEEE-rounded steps, the
-    # reference's operation order): float64 runs at 1/32 rate on consumer GPUs for ~0.003 levels.
+    # float32 like the reference (float64 is 1/32 rate on consumer GPUs for ~0.003 levels).
     xf = xs.to(tl.float32)
     yf = yo.to(tl.float32)
     a0 = tl.load(p).to(tl.float32)

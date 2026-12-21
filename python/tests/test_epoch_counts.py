@@ -99,9 +99,8 @@ def test_partial_and_dropped_ends(images: str, last: forebay.Last) -> None:
     want = 24 if last is forebay.Last.DROP else 30
     for e in range(2):
         assert pipe.plan.samples(e) == want
-        if (
-            last is not forebay.Last.WRAP
-        ):  # (a wrapped epoch's last step carries the next epoch's first samples)
+        # A wrapped epoch's last step carries the next epoch's first samples.
+        if last is not forebay.Last.WRAP:
             assert _delivered(pipe, e) == want
 
 

@@ -100,7 +100,8 @@ def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
     rng = np.random.default_rng(1)
     d = tmp_path / "big" / "a"
     d.mkdir(parents=True)
-    for i in range(8):  # (noise: ~0.8 MB each, incompressible)
+    # Noise: ~0.8 MB each, incompressible.
+    for i in range(8):
         PIL.fromarray(rng.integers(0, 256, (512, 512, 3), dtype=np.uint8)).save(d / f"{i}.png")
     root = str(tmp_path / "big_ds")
     forebay.index.files(

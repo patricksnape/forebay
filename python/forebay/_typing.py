@@ -12,10 +12,9 @@ import numpy as np
 import numpy.typing as npt
 
 #: An array of the pipeline's library (torch.Tensor, jax.Array, cupy.ndarray) or a forebay
-#: tensor: anything with __dlpack__. Any on purpose: forebay never imports the library to type it.
+#: tensor: anything with __dlpack__.
 Array: TypeAlias = Any
-#: A batch, as a pipeline delivers it and as `.map` stages take and return it: column name to
-#: array (or to host metadata such as the rows' positions).
+#: A batch: column name to array, or to host metadata such as positions.
 Batch: TypeAlias = dict[str, Any]
 #: Parsed / to-be-written JSON (manifests, meta.json, saved Tuning).
 JSON: TypeAlias = dict[str, Any]

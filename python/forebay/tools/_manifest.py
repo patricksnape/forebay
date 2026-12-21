@@ -130,7 +130,7 @@ class _Ranged(io.RawIOBase):
         self.pos = off if whence == 0 else self.pos + off if whence == 1 else self.size + off
         return self.pos
 
-    def readinto(self, b: Any) -> int:  # (b: any writable buffer; RawIOBase's own parameter is Any)
+    def readinto(self, b: Any) -> int:
         n = min(len(b), self.size - self.pos)
         if n <= 0:
             return 0
@@ -189,7 +189,8 @@ def widen_rows(
     column has the dtype it was written with."""
     n = len(next(iter(rows.values()))) if rows else 0
     for c in blob_columns:
-        if f"{c}_len" not in rows:  # (grouped: the locations are in the index)
+        # Grouped: the locations are in the index.
+        if f"{c}_len" not in rows:
             continue
         if f"{c}_object" not in rows:
             rows[f"{c}_object"] = np.arange(n, dtype=np.uint32)
@@ -212,7 +213,8 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     detail."""
     d = current(manifest_path, endpoint)
     rows = _table.read(d + "/rows.arrow", endpoint)
-    rows.pop("_row", None)  # (a grouped manifest's row number: its locations come from the index)
+    # Grouped: locations come from the index.
+    rows.pop("_row", None)
     meta = read_meta(d, endpoint)
     blob_columns = meta["blob_columns"]
     widen_rows(rows, blob_columns, meta["dtypes"])
@@ -239,9 +241,11 @@ def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
     t: Mapping[str, Any]
     try:
         t = _table.read(d + "/rows.arrow", endpoint, cols)
-    except (KeyError, ValueError):  # (a column it does not hold)
+    except (KeyError, ValueError):
+        # A column it does not hold.
         t = {}
-    if not all(c in t for c in cols):  # (grouped: the lengths are in the index)
+    # Grouped: the lengths are in the index.
+    if not all(c in t for c in cols):
         t = {
             c: v
             for c, v in grouped_locations(
@@ -312,9 +316,8 @@ def object_name(uri: str) -> str:
     return (_slashes(key) if s == "file" else key).lstrip("/")
 
 
-#: High-cardinality string columns (captions, prompts, paths), zstd-compressed (~3x smaller);
-#: rows.arrow stays uncompressed so readers can memory-map it. Readers merge the two (a manifest
-#: without text.arrow has everything in rows.arrow).
+#: High-cardinality string columns (captions, paths), zstd-compressed; rows.arrow stays
+#: uncompressed so readers can memory-map it. Readers merge the two.
 TEXT_FILE = "text.arrow"
 TEXT_BATCH = 65536
 
@@ -341,7 +344,8 @@ def _scalar(v: Any) -> Any:
     From a list, NumPy array (masked: nulls) or Arrow array of numbers, booleans or strings:
     integers or booleans with missing values become a masked int64 or bool array (exact values,
     nulls masked), floats with missing values float64 with NaN, strings stay strings."""
-    if hasattr(v, "to_pylist"):  # (an Arrow array from a caller that has pyarrow)
+    # An Arrow array from a caller that has pyarrow.
+    if hasattr(v, "to_pylist"):
         v = v.to_pylist()
     if isinstance(v, np.ndarray) and v.dtype != object:
         return [str(x) for x in v.tolist()] if v.dtype.kind in "US" else v
@@ -353,8 +357,7 @@ def _scalar(v: Any) -> Any:
         # (lists of strings: several captions per row; lists that are all empty hold numbers)
         if any(len(x) for x in present) and all(isinstance(y, str) for x in present for y in x):
             return [None if x is None else [str(y) for y in x] for x in vals]
-        # lists of numbers, all of the non-empty ones' dtype (an empty or missing list, float64 to
-        # NumPy, widens no int64 list)
+        # lists of numbers in the non-empty ones' dtype (an empty list would widen int64 to float64)
         held = [a.dtype for a in (np.asarray(x) for x in present) if a.size]
         dt = np.result_type(*held) if held else None
         return [np.asarray([] if x is None else x, dtype=dt) for x in vals]
@@ -377,8 +380,7 @@ COLUMNS_FILE = "columns.arrow"
 #: Kind corrections recorded by `forebay.kinds.set_kinds` (the manifest is untouched).
 KINDS_FILE = "kinds.arrow"
 
-#: A primed version's provenance (`forebay.priming._provenance`): per row, the frame a resized
-#: image's followers map back to.
+#: A primed version's provenance: per row, the frame a resized image's followers map back to.
 PROVENANCE_FILE = "provenance.arrow"
 
 #: Version 3: blob locations are `<column>_object`, `_offset` and `_len` (`_base`, `_rel` grouped).
@@ -500,12 +502,10 @@ def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return _table.encode(m), _table.encode(cols)
 
 
-#: A manifest version: `_forebay/vNNNNNNNN.penstock`, one file holding all of the version's tables
-#: (see forebay_manifest::penstock). The newest version is the highest number.
+#: A manifest version: `_forebay/vNNNNNNNN.penstock` holds all its tables; the highest is newest.
 PENSTOCK = re.compile(r"^v(\d{8})\.penstock$")
-#: A writer claims version N with `_forebay/vNNNNNNNN.claim` (created only if absent) before writing
-#: it, so a number is never used twice (a withdrawn version keeps its claim): readers can cache a
-#: version file by name.
+#: A writer claims version N (`vNNNNNNNN.claim`, created only if absent) before writing it, so a
+#: number is never reused and readers can cache versions by name.
 CLAIM = re.compile(r"^v(\d{8})\.claim$")
 
 
@@ -821,14 +821,14 @@ def stage_manifest(
         if len(lens) and int(lens.max()) >= 1 << 32:
             raise ValueError(f"{name}: a blob over 4 GiB")
         if group_rows:
-            continue  # (grouped: the index files)
+            # Grouped: the index files.
+            continue
         rows.update(_locations(name, o, off, lens, len(objects)))
         required += [k for k in (f"{name}_object", f"{name}_offset", f"{name}_len") if k in rows]
     index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
-    dtypes: dict[
-        str, str
-    ] = {}  # (each number column's dtype as written: rows.arrow may hold it narrower)
+    # Each number column's dtype as written: rows.arrow may hold it narrower.
+    dtypes: dict[str, str] = {}
     for name, v in scalars.items():
         col = _scalar(v)
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf":
@@ -850,7 +850,8 @@ def stage_manifest(
             else f"{dataset_uri.rstrip('/')}/_forebay"
         )
     ).rstrip("/")
-    if not rows and text:  # nothing else to carry the row count: keep the text inline
+    # Nothing else carries the row count: keep the text inline.
+    if not rows and text:
         rows, text = text, {}
     members = _version_members(
         rows,
@@ -967,9 +968,8 @@ def _place(staged: Staged, version: int) -> str:
     if split(base)[0] == "file":
         os.replace(staged.path, os.path.join(split(base)[2], f"v{version:08d}.penstock"))
         try:
-            os.rmdir(
-                os.path.dirname(staged.path)
-            )  # (the staging directory, once no other writer is using it)
+            # The staging directory, once no other writer is using it.
+            os.rmdir(os.path.dirname(staged.path))
         except OSError:
             pass
     else:
@@ -1023,7 +1023,8 @@ def amend(
 
         return {**{k: v for k, v in members.items() if not dropped(k)}, **add}
 
-    if PENSTOCK.match(version.rsplit("/", 1)[1]) is None:  # (staged: a local file of its own)
+    # Staged: a local file of its own.
+    if PENSTOCK.match(version.rsplit("/", 1)[1]) is None:
         _write_penstock(version, merged(version_members(version)))
         return version
     for _attempt in range(16):
@@ -1103,8 +1104,7 @@ def prune(
                 pass
         return names
 
-    # Media forebay wrote that no kept version uses. Files indexed in place are never deleted: only
-    # `<dataset>/data/` and `<dataset>/labels/` are considered.
+    # Unused media forebay wrote, under data/ and labels/ only: files indexed in place stay.
     if gone:
         live = {_object_uri(root, o) for o in used(kept, "objects.arrow", "path")}
         for o in sorted({_object_uri(root, o) for o in used(gone, "objects.arrow", "path")} - live):
@@ -1137,7 +1137,8 @@ def prune(
     if not dry_run:
         for uri, _ in out:
             _table.delete(uri, endpoint)
-        if split(base)[0] == "file":  # (local directories left empty: an object store has none)
+        # Local directories left empty; an object store has none.
+        if split(base)[0] == "file":
             for d in ("prime/done", "prime/stage", "prime", "staging"):
                 try:
                     os.rmdir(os.path.join(split(base)[2], d))
@@ -1272,7 +1273,8 @@ def _version_members(
                 }
             ),
         )
-        if not rows:  # (rows.arrow carries the row count: the row number)
+        # rows.arrow carries the row count: the row number.
+        if not rows:
             rows = {"_row": np.arange(n, dtype=np.uint64)}
     put("rows.arrow", _table.encode(rows, required=required))
     if text:

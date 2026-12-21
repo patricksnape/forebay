@@ -266,14 +266,16 @@ def test_a_corrupt_row_in_one_ragged_column_replaces_the_example_in_every_column
             b = _host(b)
             rows = np.asarray(b["row"])
             assert not np.isin(rows, (*BAD_NODES, *BAD_EDGES)).any(), rows
-            _check(b, ("nodes", "edges"))  # (each slot's nodes, edges and label are its row's)
+            # Each slot's nodes, edges and label are its row's.
+            _check(b, ("nodes", "edges"))
             # (a replaced slot repeats its substitute whole: the same position and draw key)
             pos, draw = np.asarray(b["position"]), np.asarray(b["draw"])
             for p in np.unique(pos):
                 assert len(set(draw[pos == p].tolist())) == 1
             failures += int(b["failures"])
             seen |= set(rows.tolist())
-    assert failures == len(BAD_NODES) + len(BAD_EDGES)  # (each failed example counted once)
+    # Each failed example counted once.
+    assert failures == len(BAD_NODES) + len(BAD_EDGES)
     assert seen == set(range(ROWS)) - {*BAD_NODES, *BAD_EDGES}
 
 

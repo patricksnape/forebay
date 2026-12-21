@@ -69,7 +69,8 @@ def test_sql_and_parquet(tmp_path):
     assert sql.query("SELECT COUNT(*) AS n FROM estimate", {}, parquet=pq) == [{"n": 10}]
     (meta,) = sql.query("SELECT kind, estimate_binding AS b FROM meta", {}, parquet=pq)
     assert meta == {"kind": "image", "b": "io"}
-    v.save(path)  # (replaces the tables)
+    # Replaces the tables.
+    v.save(path)
     assert sql.query("SELECT COUNT(*) AS n FROM samples", {}, parquet=pq) == [{"n": 40}]
 
 

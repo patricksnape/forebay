@@ -55,10 +55,10 @@ def _expected() -> dict[str, np.ndarray]:
         for c, dt in _SCHEMA.items()
         if c not in ("x", "maybe", "u32")
     }
-    out["u32"] = np.asarray([r["u32"] for r in rows], np.int64)  # (uint32 widens to int64)
-    out["maybe"] = np.asarray(
-        [0 if r["maybe"] is None else r["maybe"] for r in rows], np.int64
-    )  # (0 at a null)
+    # uint32 widens to int64.
+    out["u32"] = np.asarray([r["u32"] for r in rows], np.int64)
+    # 0 at a null.
+    out["maybe"] = np.asarray([0 if r["maybe"] is None else r["maybe"] for r in rows], np.int64)
     out["maybe_is_null"] = np.asarray([r["maybe"] is None for r in rows])
     return out
 
@@ -81,17 +81,16 @@ def test_fields_keep_the_written_dtype_beside_a_lane(ds: forebay.Dataset) -> Non
     ).to_numpy()
     _, b = next(iter(pipe))
     _check(b, np.asarray(b["row"]))
-    assert b["near24"].tolist() == [
-        2**24 + i for i in range(N)
-    ]  # (adjacent IDs past float32's 2**24 stay apart)
-    assert b["near53"].tolist() == [2**53 + i for i in range(N)]  # (and past float64's 2**53)
+    # Adjacent IDs past float32's 2**24 stay apart.
+    assert b["near24"].tolist() == [2**24 + i for i in range(N)]
+    # And past float64's 2**53.
+    assert b["near53"].tolist() == [2**53 + i for i in range(N)]
 
 
 def test_fields_alone_are_the_batch(ds: forebay.Dataset) -> None:
     pipe = forebay.Pipeline(_plan(ds), forebay.Fields(*_NAMES)).to_numpy()
-    assert (
-        "Fields(" in repr(pipe) and pipe._python is not None
-    )  # (fields alone: the fields stage is the batch)
+    # Fields alone: the fields stage is the batch.
+    assert "Fields(" in repr(pipe) and pipe._python is not None
     _, b = next(iter(pipe))
     np.testing.assert_array_equal(b["row"], np.arange(N))
     for k in ("position", "epoch", "draw"):
@@ -136,11 +135,11 @@ def test_fields_alone_follow_the_plan_over_epochs(ds: forebay.Dataset) -> None:
             np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
             assert b["small"].dtype == np.int32
             rows += np.asarray(b["row"]).tolist()
-        assert (
-            sorted(rows) == list(range(N)) and len(rows) == N
-        )  # (PARTIAL: the last batch holds the 2 left)
+        # PARTIAL: the last batch holds the 2 left.
+        assert sorted(rows) == list(range(N)) and len(rows) == N
         seen.append(rows)
-    assert seen[0] != seen[1]  # (each epoch its own order)
+    # Each epoch its own order.
+    assert seen[0] != seen[1]
     # The plan's view and item_at agree with the batches.
     view = plan.view(steps=2, start=0)
     assert np.asarray(view.samples["row"]).tolist() == seen[0]
@@ -169,7 +168,8 @@ def test_a_lane_beside_fields_takes_them(ds: forebay.Dataset) -> None:
     pipe = forebay.Pipeline(
         _plan(ds), forebay.Fields("near53"), forebay.Tensor("x", pad=N)
     ).to_numpy()
-    assert pipe._python is None  # (the lane delivers the fields: no fields stage of its own)
+    # The lane delivers the fields: no fields stage of its own.
+    assert pipe._python is None
     _, b = next(iter(pipe))
     assert "x" in b
     np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
@@ -287,13 +287,13 @@ def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path
         assert a.names["speaker"] == [f"s{i}" for i in range(n)] and a["speaker"].tolist() == list(
             range(n)
         )
-        assert (
-            "caption" not in a.keys() and "note" not in a.keys()
-        )  # (forced text; mostly distinct: text)
+        # Forced text; mostly distinct: text.
+        assert "caption" not in a.keys() and "note" not in a.keys()
+        # A str column is a category when at most half its values differ.
         assert a.names["kind"] == [
             "p",
             "q",
-        ]  # (str: a category when at most half the values differ)
+        ]
         plan = forebay.Plan(
             d,
             global_batch_size=2,
@@ -369,9 +369,8 @@ def test_fields_alone_read_no_blob(tmp_path: Path, window: forebay.StorageWindow
     d = _no_blobs(tmp_path)
     plan = forebay.Plan(d, global_batch_size=4, seed=2, last=forebay.Last.PARTIAL, window=window)
     pipe = forebay.Pipeline(plan, forebay.Fields("near53", "small")).to_numpy()
-    assert not [
-        u for u in pipe.resources().uses if "arena" in u.what
-    ]  # (nothing is read: no read buffers)
+    # Nothing is read: no read buffers.
+    assert not [u for u in pipe.resources().uses if "arena" in u.what]
     rows = []
     for _, b in pipe.epoch(0):
         np.testing.assert_array_equal(b["near53"], 2**53 + np.asarray(b["row"]))
@@ -427,7 +426,8 @@ def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> Non
         for _ in range(8):
             _, b = next(it)
             np.testing.assert_array_equal(b["label"], b["row"])
-        time.sleep(1.0)  # (time for any read-ahead to start)
+        # Time for any read-ahead to start.
+        time.sleep(1.0)
         it.close()
         with srv.lock:
             assert srv.media == []
@@ -488,9 +488,8 @@ def test_nullable_integers_stay_exact_through_writer_and_from_loader(tmp_path: P
         meta = M.read_meta(M.manifest_path(d.dataset_dir + "/_forebay"))
         assert meta["dtypes"]["id_"] == "int64" and meta["dtypes"]["small"] == "int32"
         a = forebay.attributes(d)
-        assert (
-            a.stored["id_"].dtype == np.int64 and a.stored["id_"].tolist() == _IDS
-        )  # (masked: None)
+        # Masked: None.
+        assert a.stored["id_"].dtype == np.int64 and a.stored["id_"].tolist() == _IDS
         assert np.isnan(a["id_"][2]) and a.kinds["id_"] is forebay.options.AttrKind.NUMERIC
         _check_nullable(_deliver(d), _IDS)
         if pytest.importorskip("torch"):
@@ -555,11 +554,12 @@ def test_index_table_keeps_nullable_integers(tmp_path: Path) -> None:
         True,
         False,
     ]
+    # Narrowed to int32 on disk, delivered as int64: index.table's ints.
     assert b["small"].tolist() == [
         7,
         0,
         7,
-    ]  # (narrowed to int32 on disk, delivered as int64: index.table's ints)
+    ]
 
 
 def test_a_column_of_only_nulls_and_an_empty_one(tmp_path: Path) -> None:

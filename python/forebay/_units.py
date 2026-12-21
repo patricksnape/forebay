@@ -290,9 +290,8 @@ def row_offsets(
             )
         v = np.stack([np.asarray(x) for x in v]) if len(v) else v.astype(np.float32)
     order, positions, groups = logical_order(ds, spec)
-    if np.array_equal(
-        order, np.arange(len(order))
-    ):  # (stored in logical order: the anchor is the index)
+    # Stored in logical order: the anchor is the index.
+    if np.array_equal(order, np.arange(len(order))):
         return Offsets(v, spec.deltas, groups, key=key, out=out or column)
     return Offsets(v[order], spec.deltas, groups, key=key, out=out or column, positions=positions)
 

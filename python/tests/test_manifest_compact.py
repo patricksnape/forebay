@@ -25,8 +25,9 @@ def test_files_in_place_store_only_their_lengths(tmp_path):
     out = _images(tmp_path)
     stored = _table.read(out.manifest_path + "/rows.arrow")
     assert "image_len" in stored and "image_object" not in stored and "image_offset" not in stored
-    assert np.asarray(stored["label"]).dtype == np.int32  # (codes: stored in 32 bits)
-    rows = M.read_rows(out.manifest_path)  # (read back in full)
+    # Codes: stored in 32 bits.
+    assert np.asarray(stored["label"]).dtype == np.int32
+    rows = M.read_rows(out.manifest_path)
     assert (
         np.array_equal(rows["image_object"], np.arange(12))
         and not np.asarray(rows["image_offset"]).any()
@@ -43,9 +44,8 @@ def test_the_engine_reads_compact_locations(tmp_path):
     it = pipe.to_numpy().steps()
     _, b = next(it)
     it.close()
-    names = list(
-        _table.read(out.manifest_path + "/objects.arrow")["path"]
-    )  # (row r's file: object r)
+    # Row r's file: object r.
+    names = list(_table.read(out.manifest_path + "/objects.arrow")["path"])
     want = [int(p.rsplit("/", 1)[1][:2]) * 20 for p in names]
     assert [int(np.asarray(x)[0, 0, 0]) for x in b["image"]] == [want[r] for r in b["row"]]
     assert sorted(set(np.asarray(b["label"]).tolist())) == [0, 1, 2]
@@ -57,9 +57,9 @@ def test_offsets_are_32_bit_until_one_does_not_fit():
     assert small["x_object"].dtype == np.uint32 and small["x_offset"].dtype == np.uint32
     big = M._locations("x", [0, 0], [0, 5 << 32], lens, 1)
     assert big["x_offset"].dtype == np.uint64 and int(big["x_offset"][1]) == 5 << 32
-    own = M._locations("x", [0, 1], [0, 0], lens, 2)  # (each row its own object, from its start)
+    # Each row its own object, from its start.
+    own = M._locations("x", [0, 1], [0, 0], lens, 2)
     assert set(own) == {"x_len"}
-    shared = M._locations(
-        "x", [0, 1], [0, 0], lens, 3
-    )  # (more objects than rows: the index is kept)
+    # More objects than rows: the index is kept.
+    shared = M._locations("x", [0, 1], [0, 0], lens, 3)
     assert "x_object" in shared and "x_offset" not in shared

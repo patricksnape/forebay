@@ -109,10 +109,12 @@ def from_tuple(c: tuple[Any, ...]) -> Any:
 
     That is a NumPy array, or a list of strings or lists."""
     kind = c[0]
-    if kind == "num":  # (a bytearray from Rust: the array is writable without a copy)
+    # A bytearray from Rust: the array is writable without a copy.
+    if kind == "num":
         a = np.frombuffer(c[2], dtype=np.uint8 if c[1] == "bool" else c[1])
         a = a.astype(bool) if c[1] == "bool" else a
-        if len(c) > 4 and c[4] is not None:  # (nulls: masked where the validity byte is 0)
+        # Nulls: masked where the validity byte is 0.
+        if len(c) > 4 and c[4] is not None:
             return np.ma.MaskedArray(a, mask=np.frombuffer(c[4], np.uint8) == 0)
         return a
     if kind in ("str", "strs"):
@@ -144,9 +146,8 @@ def read(uri: str, endpoint: str | None = None, columns: Sequence[str] | None = 
 
 
 def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
-    if isinstance(
-        v, np.ma.MaskedArray
-    ):  # (nulls: the values, 0 beneath each null, and the validity)
+    # Nulls: the values, 0 beneath each null, and the validity.
+    if isinstance(v, np.ma.MaskedArray):
         mask = np.ma.getmaskarray(v)
         if not mask.any():
             return _encode_column(name, np.ma.getdata(v), nullable)
@@ -173,9 +174,10 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
         x is None
         or (isinstance(x, (list, tuple)) and all(y is None or isinstance(y, str) for y in x))
         for x in seq
-    ) and any(isinstance(x, (list, tuple)) and x for x in seq):  # lists of strings
+    ) and any(isinstance(x, (list, tuple)) and x for x in seq):
         return ("strs", [None if x is None else list(x) for x in seq], nullable)
-    if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):  # lists of numbers (tags)
+    # Lists of numbers (tags).
+    if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):
         parts = [x if isinstance(x, np.ma.MaskedArray) else np.asarray(x) for x in seq]
         # (the non-empty lists' dtype: an empty list, float64 to NumPy, widens no int64 list)
         held = [p.dtype for p in parts if p.size]

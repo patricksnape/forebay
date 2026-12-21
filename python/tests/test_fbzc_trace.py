@@ -32,12 +32,14 @@ def test_fbzc_blobs_roundtrip_and_png_reencode():
     rgb = bytes((i * 37 + i // 7) % 256 for i in range(w * h * 3))
     img = np.frombuffer(rgb, np.uint8).reshape(h, w, 3)
     e = forebay.writer.encode_blob(img)
-    assert e[:4] == b"FBZC" and e[5] == 2  # rgb8 filter chosen from the array
+    # rgb8 filter chosen from the array.
+    assert e[:4] == b"FBZC" and e[5] == 2
     assert fb.decode_lossless(e, "fbzc") == (h, w, rgb)
     assert forebay.writer.decode_blob(e) == rgb
     flow = np.random.default_rng(0).standard_normal((9, 11, 2)).astype(np.float32)
     f = forebay.writer.encode_blob(flow, chunk=64)
-    assert f[5] == 1 and f[6] == 4  # shuffle by float32
+    # Shuffle by float32.
+    assert f[5] == 1 and f[6] == 4
     assert np.array_equal(
         np.frombuffer(forebay.writer.decode_blob(f), np.float32).reshape(flow.shape), flow
     )
@@ -59,7 +61,8 @@ def test_trace_context_manager(tmp_path):
         t = time.monotonic_ns()
         fb.trace_record("test.span", t, t + 5000)
     t = time.monotonic_ns()
-    fb.trace_record("outside", t, t + 1)  # not recording after the block
+    # Not recording after the block.
+    fb.trace_record("outside", t, t + 1)
     ev = json.loads(out.read_text())["traceEvents"]
     names = [e["name"] for e in ev if e["ph"] == "X"]
     assert names == ["test.span"]

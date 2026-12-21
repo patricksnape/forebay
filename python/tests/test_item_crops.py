@@ -27,9 +27,11 @@ def ds(tmp_path_factory):
         cx, cy = int(rng.integers(30, w - 30)), int(rng.integers(30, h - 30))
         im[cy - 5 : cy + 6, cx - 5 : cx + 6] = 250
         p = d / f"{i:03d}.png"
-        PIL.fromarray(im).save(p)  # (lossless: the square stays sharp)
+        # Lossless: the square stays sharp.
+        PIL.fromarray(im).save(p)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
-        centres.append((cx + 0.5, cy + 0.5))  # (continuous coordinates: the square's centre)
+        # Continuous coordinates: the square's centre.
+        centres.append((cx + 0.5, cy + 0.5))
     fb.index.table(str(d), rows, file_columns={"image": fb.index.File()})
     return str(d), np.asarray(centres)
 
@@ -94,7 +96,8 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         for j in range(len(rows)):
             x, y = pts[j]
             if not (12 < x < ow - 12 and 12 < y < oh - 12):
-                continue  # (cut by the crop's edge: no clean centroid)
+                # Cut by the crop's edge: no clean centroid.
+                continue
             got = landed(b["image"][j])
             assert got is not None, (mode, j, (x, y))
             errs.append(max(abs(got[0] - x), abs(got[1] - y)))
@@ -103,7 +106,8 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
     it.close()
     assert len(errs) >= 10 and max(errs) < 1.0, (mode, max(errs) if errs else None, len(errs))
     if mode is not fb.Crop.CENTER:
-        assert flips > 0  # (the flipped items were checked too)
+        # The flipped items were checked too.
+        assert flips > 0
 
 
 @pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
@@ -167,9 +171,8 @@ def _area(img, box, size, pad):
 
     x, y, w, h = box
     ty, tx = taps(y, h / size, img.shape[0], size), taps(x, w / size, img.shape[1], size)
-    return np.einsum(
-        "ui,ijc,vj->uvc", ty, img.astype(np.float64), tx, optimize=True
-    )  # (two matmuls, not a 4-deep loop)
+    # Two matmuls, not a 4-deep loop.
+    return np.einsum("ui,ijc,vj->uvc", ty, img.astype(np.float64), tx, optimize=True)
 
 
 def test_area_reference_is_opencv_inter_area():
@@ -217,5 +220,6 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
         if flips[j]:
             ref = ref[:, ::-1]
         got = b["image"][j].permute(1, 2, 0).cpu().numpy().astype(np.float64)
-        d = np.abs(got - np.rint(ref))  # (outputs are rounded: compare with the rounded reference)
+        # Outputs are rounded: compare with the rounded reference.
+        d = np.abs(got - np.rint(ref))
         assert d.mean() < 0.01 and d.max() <= 1, (resize, crop, j, d.mean(), d.max())

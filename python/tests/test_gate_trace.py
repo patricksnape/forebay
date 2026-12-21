@@ -91,7 +91,8 @@ def test_the_table_sorts_by_the_change_per_sample_and_names_spans_of_one_build(p
         }
     }
     lines = paired.trace_table(result).splitlines()
-    assert [ln.split()[0] for ln in lines[2:4]] == ["a", "b"]  # (a: +0.3 us per sample; b: -0.1)
+    # a: +0.3 us per sample; b: -0.1.
+    assert [ln.split()[0] for ln in lines[2:4]] == ["a", "b"]
     assert lines[2].split()[2:5] == ["0.100", "0.400", "+0.300"]
     assert any(ln.split()[0] == "old" and "only in the baseline" in ln for ln in lines)
     assert any(ln.split()[0] == "join.wait" and "only in the candidate" in ln for ln in lines)

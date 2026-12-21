@@ -18,7 +18,8 @@ import forebay
 from forebay import writer
 
 H, W = 12, 16
-SCENES = {"alley": 5, "cave": 3}  # (frames per scene)
+# Frames per scene.
+SCENES = {"alley": 5, "cave": 3}
 
 
 def _frame(p: int, s: int, i: int) -> np.ndarray:
@@ -30,9 +31,11 @@ def _flow(s: int, i: int) -> np.ndarray:
 
 
 def _dataset(tmp_path: Path) -> tuple[forebay.Dataset, list[tuple[int, int, int]]]:
-    rows: list[tuple[int, int, int]] = []  # (pass, scene, frame) of each row
+    # (pass, scene, frame) of each row.
+    rows: list[tuple[int, int, int]] = []
     clean: dict[tuple[int, int], int] = {}
-    for p in (0, 1):  # (clean, final)
+    # Clean, final.
+    for p in (0, 1):
         for s, n in enumerate(SCENES.values()):
             for i in range(n):
                 if p == 0:

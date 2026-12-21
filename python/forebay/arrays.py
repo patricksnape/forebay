@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     import torch
 
 
-def cuda_device(x: Any) -> int | None:  # (x: any object; a non-array gives None)
+def cuda_device(x: Any) -> int | None:
     """The CUDA device of a DLPack array.
 
     Args:
@@ -36,7 +36,7 @@ def cuda_device(x: Any) -> int | None:  # (x: any object; a non-array gives None
     return int(idx) if int(kind) == 2 else None
 
 
-def is_host(x: Any) -> bool:  # (x: any object; a non-array gives False)
+def is_host(x: Any) -> bool:
     """Whether `x` is an array in host memory (kDLCPU: NumPy, CPU PyTorch, forebay host tensors).
 
     Args:
@@ -74,7 +74,7 @@ def dtype_name(d: DTypeArg | None) -> str:
         return "float32"
     if isinstance(d, str):
         return d
-    name = getattr(d, "name", None)  # (NumPy / JAX dtypes)
+    name = getattr(d, "name", None)
     if isinstance(name, str):
         return name
     return str(d).removeprefix("torch.")
@@ -110,7 +110,7 @@ def wrap_like(t: DLPack, like: object) -> Array:
     if lib == "torch":
         from torch.utils.dlpack import (
             from_dlpack,
-        )  # (torch.from_dlpack, which its stubs do not export)
+        )
 
         return from_dlpack(t)
     if lib == "jax":
@@ -398,9 +398,8 @@ class JaxLibrary(Library):
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
-        (
-            self.jax.device_put(0, self.dev) + 0
-        ).block_until_ready()  # (JAX's queue is in order per device)
+        # JAX's queue is in order per device.
+        (self.jax.device_put(0, self.dev) + 0).block_until_ready()
 
     def device_nbytes(self, x: Array) -> int:
         """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
@@ -443,7 +442,7 @@ class DLPackLibrary(Library):
 
     def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """As [`Library.device`][forebay.arrays.Library.device]."""
-        # No array library to place small arrays on the GPU: per-sample metadata stays on the host.
+        # No array library for the GPU: metadata stays on the host.
         return self.host(a, dtype)
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:

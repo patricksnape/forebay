@@ -59,7 +59,8 @@ class Data:
     def get(self, name: str) -> str:
         if name not in self._made:
             d = self.root / name
-            d.mkdir(exist_ok=True)  # (a builder that skipped left its directory; it skips again)
+            # A builder that skipped left its directory; it skips again.
+            d.mkdir(exist_ok=True)
             self._made[name] = getattr(self, f"_{name}")(d)
         return self._made[name]
 
@@ -174,7 +175,8 @@ class Data:
         transformers = pytest.importorskip("transformers")
         try:
             processor = transformers.AutoProcessor.from_pretrained(VLM)
-        except OSError as e:  # (no network and not in the cache)
+        except OSError as e:
+            # No network and not in the cache.
             pytest.skip(f"{VLM}: {e}")
         with open(d / "chat.jsonl", "w") as f:
             for i in range(ROWS):

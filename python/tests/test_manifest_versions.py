@@ -56,9 +56,8 @@ def test_a_claimed_number_is_never_reused(tmp_path):
     assert ds.manifest_path().endswith("v00000001.penstock")
     out = M.write_manifest(ds.dataset_dir, {}, {"label": np.asarray([7, 8])}, [], "test")
     assert out.endswith("v00000003.penstock") and M.versions(man) == [1, 3]
-    assert (
-        open(f"{man}/v00000001.penstock", "rb").read() == first
-    )  # (a published version never changes)
+    # A published version never changes.
+    assert open(f"{man}/v00000001.penstock", "rb").read() == first
     # A withdrawn version keeps its claim: the number stays used.
     M.withdraw(out)
     assert M.versions(man) == [1]
@@ -89,9 +88,8 @@ def test_amend_publishes_the_next_version_and_rebases(tmp_path, monkeypatch):
 
     def racing(dest, endpoint=None):
         calls.append(1)
-        if (
-            len(calls) == 2
-        ):  # (after the amendment read version 2: another writer publishes version 3)
+        # After the amendment read version 2: another writer publishes version 3.
+        if len(calls) == 2:
             M.amend(man, {"other.arrow": _table.encode({"y": np.arange(3)})})
         return real(dest, endpoint)
 
@@ -107,11 +105,11 @@ def test_a_staged_version_is_invisible_until_published(tmp_path):
     man = ds.dataset_dir + "/_forebay"
     staged = M.stage_manifest(ds.dataset_dir, {}, {"label": np.asarray([3, 4, 5])}, [], "test")
     assert M.read_meta(man)["rows"] == 2 and os.path.exists(staged.path)
-    with M.pinned(man, staged.dir):  # (Python readers can check it first)
+    # Python readers can check it first.
+    with M.pinned(man, staged.dir):
         assert M.read_meta(man)["rows"] == 3
-        M.amend(
-            man, {"labels-like.arrow": _table.encode({"a": np.arange(3)})}
-        )  # (rewritten in place: staged)
+        # Rewritten in place: staged.
+        M.amend(man, {"labels-like.arrow": _table.encode({"a": np.arange(3)})})
     assert M.versions(man) == [1]
     out = M.publish(staged)
     assert M.read_meta(man)["rows"] == 3 and "labels-like.arrow" in zipfile.ZipFile(out).namelist()

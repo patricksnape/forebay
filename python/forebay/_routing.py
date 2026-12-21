@@ -72,12 +72,12 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (
         Content.TENSOR,
         Unit.CLIPS,
-    ): Engine.VIDEO,  # (a clip's tensors: the video engine cuts them to the clip)
-    (Content.TENSOR, Unit.BOXES): Engine.TENSOR,  # (each box's row's tensors)
-    (Content.TENSOR, Unit.GRID): Engine.TENSOR,  # (each window's row's tensors)
+    ): Engine.VIDEO,  # a clip's tensors, cut to the clip
+    (Content.TENSOR, Unit.BOXES): Engine.TENSOR,
+    (Content.TENSOR, Unit.GRID): Engine.TENSOR,
     (Content.DECODED, Unit.ROWS): Engine.DECODE,
     (Content.DECODED, Unit.BOXES): Engine.DECODE,
-    (Content.TENSOR, Unit.SPANS): Engine.TENSOR,  # (each span's row's tensors)
+    (Content.TENSOR, Unit.SPANS): Engine.TENSOR,
     (Content.DECODED, Unit.SPANS): Engine.DECODE,
     (Content.BYTES, Unit.SPANS): Engine.DECODE,
     (Content.BYTES, Unit.ROWS): Engine.DECODE,
@@ -88,14 +88,14 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (
         Content.AUDIO,
         Unit.CLIPS,
-    ): Engine.VIDEO,  # (a clip's sound: the video engine reads it with the clip)
+    ): Engine.VIDEO,  # a clip's sound, read with the clip
     (Content.VIDEO, Unit.CLIPS): Engine.VIDEO,
-    (Content.IMAGE, Unit.MEDIA): Engine.IMAGE,  # (a media plan's image steps)
-    (Content.VIDEO, Unit.MEDIA): Engine.VIDEO,  # (a media plan's clip steps)
+    (Content.IMAGE, Unit.MEDIA): Engine.IMAGE,
+    (Content.VIDEO, Unit.MEDIA): Engine.VIDEO,
     (
         Content.TENSOR,
         Unit.MEDIA,
-    ): Engine.TENSOR,  # (a media plan's steps of cached tensors, either medium)
+    ): Engine.TENSOR,  # a media plan's cached tensors, either medium
     (Content.TOKENS, Unit.TOKEN_WINDOWS): Engine.TOKENS,
     (Content.VOLUME, Unit.BOXES): Engine.BOXES,
     (Content.ARRAY, Unit.GRID): Engine.BOXES,
@@ -106,16 +106,13 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
 #: A volume dataset's array columns (`forebay.tools.ingest_volumes`), which the box engine reads.
 VOLUME_COLUMNS = ("image", "label")
 
-#: Engines that read several sources at once (their sources share a branch); the box engine cuts
-#: every chunked array of its unit.
+#: Engines that read several sources at once, in one branch.
 SHARED: frozenset[Engine] = frozenset({Engine.TENSOR, Engine.ROWS, Engine.BOXES})
 
-#: Codecs that make a tensor column a chunked array: cut per box (or window) by the box engine, not
-#: read whole per row by the tensor engine.
+#: Codecs that make a tensor column a chunked array, cut per box by the box engine.
 CHUNKED: dict[Codec, Content] = {Codec.VOLUME: Content.VOLUME, Codec.ZARR: Content.ARRAY}
 
-#: Sources an engine reads with its own medium, in the branch of that medium's first source: a
-#: clip's audio and tensor columns are read by the first camera's video engine.
+#: A clip's audio and tensor columns are read by the first camera's video engine.
 COMPANIONS: dict[Engine, Content] = {Engine.VIDEO: Content.VIDEO}
 
 #: Engines with a join adapter, by join unit: their branches join natively over one plan's groups.
@@ -127,10 +124,8 @@ JOINS: dict[Unit, frozenset[Engine]] = {
     Unit.GRID: frozenset({Engine.BOXES, Engine.TENSOR, Engine.DECODE}),
 }
 
-#: Per unit, the sets of engines that take a plan's steps in turns (each step one engine's) rather
-#: than join. A media plan's image steps are the image engine's and its clip steps the video
-#: engine's; or the tensor engine takes every step (cached tensors of images and clips, each step's
-#: shapes its key's).
+#: Per unit, engine sets that take a plan's steps in turns instead of joining: a media plan's
+#: image and clip steps go to the image and video engines, or every step to the tensor engine.
 STEPPED: dict[Unit, tuple[frozenset[Engine], ...]] = {
     Unit.MEDIA: (frozenset({Engine.IMAGE, Engine.VIDEO}), frozenset({Engine.TENSOR})),
 }
@@ -221,7 +216,8 @@ def sources(pipe: Pipeline) -> list[Source]:
     if pipe._patches is not None:
         out.append(Source(Content.VOLUME, VOLUME_COLUMNS, Unit.BOXES))
     if isinstance(fn, Windowed):
-        out.append(Source(Content.ARRAY, (), Unit.GRID))  # (its array is not a dataset column)
+        # Its array is not a dataset column.
+        out.append(Source(Content.ARRAY, (), Unit.GRID))
     for vd in ([pipe._video] if pipe._video is not None else []) + list(pipe._more_videos):
         out.append(Source(Content.VIDEO, (vd.column,), unit if unit is Unit.MEDIA else Unit.CLIPS))
     out.extend(
@@ -251,7 +247,8 @@ def sources(pipe: Pipeline) -> list[Source]:
         out.append(Source(Content.TOKENS, (pipe._tokens.column,), Unit.TOKEN_WINDOWS))
     out.extend(Source(Content.DECODED, (d.decoder.column,), unit) for d in pipe._decoders)
     if isinstance(fn, Windowed):
-        pass  # (the grid's source, first)
+        # The grid's source comes first.
+        pass
     elif isinstance(fn, FieldsOf):
         out.append(Source(Content.FIELDS, (), Unit.ROWS))
     elif fn is not None:

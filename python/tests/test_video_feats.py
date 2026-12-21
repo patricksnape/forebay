@@ -14,7 +14,8 @@ from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 
-RATE, T = 20, 60  # feature rows per second; rows per video (3 s)
+# Feature rows per second; rows per video (3 s).
+RATE, T = 20, 60
 
 
 @pytest.fixture(scope="module")
@@ -44,13 +45,11 @@ def ds(tmp_path_factory):
         )
         f = d / f"{i}.feat"
         t = np.arange(T, dtype=np.float32)
-        f.write_bytes(
-            np.stack([t, t + 1000 * (i + 1)], 1).tobytes()
-        )  # row t: (t, t + 1000 (i + 1))
+        # Row t: (t, t + 1000 (i + 1)).
+        f.write_bytes(np.stack([t, t + 1000 * (i + 1)], 1).tobytes())
         tx = d / f"{i}.text"
-        tx.write_bytes(
-            np.full((5 + 3 * i, 4), i + 1, np.float32).tobytes()
-        )  # (a text embedding: 5 or 8 rows)
+        # A text embedding: 5 or 8 rows.
+        tx.write_bytes(np.full((5 + 3 * i, 4), i + 1, np.float32).tobytes())
         media.append(str(v))
         feats.append(str(f))
         texts.append(str(tx))
@@ -74,7 +73,8 @@ def _check(b, steps_seen):
         assert n[j] == want, (start, n[j])
         assert np.array_equal(feat[j, :want, 0], np.arange(i0, i0 + want, dtype=np.float32))
         assert np.array_equal(feat[j, :want, 1], np.arange(i0, i0 + want) + 1000.0 * (row + 1))
-        assert not feat[j, want:].any()  # (zero past the tensor's end)
+        # Zero past the tensor's end.
+        assert not feat[j, want:].any()
         steps_seen.append(i0)
 
 
@@ -90,7 +90,8 @@ def test_clip_gets_its_feature_window_on_the_cpu(ds):
         assert b["video"].shape == (4, 8, 3, 32, 32)
         _check(b, seen)
     it.close()
-    assert len(set(seen)) > 3  # (random clip starts: different windows)
+    # Random clip starts: different windows.
+    assert len(set(seen)) > 3
 
 
 @pytest.mark.skipif(

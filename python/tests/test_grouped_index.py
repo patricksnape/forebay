@@ -12,7 +12,8 @@ from forebay.tools import _manifest as M
 
 
 def test_grouped_index_round_trips_with_shared_values(tmp_path, monkeypatch):
-    monkeypatch.setattr(M, "PART_ROWS", 8)  # (several parts)
+    # Several parts.
+    monkeypatch.setattr(M, "PART_ROWS", 8)
     rng = np.random.default_rng(0)
     n, g = 37, 4
     obj = np.repeat(np.arange(n // 10 + 1), 10)[:n]
@@ -51,9 +52,8 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
         w.write({"blob": vals, "label": list(range(150))})
     man = forebay.Dataset(out).manifest_path()
     assert {"groups.arrow", "index/part-00000.arrow"} <= set(zipfile.ZipFile(man).namelist())
-    assert "blob_offset" not in _table.read(
-        f"{man}/rows.arrow"
-    )  # (no per-row locations in rows.arrow)
+    # No per-row locations in rows.arrow.
+    assert "blob_offset" not in _table.read(f"{man}/rows.arrow")
     rows = M.read_rows(man)
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
 

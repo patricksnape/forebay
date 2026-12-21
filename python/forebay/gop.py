@@ -144,8 +144,7 @@ def _sample_pipe(
         seed=plan.seed,
         units=forebay.Clips(frames=src.frames, column="media"),
     )
-    # Only the sample's decode is measured, so per-video boxes and buckets (keyed by source rows)
-    # and tensor columns (absent from the sample) are dropped.
+    # Only the sample's decode is measured: drop per-video boxes, buckets and tensor columns.
     per_video = (
         src.crop is not None
         and not isinstance(src.crop, VideoCrop)
@@ -211,12 +210,13 @@ def _extract(
     return paths
 
 
-_LAST_KEYFRAMES = 0  # (keyframes of the last _write_sample call)
+# Keyframes of the last _write_sample call.
+_LAST_KEYFRAMES = 0
 
 
 def _gop_of(r: GopRow) -> float:
     g = r["gop"]
-    assert g is not None  # (a re-encoded candidate)
+    assert g is not None
     return g
 
 
@@ -277,7 +277,7 @@ def _write_sample(
 
     writer.write(out, sch, batches(), overwrite=True, builder="forebay.gop.choose_gop")
     global _LAST_KEYFRAMES
-    _LAST_KEYFRAMES = sum(keys)  # (last call's keyframe count: the start-point check)
+    _LAST_KEYFRAMES = sum(keys)
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
 
 
@@ -348,9 +348,8 @@ def choose_gop(
         cands: list[float | None] = ([None] if spec.short_side is None else []) + list(
             spec.candidates
         )
-        unit = (
-            1280 * 720 + PICTURE_PX
-        ) * NVDEC_FPS_720P  # equivalent pixels NVDEC decodes per second
+        # Equivalent pixels NVDEC decodes per second.
+        unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P
         clips = 0
         for g in cands:
             d = os.path.join(tmp, "src" if g is None else f"g{g:g}")
@@ -558,7 +557,8 @@ def choose_per_video(
     min_starts = spec.min_starts_per_s
     if min_starts is None and pipe._video.align is Align.KEYFRAME:
         min_starts = 1.0
-    if min_starts is not None:  # forced keyframes every g s: 1 / g starts per second
+    # Forced keyframes every g s: 1 / g starts per second.
+    if min_starts is not None:
         cands = [g for g in cands if 1.0 / g >= min_starts] or [cands[0]]
     lo, hi = cands[0], cands[-1]
     srcs = _extract(src_uri, objs, rows_tbl, col, rows, endpoint, work)
@@ -603,12 +603,13 @@ def choose_per_video(
     a = b_hi - k / hi
     w = np.asarray([uses[r] for r in rows])
     G = np.asarray(cands)
-    B = a[:, None] + k[:, None] / G[None]  # [video, candidate]
+    B = a[:, None] + k[:, None] / G[None]
     D = w[:, None] * (d_lo[:, None] + (d_hi - d_lo)[:, None] * (G[None] - lo) / max(hi - lo, 1e-9))
     cap = spec.budget * B[:, -1].sum()
 
     def pick(lam: float) -> tuple[NDArray, float]:
-        j = np.argmin(D + lam * B + 1e-12 * -G[None], axis=1)  # ties -> the longer GOP
+        # Ties go to the longer GOP.
+        j = np.argmin(D + lam * B + 1e-12 * -G[None], axis=1)
         return j, B[np.arange(len(rows)), j].sum()
 
     def allocate(cap: float) -> NDArray:
@@ -627,7 +628,8 @@ def choose_per_video(
     pv = (float(B[np.arange(len(rows)), j].sum()), float(D[np.arange(len(rows)), j].sum()))
     feas = [i for i in range(len(G)) if B[:, i].sum() <= cap] or [len(G) - 1]
     ub = min(feas, key=lambda i: (D[:, i].sum(), -G[i]))
-    je = allocate(B[:, ub].sum())  # per-video at the single GOP's bytes: the like-for-like gain
+    # Per-video at the single GOP's bytes: the like-for-like gain.
+    je = allocate(B[:, ub].sum())
     same = (float(B[np.arange(len(rows)), je].sum()), float(D[np.arange(len(rows)), je].sum()))
     counts: dict[float, int] = {}
     for g in gops.values():
@@ -650,7 +652,8 @@ def choose_per_video(
         rep.notes.append(
             "align=forebay.Align.KEYFRAME: longer GOPs also mean fewer distinct clip starts"
         )
-    for g in (lo, hi):  # probes the allocation does not use
+    # Probes the allocation does not use.
+    for g in (lo, hi):
         for r in rows:
             if gops[r] != g:
                 os.unlink(probes.pop((g, r)))

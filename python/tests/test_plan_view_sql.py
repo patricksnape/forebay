@@ -21,5 +21,6 @@ def test_python_lane_plan_view_sql(tmp_path):
     ).view(steps=4)
     got = view.sql("SELECT draw FROM samples")
     draws = np.asarray(view.samples["draw"], np.int64)
-    assert draws.min() < 0  # (the case: draw keys use all 64 bits)
+    # The case: draw keys use all 64 bits.
+    assert draws.min() < 0
     assert np.array_equal(np.asarray([r["draw"] for r in got], np.int64), draws)

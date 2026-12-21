@@ -177,8 +177,7 @@ if TYPE_CHECKING:
 
 #: A device as to_torch takes it: a CUDA index, "cuda" / "cuda:N" / "cpu" or a torch.device.
 _DeviceArg: TypeAlias = "int | str | torch.device"
-#: Keyword arguments of a lane / planner constructor (forebay._forebay), from the plan, sampling
-#: spec and tuning; the constructor checks each key (Any: values of ~60 types).
+#: Lane / planner constructor kwargs (forebay._forebay); the constructor checks each key.
 _LaneKw: TypeAlias = dict[str, Any]
 #: What pipelined helper threads hand over: (item, state to restore or "error", ready event).
 _Handoff: TypeAlias = "tuple[object, dict[str, Any] | str | None, torch.cuda.Event | None]"
@@ -192,8 +191,7 @@ _Planner: TypeAlias = (
     | _forebay.ImagePlanner
     | _forebay.TokenPlanner
 )
-#: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with
-#: several devices (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
+#: (step, batch): a Batch, a Batch per device, or what `.python(collate=)` returns.
 _Step: TypeAlias = tuple[int, Any]
 #: A running pipeline's batches (a generator: closed to release the lanes).
 _Gen: TypeAlias = Generator[_Step, None, None]
@@ -230,11 +228,11 @@ def VideoDecoder(
 
 
 from forebay.annotations import attributes
-from forebay import _working  # noqa: E402 (plan working sets)
-from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
-from forebay import lance  # noqa: E402 (forebay.lance: Lance datasets indexed in place; pylance on use)
-from forebay import writer  # noqa: E402 (forebay.writer: datasets written from values)
-from forebay import gop, kinds, priming, sizing, text  # noqa: E402 (submodules of the public API)
+from forebay import _working  # noqa: E402
+from forebay import index  # noqa: E402
+from forebay import lance  # noqa: E402
+from forebay import writer  # noqa: E402
+from forebay import gop, kinds, priming, sizing, text  # noqa: E402
 from forebay._resume import ResumeState  # noqa: E402
 from forebay.priming import prime
 from forebay.tuning import Tuning, tune
@@ -264,9 +262,8 @@ from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 
-#: A geometric op (.transform), and all the ops .transform takes, in this order: geometric,
-#: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise,
-#: Normalize, RandomErasing, Occlude.
+#: Ops run in this order: geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma,
+#: GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude.
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
 _AugmentOp: TypeAlias = (
     RandomScaleCrop
@@ -286,7 +283,7 @@ _AugmentOp: TypeAlias = (
 )
 #: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
 _TransformOp: TypeAlias = Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | _AugmentOp
-from forebay import text as _text  # noqa: F401 (forebay.text, loaded with forebay)
+from forebay import text as _text  # noqa: F401
 from forebay.spec import (
     Balance,
     Distinct,
@@ -496,7 +493,8 @@ def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
         `(world_size, rank)`."""
     size, idx = 1, 0
     coord = mesh.get_coordinate()
-    assert coord is not None  # (this rank is in the mesh)
+    # This rank is in the mesh.
+    assert coord is not None
     for i, name in enumerate(mesh.mesh_dim_names or ()):
         if name in data:
             n = mesh.size(i)
@@ -585,7 +583,8 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
         return {n: v for n, v in cache[1].items() if n in pipe._fields}
     out: dict[str, tuple[NDArray, I64]] = {}
     src = pipe.plan.dataset
-    try:  # an attribute is never a list column: only other names need the manifest's columns
+    # An attribute is never a list column: only other names need the manifest's columns.
+    try:
         attrs = pipe._unit_attributes() or pipe._attributes()
         names = [n for n in pipe._fields if n not in attrs]
     except (FileNotFoundError, KeyError, ValueError):
@@ -695,8 +694,7 @@ class _FactsLane(_CountingLane, Protocol):
     def facts(self) -> _forebay._VideoFacts: ...
 
 
-#: `Pipeline._state` keys of the progress a source proposes with the batch it hands on
-#: (`Pipeline._propose`), reported when the batch is delivered (`Pipeline._commit`).
+#: `Pipeline._state` keys of progress proposed with a batch, committed on delivery.
 _NEXT_STEP, _NEXT_POSITION = "_next_step", "_next_position"
 
 
@@ -705,8 +703,9 @@ class _Stats(TypedDict):
 
     steps: int
     samples: int
-    waits: collections.deque[float]  # (the last 10,000: recent percentiles)
-    #: Seconds the consumer waited for batches, all of them.
+    #: The last 10,000 waits, for recent percentiles.
+    waits: collections.deque[float]
+    #: Seconds the consumer waited for batches, in total.
     wait_s: float
     lanes: list[_Lane]
     t0: float
@@ -733,7 +732,8 @@ class _LaneSnapshot:
     """A finished engine's counters, facts and IO summary (what stats() / explain() read)."""
 
     _c: dict[str, int]
-    _f: _forebay._VideoFacts  # (a video lane's: other lanes keep none)
+    #: A video lane's facts; other lanes keep none.
+    _f: _forebay._VideoFacts
     _io: str
 
     def __init__(self, lane: _Lane) -> None:
@@ -741,9 +741,8 @@ class _LaneSnapshot:
             self._c, self._f, self._io = lane._c, lane._f, lane._io
             return
 
-        def get(
-            name: str, default: Any
-        ) -> Any:  # (a counters / facts / io_stats result; none once closed)
+        # Returns a counters / facts / io_stats result; None once closed.
+        def get(name: str, default: Any) -> Any:
             try:
                 return getattr(lane, name)() if hasattr(lane, name) else default
             except RuntimeError:
@@ -829,7 +828,8 @@ def _nvcomp_path() -> str | None:
 
     try:
         spec = importlib.util.find_spec("nvidia.libnvcomp")
-    except ModuleNotFoundError:  # (no `nvidia` namespace package at all)
+    except ModuleNotFoundError:
+        # No `nvidia` namespace package at all.
         return None
     if spec is None or not spec.submodule_search_locations:
         return None
@@ -891,9 +891,8 @@ def _device_index(device: _DeviceArg | None) -> int | None:
     if device is None or isinstance(device, int):
         return device
     if isinstance(device, str):
-        if (
-            device == "cpu" or device.startswith("cpu:") and device[4:].isdigit()
-        ):  # (torch's "cpu:0" is the CPU)
+        # torch's "cpu:0" is the CPU.
+        if device == "cpu" or device.startswith("cpu:") and device[4:].isdigit():
             return None
         if device == "cuda":
             return 0
@@ -902,7 +901,7 @@ def _device_index(device: _DeviceArg | None) -> int | None:
         raise ValueError(
             f"device: 'cuda', 'cuda:N', 'cpu', 'cpu:N', an index or a torch.device, got {device!r}"
         )
-    if getattr(device, "type", "cuda") == "cpu":  # torch.device
+    if getattr(device, "type", "cuda") == "cpu":
         return None
     return getattr(device, "index", None) or 0
 
@@ -1716,7 +1715,8 @@ class Plan:
         Raises:
             ValueError: A name in `columns` does not exist."""
         pipe = self._pipeline()
-        if isinstance(self.units, Grid):  # (a window's address: its origin on each axis)
+        # A window's address is its origin on each axis.
+        if isinstance(self.units, Grid):
             origins = [
                 c for c in pipe._attributes().keys() if c.startswith("origin_") and c not in columns
             ]
@@ -1741,7 +1741,7 @@ class Plan:
 
         Returns:
             The attributes. Index them by name for a NumPy array."""
-        pipe = self._pipeline()  # (a grid's: its dataset of windows)
+        pipe = self._pipeline()
         return pipe._unit_attributes() or pipe._attributes()
 
     def _pipeline(self) -> Pipeline:
@@ -1810,7 +1810,8 @@ def _check_stage_keys(
     Raises:
         RuntimeError: The stage's batch lacks one of the keys, or holds another value under it."""
     if not isinstance(out, dict):
-        return  # a stage returning another type ends the dict batches: nothing to keep
+        # A non-dict stage output: nothing to keep.
+        return
     name = getattr(f, "__qualname__", type(f).__qualname__)
     for k, v in before.items():
         if k not in out:
@@ -1838,9 +1839,8 @@ def _narrow(
     values = set(ragged.values())
     for k, v in b.items():
         if k in ragged:
-            per = max(
-                1, (v.shape[0] - 1) // local
-            )  # (lists per item; offsets of fewer items are cut as items)
+            # Lists per item; offsets of fewer items are cut as items.
+            per = max(1, (v.shape[0] - 1) // local)
             m = min(v.shape[0], n * per + 1)
             out[k] = v.narrow(m) if isinstance(v, _NARROWABLE) else v[:m]
         elif k in values:
@@ -2019,8 +2019,7 @@ class _Image:
     column: str = "image"
     jpeg: Jpeg = Jpeg.CPU
     interpolation: Interpolation = Interpolation.BILINEAR
-    #: jpeg=forebay.Jpeg.HARDWARE: share of items the JPEG engine decodes (by stream position; in
-    #: the spec).
+    #: Jpeg.HARDWARE: share of items the JPEG engine decodes, by stream position.
     jpeg_share: float = 0.25
     #: A transform chain sized the column (forebay.sizing.fuse); a second one may not.
     sized: bool = False
@@ -2110,7 +2109,7 @@ class _Patches:
 _UNSELECTED = (1 << 32) - 1
 
 
-#: Every iterator a Pipeline handed out that may still run (weak: closed or freed ones drop out).
+#: Iterators that may still run (closed or freed ones drop out).
 _LIVE_ITERATORS: weakref.WeakSet[Generator[Any, None, None]] = weakref.WeakSet()
 
 
@@ -2199,19 +2198,17 @@ class Pipeline:
     _tensors: tuple[tuple[str, DType, list[int], bool, Decompress], ...] = ()
     _patches: _Patches | None = None
     _python: _Python | None = None
-    #: Columns decoded by a registered decoder (`Tensor(decoder=)`, rows of different lengths): one
-    #: decode engine each, joined with the pipeline's other engines.
+    #: `Tensor(decoder=)` columns: one decode engine each, joined with the other engines.
     _decoders: tuple[Decoded, ...] = ()
     _tokens: _Tokens | None = None
-    #: .raw_bytes() columns: each a decode lane of its stored bytes (`forebay._decode.RAW_BYTES`).
+    #: .raw_bytes() columns: one decode lane each (`forebay._decode.RAW_BYTES`).
     _bytes: tuple[str, ...] = ()
     #: Further image lanes (.image(column=...) on other blob columns), combined per step.
     _more_images: tuple[_Image, ...] = ()
     _manifest: str | None = None
-    #: The CUDA device batches are made on; None: the CPU (host batches, no CUDA; the default).
+    #: The CUDA device batches are made on; None: host batches (the default).
     _device: int | None = None
-    #: The array library batches are handed to: "torch" (to_torch), "jax" (to_jax), "dlpack"
-    #: (to_dlpack: forebay's own tensors) or "numpy" (to_numpy: host arrays; the default).
+    #: "torch", "jax", "dlpack" (forebay's tensors) or "numpy" (host arrays; the default).
     _library: str = "numpy"
     #: Decode / worker threads per lane; None: forebay.host.cores() (see _worker_threads).
     _threads: int | None = None
@@ -2219,29 +2216,23 @@ class Pipeline:
     _max_batches_out: int = 4
     _io_limit: int = 16
     _tuning: Tuning | None = None
-    #: Multi-lane window plans: every lane cuts window blocks by the rows' total stored bytes over
-    #: these columns (all lanes' columns unless the plan names its own): all plan the same windows.
+    #: Columns whose stored bytes cut window blocks, so every lane plans the same windows.
     _window_columns: tuple[str, ...] | None = None
-    #: The window plan a pipeline's lanes and planners share (`_shared_window_plan`): set on the
-    #: one-lane pipelines of a pipeline of several, and on the copies that iterate from a step.
+    #: The window plan shared by a join's one-lane pipelines and by step-resumed copies.
     _window_plan: _forebay.WindowPlan | None = None
-    #: Uses of each row per epoch that the plan's boxes make (`.patches(samples=)`): set on the
-    #: other one-lane pipelines of a joined box pipeline, so every lane plans the box repeats.
+    #: Uses per row per epoch from `.patches(samples=)`, so every lane of a box join plans them.
     _box_uses: int = 1
-    #: The token plan a token pipeline's planners and lane share (`_shared_token_plan`): set on the
-    #: copies that iterate from a step.
+    #: The token plan shared by the planners, the lane and step-resumed copies.
     _token_plan: _forebay.TokenPlan | None = None
     #: prime.block_plan's choice for a primed pipeline: (Window, its tradeoffs row), or None.
     _prime_plan: tuple[StorageWindow | None, TradeoffRow, dict[str, float]] | None = None
     #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
     _prefetch: int | None = None
-    #: Resume point (configuration: set by load_state_dict, kept by derived
-    #: pipelines): the first step, and the position in this rank's item stream it starts at (None:
-    #: step x batch; differs once unreadable items were skipped).
+    #: Resume point set by load_state_dict: the first step, and its position in this rank's item
+    #: stream (None: step x batch; differs once unreadable items were skipped).
     _start_step: int = 0
     _start_position: int | None = None
-    #: load_state_dict's step, until an iteration starts from it: the epoch(e) holding it continues
-    #: from it (kept by builder calls, as the start is).
+    #: load_state_dict's step until an iteration starts: the epoch(e) holding it resumes there.
     _resume_step: int | None = None
     #: The data-parallel world size the loaded state was saved under (None: no state or none named).
     _resume_ranks: int | None = None
@@ -2253,26 +2244,18 @@ class Pipeline:
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
     _failed_step: FailedStep = FailedStep.RAISE
-    #: A media plan whose image and clip steps the image and video engines deliver in turn, or
-    #: whose every step the tensor engine delivers (`forebay._media.pipeline`).
+    #: Media plan: the image and video engines take its steps in turn, or the tensor engine all.
     _media: MediaPlan | None = None
-    #: Under a media plan: per key the tensor engine's steps have (its used keys, in key order),
-    #: each tensor's item shape (`forebay._media.Tensor`); empty: every tensor's own.
+    #: Under a media plan: per used key, the tensor engine's item shapes; empty: each tensor's own.
     _shapes: tuple[tuple[tuple[int, ...], ...], ...] = ()
-    #: Run-time state: iteration progress (step, position, stats) and caches derived from this
-    #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder
-    #: method derives (dataclasses.replace) starts with its own: it neither resumes at the parent's
-    #: progress nor reuses caches of another configuration.
-    #: (Any: stats, the planner, caches of attributes / buckets / units: keys of different types.)
+    #: Run-time progress and caches; not an init field, so dataclasses.replace copies start fresh.
     _state: dict[str, Any] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     #: The sources the pipeline was made with (`forebay.Pipeline(plan, *sources)`).
     _sources: tuple[Any, ...] = ()
-    #: The plan's video units as the video engine reads them (a unit table, segments, annotated
-    #: spans or time windows; `forebay._bind`), or None: one unit per row.
+    #: The plan's video units as the video engine reads them (`forebay._bind`); None: one per row.
     _units: Any = None
-    #: Renames of the engines' batches (`forebay._bind.names`): `(engine key, batch key)` of each
-    #: source named otherwise than its engine's key (`name=`), applied to each batch before stages.
+    #: (engine key, batch key) of each source with its own `name=`, applied before the stages.
     _names: tuple[tuple[str, str], ...] = ()
     #: What the keys `.map` stages add are (`map(targets=)`), by key: `forebay._declare.Source`.
     _declared: tuple[Any, ...] = ()
@@ -2450,9 +2433,7 @@ class Pipeline:
                 f"transform: {what}: image clips are cropped to their units' boxes; size them with "
                 f"forebay.Resize((height, width))"
             )
-        crop = (
-            Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
-        )  # (clips: the lane's clip-box mode)
+        crop = Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
         return replace(
             im,
             size=size,
@@ -2751,9 +2732,8 @@ class Pipeline:
         hw = self._stored_size(im.column)
         if im.size is None:
             return replace(im, size=hw)
-        return replace(
-            im, crop_resize=hw
-        )  # (CenterCrop alone: the centre of the stored size, not resized)
+        # CenterCrop alone: the centre of the stored size, not resized.
+        return replace(im, crop_resize=hw)
 
     def _reserved(self) -> dict[str, str]:
         """The keys this pipeline's engines write, each with what writes it (`forebay.keys`)."""
@@ -2767,7 +2747,8 @@ class Pipeline:
 
         add(K.Meta)
         if self._failed_step is not FailedStep.DELIVER:
-            del owned[K.Meta.VALID.value]  # (in the batches of failed_step=DELIVER alone)
+            # Only failed_step=DELIVER batches carry it.
+            del owned[K.Meta.VALID.value]
         if self._image is not None or self._more_images:
             add(K.ImageKey)
         if self._video is not None:
@@ -2826,9 +2807,7 @@ class Pipeline:
             if src.content in _routing.CHUNKED.values()
             for c in src.columns
         }
-        out.extend(
-            (t[0], "tensor column") for t in self._tensors if t[0] not in cut
-        )  # (cut: the box engine's keys)
+        out.extend((t[0], "tensor column") for t in self._tensors if t[0] not in cut)
         if (
             self._python is not None
             and self._python.columns is not None
@@ -2842,7 +2821,7 @@ class Pipeline:
         )
         if self._python is None:
             out.extend((c, "Bytes column") for c in self._bytes)
-        out = [(self._key_of(k), what) for k, what in out]  # (the sources' names)
+        out = [(self._key_of(k), what) for k, what in out]
         for f in self._maps:
             writes = getattr(f, "writes", None)
             if callable(writes):
@@ -2885,7 +2864,8 @@ class Pipeline:
                 that do not join (another unit, or an engine without a join adapter)."""
         self._check_names()
         if not _routing.sources(self):
-            return  # (a pipeline that reads nothing yet: iterating it raises)
+            # A pipeline that reads nothing yet raises when iterated.
+            return
         route = self._route()
         if route.joined and self._audio is not None:
             au, p = self._audio, self.plan
@@ -2962,9 +2942,8 @@ class Pipeline:
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes: tuple[tuple[int, int, int], ...] | None = None
-        hw: tuple[int, int] | None = (
-            None  # (no transform yet: the stored size, resolved when the pipeline is built)
-        )
+        # The stored size, resolved at build.
+        hw: tuple[int, int] | None = None
         if buckets is not None:
             shapes = tuple(
                 (frames, int(s[0]), int(s[1])) if len(s) == 2 else (int(s[0]), int(s[1]), int(s[2]))
@@ -2990,9 +2969,7 @@ class Pipeline:
             column=column,
         )
         if self._video is not None and self._video.column != column:
-            # Another camera: its own video lane over the same plan (same units, starts and draws),
-            # with the first camera's buckets: a clip's cameras batch at its bucket
-            # (`_camera_buckets`).
+            # Another camera: its own video lane, batched at the first camera's buckets.
             first = self._video
             if spec.buckets is not None and spec.buckets != first.buckets or bucket_of is not None:
                 raise ValueError(
@@ -3143,9 +3120,11 @@ class Pipeline:
             region=p.dataset.region,
         )
         if self._device is None:
-            pass  # the CPU path: CPU workers decompress (decompress=GPU raises in _check_cpu)
+            # CPU workers decompress.
+            pass
         elif pa.decompress is Decompress.AUTO and _volume_frame_kb(p.dataset) > 16:
-            pass  # large frames (or unknown: datasets ingested before frame_kb was recorded): CPU
+            # Large or unknown frames: CPU.
+            pass
         elif pa.decompress is not Decompress.CPU:
             lib = _nvcomp_path()
             if lib is None and pa.decompress is Decompress.GPU:
@@ -3203,9 +3182,8 @@ class Pipeline:
                 field_ts,
             ) = got
             batch = {
-                PatchKey.IMAGE.value: lib.wrap(
-                    image
-                ),  # (float32 with intensity: mapped by the engine)
+                # float32 with intensity: the engine maps it.
+                PatchKey.IMAGE.value: lib.wrap(image),
                 PatchKey.LABEL.value: lib.wrap(label),
                 Meta.ROW.value: np.frombuffer(row_b, np.int64),
                 Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
@@ -3308,9 +3286,8 @@ class Pipeline:
             if isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST
             else None
         )
-        decoder.outputs(
-            kind
-        )  # (checks the name, the options and the column's kind now, before anything is read)
+        # Validated now, before anything is read.
+        decoder.outputs(kind)
         base = self._without_implicit_lane()
         if base._python is not None:
             raise ValueError(
@@ -3457,9 +3434,7 @@ class Pipeline:
         Returns:
             A pipeline that delivers PyTorch tensors."""
         tuning = self._tuning if tuning is None else tuning
-        knobs: dict[str, Any] = (
-            tuning.pipeline_overrides() if tuning is not None else {}
-        )  # (replace's kwargs)
+        knobs: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}
         fail: dict[str, Any] = dict(
             _max_failures=self._max_failures if max_failures is None else max_failures,
             _max_failure_rate=self._max_failure_rate
@@ -3644,9 +3619,7 @@ class Pipeline:
 
         Returns:
             A pipeline with the settings."""
-        overrides: dict[str, Any] = (
-            tuning.pipeline_overrides() if tuning is not None else {}
-        )  # (replace's kwargs)
+        overrides: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}
         return replace(self, _tuning=tuning, **overrides)
 
     def _add_fields(self, *names: str) -> Pipeline:
@@ -3706,7 +3679,8 @@ class Pipeline:
         )
         try:
             a = self._attributes()
-        except (FileNotFoundError, KeyError, ValueError):  # (no attribute table)
+        except (FileNotFoundError, KeyError, ValueError):
+            # No attribute table.
             return None
         if attr not in a:
             if by is not None:
@@ -3717,7 +3691,8 @@ class Pipeline:
             return None
         from forebay.spec import _groups
 
-        try:  # (grouped as the batch rules group: a category, or integer values)
+        # Grouped as the batch rules group: a category, or integer values.
+        try:
             codes_or_none, tags, _ = _groups(a, attr)
         except ValueError as e:
             raise ValueError(f"diversity by {attr!r}: {e}") from e
@@ -3728,9 +3703,8 @@ class Pipeline:
         codes = np.asarray(codes_or_none).astype(np.int64)
         import warnings
 
-        with (
-            warnings.catch_warnings()
-        ):  # (the spec's rule warnings are raised where the plan is checked, once)
+        # Rule warnings are raised once, at the plan check.
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             w_list, _, _, _ = self._spec()
         w = np.ones(len(codes)) if w_list is None else np.asarray(w_list, np.float64)
@@ -3801,8 +3775,8 @@ class Pipeline:
             )
             self._check_label_rule(plain_w)
             return plain_w, rule, policy, None
-        # The working set (expected uses per row) is cached per plan and dataset version: a hit
-        # skips loading the attributes unless a rule groups by one.
+        # Cached per plan and dataset version: a hit skips loading attributes unless a rule needs
+        # them.
         wkey = None if on_attr else _working.key(p, self._units)
         cached = None if wkey is None else _working.load(wkey)
         if cached is not None:
@@ -3853,7 +3827,8 @@ class Pipeline:
         except (
             FileNotFoundError,
             KeyError,
-        ):  # (no attribute table: the planner reads the labels itself)
+        ):
+            # No attribute table: the planner reads the labels itself.
             return
         if "label" not in a:
             return
@@ -3934,9 +3909,7 @@ class Pipeline:
             ValueError: The transforms are out of order or repeated, an image column is sized twice,
                 a transform's options are invalid, or a target cannot follow the sizing
                 transforms."""
-        ops = tuple(
-            frozen(o) for o in ops
-        )  # (list arguments, as torchvision takes them, become tuples)
+        ops = tuple(frozen(o) for o in ops)
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
@@ -3945,9 +3918,7 @@ class Pipeline:
         # (the followers declared on the sources and by earlier maps move with their images)
         targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
         cols = tuple(columns) if columns is not None else self._default_columns()
-        ecols = tuple(
-            self._engine_key(c) for c in cols
-        )  # (the keys the engines write: their specs' columns)
+        ecols = tuple(self._engine_key(c) for c in cols)
         fused, rest = fuse(ops)
         p = self
         from forebay.offsets import Offsets
@@ -4038,10 +4009,10 @@ class Pipeline:
             # Geometric ops only: every target, columns included, keeps its dtype (uint8 stays).
             geo = cast("tuple[_GeometricOp, ...]", rest)
             return replace(p, _maps=p._maps + (Geometric(geo, targets, cols),))
-        if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
-            aug = cast(
-                "tuple[_AugmentOp, ...]", rest
-            )  # (fuse() leaves no sizing transform in the rest)
+        # dtype alone: a conversion to float in [0, 1].
+        if rest or dtype is not None:
+            # fuse() leaves no sizing transform in the rest.
+            aug = cast("tuple[_AugmentOp, ...]", rest)
             p = replace(p, _maps=p._maps + (Augment(aug, cols, targets, dtype),))
         return p
 
@@ -4276,9 +4247,8 @@ class Pipeline:
             check_option(t, (Target,), f"map(targets={{{k!r}: ...}})")
             declared.append(_declare.Source(k, t.role, t.belongs_to))
         p = replace(self, _maps=self._maps + (fn,), _map_overlap=overlap, _declared=tuple(declared))
-        _declare.by_column(
-            p._declarations()
-        )  # (checked together: each belongs to a declared image or follower)
+        # Checked together: each belongs to a declared image or follower.
+        _declare.by_column(p._declarations())
         return p
 
     def _lanes_max_batches_out(self) -> int:
@@ -4300,16 +4270,13 @@ class Pipeline:
         if self._prefetch is not None:
             return int(self._prefetch)
         if not self._maps:
-            # No map stages: still produce 2 ahead on a helper thread, so the lanes' uploads and
-            # kernels are issued off the loop's thread. Inline, they wait for the loop's host syncs
-            # and the upload runs after each step, not during it (A100, ResNet-18: +17% per step).
+            # No map stages: still 2 ahead, so uploads leave the loop's thread (A100 ResNet-18:
+            # +17%).
             return 2
         if any(getattr(f, "host_work", False) for f in self._maps):
             return 2
-        # Only forebay's own stages: their work is kernel launches (device) or GIL-free native work
-        # (CPU), so a helper thread takes it off the loop (RTX 2060 SUPER, ImageNet-500 RandAugment
-        # + Normalize + RandomErasing: 12.0k inline, 15.0k 2 ahead). A user .map runs inline: its
-        # Python holds the GIL, and it may not expect another thread.
+        # Only forebay's stages (GIL-free): 2 ahead, 12.0k -> 15.0k/s (RTX 2060 SUPER).
+        # A user .map runs inline: it holds the GIL.
         from forebay.augment import Augment
         from forebay.geometric import FollowCrops, Geometric
         from forebay.heatmap import HeatmapStage
@@ -4343,16 +4310,14 @@ class Pipeline:
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
         prefetch = self._prefetch_depth()
         post = self._epoch_post()
-        # Each step's failed samples, counted before any map or collate can reshape the batch
-        # (_timed_loop takes them in step order; the python stage adds its own).
+        # Failed samples per step, counted before a map or collate can reshape the batch.
         self._state["_fails"] = collections.deque()
         if prefetch <= 0:
             src = self._per_step(make_src(self), post)
             try:
                 yield from self._mapped(src)
             finally:
-                # A map that raised leaves the source suspended and its traceback keeps it: close it
-                # so what it holds goes with the loop.
+                # A raised map's traceback keeps the suspended source alive: close it.
                 src.close()
             return
         import copy
@@ -4361,24 +4326,23 @@ class Pipeline:
 
         lib = self._lib
         cuda = False
-        if lib.overlap:  # (stream events: libraries with CUDA streams)
+        # Stream events: only libraries with CUDA streams.
+        if lib.overlap:
             import torch
 
             cuda = torch.cuda.is_available() and self._device is not None
 
         def clone() -> Pipeline:
             p = copy.copy(self)
-            object.__setattr__(p, "_state", dict(self._state))  # (shares "stats": map timings)
+            # Shares "stats" for the map timings.
+            object.__setattr__(p, "_state", dict(self._state))
             return p
 
         pg, pm = clone(), clone()
-        # The lanes' output buffers must cover what is held ahead: both queues, the map thread's
-        # batch and its one-ahead launch, and the consumer's (else the gather thread waits for a
-        # buffer only the consumer can free while the consumer waits for the queue).
+        # Lane buffers must cover every batch held ahead, or gather and consumer deadlock.
         object.__setattr__(pg, "_max_batches_out", self._lanes_max_batches_out())
         keys = (_NEXT_STEP, _NEXT_POSITION, "_mapped_n")
-        # Shutdown order: the map thread stops first (its kernels read the lanes' buffers), the
-        # device finishes its queued work, then the gather thread closes the lanes.
+        # Shutdown order: map thread (reads lane buffers), device sync, then gather thread.
         stop_m, stop_g, end = threading.Event(), threading.Event(), object()
         q1: queue.Queue[_Handoff] = queue.Queue(prefetch)
         q2: queue.Queue[_Handoff] = queue.Queue(prefetch)
@@ -4414,7 +4378,8 @@ class Pipeline:
                         evg = None
                         if cuda:
                             evg = _cuda_event()
-                            evg.record()  # after hand-off waits and label copies on the side stream
+                            # Recorded after the hand-off waits and label copies on the side stream.
+                            evg.record()
                         if not put(
                             q1,
                             (item, {k: pg._state[k] for k in keys if k in pg._state}, evg),
@@ -4422,7 +4387,8 @@ class Pipeline:
                         ):
                             return
                     put(q1, (end, None, None), stop_g)
-                except BaseException as e:  # noqa: BLE001 (re-raised on the consumer's thread)
+                except BaseException as e:  # noqa: BLE001
+                    # Re-raised on the consumer's thread.
                     put(q1, (e, "error", None), stop_g)
                 finally:
                     src.close()
@@ -4444,7 +4410,8 @@ class Pipeline:
                     torch.cuda.current_stream(self._device).wait_event(evg)
                 assert isinstance(snap, dict)
                 pm._state.update(snap)
-                assert isinstance(x, tuple)  # (a step: the end marker returned above)
+                # A step: the end marker returned above.
+                assert isinstance(x, tuple)
                 yield x
 
         def mapper() -> None:
@@ -4455,7 +4422,8 @@ class Pipeline:
                         ev = None
                         if cuda:
                             ev = _cuda_event()
-                            ev.record()  # side stream: the maps' work is queued before it
+                            # On the side stream: the maps' work is queued before it.
+                            ev.record()
                         if not put(
                             q2,
                             (item, {k: pm._state[k] for k in keys if k in pm._state}, ev),
@@ -4501,14 +4469,15 @@ class Pipeline:
                     if cs != torch.cuda.default_stream(self._device):
                         for t in tensors(x, lib.is_array):
                             if t.is_cuda:
-                                t.record_stream(cs)  # (made on the map thread's stream)
-                assert isinstance(x, tuple)  # (a step: the end marker returned above)
+                                # Made on the map thread's stream.
+                                t.record_stream(cs)
+                # A step: the end marker returned above.
+                assert isinstance(x, tuple)
                 yield x
         finally:
             stop_m.set()
             threads[1].join(timeout=30)
-            # Batches still queued hold lane buffers: drop them, and let the maps' queued GPU work
-            # finish, before the lanes close.
+            # Queued batches hold lane buffers: drop them and let the maps' GPU work finish first.
             while not q2.empty():
                 q2.get_nowait()
             lib.synchronize()
@@ -4525,14 +4494,12 @@ class Pipeline:
         # The python stage and window lane count their own: its output may not be a dict.
         route = self._route()
         own = len(route.branches) == 1 and route.engine is _routing.Engine.ROWS
-        # List fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders) are
-        # gathered natively here by its delivered rows, overlapping the next batch's assembly;
-        # native lanes and joins deliver them already.
+        # Gather list fields of Python-assembled batches natively, overlapping the next batch.
         lists = _list_gather(self) if self._fields else None
         probe = offsets_of(next(iter(_list_fields(self)))) if lists is not None else ""
         lib = self._lib
         names = self._names
-        renamed: dict[str, str] = {}  # (each engine key's batch key, found once)
+        renamed: dict[str, str] = {}
         for item in gen:
             t0 = _trace.start()
             if post is not None:
@@ -4543,9 +4510,8 @@ class Pipeline:
             if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
                 got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
                 b.update({k: lib.device(v) for k, v in got.items()})
-            if names and isinstance(
-                b, dict
-            ):  # (the sources' names: before any stage, which takes batch keys)
+            # Rename before any stage.
+            if names and isinstance(b, dict):
                 for k in b.keys() - renamed.keys():
                     renamed[k] = _renamed(names, k)
                 item = (item[0], {renamed[k]: v for k, v in b.items()})
@@ -4568,17 +4534,15 @@ class Pipeline:
         import time as _time
 
         owned = self._reserved()
-        unchecked = {
-            id(f) for f in maps if not _forebay_stage(f)
-        }  # (user stages: checked on their first batch)
+        # User stages are checked on their first batch.
+        unchecked = {id(f) for f in maps if not _forebay_stage(f)}
 
         def run(f: Callable[[Batch], Batch], b: Batch) -> Batch:
-            # Host time of each stage (its launches are asynchronous, so this is what it costs the
-            # consumer's thread): summed per stage for explain(), and a trace span map.<Stage>.
-            t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
-            valid = b.pop(
-                "_valid", None
-            )  # (the lane's real items, for _epoch_post: no stage sees it)
+            # Host time per stage (launches are async), for explain() and traces.
+            # The clock of the python.wait / python.step spans.
+            t0 = _time.monotonic_ns()
+            # The lane's real items, for _epoch_post: no stage sees them.
+            valid = b.pop("_valid", None)
             before = {k: v for k, v in b.items() if k in owned} if id(f) in unchecked else None
             with _nvtx_range(f"map.{type(f).__name__}"):
                 out = f(b)
@@ -4589,7 +4553,8 @@ class Pipeline:
                 out["_valid"] = valid
             t1 = _time.monotonic_ns()
             st = self._state.get("stats")
-            if st is not None and st["steps"] >= 2:  # (the first batches compile kernels)
+            # The first batches compile kernels.
+            if st is not None and st["steps"] >= 2:
                 m = st.setdefault("map_ns", {})
                 ns, calls = m.get(type(f).__name__, (0, 0))
                 m[type(f).__name__] = (ns + (t1 - t0), calls + 1)
@@ -4597,7 +4562,8 @@ class Pipeline:
                 _forebay.trace_record(f"map.{type(f).__name__}", t0, t1)
             return out
 
-        if self._device is None:  # the CPU: inline, the built-in stages on this pipeline's pool
+        # CPU: inline, on this pipeline's stage pool.
+        if self._device is None:
             from forebay.host import using_stage_pool
 
             pool = self._stage_pool()
@@ -4608,7 +4574,7 @@ class Pipeline:
                         b = run(f, b)
                 yield step, b
             return
-        if not (self._map_overlap and lib.overlap):  # (inline: no overlap)
+        if not (self._map_overlap and lib.overlap):
             for step, b in gen:
                 self._state["_mapped_n"] = count(b)
                 for f in maps:
@@ -4625,9 +4591,8 @@ class Pipeline:
             snap: dict[str, Any] = {
                 k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state
             }
-            side.wait_stream(
-                torch.cuda.current_stream(dev)
-            )  # the batch is ready on the current stream
+            # The batch is ready on the current stream.
+            side.wait_stream(torch.cuda.current_stream(dev))
             with torch.cuda.stream(side):
                 out = b
                 for f in maps:
@@ -4637,29 +4602,27 @@ class Pipeline:
             return step, b, out, snap, ev
 
         tensors = _batch_tensors
-        # Items launched on the side stream whose inputs are still held: an input (the lanes'
-        # buffers) is released only after the consumer stream waited for its transforms, also
-        # when the consumer stops early (close() would otherwise free the batch launched ahead
-        # while its transforms still read it).
+        # Held inputs: released only after the consumer stream waited for their transforms.
         launched: list[tuple[int, Batch, Batch, dict[str, Any], torch.cuda.Event]] = []
         try:
             launched.append(launch(next(gen)))
             for nxt in gen:
-                launched.append(
-                    launch(nxt)
-                )  # batch k+1's transforms queue before batch k is handed out
+                # Batch k+1's transforms queue before batch k is handed out.
+                launched.append(launch(nxt))
                 step, inp, out, snap, ev = launched.pop(0)
                 cs = torch.cuda.current_stream(dev)
                 cs.wait_event(ev)
                 for t in tensors(out, lib.is_array):
                     if t.is_cuda:
-                        t.record_stream(cs)  # made on the side stream, used on the consumer's
+                        # Made on the side stream, used on the consumer's.
+                        t.record_stream(cs)
                 after: dict[str, Any] = {
                     k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state
                 }
                 self._state.update(snap)
                 self._state["_mapped_n"] = count(inp)
-                del inp  # released after the consumer stream's wait: covers the side-stream reads
+                # Released after the consumer stream's wait, which covers the side-stream reads.
+                del inp
                 yield step, out
                 self._state.update(after)
             step, inp, out, snap, ev = launched.pop(0)
@@ -4714,12 +4677,14 @@ class Pipeline:
             # A .python stage that replaces failing samples delivers others than one that raises.
             if self._python is not None:
                 own["failures"] = self._python.on_error
-            elif self._decoders:  # (a decode engine replaces each failed example)
+            elif self._decoders:
+                # A decode engine replaces each failed example.
                 own["failures"] = OnError.REPLACE
+            # Keep the plan alive so ids stay unique.
             cache[key] = (
                 self.plan,
                 _resume.fingerprint(self.plan, own or None),
-            )  # (the plan kept alive: ids stay unique)
+            )
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
 
@@ -4739,7 +4704,8 @@ class Pipeline:
         self._state.setdefault("_plan_fingerprints", {}).pop(id(self.plan), None)
         try:
             self._plan_fingerprint()
-        except TypeError:  # (an Order of Python functions: its checkpoints carry no fingerprint)
+        except TypeError:
+            # Python-function Orders carry no fingerprint.
             pass
         self._state["_data"] = _resume.data_identity(self.plan)
 
@@ -4874,9 +4840,8 @@ class Pipeline:
         for k in ("position", _NEXT_STEP, _NEXT_POSITION):
             self._state.pop(k, None)
         self._state["step"] = int(state["step"])
-        object.__setattr__(
-            self, "_resume_step", int(state["step"])
-        )  # (an epoch(e) loop continues from it)
+        # An epoch(e) loop continues from it.
+        object.__setattr__(self, "_resume_step", int(state["step"]))
         object.__setattr__(
             self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"])
         )
@@ -5034,9 +4999,8 @@ class Pipeline:
         if self._media is not None:
             mp, rank = self._media, self.plan.rank
             e = 0
-            while (
-                True
-            ):  # (an epoch's steps deliver its own samples and, under Last.WRAP, the one before's)
+            # An epoch's steps deliver its own samples and, under Last.WRAP, the one before's.
+            while True:
                 a, b = mp.epoch_bounds(e)
                 lowest = None
                 for s0 in range(a, b, 2048):
@@ -5206,7 +5170,8 @@ class Pipeline:
                 )
                 if nullable:
                     out[mask] = Output(sample, DType.BOOL, Place.OUTPUT, mask_of=n)
-        if self._names:  # (the sources' names, as every batch has them)
+        # The sources' names, as every batch has them.
+        if self._names:
 
             def ren(k: str | None) -> str | None:
                 return None if k is None else self._key_of(k)
@@ -5224,9 +5189,8 @@ class Pipeline:
         from forebay.text import Text as TextStage, Tokenizer
 
         for f in self._maps:
-            if isinstance(
-                f, TextStage
-            ):  # (its strings; the tokens of a tokenizer that declares them)
+            # Its strings; the tokens of a tokenizer that declares them.
+            if isinstance(f, TextStage):
                 out[f.key] = Output(sample)
                 if isinstance(f.tokenizer, Tokenizer):
                     out[f.out] = Output(sample, DType.INT64, Place.OUTPUT)
@@ -5297,7 +5261,8 @@ class Pipeline:
         st = self._state.get("stats")
         if not st:
             return {}
-        waits = sorted(st["waits"]) or [0.0]  # (the recent ones: for the percentile)
+        # The recent waits, for the percentile.
+        waits = sorted(st["waits"]) or [0.0]
         wall = max(st["last"] - st["t0"], 1e-9)
         return {
             "steps": st["steps"],
@@ -5334,7 +5299,8 @@ class Pipeline:
             step, b = next(it)
         finally:
             it.close()
-        if isinstance(b, list):  # (several devices: the first device's batch)
+        # Several devices: the first device's batch.
+        if isinstance(b, list):
             b = b[0]
         if not isinstance(b, dict):
             return BatchSchema({"batch": describe(b)}, step)
@@ -5383,7 +5349,8 @@ class Pipeline:
         self._state["stats"] = st
         import os
 
-        nsys = bool(os.environ.get("NVTX_INJECTION64_PATH"))  # set by Nsight Systems itself
+        # Set by Nsight Systems itself.
+        nsys = bool(os.environ.get("NVTX_INJECTION64_PATH"))
         rec = _forebay.trace_record
         failed = True
         try:
@@ -5393,10 +5360,8 @@ class Pipeline:
             failed = False
             raise
         finally:
-            # Iteration ended (exhausted, closed, or broken out of): signal every lane before
-            # waiting for any (a helper thread may wait in a lane's `next`), keep what stats() and
-            # explain() read, and drop the lanes, which hold decoders, threads and device memory
-            # (~2 GB for a hybrid video lane).
+            # Signal every lane before waiting on any (a helper may block in `next`), then drop
+            # them.
             closing = list(lanes)
             for lane in closing:
                 lane.stop()
@@ -5428,8 +5393,10 @@ class Pipeline:
             t = time.perf_counter()
             if _trace.RECORDING[0] or nsys:
                 w0 = time.monotonic_ns()
-                if "step_ns" in st:  # (absent on the first traced step)
-                    rec("python.step", st["step_ns"], w0)  # the consumer's time between batches
+                # Absent on the first traced step.
+                if "step_ns" in st:
+                    # The consumer's time between batches.
+                    rec("python.step", st["step_ns"], w0)
                 with _nvtx_range("forebay.wait"):
                     item = next(gen)
                 st["step_ns"] = time.monotonic_ns()
@@ -5437,27 +5404,26 @@ class Pipeline:
             else:
                 item = next(gen)
             t0 = _trace.start()
-            item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
+            # to_numpy: the host copies count as loader time.
+            item = lib.finish(item)
             _trace.end("python.export", t0)
             now = time.perf_counter()
             n = n_of(item)
-            # Each step's failures, counted before the maps; absent for device sub-pipelines, whose
-            # batches count them.
+            # Failures counted before the maps; device sub-pipelines' batches count their own.
             fails = self._state.get("_fails")
             self._check_failures(st, item, fails.popleft() if fails else None, n)
             sup = self._state.get("_supervised")
-            # The one commit point: the batch passed its maps, conversion and checks, so it is
-            # delivered. Its progress and delivery counters change together, right before the caller
-            # gets it.
+            # The commit point: progress and delivery counters change together.
             wait = now - t
             st["waits"].append(wait)
             st["wait_s"] += wait
             st["steps"] += 1
             st["samples"] += n
             st["last"] = now
-            if st["steps"] == 1:  # time to the first batch (planning, lane start-up)
+            # Time to the first batch (planning, lane start-up).
+            if st["steps"] == 1:
                 st["first"], st["first_samples"], st["first_wait"] = now, st["samples"], wait
-            if sup:  # (a token lane's loss mask: supervised targets and target slots, per source)
+            if sup:
                 counted, slots = sup.popleft()
                 st["supervised"] = st["supervised"] + counted if "supervised" in st else counted
                 st["target_slots"] = st["target_slots"] + slots if "target_slots" in st else slots
@@ -5503,23 +5469,21 @@ class Pipeline:
 
         # Made before the lanes' threads copy the state, so their order errors reach this thread.
         errors: list[BaseException] = self._state.setdefault("_order_errors", [])
-        # An order's next epoch is computed on this thread when an epoch starts, between batches,
-        # so the lanes find it cached and never wait for the GIL (made before they copy the state).
+        # An order's next epoch is computed here between batches, so lanes never wait for the GIL.
         order = self._order_source() if p.order is not None else None
         seen_epoch = [-1]
-        # Every key a lane writes is declared: forebay.keys for the lanes, and the pipeline's own
-        # names. (A .python function's batches hold what it and its collate return.)
+        # Every key a lane writes is declared (a .python function's batches hold what it returns).
+        # Before the names.
         declared: set[str] | None = (
             None
             if self._python is not None
             else (set(self._reserved()) | {self._engine_key(k) for k, _ in self._named()})
-        )  # (before the names)
+        )
         # (list fields and decoders' ragged outputs: padding items hold empty lists)
         ragged = {offsets_of(n): n for n in [*_list_fields(self), *self._ragged_decoded()]}
         deliver = self._failed_step is FailedStep.DELIVER
-        lib = (
-            self._lib if deliver else None
-        )  # (Meta.VALID goes to the output device: the loss is masked there)
+        # Meta.VALID goes to the output device: the loss is masked there.
+        lib = self._lib if deliver else None
 
         def post(item: _Step) -> _Step:
             if errors:
@@ -5527,8 +5491,9 @@ class Pipeline:
             step, b = item
             if not isinstance(b, dict):
                 return item
-            valid = b.pop("_valid", None)  # (a lane that reports its batch's real items)
-            zeroed = b.pop(_ZEROED, None)  # (the slots an engine delivered zeroed)
+            # Set by a lane that reports its batch's real items.
+            valid = b.pop("_valid", None)
+            zeroed = b.pop(_ZEROED, None)
             if declared is not None:
                 undeclared = b.keys() - declared
                 if undeclared and not all(_derived(k, declared) for k in undeclared):
@@ -5548,13 +5513,11 @@ class Pipeline:
                     seen_epoch[0] = e
                     order.prefetch(e + 1)
             held = len(b["position"]) if "position" in b else local
-            if (
-                lib is not None and Meta.ROW in b
-            ):  # (per item, before the padding is cut: narrowed with the rest)
+            # Per item, before the padding is cut: narrowed with the rest.
+            if lib is not None and Meta.ROW in b:
                 b[Meta.VALID.value] = lib.device(_valid_mask(held, zeroed), "bool")
-            if (
-                valid is not None
-            ):  # (a lane that reports its real items: a budget's filler, a trimmed tail)
+            # A lane that reports its real items: a budget's filler, a trimmed tail.
+            if valid is not None:
                 if valid < held:
                     b = _narrow(b, valid, held, ragged)
             elif partial:
@@ -5576,8 +5539,7 @@ class Pipeline:
         batch (device sub-pipelines' dicts). The failures are added to the statistics even when the
         batch is refused, so `stats()` and `explain()` show them."""
         bs = item[1] if isinstance(item[1], list) else [item[1]]
-        # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
-        # (the batch filled from the following ones).
+        # Failed samples: failures replaced in the batch, plus unreadable items skipped.
         new = (
             counted
             if counted is not None
@@ -5749,22 +5711,18 @@ class Pipeline:
 
     def __iter__(self) -> _Gen:
         g = self._iterate()
-        _LIVE_ITERATORS.add(
-            g
-        )  # (closed at interpreter exit if still open: see _close_live_iterators)
+        # Closed at exit: see _close_live_iterators.
+        _LIVE_ITERATORS.add(g)
         return g
 
     def _iterate(self) -> _Gen:
-        object.__setattr__(
-            self, "_resume_step", None
-        )  # (this iteration starts at the resume point itself)
-        self._state.pop(
-            _NEXT_STEP, None
-        )  # (a proposal of an earlier iteration is not this one's progress)
+        # This iteration starts at the resume point itself.
+        object.__setattr__(self, "_resume_step", None)
+        # A proposal of an earlier iteration is not this one's progress.
+        self._state.pop(_NEXT_STEP, None)
         self._state.pop(_NEXT_POSITION, None)
-        self._state.pop(
-            "_supervised", None
-        )  # (a token lane's loss-mask counts: this iteration's own, if any)
+        # A token lane's loss-mask counts: this iteration's own, if any.
+        self._state.pop("_supervised", None)
         self._pin_fingerprint()
         self._check_lanes()
         self._check_built_targets()
@@ -5780,12 +5738,12 @@ class Pipeline:
 
             raise TypeError(BFLOAT16_NUMPY)
         if len(self._devices) <= 1:
-            self._shared_window_plan()  # (built before the lanes open, so every lane reads it)
+            # Built before the lanes open, so every lane reads it.
+            self._shared_window_plan()
         if self._device is None and not self._devices:
             self._check_cpu()
         elif getattr(_forebay, "HAS_CUDA", False):
-            # The built-in Triton kernels compiled for this GPU before any lane loads them (once per
-            # process; on failure they run from the embedded baseline PTX, with a warning).
+            # Compile the Triton kernels for this GPU before a lane loads them (else baseline PTX).
             from forebay.kernels import ensure_compiled
 
             for d in self._devices or ((self._device,) if self._device is not None else ()):
@@ -5810,7 +5768,8 @@ class Pipeline:
             def gen() -> _Gen:
                 while True:
                     outs = [next(it) for it in its]
-                    if not lanes:  # the sub-pipelines' lanes exist once they have started
+                    # The sub-pipelines' lanes exist once they have started.
+                    if not lanes:
                         lanes.extend(lane for sp in subs for lane in sp._state["stats"]["lanes"])
                     self._propose(outs[0][0] + 1)
                     yield outs[0][0], [b for _, b in outs]
@@ -5827,7 +5786,8 @@ class Pipeline:
                 return int(self._state.get("_mapped_n", 0))
             if isinstance(b, dict):
                 return len(b["row"] if "row" in b else b.get("position", []))
-            return self.plan.local_batch_size  # a custom collate's non-dict batch
+            # A custom collate's non-dict batch.
+            return self.plan.local_batch_size
 
         route = self._route()
         if route.joined:
@@ -5840,9 +5800,8 @@ class Pipeline:
         engine = route.engine
         if engine is E.TOKENS:
             assert self._tokens is not None
-            if (
-                self._tokens.loss_mask
-            ):  # (each batch's supervised targets per source, which _timed_loop adds up)
+            # Per-source supervised targets, summed in _timed_loop.
+            if self._tokens.loss_mask:
                 self._state["_supervised"] = collections.deque()
         if engine in (E.ROWS, E.DECODE):
             from forebay.python_stage import iter_python
@@ -5884,7 +5843,8 @@ class Pipeline:
         w = self.plan.window
         if w is None:
             return self._window_columns
-        if not self._joinable_rows():  # (audio and video plan their own windows, by their column)
+        # Audio and video plan their own windows.
+        if not self._joinable_rows():
             if w.columns is not None:
                 raise ValueError(
                     "StorageWindow(columns=): windows sized by named columns plan rows of images, "
@@ -6009,20 +5969,17 @@ class Pipeline:
             src = b.sources[0]
             if b.engine is E.IMAGE:
                 sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
-            elif (
-                b.engine is E.VIDEO
-            ):  # (a camera: the first reads the clip's audio and tensors too)
+            elif b.engine is E.VIDEO:
+                # A camera: the first reads the clip's audio and tensors too.
                 vd = videos[src.columns[0]]
-                if (
-                    vd.buckets is not None
-                ):  # (every camera at the first camera's bucket of each clip)
+                # Every camera at the first camera's bucket of each clip.
+                if vd.buckets is not None:
                     vd = replace(vd, sample_buckets=self._camera_buckets())
                 sub = replace(bare, _video=vd, _more_videos=(), _fields=fields)
             elif b.engine is E.AUDIO:
                 sub = replace(bare, _audio=self._audio, _fields=fields)
-            elif (
-                b.engine is E.TENSOR
-            ):  # (the per-row tensors: the box engine cuts the chunked ones)
+            elif b.engine is E.TENSOR:
+                # The per-row tensors: the box engine cuts the chunked ones.
                 sub = replace(
                     bare,
                     _tensors=tuple(t for t in self._tensors if t[0] in src.columns),
@@ -6152,9 +6109,8 @@ class Pipeline:
             merged: Batch = {}
             for name, part, batch_of, camera in zip(names, parts, batch_ofs, cameras):
                 for k, v in batch_of(part).items():
-                    if (
-                        camera and k in _CAMERA_OWN
-                    ):  # (each camera's clip and its frames, crops and audio)
+                    # Each camera's clip and its frames, crops and audio.
+                    if camera and k in _CAMERA_OWN:
                         merged[name if k == VideoKey.VIDEO.value else camera_key(name, k)] = v
                     elif k not in merged:
                         merged[k] = v
@@ -6165,7 +6121,8 @@ class Pipeline:
                     ):
                         merged[_copy_key(name, k)] = v
             merged[Meta.FAILURES.value] = failures
-            merged.pop(_ZEROED, None)  # (the join's decision, not a member's)
+            # The join decides, not a member.
+            merged.pop(_ZEROED, None)
             if zeroed:
                 merged[_ZEROED] = zeroed
             if lists is not None:
@@ -6386,8 +6343,7 @@ class Pipeline:
             }
             if any(not v >= 0 for v in named.values()):
                 raise ValueError("Mixture(proportion=): shares must be non-negative")
-            # Natural shares: each source's windows (a planner with even weights reads only the
-            # manifest).
+            # Natural shares: each source's windows (even weights read only the manifest).
             listed = (
                 codes
                 if selected is None
@@ -6395,7 +6351,8 @@ class Pipeline:
             )
             args, kw = self._token_args((listed, [1.0] * len(uniq)))
             kw.pop("device", None)
-            kw.pop("shuffle_documents", None)  # (the windows per source do not depend on the order)
+            # The windows per source do not depend on the order.
+            kw.pop("shuffle_documents", None)
             windows = np.asarray(_forebay.TokenPlanner(*args, **kw).sources()["windows"], float)
             total_named = sum(named.values())
             scale = 1.0 / total_named if total_named > 1 else 1.0
@@ -6437,10 +6394,12 @@ class Pipeline:
                 "forebay.index.tokens)"
             )
         sh = p.shuffle
-        whole_epoch = (1 << 64) - 1  # (a pool of every chunk)
+        # A pool of every chunk.
+        whole_epoch = (1 << 64) - 1
         if isinstance(sh, Blocks):
             chunk, pool, ordered = int(sh.block), int(sh.window or 64), False
-        elif tk.packing is not None:  # (GLOBAL and NONE pack the whole epoch, a document per read)
+        elif tk.packing is not None:
+            # GLOBAL and NONE pack the whole epoch, a document per read.
             chunk, pool, ordered = 1, whole_epoch, sh is Shuffle.NONE
         elif sh is Shuffle.NONE:
             chunk, pool, ordered = 0, 1, True
@@ -6543,9 +6502,8 @@ class Pipeline:
             if tk.loss_mask:
                 mask = np.frombuffer(loss_b, np.float32).reshape(local, seq)
                 per_sample[TokenKey.LOSS_MASK.value] = mask
-                if (
-                    supervised is not None
-                ):  # (counted on the host, before the upload: no device sync)
+                # Counted on the host, before the upload: no device sync.
+                if supervised is not None:
                     src = per_sample[TokenKey.SOURCE.value][:n]
                     supervised.append(
                         (
@@ -6569,9 +6527,8 @@ class Pipeline:
                     batch[k.value] = lib.device(np.ascontiguousarray(batch[k.value]), dt)
             if docs is not None and docs.cu_seqlens:
                 cu = np.frombuffer(cu_b, np.int32)
-                if (
-                    n < local
-                ):  # (each padding sample is one segment: the real samples' end is a boundary)
+                # Each padding sample is one segment: the real samples' end is a boundary.
+                if n < local:
                     cu = cu[cu <= n * seq]
                     max_seqlen = int(np.diff(cu).max()) if len(cu) > 1 else 0
                 batch[TokenKey.CU_SEQLENS.value] = lib.device(cu, "int32")
@@ -6662,9 +6619,8 @@ class Pipeline:
             }
             for (name, rate, _s, _d, shape), (t, n) in zip(vd.feats, feats):
                 ft = lib.wrap(t)
-                if (
-                    rate is None and len(shape) == 1
-                ):  # (a whole item of shape (n,): [B, n], not [B, n, 1])
+                # A whole item of shape (n,): [B, n], not [B, n, 1].
+                if rate is None and len(shape) == 1:
                     ft = ft.reshape(len(rows), shape[0])
                 batch[name] = ft
                 batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
@@ -6784,9 +6740,8 @@ class Pipeline:
         """VideoLane / VideoPlanner arguments of this pipeline."""
         vd, p = self._video, self.plan
         assert vd is not None
-        vd = self._resolved_video(
-            vd
-        )  # (a pipeline iterated without a to_*() call: its stored size, checked here)
+        # No to_*() call: the stored size, checked here.
+        vd = self._resolved_video(vd)
         decode, sessions, cpu_threads = self._video_decode(vd)
         kw: _LaneKw = dict(
             stride=vd.stride,
@@ -6805,9 +6760,7 @@ class Pipeline:
             max_batches_out=self._max_batches_out,
             io_limit=self._io_limit,
             endpoint=p.dataset.endpoint,
-            # The video lane counts lookahead in items (clips in flight), the others in batches.
-            # Hybrid: CPU workers only take clips whose batch is far enough ahead (their decode is
-            # slower), so keep >= 16 batches in flight.
+            # Video lookahead counts clips; hybrid CPU workers need >= 16 batches in flight.
             lookahead=max(
                 32,
                 (max(self._lookahead, 16) if decode is VideoDecode.HYBRID else self._lookahead)
@@ -6868,7 +6821,8 @@ class Pipeline:
                     f"({codecs[name].value}); tensors attached to video clips must be stored raw "
                     "(forebay.writer.Tensor(codec=forebay.Codec.RAW))"
                 )
-            if rate is None:  # (the whole item: its first dimension is its rows)
+            # The whole item: its first dimension is its rows.
+            if rate is None:
                 out.append((name, None, shape[0], dtype.value, list(shape[1:]) or [1]))
                 continue
             secs = seconds if seconds is not None else vd.frames / float(vd.fps or 1.0)
@@ -6982,7 +6936,7 @@ class Pipeline:
         if "_wh" not in self._state:
             from forebay.annotations import set_sizes
 
-            assert self._image is not None  # (an image lane's crops)
+            assert self._image is not None
             self._state["_wh"] = (
                 None
                 if self.plan.dataset.kind is SourceKind.PACK
@@ -7058,9 +7012,8 @@ class Pipeline:
         """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
         assert im is not None
-        im = self._resolved(
-            im
-        )  # (a pipeline iterated without a to_*() call: its stored size, checked here)
+        # No to_*() call: the stored size, checked here.
+        im = self._resolved(im)
         kw: _LaneKw = dict(
             size=im.size,
             seed=p.seed,
@@ -7191,8 +7144,7 @@ class Pipeline:
         weights, rule, policy, groups = self._spec()
         uses = self._box_uses
         if uses > 1:
-            # The other lanes of a box pipeline use its rows `samples` times per epoch, as the box
-            # engine's plan does (`samples=`).
+            # Every lane of a box pipeline uses each row `samples` times per epoch.
             if not isinstance(p.dataset, Dataset):
                 raise ValueError("forebay: Boxes reads a forebay.Dataset of volumes")
             weights = (
@@ -7203,9 +7155,8 @@ class Pipeline:
             kw["tuning"] = self._tuning.as_kw()
         if weights is not None:
             kw["weights"] = weights
-        if p.last is not Last.WRAP and not isinstance(
-            p.batching, Budget
-        ):  # (a budget's PARTIAL end: its own)
+        # A budget's PARTIAL end is its own.
+        if p.last is not Last.WRAP and not isinstance(p.batching, Budget):
             self._check_last(weights)
             kw["last"] = p.last.value
         if p.draws is not Draws.PER_USE:
@@ -7213,12 +7164,9 @@ class Pipeline:
         if p.order is not None:
             kw["order"] = self._order_source()
         if p.window is not None or rule is not None:
-            # A rule / bucket plan without a window: StorageWindow()'s pool. Its arena keeps four
-            # pools resident (1.1 GiB for kohya's buckets), but smaller pools carry more leftovers
-            # (kohya: 64 MiB 78 vs 46, 128 MiB 54); a stream bucket plan would need none.
+            # Rule / bucket plans without a window: StorageWindow()'s pool (the arena keeps four).
             w = p.window or StorageWindow()
-            # A pool larger than the data holds nothing more (the arena keeps four resident: a
-            # 1 GiB pool over MSD spleen's 150 MB held 4.5 GiB): at most the data plus a block.
+            # Cap the pool at the data plus a block (a 1 GiB pool over 150 MB held 4.5 GiB).
             total = self._data_bytes()
             pool_mb = (
                 w.pool_mb
@@ -7319,8 +7267,8 @@ class Pipeline:
                         f"{n - 1})"
                     )
                 return a.astype("<u8").tobytes()
-            except BaseException as ex:  # noqa: BLE001 (re-raised on the consumer's thread; a Ctrl-C too: an
-                # exception reaching the lane would poison its locks)
+            except BaseException as ex:  # noqa: BLE001
+                # Re-raised on the consumer's thread: reaching the lane would poison its locks.
                 if not errors:
                     errors.append(ex)
                 return np.arange(n, dtype="<u8").tobytes()
@@ -7374,10 +7322,10 @@ class Pipeline:
                 try:
                     from forebay.tools._manifest import blob_bytes
 
-                    total = blob_bytes(
-                        man, None
-                    )  # (the lengths alone, not the manifest's whole table)
-                except Exception:  # noqa: BLE001 (a manifest without blob lengths: no clamp)
+                    # The lengths alone, not the manifest's whole table.
+                    total = blob_bytes(man, None)
+                except Exception:  # noqa: BLE001
+                    # A manifest without blob lengths: no clamp.
                     total = None
             _DATA_BYTES[k] = total
         return _DATA_BYTES[k]
@@ -7404,9 +7352,8 @@ class Pipeline:
         if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import row_source
 
-            return row_source(
-                self
-            )  # (a grid's windows are the rows: the row source plans them as the engine does)
+            # A grid's windows are the rows: the row source plans them as the engine does.
+            return row_source(self)
         if engine is E.BOXES:
             patch_args, patch_kw = self._patch_args()
             return _forebay.PatchPlanner(*patch_args, **patch_kw)
@@ -7464,7 +7411,8 @@ class Pipeline:
             return int(
                 (planner.epoch_first_step(1) - planner.epoch_first_step(0)) * p.global_batch_size
             )
-        except Exception:  # noqa: BLE001 (planners without epoch steps)
+        except Exception:  # noqa: BLE001
+            # Planners without epoch steps.
             return int(planner.len)
 
     def _steps(self, epoch: int = 0) -> int:
@@ -7506,17 +7454,15 @@ class Pipeline:
         for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
-        resume = (
-            self._resume_step
-        )  # (load_state_dict's step: the epoch that holds it continues from it)
+        # load_state_dict's step: the epoch that holds it continues from it.
+        resume = self._resume_step
         if resume is not None and a <= resume < b:
             start = resume
             object.__setattr__(self, "_resume_step", None)
-            it = sub.steps()  # (the saved step and stream position, also at the epoch's first step)
+            # The saved step and stream position, also at the epoch's first step.
+            it = sub.steps()
         elif self._state.get("step") == a and self._state.get("position") is not None:
-            # The epoch right after the one this pipeline last ran: its stream position (skipped
-            # unreadable items move it past step x batch), as continuous iteration and a restored
-            # checkpoint have it.
+            # The next epoch's stream position (skips move it past step x batch).
             start = a
             object.__setattr__(sub, "_start_step", a)
             object.__setattr__(sub, "_start_position", int(self._state["position"]))
@@ -7527,9 +7473,8 @@ class Pipeline:
         try:
             for _ in range(b - start):
                 item = next(it)
-                # The pipeline reports this iterator's progress: its state_dict() resumes after this
-                # batch and names the data and plan the iterator opened (a dataset indexed again
-                # since must not resume it).
+                # Report progress; the state names data and plan, so a re-indexed dataset won't
+                # resume.
                 self._state["step"] = sub._state.get("step", item[0] + 1)
                 if "_data" in sub._state:
                     self._state["_data"] = sub._state["_data"]
@@ -7545,7 +7490,8 @@ class Pipeline:
                 yield item
         finally:
             it.close()
-            if "stats" in sub._state:  # (stats() and explain() report this epoch's run)
+            # stats() and explain() report this epoch's run.
+            if "stats" in sub._state:
                 self._state["stats"] = sub._state["stats"]
 
     def token_budget(self, tokens: int, epochs: int | None = None) -> TokenBudget:
@@ -7687,9 +7633,8 @@ class Pipeline:
                 if c in attrs.names:
                     names[c] = attrs.names[c]
             view.names = {**view.names, **names}
-        view.intended = (
-            self._label_distribution
-        )  # (asked for by summary(): the labels the plan uses)
+        # Asked for by summary(): the labels the plan uses.
+        view.intended = self._label_distribution
         return view
 
     def _media_view(self, steps: int, start: int, columns: Sequence[str]) -> PlanView:
@@ -7771,7 +7716,8 @@ class Pipeline:
           rest."""
         from forebay.plan_view import PlanView
 
-        self._shared_window_plan()  # the preview composes batches like the lanes: one window plan
+        # The preview shares the lanes' window plan.
+        self._shared_window_plan()
         wire = None if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)").value
         shuf = self.plan.shuffle if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)")
         common = _ViewCommon(
@@ -7941,9 +7887,7 @@ class Pipeline:
 
         from forebay.host import using_stage_pool
 
-        pool = (
-            self._stage_pool() if self._device is None else None
-        )  # (the CPU: this pipeline's stage pool)
+        pool = self._stage_pool() if self._device is None else None
 
         def one(i: int) -> None:
             b = dict(raw[i % batches])
@@ -8013,9 +7957,7 @@ class Pipeline:
             t0 = _trace.start()
             if medium == Medium.IMAGE.value and self._image is not None:
                 img = batch.pop(self._image.column)
-                batch[key] = self._lib.bytes_as(
-                    img, "uint8", (1, *img.shape[1:])
-                )  # (a one-frame clip each)
+                batch[key] = self._lib.bytes_as(img, "uint8", (1, *img.shape[1:]))
             batch[Meta.EPOCH.value] = np.asarray(
                 native.epochs(batch[Meta.POSITION.value]), np.int64
             )
@@ -8056,7 +7998,8 @@ class Pipeline:
         args, kw = self._image_args()
         kw.update(self._image_pool_kw())
         if im.crop is Crop.SHORT_EDGE:
-            assert im.crop_resize is not None  # (set from short_edge=)
+            # Set from short_edge=.
+            assert im.crop_resize is not None
             a = self._attributes()
             names = _forebay.size_columns(im.column, list(a.keys()))
             if names is None:
@@ -8128,18 +8071,16 @@ class Pipeline:
             draws = _draws_of(
                 self.plan.draws, self.plan.seed, units if im.clips else rows, epochs, positions
             )
-            if im.clips and im.one_frame:  # (regions of rows, `Rows(crop=)`: one image per sample)
+            # Regions of rows (`Rows(crop=)`): one image per sample.
+            if im.clips and im.one_frame:
                 crops = lib.host(drawn.copy())
             elif im.clips:
                 t = im.clips.frames
-                img = lib.bytes_as(
-                    img, "uint8", (t, *img.shape[1:])
-                )  # (any library's arrays, forebay's tensors)
+                img = lib.bytes_as(img, "uint8", (t, *img.shape[1:]))
                 rows = rows.reshape(-1, t)
-                crops = lib.host(drawn.copy()).reshape(
-                    -1, t, 4
-                )  # (a copy: writable for the array library)
-                units = units.reshape(-1, t)[:, 0]  # (one unit per clip)
+                # A copy, writable for the array library.
+                crops = lib.host(drawn.copy()).reshape(-1, t, 4)
+                units = units.reshape(-1, t)[:, 0]
                 # One position, epoch and draw key per clip, like its label (the lane: per frame).
                 positions, epochs, draws = (
                     np.ascontiguousarray(a.reshape(-1, t)[:, 0]) for a in (positions, epochs, draws)
@@ -8148,7 +8089,8 @@ class Pipeline:
                 crops, flips = self._item_crops(lane, img, rows, draws, lib, drawn, flip_b)
             xt: Array | None = None
             if extra is not None:
-                assert x is not None  # (extra: the clips' extra column was asked for)
+                # The clips' extra column was asked for.
+                assert x is not None
                 xt = lib.bytes_as(lib.wrap(extra), x.dtype.value, x.shape)
             batch: Batch = {
                 **({x.blob: xt} if x is not None and extra is not None else {}),
@@ -8163,17 +8105,18 @@ class Pipeline:
                 **({ImageKey.FLIP.value: flips} if flips is not None else {}),
                 Meta.FAILURES.value: failures,
                 Meta.SKIPPED.value: skipped,
-                Meta.EPOCH.value: epochs,  # (one per position, as `position`)
+                # One per position, as `position`.
+                Meta.EPOCH.value: epochs,
                 Meta.DRAW.value: draws,
                 "_valid": valid,
             }
             if lane_fields:
-                batch.update(
-                    {n: lib.wrap(t) for n, t in field_ts}
-                )  # (clips: [B, T], one value per frame)
+                # Clips: [B, T], one value per frame.
+                batch.update({n: lib.wrap(t) for n, t in field_ts})
             if im.buckets and media is None:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
-            if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
+            # The lane's draws: each item's resized (h, w).
+            if im.crop is Crop.SHORT_EDGE:
                 batch[ImageKey.IMAGE_SIZE.value] = lib.host(
                     np.frombuffer(size_b, np.int64).reshape(-1, 2)
                 )

@@ -67,7 +67,8 @@ def _dataset_stamp(ds: Any) -> str | None:
     except (FileNotFoundError, ValueError, OSError):
         return None
     files: list[tuple[str, int, int | str]] = []
-    current = M.manifest_path(root, ep)  # (the version's penstock: a new commit is a new name)
+    # The version's penstock: a new commit is a new name.
+    current = M.manifest_path(root, ep)
     if "://" not in ds._root or ds._root.startswith("file://"):
         for d, names in ((root, (os.path.basename(current),)),):
             for f in names:
@@ -102,7 +103,8 @@ def key(plan: Any, units: Any = None) -> str | None:
     h.update(repr((plan.where, plan.epoch_size)).encode())
     w = plan.weights
     if w is None or hasattr(w, "factors"):
-        h.update(repr(w).encode())  # (terms are dataclasses: their repr is their value)
+        # Terms are dataclasses: their repr is their value.
+        h.update(repr(w).encode())
     else:
         h.update(np.ascontiguousarray(np.asarray(w, np.float64)).tobytes())
     if plan.rows is not None:

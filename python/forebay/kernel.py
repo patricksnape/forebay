@@ -109,16 +109,14 @@ _SHORT: dict[str, str] = {
     "int64": "i64",
 }
 
-#: A compiled kernel (forebay.kernels.aot.compile_fn): launch metadata (str / int: name, arch,
-#: num_warps, shared, params, user_params, block, source_sha256, label, triton), "cubin" (bytes),
-#: "ptx" (str) and "source" ("cached" / "compiled" / "ptx"). Any: a mixed record kept as JSON.
+#: A compiled kernel (aot.compile_fn): launch metadata, "cubin" (bytes), "ptx" (str) and
+#: "source" ("cached" / "compiled" / "ptx"), kept as JSON.
 Compiled: TypeAlias = dict[str, Any]
 
 #: One postfix step of an expression: (kind, column, axis, value).
 _Op: TypeAlias = tuple[str, str | None, int, int]
 
 
-# ---------------------------------------------------------------------------------------------
 # Expressions over the inputs' shapes (evaluated in Rust per batch).
 
 
@@ -184,7 +182,6 @@ class Expr:
         return f"Expr({list(self.ops)})"
 
 
-#: What a kernel expression accepts: an Expr or an int.
 ExprLike: TypeAlias = Expr | int | np.integer[Any]
 
 
@@ -309,7 +306,6 @@ def _wire(d: DType | DTypeLike) -> str:
     return "{" + d.column + "}" if isinstance(d, DTypeLike) else d.value
 
 
-# ---------------------------------------------------------------------------------------------
 # Bindings and the declaration.
 
 
@@ -458,7 +454,8 @@ class Kernel:
     Raises:
         TypeError: `name` has the wrong type, or contains `{`."""
 
-    fn: object  # a @triton.jit function (untyped: triton has no stubs) or "module:name"
+    #: A @triton.jit function or "module:name".
+    fn: object
     args: dict[str, Binding]
     grid: tuple[ExprLike, ...]
     constexprs: Mapping[str, object]
@@ -645,7 +642,7 @@ class Kernel:
         from forebay.kernels.aot import compile_fn
 
         sig = self.signature(dtypes)
-        if not isinstance(self.fn, str):  # (check the bindings against the parameters)
+        if not isinstance(self.fn, str):
             order = getattr(self.fn, "arg_names", None)
             if order is not None:
                 missing = [p for p in order if p not in sig]
@@ -682,7 +679,6 @@ def _dtype_name(x: Array) -> str:
     return dtype_name(getattr(x, "dtype", None))
 
 
-# ---------------------------------------------------------------------------------------------
 # The stage: one KernelSpec over the batch's columns.
 
 _REGISTERED: set[tuple[str, int]] = set()
@@ -718,8 +714,9 @@ class KernelStage:
                         raise ValueError(f"kernel stage: output {b.column!r} declared twice")
                     self._out_index[b.column] = len(self.outputs)
                     self.outputs.append(b)
-        # Inputs: batch columns read or measured, and constant tables, in first-use order.
-        self.inputs: list[tuple[str, str | NDArray]] = []  # ("column", name) or ("table", array)
+        # Columns and constant tables, in first-use order.
+        # ("column", name) or ("table", array).
+        self.inputs: list[tuple[str, str | NDArray]] = []
         self._col_index: dict[str, int] = {}
         for k in self.kernels:
             for b in [*k.args.values(), *k.grid]:
@@ -732,9 +729,8 @@ class KernelStage:
                 for c in self._columns_of(s):
                     self._column(c)
         self._specs: dict[tuple[tuple[str, str], ...], F.KernelSpec] = {}
-        self._ready: dict[
-            tuple[tuple[str, ...], int], F.KernelExec
-        ] = {}  # (input dtypes, device) -> executor
+        # (input dtypes, device) -> executor.
+        self._ready: dict[tuple[tuple[str, ...], int], F.KernelExec] = {}
         self._kept = [o for o in self.outputs if o.keep]
 
     def writes(self) -> tuple[str, ...]:
@@ -884,9 +880,8 @@ class KernelStage:
             if k.name is not None:
                 continue
             name = k.variant(dtypes)
-            with (
-                locked()
-            ):  # (compiled and registered once, whichever thread builds the stage first)
+            # Compiled and registered once, by whichever thread is first.
+            with locked():
                 if (name, arch) in _REGISTERED:
                     continue
                 c = k.compile(dtypes, arch)
@@ -924,7 +919,8 @@ class KernelStage:
             elif not isinstance(x, np.ndarray):
                 x = np.ascontiguousarray(np.asarray(x))
             xs.append(x)
-        if dev is None:  # (no bound input on a GPU: the batch's GPU columns decide)
+        # No bound input on a GPU: the batch's GPU columns decide.
+        if dev is None:
             like_ = next((v for v in batch.values() if cuda_device(v) is not None), None)
             dev = None if like_ is None else cuda_device(like_)
         if dev is None:

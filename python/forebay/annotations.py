@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from forebay import Dataset, Pack
 
 
-#: What annotations attach to: a dataset or an image pack (both have a uri, endpoint and region).
+#: What annotations attach to.
 _Ds: TypeAlias = "Dataset | Pack"
 
 
@@ -129,7 +129,7 @@ def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _
     """The scalar columns of one manifest version (a penstock), as a table in row order."""
     from forebay.tools import _manifest as M
 
-    # (each number column in the dtype it was written with: rows.arrow can store int64 as int32)
+    # rows.arrow may store int64 as int32: keep each column's written dtype
     meta = M.read_meta(version, endpoint)
     tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [], meta["dtypes"])
     located = set(M.locator_columns(meta["blob_columns"]))
@@ -241,7 +241,7 @@ class Annotator:
             raise ValueError(
                 f"row key column {self.key!r} has duplicate values: pass a unique key="
             )
-        # A Lance dataset's version if indexed from one; sets match by row-key fingerprint anyway.
+        # Set when indexed from Lance; sets still match by row-key fingerprint.
         self.version = _manifest_version(self.ds)
 
     def _rows_of(self, on_values: Sequence[Any], how: Match = Match.EXACT) -> tuple[NDArray, int]:
@@ -373,7 +373,8 @@ class Annotator:
             for c, k in cols.items():
                 self.interval_kinds[c] = _kind_of(k)
             for i, r in enumerate(rows):
-                if r >= 0:  # (a region: a span of no time)
+                # A region is a span of no time.
+                if r >= 0:
                     self.intervals.append((int(r), 0.0, 0.0, {c: t[c][i] for c in cols}))
             return self
         if start is not None or end is not None:
@@ -616,7 +617,8 @@ class Annotator:
         arrays: dict[str, NDArray] = {}
         kinds: dict[str, AttrKind] = {}
         names: dict[str, list[Any]] = {}
-        assert self.key is not None  # (set in __post_init__)
+        # Set in __post_init__.
+        assert self.key is not None
         for c, (k, v) in self.columns.items():
             a, nm = _as_array(k, v)
             arrays[c] = a
@@ -670,8 +672,7 @@ class Annotator:
         return f"{out}/{prefix.rstrip('/')}"
 
 
-#: Where a manifest version keeps its annotation sets: `annotations/<name>/v<N>/` (rows.arrow,
-#: columns.arrow, meta.arrow, and intervals.arrow when the set has intervals).
+#: A version's annotation sets: annotations/<name>/v<N>/{rows,columns,meta[,intervals]}.arrow.
 SETS = "annotations/"
 _SET_SCALARS = (
     "format",
@@ -777,7 +778,8 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
 
     From a path (.csv, .arrow / .feather; .parquet with pyarrow), a dict, or any table with the
     Arrow stream interface (pyarrow, pandas, polars, DuckDB)."""
-    if isinstance(t, dict):  # (a masked array's masked values: None)
+    # A masked array's masked values arrive as None.
+    if isinstance(t, dict):
         return {
             k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()
         }
@@ -794,12 +796,13 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
             t = pq.read_table(t)
         else:
             return {k: _table.tolist(v) for k, v in _table.read(t).items()}
-    if hasattr(t, "__arrow_c_stream__"):  # (any Arrow table: read in Rust, as a file is)
+    # Any Arrow table, read in Rust as a file is.
+    if hasattr(t, "__arrow_c_stream__"):
         from forebay import _forebay
 
         raw = _forebay.arrow_stream(t)
         raw.pop(None)
-        # (pandas writes a non-default index as __index_level_N__ columns: not the table's own)
+        # pandas writes a non-default index as __index_level_N__ columns, not part of the table.
         return {
             str(k): _table.tolist(_table.from_tuple(v))
             for k, v in raw.items()
@@ -860,9 +863,8 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
                 and parts[3] == "meta.arrow"
                 and parts[2][1:].isdigit()
             ):
-                out.setdefault(parts[1], {})[int(parts[2][1:])] = (
-                    pen  # (later versions overwrite earlier)
-                )
+                # Later versions overwrite earlier ones.
+                out.setdefault(parts[1], {})[int(parts[2][1:])] = pen
     return out
 
 
@@ -979,7 +981,8 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
         The versions of each set, as `{name: [versions]}`. Always empty for a dataset read over
         HTTP."""
     if ds._root.startswith(("http://", "https://")):
-        return {}  # read-only HTTP datasets: no annotation listing
+        # Read-only HTTP datasets have no annotation listing.
+        return {}
     return {k: sorted(v) for k, v in sorted(_set_versions(ds).items())}
 
 
@@ -1032,9 +1035,8 @@ class Attributes:
         return self.names[attr][code]
 
 
-_CACHE: dict[
-    tuple[object, ...], Any
-] = {}  # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set
+# (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set.
+_CACHE: dict[tuple[object, ...], Any] = {}
 
 
 def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
@@ -1092,7 +1094,8 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
     cols: dict[str, Any]
     from forebay.tools import _manifest as M
 
-    mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
+    # Text columns are never attributes.
+    mt = _manifest_scalars(ds, text=False)
     declared = set(
         M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"]
     )
@@ -1113,11 +1116,12 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
                 "split",
                 "fold",
             ) or c.endswith("_id")
-            null = np.ma.getmaskarray(col)  # (an integer or bool column's nulls)
+            null = np.ma.getmaskarray(col)
             data = np.ma.getdata(col)
             if idlike and col.dtype.kind in "iu":
                 uniq, inv = np.unique(data[~null], return_inverse=True)
-                codes = np.full(len(data), -1, np.int32)  # (a null: -1, as a missing string)
+                # A null codes as -1, like a missing string.
+                codes = np.full(len(data), -1, np.int32)
                 codes[~null] = inv
                 vals[c], kinds[c] = codes, AttrKind.CATEGORY
                 names[c] = [int(x) for x in uniq]
@@ -1125,7 +1129,7 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
                 vals[c], kinds[c] = np.where(null, np.nan, data.astype(float)), AttrKind.NUMERIC
             stored[c] = col
         elif isinstance(col, list) and all(x is None or isinstance(x, str) for x in col):
-            # (the test that keeps a string column out of text.arrow: one rule for both)
+            # The same rule that keeps a string column out of text.arrow.
             if c in declared or not M.is_text_column(col):
                 codes, nm = _codes(col)
                 vals[c], kinds[c], names[c] = codes, AttrKind.CATEGORY, nm
@@ -1197,11 +1201,14 @@ def attributes(
             cols = {k: _table.tolist(v) for k, v in _table.read(f"{d}/rows.arrow", ep).items()}
             cols.pop("_row", None)
             key = meta["key"]
-            if key in cols:  # (carried into a version whose rows differ: it keeps its keys)
+            # Carried into a version whose rows differ: the set keeps its keys.
+            if key in cols:
                 stored = cols.pop(key)
-            elif held[v] == current:  # (stored with the rows it annotates, in their order)
+            elif held[v] == current:
+                # Stored with the rows it annotates, in their order.
                 stored = None
-            else:  # (stored in an older manifest version: its keys are that version's)
+            else:
+                # Stored in an older manifest version: its keys are that version's.
                 stored = _table.tolist(_version_scalars(held[v], ep)[key])
             if stored is None:
                 order = np.arange(int(meta["rows"]))
@@ -1231,10 +1238,12 @@ def attributes(
         meta, order = part["meta"], part["order"]
         n_rows = len(order)
         for c, k in meta["columns"].items():
-            k = AttrKind(k)  # (columns.arrow: wire names)
+            # columns.arrow stores wire names.
+            k = AttrKind(k)
             if c in vals and c not in builtin:
                 raise ValueError(f"attribute {c!r} is defined by two annotation sets")
-            builtin.discard(c)  # an annotation overrides the dataset's own column
+            # An annotation overrides the dataset's own column.
+            builtin.discard(c)
             raw = part["cols"][c]
             if k is AttrKind.TAGS:
                 arr = np.empty(len(order), object)

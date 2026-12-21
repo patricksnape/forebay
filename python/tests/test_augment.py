@@ -19,9 +19,8 @@ DEV = "cuda:0"
 def images(n=12, h=67, w=91, seed=0):
     g = torch.Generator().manual_seed(seed)
     x = torch.randint(0, 256, (n, 3, h, w), generator=g, dtype=torch.uint8)
-    x[: n // 3] = (
-        x[: n // 3] // 4 * 4
-    )  # flat-ish regions: equal channels (hue's maxc == minc branch)
+    # Flat-ish regions: equal channels (hue's maxc == minc branch).
+    x[: n // 3] = x[: n // 3] // 4 * 4
     x[0, :, :10] = 128
     return x.to(DEV)
 
@@ -82,9 +81,10 @@ def test_draws_vary_and_are_keyed():
     ]
     p1 = A.params(ops, np.arange(64), 32, 32)
     p2 = A.params(ops, np.arange(32, 96), 32, 32)
-    assert np.array_equal(p1["cj_factors"][32:], p2["cj_factors"][:32])  # keyed by draw key
+    # Keyed by draw key.
+    assert np.array_equal(p1["cj_factors"][32:], p2["cj_factors"][:32])
     assert np.array_equal(p1["erase"][32:], p2["erase"][:32])
-    assert len({tuple(o) for o in p1["cj_order"]}) > 5  # random orders
+    assert len({tuple(o) for o in p1["cj_order"]}) > 5
     assert 0 < p1["gray"].mean() < 1 and 0 < (p1["erase"][:, 2] > 0).mean() < 1
 
 
@@ -110,15 +110,15 @@ def test_video_one_draw_per_clip():
     pos = np.arange(B) * 11
     out = A.fused(x, ops, pos, frames=T)
     ref = A.reference(x, ops, pos, frames=T)
-    assert (out - ref).abs().max().item() < 2e-4  # (normalised: rounding / std)
+    # Normalised: rounding / std.
+    assert (out - ref).abs().max().item() < 2e-4
     stage = A.Augment(ops, ("video",))
     got = stage({"video": x.reshape(B, T, 3, 60, 80), "draw": pos})["video"]
     assert torch.equal(got.reshape(B * T, *got.shape[2:]), out)
 
 
 def test_a_clip_s_frames_are_cropped_and_transformed_alike():
-    # Identical frames stay identical through random crops, flips, affines and colour: each clip
-    # draws once.
+    # Identical frames stay identical: each clip draws once.
     ops = [
         fb.RandomScaleCrop((40, 56)),
         fb.HFlip(0.5),
@@ -150,9 +150,8 @@ def test_asymmetric_jitter_and_occlude():
     p0, p1 = A.params(ops, pos, 64, 96, 0), A.params(ops, pos, 64, 96, 1)
     differ = (p0["cj_factors"] != p1["cj_factors"]).any(1)
     assert abs(differ.mean() - 0.3) < 0.03
-    assert (
-        p0["occlude"] == p1["occlude"]
-    ).all()  # boxes are per sample, columns choose to use them
+    # Boxes are per sample, columns choose to use them.
+    assert (p0["occlude"] == p1["occlude"]).all()
     x = images(8, 64, 96)
     pos = np.arange(8)
     out = A.fused(x, ops, pos, column=1)
@@ -252,9 +251,8 @@ def test_affine_points_follow_the_image():
         {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS},
     )
     out, p = b["image"].float(), b["pts"]
-    g = torch.stack([p[..., 0] / 70 * 2 - 1, p[..., 1] / 60 * 2 - 1], -1)[
-        :, :, None
-    ]  # (grid_sample coordinates)
+    # grid_sample coordinates.
+    g = torch.stack([p[..., 0] / 70 * 2 - 1, p[..., 1] / 60 * 2 - 1], -1)[:, :, None]
     v = F.grid_sample(out, g, mode="bilinear", align_corners=False)[..., 0]
     # (read only where every tap is image, not the affine's fill or the border)
     filled = F.grid_sample((out[:, :1] > 0).float(), g, mode="bilinear", align_corners=False)[
@@ -263,9 +261,8 @@ def test_affine_points_follow_the_image():
     valid = (p[..., 0] > 1) & (p[..., 0] < 69) & (p[..., 1] > 1) & (p[..., 1] < 59) & (filled == 1)
     got = torch.stack([(v[:, 0] - 20) / 2, (v[:, 1] - 20) / 2.5], -1)
     assert valid.sum().item() >= 32
-    assert (got - src).abs().amax(-1)[
-        valid
-    ].max().item() < 0.35  # (the field's uint8 step: 0.25 px)
+    # The field's uint8 step: 0.25 px.
+    assert (got - src).abs().amax(-1)[valid].max().item() < 0.35
 
 
 def test_randaugment_fused_equals_reference_and_pil():
@@ -280,7 +277,8 @@ def test_randaugment_fused_equals_reference_and_pil():
     pos = np.arange(32)
     a = R.apply_reference(x, ra, pos)
     b = (A.fused(x, (ra,), pos) * 255).round()
-    assert (x == x0).all()  # the input is never written
+    # The input is never written.
+    assert (x == x0).all()
     assert ((a.int() - b.int()).abs() > 1).float().mean().item() < 1e-4
     # Each op against PIL itself (timm's op functions are thin wrappers over these).
     img = x[0].permute(1, 2, 0).cpu().numpy()
@@ -337,7 +335,8 @@ def test_random_erasing_modes(mode):
     if mode is fb.EraseMode.PIXEL:
         v = torch.cat([z.reshape(-1) for z in vals])
         assert abs(v.mean().item()) < 0.02 and abs(v.std().item() - 1) < 0.02
-    elif mode is fb.EraseMode.RAND:  # one colour per box and channel
+    elif mode is fb.EraseMode.RAND:
+        # One colour per box and channel.
         assert all((z == z[:, :1]).all() for z in vals)
     else:
         assert all((z == 0.7).all() for z in vals)
@@ -393,7 +392,8 @@ def test_intrinsics_follow_the_image():
         u = torch.einsum("bij,nj->bni", Km, X)
         return u[..., :2] / u[..., 2:]
 
-    pts_cv = proj(K)  # OpenCV pixel coordinates
+    # OpenCV pixel coordinates.
+    pts_cv = proj(K)
     ops = [
         fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)),
         fb.HFlip(0.5),
@@ -405,7 +405,8 @@ def test_intrinsics_follow_the_image():
         ops,
         {"image": fb.Role.IMAGE, "K": fb.Role.INTRINSICS, "pts": fb.Role.POINTS},
     )
-    assert torch.allclose(proj(b["K"]) + 0.5, b["pts"], atol=1e-3)  # points in continuous coords
+    # Points are in continuous coordinates.
+    assert torch.allclose(proj(b["K"]) + 0.5, b["pts"], atol=1e-3)
     crop = torch.tensor([[10.0, 5.0, 40.0, 30.0]] * 3)
     K2 = fb.geometric.crop_intrinsics(K.cpu(), crop, (60, 80))
     expect = (pts_cv.cpu() + 0.5 - crop[:, None, :2]) * torch.tensor([80 / 40.0, 60 / 30.0]) - 0.5

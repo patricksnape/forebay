@@ -30,7 +30,8 @@ gpu = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
 )
 DEVICES = ["cpu", pytest.param("cuda", marks=gpu)]
-pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")  # (the failures are the point)
+# The failures are the point.
+pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")
 
 ROWS = 24
 #: Rows whose image is corrupt (overwritten after indexing).
@@ -146,7 +147,8 @@ def test_a_failed_image_is_replaced_with_its_whole_example(images: str, device: 
     pipe = _image_pipe(images, device)
     got = _epoch(pipe)
     assert len(got) == pipe.plan.steps(0) == ROWS // 6
-    assert sum(_check_examples(b) for _, b in got) == len(BAD)  # (each failed example counted once)
+    # Each failed example counted once.
+    assert sum(_check_examples(b) for _, b in got) == len(BAD)
     # Positions repeat only where a slot was replaced (it names the example it holds).
     for _, b in got:
         assert len(np.unique(b["position"])) == len(b["position"]) - int(b["failures"])
@@ -269,9 +271,10 @@ def test_a_row_any_of_whose_tensors_failed_is_replaced_whole_and_counted_once(
     tensors: str, device: str
 ) -> None:
     plan = forebay.Plan(forebay.Dataset(tensors), global_batch_size=8, seed=1)
+    # b and c both fail on the same rows.
     p = forebay.Pipeline(
         plan, forebay.Tensor("a"), forebay.Tensor("b", pad=3), forebay.Tensor("c", pad=3)
-    )  # (b and c both fail on the same rows)
+    )
     pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
     failures = 0
     for _, b in _epoch(pipe):
@@ -283,7 +286,8 @@ def test_a_row_any_of_whose_tensors_failed_is_replaced_whole_and_counted_once(
             assert (np.asarray(b["b"])[i][:n] == r).all() and not np.asarray(b["b"])[i][n:].any()
             assert int(np.asarray(b["b_len"])[i]) == n
         failures += int(b["failures"])
-    assert failures == ROWS // 4  # (one per failed row, though two of its columns failed)
+    # One per failed row, though two of its columns failed.
+    assert failures == ROWS // 4
 
 
 def _subprocess(code: str, timeout: float = 90) -> subprocess.CompletedProcess[str]:
@@ -310,7 +314,8 @@ def test_the_smallest_pools_make_progress(images: str, device: str) -> None:
     def run() -> None:
         try:
             for step, b in pipe.epoch(0):
-                got.append(b)  # (held: every earlier batch stays alive)
+                # Held: every earlier batch stays alive.
+                got.append(b)
         except BaseException as e:
             errors.append(e)
 
@@ -329,7 +334,8 @@ def test_cancelling_mid_epoch_then_continuing_delivers_the_straight_batches(imag
     pipe = _image_pipe(images, "cpu")
     straight = _epoch(pipe, 1)
     gen = pipe.epoch(0)
-    next(gen)  # (the lane has later steps in flight)
+    # The lane has later steps in flight.
+    next(gen)
     gen.close()  # type: ignore[attr-defined]
     again = _epoch(pipe, 1)
     for (sa, a), (sb, b) in zip(straight, again, strict=True):
@@ -473,9 +479,8 @@ def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
             assert not np.isin(rows[c], BAD_FRAMES).any(), (
                 f"a clip with a failed frame was delivered: {rows[c]}"
             )
-            assert rows[c].tolist() == list(
-                range(rows[c][0], rows[c][0] + 4)
-            )  # (one clip's frames)
+            # One clip's frames.
+            assert rows[c].tolist() == list(range(rows[c][0], rows[c][0] + 4))
             assert int(rows[c][0]) // 4 == int(b["unit"][c])
             for f in range(4):
                 assert (b["image"][c, f] == 10 * rows[c, f]).all()
@@ -490,7 +495,8 @@ def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
                 b["draw"][same] == b["draw"][c]
             ).all()
         failures += int(b["failures"])
-    assert failures == 2  # (two clips failed, each counted once)
+    # Two clips failed, each counted once.
+    assert failures == 2
 
 
 @pytest.fixture(scope="module")
@@ -783,7 +789,8 @@ def _check_substitutes(
                 np.testing.assert_array_equal(y, x[idx], err_msg=f"step {s}: {k}")
             else:
                 np.testing.assert_array_equal(y, x, err_msg=f"step {s}: {k}")
-        if "audio" in a:  # (a batch is as long as its longest clip: compare samples, then padding)
+        # A batch is as long as its longest clip: compare samples, then padding.
+        if "audio" in a:
             x, y = np.asarray(a["audio"]), np.asarray(b["audio"])
             for i, j in enumerate(src):
                 m = int(b["length"][i])

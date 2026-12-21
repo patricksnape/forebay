@@ -231,7 +231,8 @@ def _nvdec_files(paths: Sequence[str], sessions: int = 3) -> JSON | None:
             n += len(dec.feed(data) + dec.finish())
         frames.append(n)
 
-    work(streams[:1], [])  # warm
+    # Warm up.
+    work(streams[:1], [])
     torch.cuda.synchronize()
     parts = [streams[i::sessions] for i in range(sessions)]
     counts: list[int] = []
@@ -320,7 +321,9 @@ def _nvcomp_gbps() -> float | None:
     try:
         import numpy as np
         import torch
-        import nvidia.nvcomp as nvcomp  # (a submodule import: nvidia is a namespace package)
+
+        # A submodule import: nvidia is a namespace package.
+        import nvidia.nvcomp as nvcomp
     except ImportError:
         return None
     import zstandard as zs

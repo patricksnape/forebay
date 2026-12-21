@@ -193,7 +193,7 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         from forebay.python_stage import row_source
 
         out.append(("python", row_source(pipe)))
-    for d in pipe._decoders:  # (each decoded column is a decode lane of its own)
+    for d in pipe._decoders:
         from forebay.python_stage import row_source
 
         name = "decoder" if len(pipe._decoders) == 1 else f"decoder {d.decoder.column}"
@@ -218,7 +218,8 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         ka, kkw = pipe._token_args()
         out.append(("tokens", _forebay.TokenPlanner(*ka, **kkw, plan=pipe._shared_token_plan())))
     images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
-    for im in images:  # (each image column is a lane of its own, with its own arena and staging)
+    # Each image column is its own lane, arena and staging.
+    for im in images:
         sub = replace(pipe, _image=im, _more_images=())
         ia, ikw = sub._image_args(gpu=False)
         ikw.update(sub._image_pool_kw())
@@ -274,7 +275,8 @@ def epoch_bytes(pipe: Pipeline, steps: int = 64) -> int | None:
     try:
         per_epoch = pipe._steps(0)
         view = pipe._view(steps=min(steps, max(per_epoch, 1)))
-    except Exception:  # noqa: BLE001 (a plan view this pipeline cannot make: unknown)
+    except Exception:  # noqa: BLE001
+        # A plan view this pipeline cannot make: unknown.
         return None
     b = view.steps.get("bytes")
     if b is None or len(b) == 0:
@@ -349,7 +351,8 @@ def resources(pipe: Pipeline) -> Resources:
                 )
             )
     remote = is_remote(pipe)
-    reads = pipe._has_lane()  # (fields alone read no blob: nothing to cache)
+    # Fields alone read no blob: nothing to cache.
+    reads = pipe._has_lane()
     io = pipe._tuning.io if pipe._tuning is not None else None
     cache_mb = float(io.cache_mb or 0) if io is not None and reads else 0.0
     store = (io.cache_store if io is not None else None) or CacheStore.DISK

@@ -73,7 +73,8 @@ def test_working_set_is_cached_and_invalidated(tmp_path, monkeypatch):
         return real(self)
 
     monkeypatch.setattr(forebay.Pipeline, "_attributes", spy)
-    assert _rows(plan) == first and not calls  # (a hit: no attributes loaded)
+    # A hit: no attributes loaded.
+    assert _rows(plan) == first and not calls
     # Re-index with other labels: the manifest changed, so the plan compiles again.
     time.sleep(0.01)
     ds2 = _ds(tmp_path, [(i + 1) % 4 for i in range(64)])

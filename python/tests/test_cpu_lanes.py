@@ -187,13 +187,11 @@ def test_video_features_on_cpu(vds):
         0
     ]
     v = b["video"]
-    assert (v[:, :, 0, 0, 0] == 255).all() and (
-        v[:, :, 1:, 0, 0] == 0
-    ).all()  # (the pad colour past the frame)
+    # The pad colour past the frame.
+    assert (v[:, :, 0, 0, 0] == 255).all() and (v[:, :, 1:, 0, 0] == 0).all()
     b = _take(_video(vds, ops=(fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)), 2)
-    wide = [
-        x["video"][i] for x in b for i in range(4) if x["row"][i] % 2 == 1
-    ]  # (128 x 72: bars top and bottom)
+    # 128 x 72: bars top and bottom.
+    wide = [x["video"][i] for x in b for i in range(4) if x["row"][i] % 2 == 1]
     assert wide and all((w[:, :, :2] == 0).all() and w[:, :, 24].std() > 0 for w in wide)
     bs = _take(
         _video(
@@ -335,7 +333,6 @@ def _audio(ads, batch=4, seconds=None, buckets=None, **kw):
     return fb.Pipeline(plan, fb.Audio(**kw))
 
 
-#: name -> _audio() options.
 _AUDIO = {
     "whole": dict(),
     "window": dict(seconds=1.0),
@@ -354,9 +351,8 @@ def test_audio_on_cpu(ads, mode):
             a.ndim == (3 if mode == "stereo" else 2) and a.shape[0] == 4 and a.shape[-1] == n.max()
         )
         for i in range(4):
-            assert (
-                np.abs(a[i, ..., : n[i]]).max() > 0.05 and not a[i, ..., n[i] :].any()
-            )  # (zero-padded)
+            # Zero-padded.
+            assert np.abs(a[i, ..., : n[i]]).max() > 0.05 and not a[i, ..., n[i] :].any()
     if mode == "window":
         assert all(b["audio"].shape[-1] == 16000 and (b["length"] <= 16000).all() for b in bs)
 
@@ -415,9 +411,8 @@ def tds(tmp_path_factory):
     cols: dict[str, list[str]] = {"f": [], "h": [], "r": []}
     for i in range(40):
         f = np.arange(12, dtype=np.float32).reshape(4, 3) + 100 * i
-        h = ((np.arange(8, dtype=np.float32) + i).view(np.uint32) >> 16).astype(
-            np.uint16
-        )  # (bfloat16 bits)
+        # bfloat16 bits.
+        h = ((np.arange(8, dtype=np.float32) + i).view(np.uint32) >> 16).astype(np.uint16)
         r = np.full((1 + i % 5, 2), i, np.int32)
         for k, a in (("f", f), ("h", h), ("r", r)):
             p = d / f"{k}{i:02d}.bin"
@@ -487,9 +482,8 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
         {"t": paths, "label": list(range(16))},
         file_columns={"t": fb.index.File()},
     )
-    os.truncate(
-        paths[3], (1 << 20) // 2 + 100
-    )  # (1 MiB items read as four 256 KiB parts: two land, two fail)
+    # 1 MiB items read as four 256 KiB parts: two land, two fail.
+    os.truncate(paths[3], (1 << 20) // 2 + 100)
     os.remove(paths[5])
     tuning = fb.Tuning(io=fb.tuning.IO(part_mb=0.25))
     pipe = fb.Pipeline(
@@ -498,9 +492,8 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
     ).to_numpy(tuning=tuning, max_failures=100)
     failed = 0
     it = iter(pipe)
-    for _ in range(
-        8
-    ):  # (each batch checked and released, so its slots are refilled by later batches)
+    # Each batch checked and released, so its slots are refilled by later batches.
+    for _ in range(8):
         _, b = next(it)
         rows = np.asarray(b["row"])
         assert not np.isin(rows, [3, 5]).any()
@@ -509,7 +502,8 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
         failed += b["failures"]
         del b
     it.close()
-    assert failed == 4  # (two epochs of 16 rows)
+    # Two epochs of 16 rows.
+    assert failed == 4
 
 
 def test_tensor_lane_no_cuda_and_torch_cpu(tds):
@@ -669,7 +663,8 @@ def test_patches_intensity_is_the_mapped_stored_batch(vols, where, clip):
         if os.environ.get("FOREBAY_GPU_TESTS") != "1":
             pytest.skip("FOREBAY_GPU_TESTS=1")
         pytest.importorskip("torch")
-    spec = (-500.0, 500.0, 1.0, -1.0, clip)  # (a decreasing output range: clipped to [-1, 1])
+    # A decreasing output range: clipped to [-1, 1].
+    spec = (-500.0, 500.0, 1.0, -1.0, clip)
     kw = {"decompress": fb.Decompress.GPU if where == "gpu-decompress" else fb.Decompress.CPU}
     if where == "gpu-decompress" and _forebay_nvcomp() is None:
         pytest.skip("nvCOMP")
@@ -777,7 +772,8 @@ def test_explain_reports_the_cpu_path(vds, ads, tds):
 def test_patch_chunk_pool_changes_nothing_but_hits(vols):
     uri, _ = vols
     pooled = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=1))
-    pv = _patches(uri).tuned(pooled).view(steps=6)  # (the tuned pipeline's view: its pool)
+    # The tuned pipeline's view: its pool.
+    pv = _patches(uri).tuned(pooled).view(steps=6)
     assert int(np.asarray(pv.steps["pool_hits"]).sum()) > 0
     for a, b in zip(_take(_patches(uri), 6), _take(_patches(uri).tuned(pooled), 6)):
         np.testing.assert_array_equal(a["image"], b["image"])

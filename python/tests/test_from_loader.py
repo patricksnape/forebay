@@ -23,7 +23,8 @@ class Scans:
         return 10
 
     def __getitem__(self, i: int) -> dict:
-        rng = np.random.default_rng(i)  # (seeded by the index: deterministic)
+        # Seeded by the index: deterministic.
+        rng = np.random.default_rng(i)
         return {
             "volume": rng.random((1 + i % 3, 4)).astype(np.float32),
             "image": rng.integers(0, 256, (6, 5, 3), dtype=np.uint8),
@@ -93,9 +94,8 @@ def test_image_columns_record_their_sizes(tmp_path: Path) -> None:
         names=["image", "label"],
     )
     plan = forebay.Plan(one.dataset, global_batch_size=10, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(
-        iter(forebay.Pipeline(plan, forebay.Image()).to_numpy())
-    )  # (the stored size: no sizing transform)
+    # The stored size: no sizing transform.
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Image()).to_numpy()))
     assert np.asarray(b["image"]).shape == (10, 3, 6, 5)
 
 
@@ -201,9 +201,8 @@ def test_fbzc_images_round_trip_exactly(tmp_path: Path) -> None:
         str(tmp_path / "ds"), Frames(), _schema(writer.Image(forebay.Codec.FBZC))
     )
     got = _pixels(ix.dataset, format=forebay.ImageFormat.FBZC)
-    want = np.stack([Frames()[i]["image"] for i in range(6)]).transpose(
-        0, 3, 1, 2
-    )  # (the lane delivers NCHW)
+    # The lane delivers NCHW.
+    want = np.stack([Frames()[i]["image"] for i in range(6)]).transpose(0, 3, 1, 2)
     assert got.shape == want.shape
     np.testing.assert_array_equal(got, want)
 
@@ -296,9 +295,8 @@ def test_volume_columns_write_a_patch_dataset(tmp_path: Path) -> None:
     _, b = next(iter(pipe.to_numpy()))
     img, lab = np.asarray(b["image"]), np.asarray(b["label"])
     assert img.shape[-3:] == (8, 8, 8) and lab.shape[-3:] == (8, 8, 8)
-    for k, (row, start) in enumerate(
-        zip(b["row"], np.asarray(b["start"]))
-    ):  # (patches cut from the volumes)
+    # Patches cut from the volumes.
+    for k, (row, start) in enumerate(zip(b["row"], np.asarray(b["start"]))):
         d, h, w = (int(x) for x in start)
         vol = Volumes()[int(row)]["image"]
         if 0 <= d and d + 8 <= 24 and 0 <= h and h + 8 <= 20 and 0 <= w and w + 8 <= 16:

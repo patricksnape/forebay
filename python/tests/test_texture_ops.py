@@ -70,7 +70,8 @@ def test_box_blur_equals_cv2():
     x = images(n=1)[0]
     img = x.permute(1, 2, 0).cpu().numpy().astype(np.float32) / 255
     for k in (2, 3, 4, 7, 12):
-        ref = cv2.blur(img, (k, k))  # BORDER_DEFAULT = reflect-101
+        # BORDER_DEFAULT = reflect-101.
+        ref = cv2.blur(img, (k, k))
         got = A._box_blur_reference(x.float() / 255, k).permute(1, 2, 0).cpu().numpy()
         assert np.abs(got - ref).max() < 1e-5, k
 
@@ -116,9 +117,8 @@ def test_distributions():
     on = bx[:, 2] > 0
     assert abs(on.mean() - 0.4) < 0.015
     h, w = bx[on, 2] / 256, bx[on, 3] / 256
-    assert (
-        h.min() >= 0.1 - 1 / 256 and h.max() < 0.4
-    )  # (sides floored to whole pixels) and np.abs(w - h).max() <= 0.1 + 1 / 256
+    # Sides are floored to whole pixels.
+    assert h.min() >= 0.1 - 1 / 256 and h.max() < 0.4
 
 
 def test_bgr_reverses_channels():

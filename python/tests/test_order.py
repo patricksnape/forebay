@@ -59,7 +59,8 @@ def _pipe(root, order, **kw):
 
 
 def test_fixed_order_is_delivered_as_given(root):
-    seq = list(range(N - 1, -1, -1)) + [5, 5, 5]  # reversed, then row 5 three more times
+    # Reversed, then row 5 three more times.
+    seq = list(range(N - 1, -1, -1)) + [5, 5, 5]
     got = _rows(_pipe(root, fb.Order(seq), last=fb.Last.PARTIAL), 2)
     rows = [r for g in got for r in g[0]]
     assert rows == seq + seq
@@ -140,7 +141,7 @@ def test_python_lane_follows_the_order(root):
     assert [int(r) for r in b["r"]] == list(range(0, 16, 2))
 
 
-# --- video: Clips(cover=True), and an order over its units ------------------------------------
+# --- video: Clips(cover=True), and an order over its units
 
 
 @pytest.fixture(scope="module")
@@ -217,8 +218,10 @@ def test_chunks_deliver_every_frame_once(vroot, T):
     keys = fb.row_keys(ds)
     for r, k in enumerate(keys):
         ref = _decoded(k)
-        assert frames[r] == list(range(len(ref))), k  # every frame once, in order
-        for f in range(1, len(ref) - 1):  # and frame f is the source's frame f
+        # Every frame once, in order.
+        assert frames[r] == list(range(len(ref))), k
+        # And frame f is the source's frame f.
+        for f in range(1, len(ref) - 1):
             d = [np.abs(pixels[(r, f)] - ref[j]).mean() for j in (f - 1, f, f + 1)]
             assert int(np.argmin(d)) == 1, (k, f, d)
 
@@ -242,7 +245,8 @@ def test_order_over_unit_table(vroot):
         .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
     )
     rows = [int(r) for _, b in p.epoch(0) for r in b["row"]]
-    assert rows == [2] * 4 + [1] * 3 + [0] * 4  # (4, 3 and 4 chunks of 50, 37, 64 frames)
+    # 4, 3 and 4 chunks of 50, 37, 64 frames.
+    assert rows == [2] * 4 + [1] * 3 + [0] * 4
 
 
 @ffmpeg
@@ -256,7 +260,8 @@ def test_chunks_table(vroot):
     )
     assert plan.samples(0) == 11
     u = plan.view(steps=11).samples
-    assert list(u["row"]) == [0] * 4 + [1] * 3 + [2] * 4  # 50, 37, 64 frames
+    # 50, 37, 64 frames.
+    assert list(u["row"]) == [0] * 4 + [1] * 3 + [2] * 4
     assert (
         u["lo"][0] == 0.0
         and abs(u["lo"][1] - 15.5 / 25) < 1e-9

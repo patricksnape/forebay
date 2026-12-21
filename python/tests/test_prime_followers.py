@@ -109,10 +109,11 @@ def _check_round_trip(primed: forebay.Dataset, src: str) -> None:
         tw, th = _target(w, h)
         image, mask = _pixels(blobs["image"]), _pixels(blobs["mask"])
         assert image.shape == (th, tw, 3) and mask.shape == (th, tw), (row, s)
+        # The image's recorded size.
         assert (int(a["width"][row]), int(a["height"][row])) == (
             tw,
             th,
-        )  # (the image's recorded size)
+        )
         assert (int(frame.width[row]), int(frame.height[row])) == (w, h)
         # The mask: the source mask resampled (nearest) once, to the image's size.
         ref, _, _ = forebay._forebay.transcode_image(

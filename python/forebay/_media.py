@@ -173,7 +173,8 @@ class MediaPlan:
             weights = weights * np.asarray(plan.weights, float)
         stored = np.asarray(attrs[frames], np.int64)
         held = units.frames_held(stored, attrs[fps] if fps in attrs else np.ones(len(stored)))
-        held = np.where(stored <= 1, stored.clip(0, 1), held)  # (an image row: one frame)
+        # An image row is one frame.
+        held = np.where(stored <= 1, stored.clip(0, 1), held)
         sizes = [(int(h), int(w)) for h, w in batching.spatial]
         assert batching.batch is not None
         table = [(f, sizes.index((h, w)), n) for (f, h, w), n in batching.batch.items()]
@@ -284,7 +285,8 @@ class MediaPlan:
             if not f or not h or not w:
                 out.append((0.0, 0.0, float(w), float(h)))
                 continue
-            s = max(bw / w, bh / h)  # (the scale that covers the bucket)
+            # The scale that covers the bucket.
+            s = max(bw / w, bh / h)
             cw, ch = bw / s, bh / s
             x0, y0 = (w - cw) / 2, (h - ch) / 2
             out.append((x0, y0, x0 + cw, y0 + ch))

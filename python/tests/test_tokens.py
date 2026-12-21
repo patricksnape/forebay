@@ -70,7 +70,8 @@ def test_megatron_windows_follow_the_plan_across_files(tmp_path: Path) -> None:
             start = int(w) * 64
             np.testing.assert_array_equal(row, ids[start : start + 65].astype(np.int64))
             seen.add(int(w))
-    assert len(seen) >= windows - 8  # (every window once, bar the last step's carry into epoch 1)
+    # Every window once, bar the last step's carry into epoch 1.
+    assert len(seen) >= windows - 8
 
 
 @pytest.mark.parametrize("fmt", ["numpy", "raw", "datatrove"])
@@ -102,7 +103,8 @@ def test_other_formats_index_in_place(tmp_path: Path, fmt: str) -> None:
 
 
 def test_pieces_split_large_files_into_one_stream(tmp_path: Path) -> None:
-    ids = _stream(1 << 19, 0).astype(np.int32)  # 2 MiB: two pieces of 1 MiB
+    # 2 MiB: two pieces of 1 MiB.
+    ids = _stream(1 << 19, 0).astype(np.int32)
     np.save(tmp_path / "big.npy", ids)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "big.npy"), piece_mb=1)
     assert ix.rows == 2
@@ -143,7 +145,8 @@ def test_mixture_blends_sources_by_proportion(tmp_path: Path) -> None:
         t = np.asarray(b["tokens"])
         is_code = t[:, 0] >= 100_000
         src = np.asarray(b["source"])
-        assert ((src == code) == is_code).all()  # (codes follow the attribute's sorted values)
+        # Codes follow the attribute's sorted values.
+        assert ((src == code) == is_code).all()
         counts += np.bincount(is_code, minlength=2)
         if step == 63:
             break
@@ -222,11 +225,13 @@ def test_megatron_documents_give_cu_seqlens_segments_and_positions(tmp_path: Pat
 
 def test_datatrove_index_and_eos_give_document_ends(tmp_path: Path) -> None:
     ids = _stream(3000, 1).astype(np.uint32)
-    ids[[499, 1799]] = 0  # eos ids: documents also end after them
+    # eos ids: documents also end after them.
+    ids[[499, 1799]] = 0
     (tmp_path / "x.ds").write_bytes(ids.tobytes())
     (tmp_path / "x.ds.index").write_bytes(np.asarray([1000, 3000], np.uint64).tobytes())
     (tmp_path / "x.ds.metadata").write_text("gpt2|4\n3000\n3K")
-    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.ds"))  # (dtype from the metadata)
+    # dtype from the metadata.
+    ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.ds"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     for eos, ends in ((None, {1000}), (0, {500, 1000, 1800})):
         docs = forebay.Documents(cu_seqlens=True, eos=eos)
@@ -241,7 +246,8 @@ def test_datatrove_index_and_eos_give_document_ends(tmp_path: Path) -> None:
 
 def test_fim_rewrites_documents_deterministically(tmp_path: Path) -> None:
     ids = (1000 + _stream(50_000, 0) % 30_000).astype(np.uint16)
-    ids[::200] = 1  # eos every 200 ids
+    # eos every 200 ids.
+    ids[::200] = 1
     np.save(tmp_path / "x.npy", ids)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=2)
@@ -260,12 +266,12 @@ def test_fim_rewrites_documents_deterministically(tmp_path: Path) -> None:
     for a, b in zip(first, again):
         np.testing.assert_array_equal(a, b)
     t = np.concatenate(first)
-    p, s, m = (
-        (t == x).sum(axis=1) for x in (10, 11 + 1, 11)
-    )  # prefix, suffix, middle sentinels per window
+    # Prefix, suffix, middle sentinels per window.
+    p, s, m = ((t == x).sum(axis=1) for x in (10, 11 + 1, 11))
     # Each rewrite holds one of each, in P..S..M or P S..M order; only a window's last can be cut.
     assert (p >= s).all() and (s >= m).all() and (p - m <= 1).all()
-    segments = (t == 1).sum() + len(t)  # (each eos ends a segment; each window starts one)
+    # Each eos ends a segment; each window starts one.
+    segments = (t == 1).sum() + len(t)
     assert 0.3 < p.sum() / segments < 0.7, (p.sum(), segments)
     # Every id is the corpus's or a sentinel.
     assert np.isin(t, np.concatenate([np.unique(ids), [10, 11, 12]])).all()
@@ -295,7 +301,8 @@ def test_tokenize_writes_megatron_shards_with_documents(tmp_path: Path) -> None:
         str(tmp_path / "tok"), str(src / "*.jsonl"), _words(), eos=1, shard_mb=0
     )
     stream = np.concatenate([np.append(d + 2, 1) for d in docs]).astype(np.int32)
-    assert sorted(p.name for p in (tmp_path / "tok").glob("*.idx"))  # (Megatron shards)
+    # Megatron shards.
+    assert sorted(p.name for p in (tmp_path / "tok").glob("*.idx"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     pipe = _tokens(plan, seq_len=50, documents=forebay.Documents(cu_seqlens=True)).to_numpy()
     ends = set(np.cumsum([len(d) + 1 for d in docs]).tolist())
@@ -330,7 +337,8 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
         assert lm.shape == (2, 16) and lm.dtype == np.float32
         for slot, w in enumerate(b["window"]):
             t0 = int(w) * 16
-            np.testing.assert_array_equal(lm[slot], mask[t0 + 1 : t0 + 17])  # (the targets' mask)
+            # The targets' mask.
+            np.testing.assert_array_equal(lm[slot], mask[t0 + 1 : t0 + 17])
         if step == 10:
             break
     with pytest.raises(ValueError, match="loss_mask and fim"):
@@ -343,7 +351,8 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
 @pytest.mark.parametrize("batch", [4, 64])
 def test_document_packing_packs_whole_documents(tmp_path: Path, shuffle: Any, batch: int) -> None:
     rng = np.random.default_rng(5)
-    lens = rng.integers(10, 120, size=400).tolist() + [500]  # (one longer than a sample: cut to it)
+    # One longer than a sample: cut to it.
+    lens = rng.integers(10, 120, size=400).tolist() + [500]
     ids = (100 + np.arange(sum(lens)) % 60000).astype(np.uint16)
     half = sum(lens[:200])
     _megatron(tmp_path / "a", ids[:half], lens[:200])
@@ -363,12 +372,14 @@ def test_document_packing_packs_whole_documents(tmp_path: Path, shuffle: Any, ba
     for step, b in pipe.epoch(0):
         t, cu, lm = np.asarray(b["tokens"]), np.asarray(b["cu_seqlens"]), np.asarray(b["loss_mask"])
         for slot in range(len(t)):
-            if b["source_epoch"][slot] != 0:  # (the epoch's last step carries on into the next)
+            # The epoch's last step carries on into the next.
+            if b["source_epoch"][slot] != 0:
                 continue
             row, at, segs = t[slot], 0, _starts(cu, slot, 255)
             k = 0
             while at < 256 and row[at] != 7:
-                d = first_ids[int(row[at])]  # (each segment starts a document)
+                # Each segment starts a document.
+                d = first_ids[int(row[at])]
                 n = min(lens[d], 256 - at)
                 np.testing.assert_array_equal(row[at : at + n], ids[starts[d] : starts[d] + n])
                 assert (
@@ -380,7 +391,8 @@ def test_document_packing_packs_whole_documents(tmp_path: Path, shuffle: Any, ba
                 seen.add(d)
                 at, k = at + n, k + 1
             assert (row[at:] == 7).all() and not lm[slot, at:].any()
-    assert len(seen) == len(lens)  # (every document once in the epoch)
+    # Every document once in the epoch.
+    assert len(seen) == len(lens)
 
 
 def test_packing_needs_a_document_index(tmp_path: Path) -> None:
@@ -408,7 +420,8 @@ def test_int32_ids_on_request(tmp_path: Path) -> None:
 
 def test_loss_mask_without_files_masks_targets_after_eos(tmp_path: Path) -> None:
     ids = _stream(6000, 11).astype(np.uint16)
-    ids[::37] = 0  # end-of-document ids
+    # End-of-document ids.
+    ids[::37] = 0
     np.save(tmp_path / "x.npy", ids)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=2)
@@ -446,15 +459,15 @@ def test_rows_build_the_streams_from_the_named_rows_alone(tmp_path: Path) -> Non
                 # Each window is the selected rows' stream: one crossing from row 0 to row 2 joins
                 # them, and never holds a token of a row left out.
                 np.testing.assert_array_equal(t[slot], stream[int(w) * 4 : int(w) * 4 + 5])
-                if (
-                    rows == [0, 2] and int(w) == 2
-                ):  # (tokens 8..12: 8 9 | 200 201 202, a document boundary)
+                # Tokens 8..12: 8 9 | 200 201 202, a document boundary.
+                if rows == [0, 2] and int(w) == 2:
                     assert _starts(cu, slot, 4) == [0, 2]
             assert set(np.asarray(batch["row"]).tolist()) <= set(rows)
 
 
 def test_partial_epochs_deliver_every_window_once(tmp_path: Path) -> None:
-    ids = np.arange(21)  # 5 windows of 4
+    # 5 windows of 4.
+    ids = np.arange(21)
     ix = _shards(tmp_path, [ids])
     windows = {}
     for last in (forebay.Last.PARTIAL, forebay.Last.DROP, forebay.Last.WRAP):
@@ -491,18 +504,21 @@ def test_partial_epochs_deliver_every_window_once(tmp_path: Path) -> None:
         (1, [1, 1], [0, 1]),
         (1, [1, 1], [2, 3]),
     ]
+    # The step carries on into epoch 1.
     assert windows[forebay.Last.WRAP][2] == (
         0,
         [0, 1],
         [4, 0],
-    )  # (the step carries on into epoch 1)
+    )
 
 
 def test_partial_epochs_on_several_ranks_count_each_target_once(tmp_path: Path) -> None:
     rng = np.random.default_rng(3)
-    ids = rng.integers(0, 50, size=41)  # 5 windows of 8
+    # 5 windows of 8.
+    ids = rng.integers(0, 50, size=41)
     ix = _shards(tmp_path, [ids])
-    logp = rng.standard_normal(50)  # (a toy model: a fixed score per target id)
+    # A toy model: a fixed score per target id.
+    logp = rng.standard_normal(50)
     want = sum(float(logp[ids[w * 8 + 1 : w * 8 + 9]].sum()) for w in range(5))
     total, targets, sizes = 0.0, 0, []
     for rank in (0, 1):
@@ -520,7 +536,8 @@ def test_partial_epochs_on_several_ranks_count_each_target_once(tmp_path: Path) 
             sizes.append((rank, step, len(t)))
             total += float(logp[t[:, 1:]].sum())
             targets += t[:, 1:].size
-    assert sizes == [(0, 0, 2), (0, 1, 1), (1, 0, 2), (1, 1, 0)]  # (rank 1's last batch is empty)
+    # Rank 1's last batch is empty.
+    assert sizes == [(0, 0, 2), (0, 1, 1), (1, 0, 2), (1, 1, 0)]
     assert targets == 5 * 8 and total == pytest.approx(want)
 
 
@@ -576,7 +593,8 @@ def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path:
     for ix in (again, fresh):
         plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE)
         _, b = next(iter(_tokens(plan, 8, loss_mask=True).to_numpy()))
-        assert np.asarray(b["loss_mask"]).all()  # (pretraining text: every target counts)
+        # Pretraining text: every target counts.
+        assert np.asarray(b["loss_mask"]).all()
 
 
 def test_tokenize_widens_ids_for_a_large_eos(tmp_path: Path) -> None:
@@ -615,7 +633,8 @@ def test_packed_chunks_stay_bounded_across_epochs_on_several_ranks(tmp_path: Pat
         lane = _forebay.TokenLane(*args, **kw)
         try:
             held = []
-            for _ in range(256 * 12 // 4):  # 12 epochs of 256 documents, one per sample
+            # 12 epochs of 256 documents, one per sample.
+            for _ in range(256 * 12 // 4):
                 lane.next()
                 held.append(lane.held())
         finally:
@@ -693,7 +712,8 @@ def test_shuffled_documents_cut_windows_from_whole_documents(tmp_path: Path, shu
         ).to_numpy()
 
     first = set(starts.tolist())
-    ends = set((np.append(starts[1:], len(ids))).tolist())  # (one past each document's last id)
+    # One past each document's last id.
+    ends = set((np.append(starts[1:], len(ids))).tolist())
     p = pipe()
     streams = []
     for e in range(3):
@@ -713,7 +733,8 @@ def test_shuffled_documents_cut_windows_from_whole_documents(tmp_path: Path, shu
             assert y == x + 1 and int(y) not in first or (int(x) + 1 in ends and int(y) in first)
         streams.append(stream)
     assert not np.array_equal(streams[0], streams[1]) and not np.array_equal(streams[1], streams[2])
-    if shuffle is forebay.Shuffle.NONE:  # (the windows in order: the documents are what moved)
+    # The windows in order: the documents are what moved.
+    if shuffle is forebay.Shuffle.NONE:
         assert not np.array_equal(streams[0], ids[: len(streams[0])])
     # A sample made on its own, and a resumed run, are what training gets.
     full, at = [], {}
@@ -746,7 +767,8 @@ def test_shuffled_documents_with_a_mixture_rows_and_ranks(tmp_path: Path) -> Non
         str(tmp_path / "**/*.bin"),
         fields_from_path=forebay.index.Template("{corpus}/**"),
     )
-    rows = [r for r in range(4) if r != 1]  # (a file of one source left out)
+    # A file of one source left out.
+    rows = [r for r in range(4) if r != 1]
     mix = forebay.Mixture("corpus", proportion={"code": 0.25})
 
     def batches(world: int, rank: int, last: forebay.Last) -> list[np.ndarray]:
@@ -792,9 +814,8 @@ def test_document_order_rules(tmp_path: Path) -> None:
     for step, _ in pipe.steps():
         if step == 2:
             break
-    with pytest.raises(
-        ValueError, match="tokens"
-    ):  # (another document order is another sequence of samples)
+    # Another document order is another sequence of samples.
+    with pytest.raises(ValueError, match="tokens"):
         _tokens(plan, 16).to_numpy().load_state_dict(pipe.state_dict())
 
 
@@ -982,7 +1003,8 @@ def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(
         )
         assert budget.tokens >= asked and budget.shortfall == 0
         fewer = _delivered(pipe, budget.steps - 1, 1)
-        assert int(fewer[0]) * 4 < asked, (asked, budget.steps)  # (one step fewer falls short)
+        # One step fewer falls short.
+        assert int(fewer[0]) * 4 < asked, (asked, budget.steps)
         if asked == 24:
             assert (budget.steps, budget.sources[0].samples) == want
     # One epoch of DROP or PARTIAL cannot hold 24 tokens (WRAP borrows from the next epoch): the

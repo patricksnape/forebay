@@ -149,10 +149,10 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
     if isinstance(v, str):
         for e in enums:
             if any(x.value == v or x.name.lower() == v.lower() for x in e):
-                e.of(v, where)  # (raises: the hint names the member)
-    shown = {
-        t: ", ".join(repr(x) for x in t) for t in enums
-    }  # (an enum by its members, other types by name)
+                # Raises: the hint names the member.
+                e.of(v, where)
+    # An enum by its members, other types by name.
+    shown = {t: ", ".join(repr(x) for x in t) for t in enums}
     names = ", ".join(shown.get(t, public_name(t)) for t in types if t is not type(None))
     pre = "strings are not accepted, " if isinstance(v, str) else ""
     raise TypeError(
@@ -417,7 +417,8 @@ def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
     if isinstance(v, bool):
         raise TypeError(f"{where}: pass forebay.Shuffle.GLOBAL or forebay.Shuffle.NONE, not {v!r}")
     v = check_option(v, SHUFFLES, where)
-    assert isinstance(v, (Shuffle, Runs, Blocks))  # (check_option raised otherwise)
+    # check_option raised otherwise.
+    assert isinstance(v, (Shuffle, Runs, Blocks))
     return v
 
 
@@ -759,7 +760,7 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
 
     from forebay.arrays import dtype_name
 
-    if isinstance(d, type) and issubclass(d, np.generic):  # (NumPy scalar types: np.float32)
+    if isinstance(d, type) and issubclass(d, np.generic):
         d = np.dtype(d)
     try:
         return DType(dtype_name(d))

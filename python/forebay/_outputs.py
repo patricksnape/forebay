@@ -116,9 +116,8 @@ def sample_of(outputs: Mapping[str, Output], batch: Mapping[str, Any], slot: int
             span = o.span
             assert span is not None
             a, b = slot * span, (slot + 1) * span
-            item[k] = (
-                v[(v >= a) & (v <= b)] - a
-            )  # (each sample starts a segment: a and b are offsets)
+            # Each sample starts a segment: a and b are offsets.
+            item[k] = v[(v >= a) & (v <= b)] - a
         elif o.slicing is Slicing.RAGGED:
             assert o.offsets is not None
             off = _host(batch[o.offsets])
@@ -165,7 +164,8 @@ def validate(outputs: Mapping[str, Output], batch: Mapping[str, Any]) -> list[st
         elif o.slicing is Slicing.OFFSETS:
             cu = _host(v).astype(np.int64)
             assert o.span is not None
-            if n == 0:  # (an empty batch: a rank with no sample in a partial epoch's last step)
+            # A rank with no sample in a partial epoch's last step.
+            if n == 0:
                 if cu.any():
                     bad.append(f"{k}: offsets in an empty batch")
             elif len(cu) < 2 or cu[0] != 0 or cu[-1] != n * o.span or (np.diff(cu) <= 0).any():

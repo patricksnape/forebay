@@ -290,7 +290,6 @@ def _chat_tokenizer(source: object) -> Any:
     if hasattr(source, "apply_chat_template"):
         return source
     try:
-        # (an optional dependency, untyped where it is not installed)
         transformers: Any = importlib.import_module("transformers")
     except ImportError as e:
         raise ValueError(
@@ -299,7 +298,7 @@ def _chat_tokenizer(source: object) -> Any:
         ) from e
     if isinstance(source, (str, os.PathLike)):
         return transformers.AutoTokenizer.from_pretrained(os.fspath(source))
-    if hasattr(source, "to_str"):  # (a tokenizers.Tokenizer)
+    if hasattr(source, "to_str"):
         return transformers.PreTrainedTokenizerFast(tokenizer_object=source)
     raise TypeError(
         f"forebay.index.tokenize: a tokenizer, a tokenizer.json path or a hub id, got {source!r}"

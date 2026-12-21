@@ -88,9 +88,8 @@ def test_a_nullable_integer_column_stays_exact(tmp_path):
     sch = pa.schema([lance.blob_field("image"), pa.field("id_", pa.int64())])
     t = pa.table([lance.blob_array([b"x"] * 9), pa.array(ids, pa.int64())], schema=sch)
     uri = str(tmp_path / "ids.lance")
-    lance.write_dataset(
-        t, uri, data_storage_version="2.2", max_rows_per_file=4
-    )  # (nulls in every fragment)
+    # Nulls in every fragment.
+    lance.write_dataset(t, uri, data_storage_version="2.2", max_rows_per_file=4)
     forebay.lance.index(uri)
     stored = forebay.attributes(forebay.Dataset(uri)).stored["id_"]
     assert stored.dtype == np.int64 and stored.tolist() == ids

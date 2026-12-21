@@ -182,7 +182,8 @@ def test_a_cache_in_ram_serves_later_epochs(remote, tmp_path):
     cached, fetched = _epochs(uri, ram, lane="tensor")
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
     assert fetched[1] == fetched[2] == 0.0
-    assert not any(f.is_file() for f in tmp_path.rglob("*"))  # (nothing on disk)
+    # Nothing on disk.
+    assert not any(f.is_file() for f in tmp_path.rglob("*"))
 
 
 @pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="GPU test")
@@ -347,7 +348,8 @@ def test_resources_model_the_cache(remote, tmp_path):
     rep = pipe(forebay.Tuning(io=forebay.tuning.IO(cache_dir=str(tmp_path)))).resources()
     assert rep.remote and rep.epoch_bytes == 120 * 256
     assert rep.cache is not None and rep.cache.suggested and rep.cache.share == 1.0
-    assert rep.cache.store is forebay.CacheStore.DISK  # (a tensor lane on the CPU: files)
+    # A tensor lane on the CPU: files.
+    assert rep.cache.store is forebay.CacheStore.DISK
     assert "cache_mb=" in rep.text()
     half = rep.epoch_bytes / 2 / 2**20
     rep = pipe(

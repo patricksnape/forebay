@@ -31,9 +31,10 @@ def test_index_files_records_image_sizes(tmp_path):
     )
     ds = forebay.Dataset(str(tmp_path / "ds"))
     attrs = forebay.attributes(ds)
+    # Any OS.
     keys = [
         pathlib.Path(os.path.relpath(k, tmp_path / "img")).as_posix() for k in forebay.row_keys(ds)
-    ]  # (any OS)
+    ]
     assert [(int(w), int(h)) for w, h in zip(attrs["width"], attrs["height"])] == [
         sizes[k] for k in keys
     ]
@@ -82,7 +83,8 @@ def test_unreadable_header_warns_and_names_the_file(tmp_path):
             str(tmp_path / "img" / "**" / "*.jpg"),
             fields_from_path=forebay.index.PARENT,
         )
-    assert rec[0].filename == __file__  # points at the caller, not forebay's internals
+    # Points at the caller, not forebay's internals.
+    assert rec[0].filename == __file__
     attrs = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
     assert "width" not in attrs
 

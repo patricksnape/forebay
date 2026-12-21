@@ -29,7 +29,8 @@ GRID = forebay.Grid("t2m", size=(8, 10, 12), stride=(4, 5, 6))
 def _values() -> np.ndarray:
     rng = np.random.default_rng(0)
     v = rng.standard_normal(SHAPE).astype(np.float32)
-    v[:8, :16, 16:] = 0  # (one whole chunk at the fill value: zarr does not store it)
+    # One whole chunk at the fill value: zarr does not store it.
+    v[:8, :16, 16:] = 0
     return v
 
 
@@ -119,10 +120,10 @@ def test_overlapping_windows_share_reads_and_the_pool_reuses_chunks(tmp_path: Pa
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     off = _counters(_pipe(ix.dataset), 40)
     on = _counters(_pipe(ix.dataset, pool_mb=64), 40)
-    assert min(off["windows"], on["windows"]) >= 40 * 8  # (and the steps read ahead)
-    assert (
-        off["window_chunks"] > off["step_chunks"]
-    )  # (overlapping windows share chunks within a step)
+    # And the steps read ahead.
+    assert min(off["windows"], on["windows"]) >= 40 * 8
+    # Overlapping windows share chunks within a step.
+    assert off["window_chunks"] > off["step_chunks"]
     assert off["step_chunks"] == off["chunk_reads"] + off["chunks_missing"]
     assert (
         on["pool_hits"] > 0
@@ -187,7 +188,8 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
         failures += int(b["failures"])
         for i in range(len(b["row"])):
             t, la, lo = int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])
-            assert (t, la, lo) != (8, 0, 0)  # (the window on the corrupt chunk is never delivered)
+            # The window on the corrupt chunk is never delivered.
+            assert (t, la, lo) != (8, 0, 0)
             want = _values()[t : t + 8, la : la + 16, lo : lo + 16]
             np.testing.assert_array_equal(b["t2m"][i], want)
     assert failures == 1
@@ -223,9 +225,8 @@ def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -
             lost += 1
             assert int(b["failures"]) == 1 and not np.asarray(b["t2m"]).any()
     assert lost == 1
-    assert all(
-        "valid" not in b for _, b in itertools.islice(pipe.to_numpy().epoch(0), 2)
-    )  # (before the lost step)
+    # Before the lost step.
+    assert all("valid" not in b for _, b in itertools.islice(pipe.to_numpy().epoch(0), 2))
 
 
 @pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
@@ -238,7 +239,8 @@ def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
-    chunk.write_bytes(b"\0" * chunk.stat().st_size)  # (its windows are replaced whole)
+    # Its windows are replaced whole.
+    chunk.write_bytes(b"\0" * chunk.stat().st_size)
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=GRID)
     cpu = list(forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy().epoch(0))
     tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb))

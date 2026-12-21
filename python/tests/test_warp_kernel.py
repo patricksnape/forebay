@@ -42,7 +42,8 @@ def test_geometric_exec_equals_reference(ops, layout):
     g = torch.Generator(device="cuda").manual_seed(0)
     B, H, W = 5, 240, 320
     img = torch.randint(0, 256, (B, 3, H, W), device="cuda", dtype=torch.uint8, generator=g)
-    flow = torch.randn((B, H, W, 3), device="cuda", generator=g) * 10  # (u, v, valid-like channel)
+    # u, v and a validity-like channel.
+    flow = torch.randn((B, H, W, 3), device="cuda", generator=g) * 10
     mask = torch.randint(0, 5, (B, H, W), device="cuda", dtype=torch.int64, generator=g)
     valid = torch.rand((B, H, W), device="cuda", generator=g) > 0.5
     depth = torch.rand((B, 1, H, W), device="cuda", generator=g).half()
@@ -89,7 +90,8 @@ def test_geometric_exec_equals_reference(ops, layout):
         if c == "img":
             assert d.max() <= 1 and d.mean() < 1e-3, (c, d.max().item(), d.mean().item())
         elif c in ("mask", "valid"):
-            assert (d > 0).float().mean() < 1e-4, c  # (nearest: a tie can round either way)
+            # Nearest: a tie can round either way.
+            assert (d > 0).float().mean() < 1e-4, c
         else:
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
 
@@ -106,7 +108,8 @@ def test_rust_mixup_equals_reference(mode, dtype, clip):
     shape = (8, 4, 3, 64, 80) if clip else (8, 3, 64, 80)
     x = torch.rand(shape, device="cuda", generator=g).to(dtype)
     labels = np.arange(8) % 5
-    for seed in range(6):  # (draws cover mixup, cutmix and no-op samples)
+    # Draws cover mixup, cutmix and no-op samples.
+    for seed in range(6):
         mx = Mixup(mode=mode, num_classes=5, switch_prob=0.5)
         a, ta = apply_reference(x, labels, mx, np.arange(8) + 100 * seed)
         b, tb = apply(x, labels, mx, np.arange(8) + 100 * seed)
@@ -140,8 +143,10 @@ def test_rust_randaugment_lut_ops_equal_reference(name):
     g = torch.Generator(device="cuda").manual_seed(3)
     n = 24
     x = torch.randint(0, 256, (n, 3, 40, 52), device="cuda", dtype=torch.uint8, generator=g)
-    x[8:12] = x[8:12, :, :1, :1]  # flat
-    x[12:16] = x[12:16] // 64 * 64  # four values per channel
+    # Flat.
+    x[8:12] = x[8:12, :, :1, :1]
+    # Four values per channel.
+    x[12:16] = x[12:16] // 64 * 64
     ra = RandAugment(ops=(name,), n=1, m=10.0, mstd=float("inf"), p=1.0)
     pos = np.arange(n) * 11 + 7
     want = apply_reference(x, ra, pos).int()
@@ -209,7 +214,8 @@ def test_rust_executor_strided_and_clip_inputs():
     ops = _EXEC_OPS[0]
     g = torch.Generator(device="cuda").manual_seed(5)
     x = torch.randint(0, 256, (4, 2, 240, 320, 3), device="cuda", dtype=torch.uint8, generator=g)
-    clip = x.permute(0, 1, 4, 2, 3)  # [B, T, 3, H, W], strided
+    # [B, T, 3, H, W], strided.
+    clip = x.permute(0, 1, 4, 2, 3)
     flat = clip.reshape(8, 3, 240, 320).contiguous()
     pos = np.arange(4) * 5
     want = A.fused(flat, ops, pos, 2)
@@ -254,6 +260,5 @@ def test_rust_randaugment_equals_reference(frames):
         a = A.reference(x, ops, pos, frames)
         b = A.fused(x, ops, pos, frames)
         d = (a - b).abs()
-        assert (d > 1 / 255 / 0.224 + 1e-4).float().mean().item() < 1e-4, (
-            seed
-        )  # (one level, Normalize's std)
+        # One level, Normalize's std.
+        assert (d > 1 / 255 / 0.224 + 1e-4).float().mean().item() < 1e-4, seed

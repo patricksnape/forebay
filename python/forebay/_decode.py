@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from forebay._outputs import Output
     from forebay.kinds import Kind
 
-#: A decoder option's value.
 OptionValue: TypeAlias = bool | int | float | str | Sequence[int]
 
 
@@ -237,13 +236,13 @@ def decode_lane(
     def array(col: _forebay.Column | _forebay.GpuTensor, shape: Sequence[int]) -> Any:
         if isinstance(col, _forebay.Column):
             return lib.device(np.frombuffer(col, np.dtype(col.dtype)).reshape(shape))
-        return lib.wrap(col)  # (a GPU lane's output, uploaded on its stream)
+        return lib.wrap(col)
 
     def batch_of(got: Any) -> tuple[int, Any]:
         step, rows, positions, epochs, draws, failures, outs, valid, zeroed = got
         b: dict[str, Any] = {}
         for key, col, shape, offsets, nulls in outs:
-            if raw:  # (each sample's bytes, from the values and their offsets)
+            if raw:
                 values = memoryview(col).cast("B")
                 ends = np.frombuffer(offsets[0], np.int64).tolist()
                 b[key] = [values[ends[i] : ends[i + 1]].tobytes() for i in range(len(rows))]

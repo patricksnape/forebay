@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 import numpy as np
 import numpy.typing as npt
 
-from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
+from forebay._forebay import DrawOp as _D
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay.arrays import pinned_copy
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from forebay._forebay import _DrawValue
 
 #: The draws / maps of `params`: name -> numpy array, int or bool.
-Params = dict[str, Any]  # (values mix arrays, ints and bools: one table per batch)
+Params = dict[str, Any]
 
 
 def to_device(
@@ -417,7 +417,7 @@ def params_reference(
         ValueError: The crop is larger than the scaled input.
     """
     n = len(draw_keys)
-    u: Callable[[_D, int], F64] = lambda op, k: uniform(draw_keys, int(op), k)  # noqa: E731 (op: a DrawOp)
+    u: Callable[[_D, int], F64] = lambda op, k: uniform(draw_keys, int(op), k)  # noqa: E731
     sx = np.ones(n)
     sy = np.ones(n)
     fx = np.ones(n)
@@ -446,7 +446,8 @@ def params_reference(
     sh, sw = np.round(H * sy), np.round(W * sx)
     if (sh < ch).any() or (sw < cw).any():
         raise ValueError(f"crop {(ch, cw)} larger than the (scaled) input {(H, W)}")
-    y0 = np.floor(u(_D.Crop, 0) * (sh - ch)).astype(np.int64)  # RAFT: randint(0, scaled - crop)
+    # RAFT: randint(0, scaled - crop).
+    y0 = np.floor(u(_D.Crop, 0) * (sh - ch)).astype(np.int64)
     x0 = np.floor(u(_D.Crop, 1) * (sw - cw)).astype(np.int64)
     # Crop map: source x = (W / sw) * (x0 + o) (flipped: sw - x0 - o), per axis.
     crop = np.zeros((n, 3, 3))
@@ -584,7 +585,7 @@ def _nchw(
     x: torch.Tensor, role: Role
 ) -> tuple[torch.Tensor, Callable[[torch.Tensor], torch.Tensor]]:
     """(tensor as [B, C, H, W], restore function)."""
-    if x.ndim == 3:  # [B, H, W]
+    if x.ndim == 3:
         return x[:, None], lambda y: y[:, 0]
     if role is Role.VECTOR_FIELD:
         if x.shape[-1] in (2, 3):
@@ -600,9 +601,9 @@ def _nchw(
 def _spatial(x: Array, role: Role) -> tuple[int, int]:
     """The (H, W) of a dense target (any array: read from its shape, as `_nchw` lays it out)."""
     s = tuple(int(d) for d in x.shape)
-    if len(s) == 5:  # video [B, T, C, H, W]
+    if len(s) == 5:
         return s[3], s[4]
-    if len(s) == 3:  # [B, H, W]
+    if len(s) == 3:
         return s[1], s[2]
     if role is Role.VECTOR_FIELD:
         return (s[1], s[2]) if s[-1] in (2, 3) else (s[2], s[3])
@@ -776,9 +777,8 @@ def apply_reference(
         ValueError: There is no dense target and no `size`, the dense targets have different sizes,
             or a role is not supported.
     """
-    targets = _targets_of(
-        targets
-    )  # (the arguments first: a bad role is reported whether or not torch is installed)
+    # Check the arguments first, so a bad role is reported without torch.
+    targets = _targets_of(targets)
     import torch
     import torch.nn.functional as F
 
@@ -806,7 +806,8 @@ def apply_reference(
             out[c] = g[c].reshape(B, T, *g[c].shape[1:])
             continue
         if role in _DENSE:
-            assert grid is not None and inside is not None  # (a dense target is in `spatial`)
+            # A dense target is in `spatial`.
+            assert grid is not None and inside is not None
             t, back = _nchw(x, role)
             if role is Role.MASK:
                 y = _nearest(t, pr)
@@ -834,7 +835,8 @@ def apply_reference(
                 y = y.to(t.dtype)
             out[c] = back(y)
         elif role in (Role.POINTS, Role.POINTS_INDEX, Role.BOXES):
-            f = to_device(pr["fwd"], x.device, torch.float32)  # output <- source
+            # fwd maps output <- source.
+            f = to_device(pr["fwd"], x.device, torch.float32)
 
             def m(px: torch.Tensor, py: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
                 ex = (None,) * (px.ndim - 1)
@@ -843,14 +845,14 @@ def apply_reference(
 
             p = x.float().clone()
             if role in (Role.POINTS, Role.POINTS_INDEX):
-                h = (
-                    0.5 if role is Role.POINTS_INDEX else 0.0
-                )  # (pixel-index coordinates: centres at integers)
+                # Pixel-index coordinates: centres at integers.
+                h = 0.5 if role is Role.POINTS_INDEX else 0.0
                 p[..., 0], p[..., 1] = m(p[..., 0] + h, p[..., 1] + h)
                 p[..., 0] -= h
                 p[..., 1] -= h
                 pairs = [q for o in ops if isinstance(o, HFlip) for q in o.pairs]
-                if pairs and bool((pr["fx"] < 0).any()):  # (host draws: no device sync)
+                # Host draws: no device sync.
+                if pairs and bool((pr["fx"] < 0).any()):
                     flipped = to_device(pr["fx"] < 0, x.device)
                     pn = np.arange(p.shape[-2])
                     for i, j in pairs:
@@ -858,7 +860,8 @@ def apply_reference(
                     perm = to_device(pn, x.device)
                     fl = flipped.view((-1,) + (1,) * (p.ndim - 1))
                     p = torch.where(fl, p[..., perm, :], p)
-            else:  # the box's four corners, then their enclosing box
+            else:
+                # A box's four corners, then their enclosing box.
                 xs = [
                     m(p[..., 0], p[..., 1]),
                     m(p[..., 2], p[..., 1]),
@@ -1097,9 +1100,8 @@ class FollowCrops:
         from forebay.host import stage_pool
 
         prefix = self.crop_key[: -len("crop")]
-        crop = np.asarray(batch[self.crop_key], np.float32).reshape(
-            -1, 4
-        )  # (the lane's own array: read in place)
+        # The lane's own array, read in place.
+        crop = np.asarray(batch[self.crop_key], np.float32).reshape(-1, 4)
         if np.isnan(crop).any():
             raise ValueError(
                 f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops "
@@ -1107,11 +1109,12 @@ class FollowCrops:
                 "forebay.index.files, which records them"
             )
         flip_v = batch.get(prefix + "flip")
+        # bool viewed as bytes: no copy.
         flip = (
             np.zeros(len(crop), np.uint8)
             if flip_v is None
             else np.asarray(flip_v).reshape(-1).view(np.uint8)
-        )  # (bool as bytes: no copy)
+        )
         for m in self.masks:
             k = meta_of(m, ImageKey.CROP)
             if k in batch and not np.array_equal(

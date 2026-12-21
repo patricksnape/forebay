@@ -39,9 +39,8 @@ def _pipe(ds, **plan):
 
 
 def test_positions_are_where_the_plan_delivers_the_row(ds):
-    weights = forebay.Weight(
-        "w"
-    )  # (rows 0, 4, ...: weight 0, never read; the others 1 to 3 copies)
+    # Rows 0, 4, ...: weight 0, never read; the others 1 to 3 copies.
+    weights = forebay.Weight("w")
     for plan in (
         {},
         {"shuffle": forebay.Runs(4)},
@@ -63,7 +62,8 @@ def test_positions_are_where_the_plan_delivers_the_row(ds):
 def test_the_sample_and_batch_are_the_run_s(ds):
     pipe = _pipe(ds)
     ps = pipe.positions_of(17, epochs=range(3))
-    assert len(ps) == 3  # (each row once per epoch)
+    # Each row once per epoch.
+    assert len(ps) == 3
     run = {}
     for step, b in pipe.steps(start_step=0):
         run[step] = {k: np.asarray(b[k]).copy() for k in ("row", "position", "image")}
@@ -73,9 +73,8 @@ def test_the_sample_and_batch_are_the_run_s(ds):
         step = p // 8
         b = pipe.batch_at(step)
         assert np.array_equal(np.asarray(b["row"]), run[step]["row"])
-        assert np.array_equal(
-            np.asarray(b["image"]), run[step]["image"]
-        )  # (the same crops and flips)
+        # The same crops and flips.
+        assert np.array_equal(np.asarray(b["image"]), run[step]["image"])
         item = pipe.item_at(p)
         assert item["row"] == 17 and item["position"] == p and item["step"] == step
         slot = int(np.flatnonzero(run[step]["position"] == p)[0])
@@ -108,14 +107,16 @@ def _uses(pipe, row, epochs):
 
 def test_draws_per_epoch_make_a_row_s_repeats_exact(ds):
     pipe = _pipe(ds, weights=forebay.Weight("w"), draws=forebay.Draws.PER_EPOCH)
-    uses = _uses(pipe, 3, epochs=2)  # (row 3: weight 3, three uses an epoch)
+    # Row 3: weight 3, three uses an epoch.
+    uses = _uses(pipe, 3, epochs=2)
     for e, us in uses.items():
         assert len(us) >= 2
-        assert all(np.array_equal(us[0][0], u[0]) and us[0][1] == u[1] for u in us), (
-            e
-        )  # (exact repeats)
-    assert not np.array_equal(uses[0][0][0], uses[1][0][0])  # (a new epoch draws anew)
-    other = _uses(pipe, 7, epochs=1)[0][0][0]  # (row 7: another image, other draws)
+        # Exact repeats.
+        assert all(np.array_equal(us[0][0], u[0]) and us[0][1] == u[1] for u in us), e
+    # A new epoch draws anew.
+    assert not np.array_equal(uses[0][0][0], uses[1][0][0])
+    # Row 7: another image, other draws.
+    other = _uses(pipe, 7, epochs=1)[0][0][0]
     assert other.shape == uses[0][0][0].shape and not np.array_equal(other, uses[0][0][0])
 
 
@@ -130,11 +131,14 @@ def test_draws_per_use_is_the_default_and_keys_on_the_use(ds):
     pipe = _pipe(ds, weights=forebay.Weight("w"))
     step, b = next(iter(pipe))
     draws = np.asarray(b["draw"])
-    assert draws.dtype == np.int64 and len(set(draws.tolist())) == len(draws)  # (one key per use)
-    for i in range(3):  # (the plan's view of a use gives the key the run delivers)
+    # One key per use.
+    assert draws.dtype == np.int64 and len(set(draws.tolist())) == len(draws)
+    # The plan's view of a use gives the key the run delivers.
+    for i in range(3):
         assert int(pipe.item_at(int(b["position"][i]))["draw"]) == int(draws[i])
     us = _uses(pipe, 3, epochs=1)[0]
-    assert len(us) >= 2 and not np.array_equal(us[0][0], us[1][0])  # (repeats augmented afresh)
+    # Repeats augmented afresh.
+    assert len(us) >= 2 and not np.array_equal(us[0][0], us[1][0])
 
 
 def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
@@ -176,10 +180,12 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
             if step == 1:
                 break
         assert live[0] == [1, 2, 3, 4] and live[1] == [5, 6, 1, 2]
-        assert np.asarray(pipe.batch_at(1)["row"]).tolist() == [4, 5, 6, 1]  # (the plan's step 1)
+        # The plan's step 1.
+        assert np.asarray(pipe.batch_at(1)["row"]).tolist() == [4, 5, 6, 1]
         assert np.asarray(pipe.batch_at(1, start_position=cursors[1])["row"]).tolist() == live[1]
         with pytest.raises(ValueError, match="does not hold it"):
-            pipe.item_at(0)  # (row 0 is never delivered: replaced)
+            # Row 0 is never delivered: replaced.
+            pipe.item_at(0)
         # From the saved state, every sample of step 1 comes back with its step and its pixels.
         for slot, p in enumerate(positions[1]):
             item = pipe.item_at(p, start_step=1, start_position=cursors[1])
@@ -228,7 +234,8 @@ def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs
         batches = list(pipe.epoch(e))
         assert len(batches) == plan.steps(e)
         rows = np.concatenate([np.asarray(b["row"]) for _, b in batches])
-        assert sorted(rows.tolist()) == list(range(12)), e  # (every clip once)
+        # Every clip once.
+        assert sorted(rows.tolist()) == list(range(12)), e
         assert all((np.asarray(b["epoch"]) == e).all() for _, b in batches)
         for _, b in batches[:3]:
             for p in np.asarray(b["position"])[:2]:
@@ -289,7 +296,8 @@ def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
         for s, b in batches:
             assert sm["row"][sm["step"] == s].tolist() == np.asarray(b["row"]).tolist()
     assert steps[0] == steps[1]
-    assert sorted(rows) == list(range(12))  # (every clip exactly once across the ranks)
+    # Every clip exactly once across the ranks.
+    assert sorted(rows) == list(range(12))
 
 
 def test_a_steps_start_is_its_own(tmp_path):
@@ -310,12 +318,14 @@ def test_a_steps_start_is_its_own(tmp_path):
     )
     pipe = forebay.Pipeline(plan, forebay.Image()).to_numpy()
     it = pipe.steps(start_step=3)
-    it.close()  # (closed before its first batch)
+    # Closed before its first batch.
+    it.close()
     it = iter(pipe)
     assert next(it)[0] == 0
     it.close()
     it = pipe.steps(start_step=2)
-    assert next(it)[0] == 2 and pipe.state_dict()["step"] == 3  # (its progress is the pipeline's)
+    # Its progress is the pipeline's.
+    assert next(it)[0] == 2 and pipe.state_dict()["step"] == 3
     it.close()
     with pytest.raises(TypeError, match="range"):
         pipe.positions_of(0, epochs=2)

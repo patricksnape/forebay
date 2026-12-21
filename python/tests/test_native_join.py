@@ -111,7 +111,8 @@ def test_every_slot_is_one_example_and_each_failure_counts_once(rows: str, devic
     got = _run(pipe)
     assert sum(f for _, _, f in got) == _bad_uses(pipe, 2)
     assert [s for s, _, _ in got] == list(range(len(got))) == list(range(2 * pipe.plan.steps(0)))
-    for s, b, _ in got:  # (a replacement comes from its own step)
+    # A replacement comes from its own step.
+    for s, b, _ in got:
         assert all(p // 6 == s for p in b["position"].tolist()), (s, b["position"])
 
 
@@ -120,7 +121,8 @@ def test_a_held_batch_keeps_its_contents_while_later_batches_arrive(rows: str, d
     forebay._forebay.inject_failures(io_rows=list(BAD_IMAGE))
     try:
         it = _pipe(rows, device).steps()
-        held = [next(it)[1] for _ in range(2)]  # (the batches themselves, still the lanes' buffers)
+        # The batches themselves, still the lanes' buffers.
+        held = [next(it)[1] for _ in range(2)]
         snap = [_copy(b) for b in held]
         for _ in range(12):
             _check(next(it)[1])
@@ -142,7 +144,8 @@ def test_a_checkpoint_replays_the_same_batches(rows: str, device: str) -> None:
         for _ in range(4):
             next(it)
         state = pipe.state_dict()
-        it.close()  # (cancelled with work in flight)
+        # Cancelled with work in flight.
+        it.close()
         again = _pipe(rows, device)
         again.load_state_dict(state)
         it2 = again.steps()
@@ -201,7 +204,8 @@ def test_a_closed_lane_frees_its_engine_and_refuses_calls(rows: str) -> None:
     assert join.next()[0] == 0
     for lane, kind in ((ilane, "image"), (tlane, "tensor")):
         lane.close()
-        lane.close()  # (a second close does nothing)
+        # A second close does nothing.
+        lane.close()
         with pytest.raises(RuntimeError, match=f"the {kind} engine is closed"):
             lane.next()
         with pytest.raises(RuntimeError, match=f"the {kind} engine is closed"):

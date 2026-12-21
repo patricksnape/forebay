@@ -28,14 +28,11 @@ from forebay.kernel import Compiled
 if TYPE_CHECKING:
     from forebay.kernel import Kernel
 
-#: kernel (variant) name -> (module, function, Triton signature, constexprs, num_warps), built from
-#: the kernels' forebay.Kernel declarations (forebay.kernels.signatures for the Rust-launched ones,
-#: the stage modules for the declared stages): no hand-written signatures.
+#: kernel name -> (module, function, signature, constexprs, num_warps), from the declarations.
 KERNELS: dict[str, tuple[str, str, dict[str, str], dict[str, object], int]] = {}
 
 
-#: The prebuilt PTX target: the oldest GPU generation forebay supports (Turing); the driver compiles
-#: it for newer GPUs.
+#: The prebuilt PTX target (Turing, the oldest supported); the driver JITs it for newer GPUs.
 BASELINE_ARCH = 75
 
 
@@ -58,7 +55,8 @@ def _declared() -> dict[str, tuple[Kernel, dict[str, str]]]:
 
 DECLARED = _declared()
 for _name, (_k, _d) in DECLARED.items():
-    assert isinstance(_k.fn, str)  # (built-ins are declared as "module:name")
+    # Built-ins are declared as "module:name".
+    assert isinstance(_k.fn, str)
     _mod, _fn = _k.fn.split(":")
     KERNELS[_name] = (_mod, _fn, _k.signature(_d), dict(_k.constexprs), _k.num_warps)
 
@@ -135,7 +133,8 @@ def _store(d: str, key: str, meta: Mapping[str, object], cubin: bytes | None, pt
         pathlib.Path(base + ".cubin.tmp").write_bytes(cubin)
     pathlib.Path(base + ".ptx.tmp").write_text(ptx)
     pathlib.Path(base + ".json.tmp").write_text(json.dumps(meta))
-    for ext in exts:  # (the json last: it marks the entry complete)
+    # The json goes last: it marks the entry complete.
+    for ext in exts:
         os.replace(base + ext + ".tmp", base + ext)
 
 
@@ -181,7 +180,7 @@ def compile_fn(
             if hit is not None and hit["cubin"] is not None:
                 return dict(hit, source="cached")
         if not (compiling() and _triton_available()):
-            for a in range(arch, OLDEST_ARCH - 1, -1):  # (PTX of any older architecture)
+            for a in range(arch, OLDEST_ARCH - 1, -1):
                 hit = _load(kernel_key(fn_name, sig, consts, warps, a, sha))
                 if hit is not None and hit["ptx"]:
                     if (label, arch) not in _PTX_WARNED:
@@ -204,7 +203,8 @@ def compile_fn(
                     "(or ptx=True for one portable bundle) and pass DIR to "
                     "forebay.kernels.cache(DIR, compile=False)."
                 )
-    else:  # (bundling: a kernel already in a cache is copied, not recompiled)
+    else:
+        # Bundling: copy cached kernels, don't recompile.
         key = kernel_key(fn_name, sig, consts, warps, arch, sha)
         hit = _load(key)
         if hit is not None and (hit["cubin"] is not None or ptx_only):

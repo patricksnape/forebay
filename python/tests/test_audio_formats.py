@@ -115,9 +115,8 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
             if pkt.dts is None:
                 continue
             if pkt.stream.type == "audio":
-                if (
-                    k % 3 == 1
-                ):  # (one sample early: the neighbours become 1023 and 1025 samples long)
+                # One sample early: the neighbours become 1023 and 1025 samples long.
+                if k % 3 == 1:
                     pkt.pts -= 1
                     pkt.dts -= 1
                 k += 1
@@ -142,7 +141,8 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
         capture_output=True,
         text=True,
     ).stdout.split()
-    assert {"1023", "1025"} <= set(durs)  # (the jitter is in the file)
+    # The jitter is in the file.
+    assert {"1023", "1025"} <= set(durs)
     with av.open(dst) as c:
         ref = np.concatenate([f.to_ndarray() for f in c.decode(audio=0)], axis=1).mean(axis=0)
     fb.index.table(

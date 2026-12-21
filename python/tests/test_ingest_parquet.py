@@ -41,7 +41,8 @@ def test_hf_parquet_roundtrip(tmp_path):
     ingest(out, str(tmp_path / "train-*.parquet"), ["image"])
     rows, objs, meta = _read_manifest(out)
     assert meta["rows"] == 6 and set(meta["scalar_columns"]) >= {"id", "caption", "label"}
-    assert meta["blob_columns"] == ["image"]  # the bytes where the manifest says they are
+    # The bytes where the manifest says they are.
+    assert meta["blob_columns"] == ["image"]
     objs = _objects_at(objs, meta["dataset_uri"], out)
     got = [
         _table.get_range(

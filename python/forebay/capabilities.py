@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from forebay.options import Decompress, Jpeg, VideoDecode
 
-#: The oldest GPU generation the built-in kernels support: compute capability 7.5 (Turing).
+#: Oldest supported compute capability: 7.5 (Turing).
 MIN_COMPUTE_CAPABILITY = (7, 5)
 
 
@@ -190,9 +190,7 @@ def capabilities() -> Capabilities:
     )
 
 
-#: NVDEC engines per GPU model (NVIDIA's Video Codec SDK support matrix), matched as substrings of
-#: the device name, most specific first. The driver does not report the count; models not listed
-#: count as one engine.
+#: NVDEC engines by GPU name substring, most specific first; unlisted models have one.
 NVDEC_ENGINES: tuple[tuple[str, int], ...] = (
     ("H200", 7),
     ("H100", 7),
@@ -219,7 +217,8 @@ def device_nvdec_engines(device: int) -> int:
         return 1
     try:
         return nvdec_engines(_forebay.cuda_probe(device)["name"])
-    except Exception:  # noqa: BLE001 (a device that cannot be probed decodes with the defaults)
+    except Exception:  # noqa: BLE001
+        # A device that cannot be probed decodes with the defaults.
         return 1
 
 

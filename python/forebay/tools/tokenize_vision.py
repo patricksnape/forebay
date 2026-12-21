@@ -36,7 +36,6 @@ def _processor(source: object) -> Any:
         return source
     if isinstance(source, (str, os.PathLike)):
         try:
-            # (an optional dependency, untyped where it is not installed)
             transformers: Any = importlib.import_module("transformers")
         except ImportError as e:
             raise ValueError(
@@ -245,10 +244,11 @@ def tokenize_vision(
                         full.append(t)
                         full_mask.append(int(m))
                 cut = len(full) if chat.max_length is None else min(len(full), chat.max_length)
+                # An image cut through is dropped whole: the cut moves to its start.
                 for (
                     s,
                     e_,
-                ) in spans:  # (an image cut through is dropped whole: the cut moves to its start)
+                ) in spans:
                     if s < cut < e_:
                         cut = s
                 kept = [i for i, (_, e_) in enumerate(spans) if e_ <= cut]

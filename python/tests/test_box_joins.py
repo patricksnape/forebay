@@ -118,7 +118,8 @@ def _steps(p: forebay.Pipeline, n: int | None = None) -> list[tuple[int, dict[st
 def _check_rows(b: dict[str, Any]) -> None:
     """Every joined output of slot i is its row's, as each source holds it alone."""
     rows = b["row"]
-    np.testing.assert_array_equal(b["image"][:, 0, 0, 0, 0], rows)  # (a box of volume r: all r)
+    # A box of volume r: all r.
+    np.testing.assert_array_equal(b["image"][:, 0, 0, 0, 0], rows)
     np.testing.assert_array_equal(b["meta"], np.stack([rows, -rows], 1))
     assert b["note"] == [f"vol {r}".encode() for r in rows.tolist()]
     np.testing.assert_array_equal(b["label_max"], rows % 3)
@@ -152,9 +153,8 @@ def test_patches_join_their_rows_tensor_and_bytes(
             device,
         )
     )
-    assert [s for s, _ in joined] == [s for s, _ in alone] and len(
-        joined
-    ) == 5  # (10 volumes x 2 boxes / 4)
+    # 10 volumes x 2 boxes / 4.
+    assert [s for s, _ in joined] == [s for s, _ in alone] and len(joined) == 5
     for (_, j), (_, a) in zip(joined, alone):
         for k in (
             "row",

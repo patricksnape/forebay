@@ -47,8 +47,7 @@ def workdir(tmp_path_factory):
     return d
 
 
-#: Snippets that read what another (not a make_*) writes: that one runs first, in the same
-#: directory.
+#: Snippets that read another's output: that one runs first, in the same directory.
 NEEDS = {"manifest_read.py": "ingest_shards.py"}
 
 

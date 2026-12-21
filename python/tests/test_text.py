@@ -38,7 +38,8 @@ def test_caption_dropout():
     assert abs(d - 0.1) < 0.01
 
 
-def _toy_tokenizer(texts):  # (module level: pickles into the spawned workers)
+# Module level: pickles into the spawned workers.
+def _toy_tokenizer(texts):
     return np.asarray([[len(t), sum(map(ord, t)) % 997] for t in texts], np.int64)
 
 
@@ -51,7 +52,8 @@ def test_tokenize_workers_equal_serial():
     t = Text("txt", (), None, _toy_tokenizer, None, workers=2)
     try:
         assert np.array_equal(t._tokenize(texts), _toy_tokenizer(texts))
-        assert pickle.loads(pickle.dumps(t))._pool is None  # (a copy starts its own pool)
+        # A copy starts its own pool.
+        assert pickle.loads(pickle.dumps(t))._pool is None
     finally:
         t.close()
 

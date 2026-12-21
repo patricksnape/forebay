@@ -50,7 +50,8 @@ class ShardWriter:
     def _open(self) -> None:
         stem = os.path.join(self.directory, f"{len(self.files):05d}")
         self.files.append(stem + ".bin")
-        self._bin = open(stem + ".bin", "wb")  # noqa: SIM115 (closed in _close)
+        # Closed in _close.
+        self._bin = open(stem + ".bin", "wb")  # noqa: SIM115
         self._loss = open(stem + ".loss", "wb") if self.loss else None  # noqa: SIM115
         self._lens, self._bytes = [], 0
 

@@ -279,17 +279,19 @@ def _corrupt_dataset(tmp_path: Path, shape: tuple[int, ...]) -> tuple[str, list[
     n = int(np.prod(shape))
     good = [np.arange(n, dtype=np.float32).reshape(shape) * 0.5 + i + 1 for i in range(8)]
     blobs = [writer.encode_blob(a, BlobFilter.SHUFFLE) for a in good]
-    blobs[1] = writer.encode_blob(
-        np.ones(n - 1, np.float32), BlobFilter.SHUFFLE
-    )  # (the wrong size)
-    blobs[3] = blobs[3][: len(blobs[3]) // 2]  # (cut short)
+    # The wrong size.
+    blobs[1] = writer.encode_blob(np.ones(n - 1, np.float32), BlobFilter.SHUFFLE)
+    # Cut short.
+    blobs[3] = blobs[3][: len(blobs[3]) // 2]
     blobs[4] = b"not an fbzc blob at all, but long enough"
     cut = bytearray(blobs[6])
     frame0 = 32 + 4 * int.from_bytes(cut[12:16], "little")
-    cut[frame0] ^= 0xFF  # (a damaged zstd frame: its magic)
+    # A damaged zstd frame: its magic.
+    cut[frame0] ^= 0xFF
     blobs[6] = bytes(cut)
     damaged = bytearray(blobs[7])
-    damaged[frame0 + 6] ^= 0x80  # (a damaged frame header or block header)
+    # A damaged frame header or block header.
+    damaged[frame0 + 6] ^= 0x80
     blobs[7] = bytes(damaged)
     out = str(tmp_path / "ds")
     writer.write(

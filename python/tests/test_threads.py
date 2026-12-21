@@ -29,7 +29,8 @@ def test_once_makes_a_value_once_under_racing_threads():
 
     def make():
         made.append(1)
-        time.sleep(0.05)  # (a slow make: every thread misses while the first is still making it)
+        # A slow make: every thread misses while the first is still making it.
+        time.sleep(0.05)
         return object()
 
     got = _race(lambda: once(cache, "k", make))

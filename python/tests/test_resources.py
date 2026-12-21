@@ -57,7 +57,8 @@ def test_the_report_is_what_the_lane_allocates(ds):
     pipe = _image(ds)
     rep = pipe.resources()
     staging = _use(rep, "staging regions")
-    assert staging.place is Place.HOST and staging.up_front  # (on the CPU: pageable)
+    # On the CPU: pageable.
+    assert staging.place is Place.HOST and staging.up_front
     it = iter(pipe)
     next(it)
     (lane,) = [lane for lane in pipe._state["stats"]["lanes"] if hasattr(lane, "counters")]
@@ -111,17 +112,19 @@ def test_a_token_lane_reports_its_allocations_and_takes_the_lookahead(tmp_path):
         "staging regions",
         "output batches",
     }
-    batch = 8 * 65 * 8  # ([batch, seq + 1] int64 ids)
-    assert (
-        _use(rep, "staging regions").bytes == (4 + 2) * batch
-    )  # (the default look-ahead, plus two uploading)
+    # [batch, seq + 1] int64 ids.
+    batch = 8 * 65 * 8
+    # The default look-ahead, plus two uploading.
+    assert _use(rep, "staging regions").bytes == (4 + 2) * batch
     for depth in (2, 8):
         pipe = _token_pipe(tmp_path, forebay.Tuning(loader=forebay.tuning.Loader(lookahead=depth)))
         args, kw = pipe._token_args()
-        assert forebay._forebay.TokenPlanner(*args, **kw).lookahead == depth  # (the native setting)
+        # The native setting.
+        assert forebay._forebay.TokenPlanner(*args, **kw).lookahead == depth
         assert _use(pipe.resources(), "staging regions").bytes == (depth + 2) * batch
     it = iter(_token_pipe(tmp_path, forebay.Tuning(loader=forebay.tuning.Loader(lookahead=2))))
-    next(it)  # (the lane opens with that look-ahead)
+    # The lane opens with that look-ahead.
+    next(it)
     it.close()
 
 

@@ -68,7 +68,8 @@ def test_patch_planner(tmp_path):
     from forebay.tools.ingest_volumes import ingest
 
     vols = [synth(seed=i) for i in range(3)]
-    vols.append((vols[0][0][:, :, :20], np.zeros((40, 50, 20), np.uint8)))  # no foreground, thin
+    # No foreground, thin.
+    vols.append((vols[0][0][:, :, :20], np.zeros((40, 50, 20), np.uint8)))
     uri = str(tmp_path / "vols")
     ingest(uri, [(im, lb, f"case{i}") for i, (im, lb) in enumerate(vols)], chunk=16)
     size = (24, 24, 24)
@@ -77,15 +78,16 @@ def test_patch_planner(tmp_path):
     assert p.volume(0)[:4] == ("int16", 1, (40, 50, 37), (16, 16, 16))
     sm, st = p.tables(9)
     rows = np.asarray(sm["row"])
-    assert sorted(np.bincount(rows[:12], minlength=4).tolist()) == [3, 3, 3, 3]  # one epoch
+    # One epoch.
+    assert sorted(np.bincount(rows[:12], minlength=4).tolist()) == [3, 3, 3, 3]
     for r, c, cen, s in zip(rows, sm["class"], sm["centre"], sm["start"]):
         lab = vols[r][1]
-        assert lab[tuple(cen)] == c  # the class drawn is the label at the centre
+        # The class drawn is the label at the centre.
+        assert lab[tuple(cen)] == c
         for k in range(3):
             d = lab.shape[k]
-            assert 0 <= s[k] and (
-                s[k] + size[k] <= d or s[k] == 0
-            )  # inside (or padded when smaller)
+            # Inside (or padded when smaller).
+            assert 0 <= s[k] and (s[k] + size[k] <= d or s[k] == 0)
     assert all(c == 0 for r, c in zip(rows, sm["class"]) if r == 3)
     # Deterministic and resumable: the same tables from any start.
     sm2, _ = _forebay.PatchPlanner(uri, 4, size, samples=3, pos=2.0, neg=1.0, seed=5).tables(

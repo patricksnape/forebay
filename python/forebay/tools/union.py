@@ -77,7 +77,7 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
         ValueError: No dtype holds every value exactly."""
     dt = np.result_type(*arrays)
     ints = [np.ma.compressed(a) for a in arrays if a.dtype.kind in "iu"]
-    if dt.kind == "f" and ints and all(a.dtype.kind in "iu" for a in arrays):  # (int64 and uint64)
+    if dt.kind == "f" and ints and all(a.dtype.kind in "iu" for a in arrays):
         if all(not len(a) or int(a.max()) <= np.iinfo(np.int64).max for a in ints):
             return np.dtype(np.int64)
         raise ValueError(
@@ -162,9 +162,8 @@ def union(
         for c in scalar_cols:
             scalars[c].extend(_pylist(rows[c]) if c in cols else [None] * n)
         scalars["dataset"].extend([name] * n)
-    for c in (
-        scalar_cols
-    ):  # (a number or bool column keeps its written dtype; a dataset without it: nulls)
+    # A number or bool column keeps its written dtype; a dataset without it: nulls.
+    for c in scalar_cols:
         vs = [rows.get(c) for rows, _, _ in parts]
         arrays = [v for v in vs if isinstance(v, np.ndarray) and v.dtype.kind in "biuf"]
         if arrays and len(arrays) == sum(v is not None for v in vs):

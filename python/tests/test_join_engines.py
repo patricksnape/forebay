@@ -93,7 +93,8 @@ def _check(b: dict[str, Any]) -> None:
     rows = _host(b["row"])
     if "image" in b:
         np.testing.assert_array_equal(_host(b["image"])[:, 0, 0, 0], rows)
-    if offsets_of("cloud") in b:  # (the decoded clouds; Bytes("cloud") delivers the stored bytes)
+    # The decoded clouds; Bytes("cloud") delivers the stored bytes.
+    if offsets_of("cloud") in b:
         for r, pts in zip(rows.tolist(), _clouds(b)):
             np.testing.assert_array_equal(
                 pts, np.array([[r, k, -r] for k in range(r % 4)], np.float32).reshape(-1, 3)
@@ -200,7 +201,8 @@ def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str)
     """A step every example of which failed in some engine is delivered zeroed under
     FailedStep.DELIVER: the image zeroed, every cloud empty, each slot with its planned row and
     `valid` False."""
-    order = forebay.Order([5, 13, 0, 1])  # (step 0: both clouds corrupt)
+    # Step 0: both clouds corrupt.
+    order = forebay.Order([5, 13, 0, 1])
     pipe = _out(
         forebay.Pipeline(_plan(rows, batch=2, order=order), forebay.Image(), CLOUD).transform(
             forebay.Resize((12, 12))
@@ -266,9 +268,8 @@ def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
     for _, b in pipe.epoch(0):
         rows = np.asarray(b["row"])
         np.testing.assert_array_equal(np.asarray(b["label_max"]), rows % 3 + 1)
-        np.testing.assert_array_equal(
-            np.asarray(b["image"])[:, 0, 0, 0, 0], rows
-        )  # (box of case r: all r)
+        # Box of case r: all r.
+        np.testing.assert_array_equal(np.asarray(b["image"])[:, 0, 0, 0, 0], rows)
         seen += len(rows)
     assert seen == 8
 

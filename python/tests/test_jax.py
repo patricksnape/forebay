@@ -58,7 +58,8 @@ def test_to_jax_delivers_jax_arrays_without_torch(ds):
         assert isinstance(b["image"], jax.Array) and b["image"].shape == (8, 3, 64, 64)
         assert isinstance(b["target"], jax.Array) and b["target"].shape == (8, 10)
         assert np.allclose(np.asarray(b["target"]).sum(1), 1.0, atol=1e-5)
-    assert torch_before or "torch" not in sys.modules  # (the JAX path never imports PyTorch)
+    # The JAX path never imports PyTorch.
+    assert torch_before or "torch" not in sys.modules
 
 
 def test_to_jax_equals_to_torch(ds):

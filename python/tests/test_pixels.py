@@ -21,9 +21,11 @@ def _tiff(path, a):
     h, w, c = a.shape
     data = np.ascontiguousarray(a).astype(a.dtype.newbyteorder("<")).tobytes()
     bits, fmt = a.dtype.itemsize * 8, 3 if a.dtype.kind == "f" else 1
-    tags = []  # (tag, type, count, value or bytes)
+    # Tag, type, count, value or bytes.
+    tags = []
     extra = b""
-    after = 8  # (header) then the IFD, then out-of-line values, then the strip
+    # 8 header bytes, then the IFD, the out-of-line values and the strip.
+    after = 8
 
     def short_array(v):
         return struct.pack(f"<{len(v)}H", *v)
@@ -274,11 +276,12 @@ def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
     grey = [RNG.integers(0, 256, (40, 40), dtype=np.uint8) for _ in range(4)]
     root = _dataset(tmp_path, grey, "jp2", _jp2)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
+    # An RGB lane: grey JPEG 2000 is repeated into RGB on the CPU.
     pipe = (
         forebay.Pipeline(plan, forebay.Image(jpeg2000=forebay.Jpeg2000.GPU))
         .transform(forebay.Resize((40, 40)))
         .to_torch("cuda:0")
-    )  # (an RGB lane: grey JPEG 2000 is repeated into RGB on the CPU)
+    )
     _, b = next(iter(pipe))
     x = b["image"].cpu().numpy()
     assert np.array_equal(x, np.repeat(np.stack(grey)[:, None], 3, 1)) and int(b["failures"]) == 0

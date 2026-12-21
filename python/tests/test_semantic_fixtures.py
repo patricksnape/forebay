@@ -32,7 +32,7 @@ gpu = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
 )
 
-# ----------------------------------------------------------------------------------------- datasets
+# --- datasets
 
 
 def _megatron(path: Path, ids: np.ndarray, docs: list[int]) -> None:
@@ -133,7 +133,7 @@ def _image_ds(root: Path) -> forebay.Dataset:
     ).dataset
 
 
-# ------------------------------------------------------------------------------------------ digests
+# --- digests
 
 
 def _host(v: Any) -> Any:
@@ -202,7 +202,7 @@ def _record(
     return hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()[:16], got
 
 
-# -------------------------------------------------------------------------------------------- cases
+# --- cases
 
 TOKEN_SHUFFLES: dict[str, Callable[[], Any]] = {
     "none": lambda: forebay.Shuffle.NONE,
@@ -508,9 +508,8 @@ def test_a_failed_example_is_replaced_whole_and_counted(data: Data) -> None:
         # (a replaced slot repeats its substitute's position)
         assert len(np.unique(b["position"])) == len(rows) - int(b["failures"])
         failures += int(b["failures"])
-    assert failures >= sum(
-        1 + i % 5 > 3 for i in range(TENSOR_ROWS)
-    )  # (the wrapped tail uses some rows twice)
+    # The wrapped tail uses some rows twice.
+    assert failures >= sum(1 + i % 5 > 3 for i in range(TENSOR_ROWS))
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")

@@ -43,7 +43,8 @@ def location(uri: str) -> str:
                 f"{uri!r}: forebay reads local paths, s3:// and http(s):// URLs, not {scheme}://. "
                 + _SCHEME_HINTS.get(scheme, "")
             )
-        if scheme == "file":  # (a local path: file:///C:/data on Windows is C:\data)
+        # A local path: file:///C:/data on Windows is C:\data.
+        if scheme == "file":
             from urllib.parse import urlparse
             from urllib.request import url2pathname
 

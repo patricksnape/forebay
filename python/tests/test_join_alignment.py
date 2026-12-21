@@ -101,11 +101,12 @@ def test_an_image_read_failure_beside_a_failed_tensor_is_one_replaced_example(
     first = ORDERS[order][:4]
     assert (s0, int(b0["failures"]), int(b0["skipped"])) == (0, 1, 0)
     assert b0["row"].tolist() == [*first[:3], first[0]] and b0["position"].tolist() == [0, 1, 2, 0]
+    # One example per slot: the image's grey level, the tensor and the row agree.
     for b in (
         b0,
         b1,
         c1,
-    ):  # (one example per slot: the image's grey level, the tensor and the row agree)
+    ):
         np.testing.assert_array_equal(np.asarray(b["raw"]).reshape(-1), b["row"])
         np.testing.assert_array_equal(np.asarray(b["image"])[:, 0, 0, 0], b["row"])
         np.testing.assert_array_equal(np.asarray(b["label"]), b["row"])
@@ -291,8 +292,7 @@ def test_cameras_without_failures_are_unchanged(cameras: str, tmp_path: Path) ->
     assert got == [[0, 2, 3], [4, 5, 0]]
 
 
-# A join on a storage window: every lane reads one window plan, built once by the first lane,
-# through the shared feed.
+# A join on a storage window: every lane reads one shared window plan.
 
 #: Rows of the windowed join, and each row's tensor bytes (a few rows per 1 MiB block, two blocks
 #: per 2 MiB pool).
@@ -386,9 +386,8 @@ def test_a_windowed_join_resumes_mid_window(windowed: str) -> None:
     rest as the uninterrupted run delivers them."""
     pipe = _window_join(windowed, "cpu")
     windows = pipe.plan.view(steps=WINDOW_ROWS // 4).steps["window"].tolist()
-    k = next(
-        s for s in range(1, len(windows)) if windows[s] == windows[s - 1]
-    )  # (step k: its window's second)
+    # Step k: its window's second.
+    k = next(s for s in range(1, len(windows)) if windows[s] == windows[s - 1])
     it = pipe.steps()
     try:
         before = [_host(next(it)[1]["row"]).tolist() for _ in range(k)]

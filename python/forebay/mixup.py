@@ -100,7 +100,7 @@ class Mixup:
 
 from forebay._forebay import DrawOp as _D  # noqa: E402
 
-_OP, _OP_BETA = int(_D.Mixup), int(_D.MixupBeta)  # (the draw op ids are defined in Rust)
+_OP, _OP_BETA = int(_D.Mixup), int(_D.MixupBeta)
 _GAMMA_TRIES = 64
 
 
@@ -281,7 +281,7 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
     from forebay import kernel as K
 
     B, H, W = K.dim(x, 0), K.dim(x, -2), K.dim(x, -1)
-    ct = K.numel(x) // (B * H * W)  # (channels x frames)
+    ct = K.numel(x) // (B * H * W)
     hw = H * W
     s, c = mx.label_smoothing, float(mx.num_classes)
     mix = K.Kernel(
@@ -440,7 +440,8 @@ def apply_reference(
 
     pr = params_reference(mx, draw_keys, x.shape[-2], x.shape[-1])
     B = x.shape[0]
-    src = x.flip(0)  # partner B - 1 - i
+    # Partner of i is B - 1 - i.
+    src = x.flip(0)
     lam = torch.as_tensor(pr["lam"], device=x.device, dtype=torch.float32)
     shape = (B,) + (1,) * (x.ndim - 1)
     blend = ~torch.as_tensor(pr["cutmix"], device=x.device)

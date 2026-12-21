@@ -104,9 +104,10 @@ def _fields(b: bytes, i: int, end: int) -> Iterator[tuple[int, int, int, int, in
             raise ValueError(f"unsupported protobuf wire type {wt}")
 
 
+# The value's type depends on the kind, as described.
 def parse_example(
     b: bytes,
-) -> dict[str, tuple[str, Any]]:  # (the value's type depends on the kind, as described)
+) -> dict[str, tuple[str, Any]]:
     """Find where the features of a serialised `tf.Example` lie in its bytes.
 
     Returns `{feature key: (kind, value)}`, where the value depends on the kind:
@@ -116,10 +117,12 @@ def parse_example(
     - `"int64"`: a list of the integer values."""
     out: dict[str, tuple[str, Any]] = {}
     for f, wt, a, z, _ in _fields(b, 0, len(b)):
-        if f != 1 or wt != 2:  # Example.features
+        # Example.features.
+        if f != 1 or wt != 2:
             continue
         for f2, wt2, a2, z2, _ in _fields(b, a, z):
-            if f2 != 1 or wt2 != 2:  # Features.feature map entry
+            # A Features.feature map entry.
+            if f2 != 1 or wt2 != 2:
                 continue
             key, val = None, None
             for f3, wt3, a3, z3, _ in _fields(b, a2, z2):
@@ -129,7 +132,8 @@ def parse_example(
                     val = (a3, z3)
             if key is None or val is None:
                 continue
-            for kind, _, a4, z4, _ in _fields(b, *val):  # Feature oneof: 1 bytes, 2 float, 3 int64
+            # Feature oneof: 1 bytes, 2 float, 3 int64.
+            for kind, _, a4, z4, _ in _fields(b, *val):
                 if kind == 1:
                     out[key] = (
                         "bytes",
@@ -156,7 +160,8 @@ def parse_example(
                         if ff != 1:
                             continue
                         if w5 == 0:
-                            assert v is not None  # (varints carry a value)
+                            # Varints carry a value.
+                            assert v is not None
                             vals.append(v - (1 << 64) if v >= 1 << 63 else v)
                         else:
                             j = a5

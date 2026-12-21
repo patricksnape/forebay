@@ -44,9 +44,8 @@ def test_derived_pipeline_starts_at_resume_point_not_parent_progress(ds):
     base = pipe(ds)
     first = rows(base, 5)
     assert base.state_dict()["step"] == 5
-    derived = base.tuned(
-        fb.Tuning(python=fb.tuning.Python(steps_in_flight=1))
-    )  # any builder method
+    # Any builder method.
+    derived = base.tuned(fb.Tuning(python=fb.tuning.Python(steps_in_flight=1)))
     assert derived.state_dict()["step"] == 0
     assert rows(derived, 5) == first
 
@@ -66,7 +65,8 @@ def test_loaded_resume_point_is_kept_by_derived(ds):
     q.load_state_dict(sd)
     assert rows(q, 5) == full[3:]
     assert rows(q.tuned(fb.Tuning(python=fb.tuning.Python(steps_in_flight=1))), 5) == full[3:]
-    assert rows(q, 5) == full[3:]  # again: from the loaded point
+    # Again: from the loaded point.
+    assert rows(q, 5) == full[3:]
     assert q.state_dict()["step"] == 8
 
 
@@ -98,23 +98,24 @@ def test_state_checks_the_plan(ds, tmp_path):
     rows(p, 3)
     state = p.state_dict()
     assert state["step"] == 3 and len(state["plan"]) == 16
-    pipe(ds).load_state_dict(state)  # the same plan
+    # The same plan.
+    pipe(ds).load_state_dict(state)
     moved = str(tmp_path.parent / (tmp_path.name + "-moved"))
     shutil.copytree(ds, moved)
     q = fb.Pipeline(
         fb.Plan(fb.Dataset(moved), global_batch_size=4, seed=3),
         fb.Python(lambda s: {"v": np.zeros(1)}),
     ).to_numpy(None)
-    q.load_state_dict(state)  # the same rows, elsewhere
+    # The same rows, elsewhere.
+    q.load_state_dict(state)
     other = fb.Pipeline(
         fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3),
         fb.Python(lambda s: {"v": np.zeros(1)}),
     ).to_numpy(None)
     with pytest.raises(ValueError, match=r"global_batch_size: 4 -> 8"):
         other.load_state_dict(state)
-    other.load_state_dict(
-        {k: v for k, v in state.items() if k not in ("plan", "plan_fields")}
-    )  # explicit override
+    # Explicit override.
+    other.load_state_dict({k: v for k, v in state.items() if k not in ("plan", "plan_fields")})
     assert other.state_dict()["step"] == 3
 
 
@@ -168,7 +169,8 @@ def test_a_state_names_the_data_its_iterator_read(tmp_path):
     fresh = p2.state_dict()
     it.close()
     pipe().load_state_dict(fresh)
-    pipe().load_state_dict({k: v for k, v in state.items() if k != "data"})  # (the override)
+    # The override.
+    pipe().load_state_dict({k: v for k, v in state.items() if k != "data"})
 
 
 @pytest.fixture()
@@ -221,7 +223,8 @@ def test_a_budget_state_resumes_on_its_world_size_and_is_refused_on_another(clip
     one = budgeted(clips)
     with pytest.raises(ValueError, match="saved at step 1 on 2 ranks"):
         one.load_state_dict(states[0])
-    assert rows(one, 1) == [(0, [0, 1])]  # (a refused state leaves the pipeline as it was)
+    # A refused state leaves the pipeline as it was.
+    assert rows(one, 1) == [(0, [0, 1])]
     for r in (0, 1):
         p = budgeted(clips, 2, r)
         p.load_state_dict(states[r])

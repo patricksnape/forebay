@@ -20,7 +20,8 @@ def test_index_tar(tmp_path):
                 ("txt", f"caption {i}".encode()),
             ):
                 if ext == "seg.png" and i == 2:
-                    continue  # a sample without this member
+                    # A sample without this member.
+                    continue
                 ti = tarfile.TarInfo(f"d/k{i}.{ext}")
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
@@ -28,7 +29,8 @@ def test_index_tar(tmp_path):
     out = fb.index.shards(str(tmp_path)).manifest_path
     rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
     objs = _table.read(os.path.join(out, "objects.arrow"))["path"]
-    try:  # (the manifest is standard Arrow: pyarrow, where installed, reads it the same)
+    # The manifest is standard Arrow: pyarrow, where installed, reads it the same.
+    try:
         import pyarrow.ipc as ipc
 
         import zipfile

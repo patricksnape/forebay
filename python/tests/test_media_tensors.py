@@ -30,9 +30,8 @@ SIZES = ((32, 48), (48, 32))
 TIERS = (9, 5)
 BATCH = {(f, h, w): {1: 4, 9: 2, 5: 3}[f] for f in (1, *TIERS) for h, w in SIZES}
 C, T5 = 4, 8
-LATENT = forebay.Tensor(
-    "latent"
-)  # (its Kind: (C, None, None, None), each row's lengths recorded by the writer)
+# Its Kind: (C, None, None, None), each row's lengths recorded by the writer.
+LATENT = forebay.Tensor("latent")
 TEXT = forebay.Tensor("t5", pad=6)
 
 

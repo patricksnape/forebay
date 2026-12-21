@@ -83,8 +83,7 @@ class Spec:
     t_order: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     t_end: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     fingerprint: str = ""
-    #: A task's view (`load_task`): each blob's staging task, and the staging task's blobs in read
-    #: order.
+    #: A task's view (`load_task`): each blob's staging task.
     b_stage: I64 | None = None
     stage_blobs: I64 | None = None
     #: Per blob of a resized image's follower (`prime(sources=)`): the image's frame (width, height
@@ -138,7 +137,8 @@ class Part:
 
     def __getitem__(self, k: Any) -> Any:
         if self.base is not None:
-            if isinstance(k, (int, np.integer)):  # (a worker's per-row lookups: plain arithmetic)
+            # A worker's per-row lookups: plain arithmetic.
+            if isinstance(k, (int, np.integer)):
                 j = int(k) - self.base
                 if 0 <= j < len(self.ids):
                     return self.values[j]
@@ -180,7 +180,8 @@ def object_tags(uris: Sequence[str], endpoint: str | None = None) -> list[str]:
         pre = pre[: pre.rfind("/") + 1]
         got = {pre + p: f"{n}:{t}" for p, n, t in _table.listing_stat(pre, endpoint)}
         missing = [u for u in remote if u not in got]
-        for u in missing:  # (listed after a delete, or not under the prefix as written)
+        # Listed after a delete, or not under the prefix as written.
+        for u in missing:
             n, t = _table.stat(u, endpoint)
             got[u] = f"{n}:{t}"
     else:
@@ -253,7 +254,6 @@ def cut_shards(
     )
 
 
-# ---------------------------------------------------------------------------------------------
 # transcodes as Arrow
 
 
@@ -364,9 +364,8 @@ def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], d
             elif v.gop is None:
                 how, s = "encoder", float("nan")
             else:
-                assert isinstance(
-                    v.gop, (int, float)
-                )  # (AUTO / PER_VIDEO are resolved before a spec is saved)
+                # AUTO / PER_VIDEO are resolved before a spec is saved.
+                assert isinstance(v.gop, (int, float))
                 how, s = "seconds", float(v.gop)
             add(
                 column=c,
@@ -450,7 +449,6 @@ def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | 
     return out
 
 
-# ---------------------------------------------------------------------------------------------
 # saving and loading the plan
 
 
@@ -567,9 +565,8 @@ def _save_tasks(spec: Spec) -> None:
     those blobs read. Written in parallel; the paths carry the fingerprint."""
     derived = _derived_of(spec) if spec.derived else {}
     stage = None
-    if (
-        spec.stages
-    ):  # (derived index blobs are produced with their video: no staging task of their own)
+    # Derived index blobs come with their video: no staging task.
+    if spec.stages:
         stage = np.where(
             spec.b_vu >= 0, -1, stage_of(spec, np.arange(len(spec.b_col), dtype=np.int64))
         )
@@ -663,9 +660,8 @@ def load_task(out: str, endpoint: str | None, i: int, stage: bool = False) -> Sp
     ids, oids = i64(b["id"]), i64(o["id"])
 
     def part(col: str) -> I64:
-        return cast(
-            "I64", Part(ids, i64(b[col]))
-        )  # (indexed by global ids, as the whole plan's arrays are)
+        # Indexed by global ids, as the whole plan's arrays are.
+        return cast("I64", Part(ids, i64(b[col])))
 
     refs: dict[str, I64] = {}
     stage_blobs: I64 | None = None
@@ -837,7 +833,6 @@ def done_shards(spec: Spec) -> set[int]:
     return {i for i in done if spec.data_path(i).rsplit("/", 1)[-1] in media}
 
 
-# ---------------------------------------------------------------------------------------------
 # run: one shard
 
 #: In-process GOP probe encodes (`choose_per_video`), by fingerprint, for `forebay.prime`'s shards.
@@ -854,9 +849,11 @@ def _video_job(
 
     gv = v.gop
     g = gv.get(row) if isinstance(gv, dict) and row is not None else gv
-    assert not isinstance(g, (dict, Gop))  # (AUTO / PER_VIDEO are resolved before a spec is saved)
+    # AUTO / PER_VIDEO are resolved before a spec is saved.
+    assert not isinstance(g, (dict, Gop))
     probe = probes.get((g, row)) if g is not None and row is not None else None
-    if probe is not None and os.path.exists(probe):  # encoded at this GOP while choosing it
+    # Encoded at this GOP while choosing it.
+    if probe is not None and os.path.exists(probe):
         ix, st = fbn.ingest(probe)
         with open(probe, "rb") as f:
             data = f.read()
@@ -893,7 +890,7 @@ def _derived_of(spec: Spec) -> dict[int, list[int]]:
     vu = spec.b_vu
     pairs = (
         ((i, v) for i, v in cast(Part, vu).items() if v >= 0)
-        if spec.b_stage is not None  # (a task's view)
+        if spec.b_stage is not None
         else ((d, int(vu[d])) for d in np.flatnonzero(vu >= 0).tolist())
     )
     for d, v in pairs:
@@ -911,11 +908,12 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str |
 
     cols, transcode = spec.cols, spec.transcode
     role = dict(zip(cols, spec.roles))
+    # A task's view: its objects, by id.
     uri_of: Mapping[int, str] | Sequence[str] = (
         {k: _obj_uri(spec.src_uri, v) for k, v in cast(Part, spec.objects).items()}
         if spec.b_stage is not None
         else [_obj_uri(spec.src_uri, o) for o in spec.objects]
-    )  # (a task's view: its objects, by id)
+    )
     probes = PROBES.get(spec.fingerprint, {})
     derived = _derived_of(spec) if spec.derived else {}
     out = _Produced()
@@ -923,8 +921,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str |
     nw = workers or default_workers(transcode)
     pool = cf.ThreadPoolExecutor(nw) if transcode or spec.b_follow is not None else None
     ua = np.asarray(us, np.int64)
-    # Read in storage order so each READ_BLOBS chunk covers one region of the source; in first-use
-    # order every chunk's merged ranges would span whole objects.
+    # Storage order, so each READ_BLOBS chunk covers one region of the source.
     if len(ua):
         ua = ua[np.lexsort((spec.b_off[ua], spec.b_obj[ua]))]
     reader = cf.ThreadPoolExecutor(READ_THREADS)
@@ -937,9 +934,8 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str |
                 c = cols[int(spec.b_col[u])]
                 t = transcode.get(c)
                 follow = -1 if spec.b_follow is None else int(spec.b_follow[u])
-                if (
-                    follow >= 0 and spec.b_len[u]
-                ):  # (a follower of a resized image: its image's resize, once)
+                # A follower of a resized image: its image's resize, once.
+                if follow >= 0 and spec.b_len[u]:
                     assert pool is not None
                     jobs[u] = pool.submit(_follow_job, raw[u], role[c], unpack_follow(follow))
                 elif t is not None and spec.b_len[u]:
@@ -995,7 +991,8 @@ def _read_blobs(
     The blobs are sorted by location and nearby ones merged into one ranged read; each read asks for
     exactly its range, so an object store serves no more bytes than are used."""
     order = us[np.lexsort((spec.b_off[us], spec.b_obj[us]))]
-    runs: list[tuple[int, int, int, list[int]]] = []  # (object, start, end, blobs)
+    # (object, start, end, blobs).
+    runs: list[tuple[int, int, int, list[int]]] = []
     for u in order.tolist():
         o, a = int(spec.b_obj[u]), int(spec.b_off[u])
         b = a + int(spec.b_len[u])
@@ -1012,7 +1009,8 @@ def _read_blobs(
 
     def get(run: tuple[int, int, int, list[int]]) -> dict[int, bytes]:
         o, a, b, members = run
-        if "#deflate@" in uri_of[o]:  # (a deflated zip member: its inflated bytes)
+        # A deflated zip member: its inflated bytes.
+        if "#deflate@" in uri_of[o]:
             with M.open_ranged(uri_of[o], spec.endpoint) as f:
                 f.seek(a)
                 data = f.read(b - a)
@@ -1069,9 +1067,8 @@ def run_shard(spec: Spec, i: int, workers: int | None = None, temp_dir: str | No
     u0, u1 = int(spec.s_u0[i]), int(spec.s_u1[i])
     own = np.arange(u0, u1, dtype=np.int64)
     if spec.passes == 1 and "://" not in spec.src_uri.replace("file://", ""):
-        check_sources(
-            spec, spec.b_obj[own[spec.b_vu[own] < 0]].tolist()
-        )  # (local: a stat per object, cheap)
+        # Local: a stat per object, cheap.
+        check_sources(spec, spec.b_obj[own[spec.b_vu[own] < 0]].tolist())
     if spec.passes == 1:
         got = _produce(spec, own[spec.b_vu[own] < 0].tolist(), workers, temp_dir)
     else:
@@ -1112,9 +1109,7 @@ def _write_shard(spec: Spec, i: int, got: _Produced) -> int:
         groups.append(group)
         slots.append(here_c)
     assert seen.all(), "a blob of the shard has no slot in its rows"
-    size, ranges = _forebay.media_write(
-        list(cols), groups, spec.data_path(i), spec.endpoint
-    )  # (written in Rust)
+    size, ranges = _forebay.media_write(list(cols), groups, spec.data_path(i), spec.endpoint)
     u_off = np.zeros(u1 - u0, np.int64)
     u_len = np.zeros(u1 - u0, np.int64)
     for ci in range(len(cols)):
@@ -1156,13 +1151,13 @@ def _put_file(path: str, data: bytes, endpoint: str | None) -> None:
     os.replace(path + ".tmp", path)
 
 
-# ---------------------------------------------------------------------------------------------
 # two passes: staging
 
 
 def stage_of(spec: Spec, blobs: Any) -> I64:
     """The staging task that reads each (non-derived) blob."""
-    if spec.b_stage is not None:  # (a task's view: recorded per blob)
+    # A task's view: recorded per blob.
+    if spec.b_stage is not None:
         return np.asarray(spec.b_stage[blobs], np.int64)
     pos = np.empty(len(spec.b_col), np.int64)
     pos[spec.t_order] = np.arange(len(spec.t_order))
@@ -1195,7 +1190,7 @@ def run_stage(spec: Spec, j: int, workers: int | None = None, temp_dir: str | No
 
     Returns:
         Bytes staged."""
-    if spec.stage_blobs is not None:  # (a task's view)
+    if spec.stage_blobs is not None:
         us = spec.stage_blobs
     else:
         t0 = 0 if j == 0 else int(spec.t_end[j - 1])
@@ -1277,7 +1272,6 @@ def done_stages(spec: Spec) -> set[int]:
     }
 
 
-# ---------------------------------------------------------------------------------------------
 # commit
 
 
@@ -1395,22 +1389,19 @@ def commit_spec(
     scalars: dict[str, Any] = {}
     for c in [c for c in meta["scalar_columns"] if c in rows_tbl]:
         v = rows_tbl[c]
-        if isinstance(v, np.ndarray) and v.dtype != object:  # (numbers and bools keep their dtype)
+        # Numbers and bools keep their dtype.
+        if isinstance(v, np.ndarray) and v.dtype != object:
             scalars[c] = v[np.asarray(perm, np.int64)]
         else:
             col = _table.tolist(v)
             scalars[c] = [col[int(r)] for r in perm]
-    # Each primed row's source row, for side tables keyed by original rows (forebay.source_rows).
-    # A source that was itself primed carries its own source_row above, so this composes.
+    # Each primed row's source row (composes across primes), for tables keyed by source rows.
     scalars.setdefault("source_row", [int(r) for r in perm])
     transcode = spec.transcode
     videos = [c for c, v in transcode.items() if isinstance(v, Video)]
     followers = _resized_followers(spec)
     geo = [c for c in transcode if c in cols]
-    # A transcoded column's recorded sizes follow its transcode: its `<column>_width` / `_height`,
-    # or the dataset's `width` / `height` if they describe it (the first video, else the one
-    # transcoded column, which also owns `fps` and `duration_s`). A resized follower's sizes follow
-    # its resize.
+    # Recorded sizes follow the transcode (and a resized follower's, its resize).
     owner = videos[0] if videos else (geo[0] if len(geo) == 1 else None)
     geo += [c for c in followers if c not in transcode]
     for c in geo:
@@ -1435,7 +1426,8 @@ def commit_spec(
         if isinstance(how, Video):
             out_kinds[c] = Kind(Codec.H264)
         elif how.codec is Codec.RAW:
-            assert how.geometry is not None  # (checked in Image.__post_init__)
+            # Checked in Image.__post_init__.
+            assert how.geometry is not None
             out_kinds[c] = Kind(Codec.RAW, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, kd.dtype, kd.shape)
@@ -1447,7 +1439,8 @@ def commit_spec(
     frames: dict[str, _Frame] = {}
     for c, image in followers.items():
         kd = out_kinds.get(c, Kind())
-        if spec.roles[cols.index(c)] is Role.MASK:  # (a resized mask is stored losslessly)
+        # A resized mask is stored losslessly.
+        if spec.roles[cols.index(c)] is Role.MASK:
             out_kinds[c] = Kind(Codec.PNG, kd.dtype, kd.shape)
         if image in frames:
             frames[image] = replace(frames[image], followers=(*frames[image].followers, c))
@@ -1464,9 +1457,8 @@ def commit_spec(
     for (
         image,
         old,
-    ) in (
-        before.items()
-    ):  # (a repack that resizes nothing keeps the source's frames, rows reordered)
+        # A repack that resizes nothing keeps the source's frames, rows reordered.
+    ) in before.items():
         if image not in frames and image in cols:
             p = np.asarray(perm, np.int64)
             frames[image] = _Frame(
@@ -1513,7 +1505,8 @@ def commit_spec(
             check(staged)
     if publish:
         M.publish(staged)
-    for j in range(spec.stages):  # (staging files are scratch: as large as the transcoded data)
+    # Staging files are scratch, as large as the transcoded data.
+    for j in range(spec.stages):
         try:
             _table.delete(spec.stage_path(j), spec.endpoint)
         except FileNotFoundError:

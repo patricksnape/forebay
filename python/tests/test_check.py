@@ -103,14 +103,14 @@ def test_check_raises_on_errors_unless_told_not_to():
     from forebay.check import CheckFailed, check
     from forebay.options import Severity
 
-    bad = _Pipe(
-        _Plan(global_batch_size=10, world_size=4, rank=0)
-    )  # (batch not divisible: an error)
+    # Batch not divisible: an error.
+    bad = _Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))
     with pytest.raises(CheckFailed) as e:
         check(bad, plan=False, print_report=False)
     assert "batch not divisible" in str(e.value) and e.value.report.errors
     assert check(bad, plan=False, print_report=False, raise_on=None).errors
-    warn = _Pipe(_Plan(), [1.0] * 399 + [8.0])  # (oversampling without a window: a warning)
+    # Oversampling without a window: a warning.
+    warn = _Pipe(_Plan(), [1.0] * 399 + [8.0])
     assert check(warn, plan=False, print_report=False)
     with pytest.raises(CheckFailed):
         check(warn, plan=False, print_report=False, raise_on=Severity.WARNING)
@@ -152,11 +152,11 @@ def test_rule_min_share(tmp_path):
             forebay.RandomResizedCrop(8), forebay.HFlip()
         )
 
-    with pytest.raises(
-        CheckFailed, match="Distinct rule met in"
-    ):  # (8 distinct labels of 4: never met)
+    # 8 distinct labels of 4: never met.
+    with pytest.raises(CheckFailed, match="Distinct rule met in"):
         pipe(Distinct()).check(print_report=False)
-    pipe(Distinct(min_share=0.0)).check(print_report=False)  # (accepted)
+    # Accepted.
+    pipe(Distinct(min_share=0.0)).check(print_report=False)
 
 
 def test_tuning_for_a_missing_lane_is_reported(tmp_path):

@@ -32,7 +32,8 @@ def landed(img):
         torch.arange(o.shape[1], device=o.device),
         indexing="ij",
     )
-    return float((o * xx).sum() / o.sum()), float((o * yy).sum() / o.sum())  # (index coordinates)
+    # Index coordinates.
+    return float((o * xx).sum() / o.sum()), float((o * yy).sum() / o.sum())
 
 
 @pytest.mark.parametrize("name", list(OPS))
@@ -63,7 +64,8 @@ def test_point_lands_on_its_pixel(name, role, native):
             or o[:, 0].max() > 1e-3
             or o[:, -1].max() > 1e-3
         ):
-            continue  # (cut by the output's border: no clean centroid)
+            # Cut by the output's border: no clean centroid.
+            continue
         px, py = landed(out["img"])
         p = out["pts"][0, 0].cpu().numpy() - h
         assert abs(p[0] - px) < 0.02 and abs(p[1] - py) < 0.02, (name, role, (x, y), p, (px, py))

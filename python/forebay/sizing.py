@@ -197,9 +197,8 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
     f = _decoder_run(head)
     if rest and isinstance(rest[0], HFlip) and f.crop in _FLIPS_IN_DECODER:
         flip = rest[0]
-        if (
-            flip.p == 0.5 and not flip.pairs
-        ):  # (the decoder flips half of the images, keypoints unswapped)
+        # The decoder flips half of the images, keypoints unswapped.
+        if flip.p == 0.5 and not flip.pairs:
             f = replace(f, flip=True, ops=head + (flip,))
             rest = rest[1:]
     return f, rest

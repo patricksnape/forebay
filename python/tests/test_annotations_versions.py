@@ -40,9 +40,8 @@ def test_a_set_is_stored_in_row_order_without_its_keys(tmp_path):
     ds, paths = _index(tmp_path, ["a", "b", "c"])
     out = _annotate(ds, paths, "meta", [1.0, 2.0, 3.0])
     assert out.endswith("v00000002.penstock/annotations/meta/v1")
-    assert "source" not in _table.read(
-        f"{out}/rows.arrow"
-    )  # (the version's own rows hold the keys)
+    # The version's own rows hold the keys.
+    assert "source" not in _table.read(f"{out}/rows.arrow")
     assert "annotations/meta/v1/meta.arrow" in zipfile.ZipFile(ds.manifest_path()).namelist()
     assert list(forebay.attributes(ds)["q"]) == [1.0, 2.0, 3.0]
 
@@ -73,9 +72,8 @@ def test_older_set_versions_stay_in_older_manifest_versions(tmp_path):
     _annotate(ds, paths, "meta", [5.0, 6.0])
     names = zipfile.ZipFile(ds.manifest_path()).namelist()
     assert any(n.startswith("annotations/meta/v2/") for n in names)
-    assert not any(
-        n.startswith("annotations/meta/v1/") for n in names
-    )  # (one version per set per penstock)
+    # One version per set per penstock.
+    assert not any(n.startswith("annotations/meta/v1/") for n in names)
     assert forebay.annotations.list_annotations(ds) == {"meta": [1, 2]}
     assert list(forebay.attributes(ds)["q"]) == [5.0, 6.0]
     assert list(forebay.attributes(ds, sets={"meta": 1})["q"]) == [1.0, 2.0]

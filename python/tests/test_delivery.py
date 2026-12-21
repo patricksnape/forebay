@@ -83,7 +83,8 @@ def test_a_replaced_sample_is_named_by_what_it_holds(nine):
 def test_python_batches_become_torch_tensors_on_the_cpu(nine):
     torch = pytest.importorskip("torch")
     p = _plan(nine)
-    for kw in ({}, {"device": "cpu"}):  # (no CUDA needed for a CPU destination)
+    # No CUDA needed for a CPU destination.
+    for kw in ({}, {"device": "cpu"}):
         _, b = next(
             iter(
                 forebay.Pipeline(p, forebay.Python(lambda s: {"x": s["row"]}, **kw))

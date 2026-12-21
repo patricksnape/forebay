@@ -145,9 +145,8 @@ def available_ram_bytes() -> int:
             ("memory.limit_in_bytes", "memory.usage_in_bytes"),
         ):
             lim = _read(os.path.join(d, lim_f))
-            if (
-                lim and lim != "max" and lim.isdigit() and int(lim) < (1 << 60)
-            ):  # (v1 "unlimited" is ~2^63)
+            # cgroup v1 "unlimited" is ~2^63.
+            if lim and lim != "max" and lim.isdigit() and int(lim) < (1 << 60):
                 used = _read(os.path.join(d, use_f))
                 avail = min(avail, int(lim) - int(used or 0))
     if _LIMITS["ram_bytes"] is not None:

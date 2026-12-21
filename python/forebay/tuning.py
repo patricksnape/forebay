@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
-from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401 (re-exported)
+from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
 from forebay.options import CacheStore, Jpeg, Option, VideoDecode
 
 if TYPE_CHECKING:
@@ -574,9 +574,8 @@ class TuneReport:
 
 def _lanes(pipe: "Pipeline") -> set[str]:
     k: set[str] = set()
-    if (
-        pipe._python is not None or pipe._bytes or pipe._decoders
-    ):  # (decode lanes take the rows lanes' knobs)
+    # Decode lanes take the rows lanes' knobs.
+    if pipe._python is not None or pipe._bytes or pipe._decoders:
         return {"python", "windows"} if pipe._windowed() is not None else {"python"}
     if pipe._tensors:
         k.add("tensor")
@@ -622,7 +621,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
     if "image" in lanes:
         g["image.staging_buffers"] = [2, 3, 4, 6, 8]
         g["image.decode_chunk"] = [1, 4, 8, 16]
-        assert pipe._image is not None  # (the "image" lane)
+        assert pipe._image is not None
         if pipe._image.jpeg == Jpeg.HARDWARE:
             g["image.hw_jpeg_batch"] = [16, 32, 64, 128]
             g["image.hw_jpeg_workers"] = [1, 2, 3, 4]
@@ -630,25 +629,25 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
             g["image.gpu_huffman_px"] = [250_000, 1_000_000, 4_000_000]
     if "video" in lanes and pipe._video is not None:
         if pipe._video.decode != VideoDecode.CPU and pipe._device is not None:
+            # One per NVDEC engine and then some: the A100 has 5.
             g["video.sessions"] = [
                 2,
                 3,
                 5,
                 8,
-            ]  # (one per NVDEC engine and then some: the A100 has 5)
+            ]
         if pipe._video.decode != VideoDecode.NVDEC:
             g["video.cpu_decoders"] = sorted(
                 {max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)}
             )
-            # Hybrid CPU workers gain from more look-ahead and output batches (primed whole videos:
-            # look-ahead 64 +7%, a 2 GiB budget +15%). Video look-ahead counts batches.
+            # Hybrid CPU workers gain from look-ahead (64: +7%) and output budget (2 GiB: +15%).
             g["loader.lookahead"] = [16, 32, 64, 128]
-            if pipe._device is not None:  # (a CPU pipeline has no hybrid output batches)
+            # A CPU pipeline has no hybrid output batches.
+            if pipe._device is not None:
                 g["video.hybrid_extra_mb"] = [512, 1024, 2048]
     for out in pipe._text_outputs():
         g[f"text.{out}.workers"] = [0, 1, 2, 4]
-    # Remote stores are latency-bound: requests in flight and batches read ahead are the levers
-    # (S3 + 20 ms, local grid: 6 decode threads 26% busy).
+    # Remote stores are latency-bound: requests in flight and read-ahead are the levers.
     g.setdefault("loader.lookahead", [4, 8, 16, 32] if remote else [2, 4, 8])
     if remote:
         g["io.io_limit"] = [16, 32, 64, 128]
@@ -660,7 +659,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
     return g
 
 
-def _nbytes(b: Any, lib: "Library") -> int:  # (b: a batch, or any value in one)
+def _nbytes(b: Any, lib: "Library") -> int:
     """Device bytes of the arrays in batch `b` (lib: the pipeline's forebay.arrays.Library)."""
     if lib.is_array(b):
         return lib.device_nbytes(b)
@@ -743,7 +742,8 @@ def measure(
     try:
         for i, (_, b) in enumerate(it):
             if watch.over.is_set():
-                assert ram_limit is not None  # (`over` is only set past a limit)
+                # `over` is only set past a limit.
+                assert ram_limit is not None
                 raise OverBudget(f"added more than {ram_limit / 1e9:.1f} GB of host RAM")
             if i == warmup:
                 lib.synchronize()
@@ -760,9 +760,7 @@ def measure(
         assert t0 is not None, "fewer batches than the warmup"
         dt = time.perf_counter() - t0
     finally:
-        # Close the iterator before collecting: an open generator keeps the trial's lanes (decoder
-        # sessions, pinned and device memory) alive into the next trial. (Sampled first: closing
-        # frees what the trial held, possibly between the watcher's samples.)
+        # Close the iterator first, or its lanes live into the next trial; sample before closing.
         watch.sample()
         it.close()
         del it, p
@@ -772,7 +770,8 @@ def measure(
         ram = watch.stop()
         if usage is not None:
             usage["ram_gb"] = ram
-    if ram_limit is not None and ram * 1e9 > ram_limit:  # (a short run can finish between samples)
+    # A short run can finish between samples.
+    if ram_limit is not None and ram * 1e9 > ram_limit:
         raise OverBudget(f"added {ram:.2f} GB of host RAM (budget {ram_limit / 1e9:.1f} GB)")
     return n / dt, nb / dt / 1e9
 
@@ -869,8 +868,10 @@ def tune(
             except OverBudget as e:
                 gc.collect()
                 rep.trials.append(Trial(knob, v, 0.0, (), False, budget / 1e9, f"stopped: {e}"))
-                break  # (larger values of this knob hold more)
-            except RuntimeError as e:  # a value this GPU cannot hold is not a candidate
+                # Larger values of this knob hold more.
+                break
+            except RuntimeError as e:
+                # A value this GPU cannot hold is not a candidate.
                 if not _out_of_memory(e):
                     raise
                 gc.collect()

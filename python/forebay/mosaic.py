@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from forebay import kernel as K
     from forebay.kernel import KernelStage
 
-_OP = int(_D.Mosaic)  # (the draw op ids are defined in Rust)
+_OP = int(_D.Mosaic)
 
 
 @dataclass(frozen=True)
@@ -143,23 +143,27 @@ def params_reference(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
     partners = np.stack(
         [np.minimum((u(1 + j) * (B - 1)).astype(np.int64), B - 2) for j in range(3)], 1
     )
-    partners = partners + (partners >= np.arange(B)[:, None])  # skip itself
-    yc = (s / 2 + u(4) * s).astype(np.int64)  # int(random.uniform(s / 2, 3 s / 2))
+    # Skip itself.
+    partners = partners + (partners >= np.arange(B)[:, None])
+    # int(random.uniform(s / 2, 3 s / 2)).
+    yc = (s / 2 + u(4) * s).astype(np.int64)
     xc = (s / 2 + u(5) * s).astype(np.int64)
     M = np.zeros((B, 3, 3))
     scale = np.ones(B)
     for i in range(B):
-        size = 2 * s if on[i] else s  # (without the mosaic: the s x s letterboxed image itself)
+        # Without the mosaic: the s x s letterboxed image itself.
+        size = 2 * s if on[i] else s
         C = np.eye(3)
         C[0, 2] = C[1, 2] = -size / 2
         a = -m.degrees + 2 * m.degrees * u(6)[i]
         sc = (1 - m.scale) + 2 * m.scale * u(7)[i]
         R = np.eye(3)
         ca, sa = math.cos(math.radians(a)) * sc, math.sin(math.radians(a)) * sc
+        # cv2.getRotationMatrix2D(angle=a, center=(0, 0), scale=sc).
         R[:2, :2] = [
             [ca, sa],
             [-sa, ca],
-        ]  # cv2.getRotationMatrix2D(angle=a, center=(0, 0), scale=sc)
+        ]
         S = np.eye(3)
         S[0, 1] = math.tan(math.radians(-m.shear + 2 * m.shear * u(8)[i]))
         S[1, 0] = math.tan(math.radians(-m.shear + 2 * m.shear * u(9)[i]))
@@ -216,7 +220,7 @@ def _hsv2rgb(h: torch.Tensor, sat: torch.Tensor, v: torch.Tensor) -> torch.Tenso
     f = hh - sector.to(f32)
     sector = torch.where(sector >= 6, 0, sector)
     tab = torch.stack([vv, vv * (1 - ss), vv * (1 - ss * f), vv * (1 - ss * (1 - f))], -1)
-    idx = torch.as_tensor(_SECT, device=h.device)[sector]  # [..., 3] (r, g, b) table entries
+    idx = torch.as_tensor(_SECT, device=h.device)[sector]
     out = torch.gather(tab, -1, idx)
     out = torch.where((sat == 0)[..., None], vv[..., None], out)
     return torch.trunc(out * 255).clamp(0, 255).to(torch.uint8).permute(0, 3, 1, 2)
@@ -472,9 +476,8 @@ def apply(
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
-    def host(
-        a: Array, dt: npt.DTypeLike
-    ) -> NDArray:  # (a flat contiguous array: read through its buffer)
+    # Reads a flat contiguous array through its buffer.
+    def host(a: Array, dt: npt.DTypeLike) -> NDArray:
         return np.ascontiguousarray(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1))
 
     pos = host(draw_keys, np.int64)
@@ -526,7 +529,7 @@ def _per_image(
     if lib == "torch":
         import torch
 
-        tb: Any = torch.from_numpy(boxes)  # (torch's split is untyped in its stubs)
+        tb: Any = torch.from_numpy(boxes)
         tc: Any = torch.from_numpy(cls)
         return list(tb.split(counts)), list(tc.split(counts))
     cut = np.cumsum(counts)[:-1]
@@ -572,7 +575,8 @@ def apply_reference(
     out_boxes, out_cls = [], []
     for i in range(B):
         if not pr["on"][i]:
-            canvases[i, :, :s, :s] = images[i].float()  # (warped as an s x s image)
+            # Warped as an s x s image.
+            canvases[i, :, :s, :s] = images[i].float()
             bx = [np.asarray(boxes[i], np.float64).reshape(-1, 4)]
             cl = [np.asarray(cls[i]).reshape(-1)]
         else:
@@ -587,7 +591,8 @@ def apply_reference(
                 cl.append(np.asarray(cls[j]).reshape(-1))
         b = np.concatenate(bx) if bx else np.zeros((0, 4))
         c = np.concatenate(cl) if cl else np.zeros(0, np.int64)
-        if pr["on"][i]:  # ultralytics _cat_labels: clip to the mosaic, drop zero-area boxes
+        # ultralytics _cat_labels: clip to the mosaic, drop zero-area boxes.
+        if pr["on"][i]:
             b = np.clip(b, 0, 2 * s)
             keep = ((b[:, 2] - b[:, 0]) > 0) & ((b[:, 3] - b[:, 1]) > 0)
             b, c = b[keep], c[keep]
@@ -611,7 +616,8 @@ def apply_reference(
     out = warp(canvases, pr["M"], s, float(m.fill)).round().clamp(0, 255).to(torch.uint8)
     if m.hsv:
         out = hsv_jitter(out, pr["gains"])
-    for fi in np.flatnonzero(pr["flip"]):  # RandomFlip (horizontal): image and boxes
+    # RandomFlip (horizontal): image and boxes.
+    for fi in np.flatnonzero(pr["flip"]):
         out[fi] = out[fi].flip(-1)
         fb = out_boxes[fi].clone()
         out_boxes[fi][:, 0], out_boxes[fi][:, 2] = s - fb[:, 2], s - fb[:, 0]

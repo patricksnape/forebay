@@ -33,9 +33,8 @@ gpu = pytest.mark.skipif(
 def images(n=12, h=67, w=91, seed=0):
     g = torch.Generator().manual_seed(seed)
     x = torch.randint(0, 256, (n, 3, h, w), generator=g, dtype=torch.uint8)
-    x[: n // 3] = (
-        x[: n // 3] // 4 * 4
-    )  # flat-ish regions: equal channels (hue's maxc == minc branch)
+    # Flat-ish regions: equal channels (hue's maxc == minc branch).
+    x[: n // 3] = x[: n // 3] // 4 * 4
     x[0, :, :10] = 128
     return x
 
@@ -123,7 +122,7 @@ def test_augment_matches_reference(name):
     x = images()
     pos = np.arange(100, 100 + len(x))
     ref = A.reference(x, ops, pos)
-    out = A.fused(x.numpy(), ops, pos)  # (NumPy in, NumPy out)
+    out = A.fused(x.numpy(), ops, pos)
     assert isinstance(out, np.ndarray) and out.dtype == np.float32 and out.shape == tuple(ref.shape)
     err = np.abs(out - ref.numpy()).max()
     assert err < _tol(name), f"{name}: max |cpu - torchvision| = {err}"
@@ -135,7 +134,7 @@ def test_augment_equals_gpu(name):
     ops = CASES[name]
     x = images()
     pos = np.arange(100, 100 + len(x))
-    out = A.fused(x, ops, pos)  # (CPU PyTorch in, out)
+    out = A.fused(x, ops, pos)
     assert isinstance(out, torch.Tensor) and out.device.type == "cpu"
     want = A.fused(x.cuda(), ops, pos).cpu()
     assert (out - want).abs().max().item() < _tol(name), name
@@ -147,7 +146,8 @@ def test_noise_draws_are_the_kernels():
     cos)."""
     x = images(6, 40, 52)
     pos = np.arange(6) * 13 + 5
-    ops = [fb.RandomNoise((1.0, 1.0), p=1.0)]  # (alpha 1: the output is the noise)
+    # Alpha 1: the output is the noise.
+    ops = [fb.RandomNoise((1.0, 1.0), p=1.0)]
     out = torch.from_numpy(A.fused(x.numpy(), ops, pos))
     keys = A.params(ops, pos, 40, 52)["noise_key"]
     P = 40 * 52
@@ -174,9 +174,8 @@ def test_augment_dtypes_clips_strides_and_threads():
     a = A.fused(x, ops, pos)
     for dt in (torch.bfloat16, torch.float16):
         h = A.fused(x, ops, pos, dtype=dt)
-        assert h.dtype == dt and torch.equal(
-            h, a.to(dt)
-        )  # (the float32 values, rounded to nearest even)
+        # The float32 values, rounded to nearest even.
+        assert h.dtype == dt and torch.equal(h, a.to(dt))
     # Strided (channels-last) clips [B, T, 3, H, W], one draw per clip, equal the contiguous form.
     clip = x.reshape(4, 2, 3, 60, 80).permute(0, 1, 3, 4, 2).contiguous().permute(0, 1, 4, 2, 3)
     flat = A.fused(x, ops, pos[:4], 2)
@@ -217,8 +216,10 @@ _LUT_OPS = (
 def _ra_images(n=24):
     g = torch.Generator().manual_seed(3)
     x = torch.randint(0, 256, (n, 3, 40, 52), dtype=torch.uint8, generator=g)
-    x[8:12] = x[8:12, :, :1, :1]  # flat
-    x[12:16] = x[12:16] // 64 * 64  # four values per channel
+    # Flat.
+    x[8:12] = x[8:12, :, :1, :1]
+    # Four values per channel.
+    x[12:16] = x[12:16] // 64 * 64
     return x
 
 
@@ -337,7 +338,8 @@ def test_geometric_matches_reference(ops, layout):
         if c == "img":
             assert d.max() <= 1 and d.mean() < 1e-3, (c, d.max().item(), d.mean().item())
         elif c in ("mask", "valid"):
-            assert (d > 0).float().mean() < 1e-4, c  # (nearest: a tie can round either way)
+            # Nearest: a tie can round either way.
+            assert (d > 0).float().mean() < 1e-4, c
         else:
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
     np_out = G.apply(
@@ -376,7 +378,8 @@ def test_mixup_matches_reference(mode, dtype, clip):
     g = torch.Generator().manual_seed(2)
     x = torch.rand((8, 4, 3, 64, 80) if clip else (8, 3, 64, 80), generator=g).to(dtype)
     labels = np.arange(8) % 5
-    for seed in range(6):  # (draws cover mixup, cutmix and no-op samples)
+    # Draws cover mixup, cutmix and no-op samples.
+    for seed in range(6):
         mx = Mixup(mode=mode, num_classes=5, switch_prob=0.5, label_smoothing=0.1)
         a, ta = apply_reference(x, labels, mx, np.arange(8) + 100 * seed)
         b, tb = apply(x, labels, mx, np.arange(8) + 100 * seed)
@@ -466,7 +469,8 @@ def test_heatmaps_match_reference(hm, coords):
     got = apply(pts, hm, 192, 256, coords)
     want = apply_reference(pts, hm, 192, 256, coords)
     assert got.shape == want.shape == (2, 8, 7, 192 // hm.stride, 256 // hm.stride)
-    tol = 2e-4 if hm.along else 1e-6  # (float32 rounding of the covariance terms)
+    # float32 rounding of the covariance terms.
+    tol = 2e-4 if hm.along else 1e-6
     assert (got - want).abs().max().item() < tol
     assert np.array_equal(apply(pts.numpy(), hm, 192, 256, coords), got.numpy())
     if os.environ.get("FOREBAY_GPU_TESTS") == "1" and torch.cuda.is_available():
@@ -578,10 +582,12 @@ def test_cpu_stages_read_host_tensors_in_place():
     pool = F.CpuPool(1)
     ex = F.CpuHeatmapExec([(-1, -1), (-1, -1)], (8, 8), (8, 8), 1.0, 3.0, 0.0, False, 0.5)
     hm = ex.run(np.full((1, 2, 2), 3.0, np.float32), pool=pool)
-    pts = hm.reinterpret("float32", [1, 64, 2])  # a forebay HostTensor as a stage's input
+    # A forebay HostTensor as a stage's input.
+    pts = hm.reinterpret("float32", [1, 64, 2])
     ex2 = F.CpuHeatmapExec([(-1, -1)] * 64, (8, 8), (8, 8), 1.0, 3.0, 0.0, False, 0.5)
     ex2.run(pts, pool=pool)
-    assert np.asarray(pts).shape == (1, 64, 2)  # still in the batch
+    # Still in the batch.
+    assert np.asarray(pts).shape == (1, 64, 2)
     # A wrong-sized destination leaves the tensor in the batch too.
     with pytest.raises(ValueError, match="copy_to_host"):
         pts.copy_to_host(np.empty(3, np.uint8))

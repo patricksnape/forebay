@@ -19,9 +19,11 @@ def test_uniform_golden_values():
 def test_uniform_takes_int64_bit_patterns_and_every_path_agrees():
     keys = np.array([0, 1, -1, 2**63 - 1, -(2**63), 123456789012345], np.int64)
     scalar = np.array([R.uniform(int(k), 300, 5) for k in keys])
-    assert np.array_equal(R.uniform(keys, 300, 5), scalar)  # (a short array: Python ints)
+    # A short array: Python ints.
+    assert np.array_equal(R.uniform(keys, 300, 5), scalar)
     assert R.uniform(-1, 48, 2) == R.uniform(2**64 - 1, 48, 2)
-    many = np.concatenate([keys] * 5)  # (more than 16 keys: numpy uint64)
+    # More than 16 keys: numpy uint64.
+    many = np.concatenate([keys] * 5)
     assert np.array_equal(R.uniform(many, 300, 5), np.concatenate([scalar] * 5))
     assert np.array_equal(R.uniform(many.astype(np.uint64), 300, 5), np.concatenate([scalar] * 5))
     assert R.uniform(keys, 300, 5).dtype == np.float64 and np.all((scalar >= 0) & (scalar < 1))
@@ -78,10 +80,10 @@ def test_random_draws_are_its_keys_and_count_only():
     keys = R.draw_keys(3, np.arange(64))
     a, b = R.Random(keys), R.Random(keys)
     x, y = a.uniform(size=5), a.uniform(size=5)
-    assert x.shape == (64, 5) and not np.array_equal(x, y)  # (each call takes the next draws)
-    np.testing.assert_array_equal(
-        b.uniform(size=5), x
-    )  # (the same keys and count: the same values)
+    # Each call takes the next draws.
+    assert x.shape == (64, 5) and not np.array_equal(x, y)
+    # The same keys and count: the same values.
+    np.testing.assert_array_equal(b.uniform(size=5), x)
     # A batch row is the sample's Random; draw n is uniform(draw, RANDOM_OP + n // 256, n % 256).
     one = R.Random(int(keys[7]))
     first = one.uniform(size=5)

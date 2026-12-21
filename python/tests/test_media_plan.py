@@ -76,7 +76,7 @@ def _plan(
     )
 
 
-# ----------------------------------------------------------------------- the independent reference
+# The independent reference.
 
 
 def _keys(ds: str) -> list[tuple[int, int] | None]:
@@ -196,9 +196,6 @@ def _stream(mp: _media.MediaPlan, e: int, first: int) -> list[tuple[int, int]]:
     return [(r, first + i) for i, r in enumerate(order)]
 
 
-# ------------------------------------------------------------------------------------- tests
-
-
 @pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.PARTIAL, forebay.Last.DROP])
 @pytest.mark.parametrize("shuffle", [forebay.Shuffle.NONE, forebay.Shuffle.GLOBAL])
 def test_two_ranks_match_the_reference_over_three_epochs(
@@ -252,7 +249,8 @@ def test_steps_weights_and_loss_at_the_epoch_end(ds: str) -> None:
         mp = _plan(ds, last=last)
         v = _epoch_view(mp, 0)
         assert (v["weight"][~v["real"]] == 0).all() and (v["weight"][v["real"]] > 0).all()
-        loss = v["row"].astype(float) * 0.37 + 1.0  # (a stand-in per-sample loss)
+        # A stand-in per-sample loss.
+        loss = v["row"].astype(float) * 0.37 + 1.0
         for t in np.unique(v["step"]):
             st = v["step"] == t
             assert sorted(np.unique(v["rank"][st]).tolist()) == [0, 1], t

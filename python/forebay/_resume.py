@@ -139,14 +139,14 @@ def _dataset_identity(plan: Plan) -> str:
             recorded = None
         if recorded:
             return str(recorded)
-        # No row keys: use the data's identity from the version's member index rather than reading
-        # every row to hash a stand-in.
+        # No row keys: identify the data by the version's member index, not by hashing every row.
         data = data_identity(plan)
         if data is not None:
             return f"data:{data}"
     try:
         keys = row_keys(plan.dataset)
-    except Exception:  # noqa: BLE001 (a source without keys: its row count, at least)
+    except Exception:  # noqa: BLE001
+        # A source without keys: its row count, at least.
         return f"rows:{len(getattr(plan.dataset, 'rows', ()) or ())}:{type(plan.dataset).__name__}"
     return f"{len(keys)} rows, keys {_fingerprint(keys)}"
 
@@ -186,7 +186,8 @@ def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
 def _values_digest(h: Any, v: object) -> None:
     """Feed a column's values into the hash `h` (arrays by their bytes, objects by their JSON)."""
     a = np.asarray(v) if not isinstance(v, np.ndarray) else v
-    if isinstance(a, np.ma.MaskedArray):  # (nulls: the mask too)
+    # Nulls: hash the mask too.
+    if isinstance(a, np.ma.MaskedArray):
         h.update(b"null" + np.ascontiguousarray(np.ma.getmaskarray(a)).tobytes())
         a = np.ma.getdata(a)
     if a.dtype != object:
@@ -211,14 +212,16 @@ def _sampling_identity(plan: Plan) -> str | None:
     except (
         FileNotFoundError,
         KeyError,
-    ):  # (no attribute table: the sampling reads only the manifest's labels)
+    ):
+        # No attribute table: the sampling reads only the manifest's labels.
         return None
     h = hashlib.sha256()
     for n in sorted(names):
         if n in attrs:
             h.update(n.encode() + b"\0")
             _values_digest(h, attrs[n])
-            if n in attrs.names:  # (a category's codes mean its names)
+            # A category's codes mean its names.
+            if n in attrs.names:
                 _values_digest(h, np.asarray(attrs.names[n], dtype=object))
     for name in sorted(sets):
         cols = attrs.intervals.get(name)
@@ -230,8 +233,7 @@ def _sampling_identity(plan: Plan) -> str | None:
     return h.hexdigest()[:32]
 
 
-#: The manifest version members that say which bytes each row is (not annotation sets or kind
-#: corrections).
+#: Manifest members that say which bytes each row is (not annotation sets or kind corrections).
 _DATA_MEMBERS = (
     "rows.arrow",
     "objects.arrow",
@@ -293,9 +295,8 @@ def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str
         if f.name in ("dataset", "world_size", "rank"):
             continue
         v = getattr(plan, f.name)
-        if (
-            f.name == "rows" and v is not None
-        ):  # (Arrow, NumPy or list: the same membership, the same fingerprint)
+        # Arrow, NumPy or list: the same membership, the same fingerprint.
+        if f.name == "rows" and v is not None:
             v = selected_rows(v)
         values[f.name] = v
     values.update(pipeline or {})

@@ -42,8 +42,7 @@ from forebay.tools.plan_metrics import diversity
 if TYPE_CHECKING:
     from forebay import Pipeline
 
-#: One strategy's results, built in compare(): name, view (PlanView), div (plan_metrics.diversity),
-#: sps, binding, gets_k, mb_get, well_formed, model and recur_x.
+#: One strategy's results, built in compare().
 _Row: TypeAlias = dict[str, Any]
 
 
@@ -70,7 +69,7 @@ DEFAULT_STRATEGIES: dict[str, dict[str, Any]] = {
     "window + distinct, 2 MB": {"window": StorageWindow(reuse=1, block_mb=2), "rule": Distinct()},
 }
 
-# Reference palette (validated: forebay uses one series hue + a de-emphasis gray + the blue ramp).
+# Palette: one series hue, a de-emphasis gray and the blue ramp.
 CSS = """
 .viz-root { color-scheme: light; --surface-1:#fcfcfb; --page:#f9f9f7; --text-primary:#0b0b0b;
   --text-secondary:#52514e; --muted:#898781; --grid:#e1e0d9; --axis:#c3c2b7; --series-1:#2a78d6;
@@ -253,7 +252,8 @@ def _scatter(rows: Sequence[_Row]) -> str:
     order = sorted(range(len(rows)), key=lambda i: Y(ys[i]))
     for i in order:
         x, y = X(xs[i]), Y(ys[i])
-        ly = y - 8  # above the dot, clear of the reference line through it
+        # Above the dot, clear of the reference line through it.
+        ly = y - 8
         for px, py in placed:
             if abs(ly - py) < 15 and abs(x - px) < 230:
                 ly = py + 15

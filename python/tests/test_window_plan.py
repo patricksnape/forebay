@@ -118,12 +118,13 @@ def test_named_columns_decide_the_grouping_whatever_the_pipeline_binds(
     want = _previewed(joined)
     assert _previewed(alone) == want
     assert _delivered(alone) == want == _delivered(joined)
-    assert sorted(r for b in want for r in b) == list(range(ROWS))  # (reuse=1: every row once)
-    assert _previewed(_pipe(ds, True, _window(), device)) == want  # (every stored column: the same)
+    # reuse=1: every row once.
+    assert sorted(r for b in want for r in b) == list(range(ROWS))
+    # Every stored column: the same.
+    assert _previewed(_pipe(ds, True, _window(), device)) == want
     assert _previewed(_pipe(ds, False, _window(), device)) == want
-    assert (
-        _previewed(_pipe(ds, False, _window(columns=("image",)), device)) != want
-    )  # (the image's bytes alone)
+    # The image's bytes alone.
+    assert _previewed(_pipe(ds, False, _window(columns=("image",)), device)) != want
 
 
 def test_the_blocks_are_cut_by_the_named_columns(ds: str) -> None:
@@ -142,7 +143,8 @@ def test_one_window_plan_serves_preview_bounds_lanes_and_copies(ds: str) -> None
     pipe = _pipe(ds, True, _window(columns=("image", "mask")))
     shared = pipe._shared_window_plan()
     assert shared is not None
-    pipe._epoch_bounds(0)  # (the pipeline's own planner)
+    # The pipeline's own planner.
+    pipe._epoch_bounds(0)
     assert pipe._state["_planner"].window_plan.same(shared)
     for _, sub in pipe._lane_subs():
         assert sub._window_plan is not None and sub._window_plan.same(shared)

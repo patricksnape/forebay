@@ -64,9 +64,7 @@ def test_decoder_sizing_moves_targets_with_the_images(ds):
     )
     _, b = next(iter(p.transform(fb.Resize((8, 8))).to_numpy()))
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
-    assert np.array_equal(
-        b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape)
-    )  # (labels intact)
+    assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))
 
 
 def test_sources_whose_engines_do_not_join_are_refused(ds):
@@ -93,12 +91,14 @@ def test_an_epoch_loop_checkpoints_and_resumes_without_repeats(ds):
             break
     it.close()
     state = p.state_dict()
-    assert state["step"] == 2  # (the epoch loop's progress, not the pipeline's own cursor)
+    # The epoch loop's progress, not the pipeline's own cursor.
+    assert state["step"] == 2
     q = pipe()
     q.load_state_dict(state)
     rest = [b["row"].tolist() for _, b in q.epoch(0)]
     full = [b["row"].tolist() for _, b in pipe().epoch(0)]
-    assert seen + rest == full  # (resumed at step 2: nothing repeated, nothing skipped)
+    # Resumed at step 2: nothing repeated, nothing skipped.
+    assert seen + rest == full
 
 
 def test_row_selections_checkpoint_by_membership(ds):
@@ -109,9 +109,8 @@ def test_row_selections_checkpoint_by_membership(ds):
         p = fb.Pipeline(_plan(ds, rows=rows), fb.Image()).to_numpy()
         next(iter(p))
         states.append(p.state_dict())
-    assert (
-        len({s["plan"] for s in states}) == 1
-    )  # (Arrow, NumPy and a list of the same rows: one fingerprint)
+    # Arrow, NumPy and a list of the same rows: one fingerprint.
+    assert len({s["plan"] for s in states}) == 1
     other = fb.Pipeline(_plan(ds, rows=[2, 3, 4, 6]), fb.Image()).to_numpy()
     with pytest.raises(ValueError):
         other.load_state_dict(states[0])
@@ -134,9 +133,8 @@ def test_batch_schema_describes_the_next_batch_and_changes_nothing(ds):
     assert s["image"] == fb.schema.BatchField("array", "ndarray", "uint8", (2, 3, 16, 16), "cpu")
     assert s["mask"].shape == (2, 16, 16) and s["failures"].kind == "count"
     assert "image" in str(s) and "uint8" in str(s)
-    assert (
-        p.state_dict()["step"] == 0 and next(iter(p))[0] == 0
-    )  # (the pipeline's position is unchanged)
+    # The pipeline's position is unchanged.
+    assert p.state_dict()["step"] == 0 and next(iter(p))[0] == 0
 
 
 def test_a_mask_image_column_is_resized_by_nearest_neighbour(ds):
@@ -173,9 +171,7 @@ def test_a_mask_declared_on_its_source_follows_decoder_sizing(tmp_path):
     ).transform(fb.Resize((8, 8)))
     _, b = next(iter(p.to_numpy()))
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
-    assert np.array_equal(
-        b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape)
-    )  # (labels intact)
+    assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))
 
 
 def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
@@ -191,9 +187,8 @@ def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
     )
     import os
 
-    os.remove(
-        paths[5]
-    )  # (an unreadable item: the stream skips it, so positions run ahead of step x batch)
+    # An unreadable item: the stream skips it, so positions run ahead of step x batch.
+    os.remove(paths[5])
 
     def pipe():
         return fb.Pipeline(
@@ -255,7 +250,8 @@ def test_consecutive_epochs_carry_the_stream_position(tmp_path):
     )
     import os
 
-    os.remove(paths[2])  # (a skip shifts every later position by one)
+    # A skip shifts every later position by one.
+    os.remove(paths[2])
 
     def pipe():
         return fb.Pipeline(
@@ -300,17 +296,15 @@ def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
         ).to_numpy()
 
     a = dataset("a", [i % 2 for i in range(32)])
-    b = dataset(
-        "b", [1 - i % 2 for i in range(32)]
-    )  # (the same rows and keys, the labels inverted)
+    # The same rows and keys, the labels inverted.
+    b = dataset("b", [1 - i % 2 for i in range(32)])
     p = pipe(a)
     next(iter(p))
     state = p.state_dict()
     with pytest.raises(ValueError, match="sampled_by"):
         pipe(b).load_state_dict(state)
-    shutil.copytree(
-        tmp_path / "a", tmp_path / "moved"
-    )  # (a moved copy samples the same rows: it resumes)
+    # A moved copy samples the same rows: it resumes.
+    shutil.copytree(tmp_path / "a", tmp_path / "moved")
     q = pipe(fb.Dataset(str(tmp_path / "moved")))
     q.load_state_dict(state)
     assert next(iter(q))[0] == 1
@@ -378,7 +372,8 @@ def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
     pipe = fb.Pipeline(
         fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE), fb.Image()
     )
-    view = pipe.plan.view(steps=8)  # (storage order: classes 0 and 1 only)
+    # Storage order: classes 0 and 1 only.
+    view = pipe.plan.view(steps=8)
     window = diversity(view)
     planned = diversity(view, pipe._label_distribution())
     assert window["baseline"] == "window" and window["missing_labels"] is None
@@ -441,12 +436,10 @@ def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
         fb.Plan(sorted_ds, global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE), fb.Image()
     )
     a = diversity_across(stored, windows=4, steps=2, epochs=2)
-    assert (
-        a["by"] == "label" and a["baseline"] == "plan" and len(a["windows"]) == 5
-    )  # (+1 across the boundary)
-    assert {w["epoch"] for w in a["windows"]} == {0, 1} and a[
-        "missing_max"
-    ] == 3  # (2 steps of one class)
+    # +1 across the boundary.
+    assert a["by"] == "label" and a["baseline"] == "plan" and len(a["windows"]) == 5
+    # 2 steps of one class.
+    assert {w["epoch"] for w in a["windows"]} == {0, 1} and a["missing_max"] == 3
     assert a["diversity_min"] < 0.4
     # Storage order cycles cameras every row: by camera, the same plan mixes as well as i.i.d.
     cam = diversity_across(stored, windows=4, steps=2, epochs=2, by="camera")

@@ -70,7 +70,8 @@ def _tar_members(
                 data = None
                 if keep is not None and keep(m.name):
                     member = t.extractfile(m)
-                    assert member is not None  # (m is a regular file)
+                    # m is a regular file.
+                    assert member is not None
                     data = member.read()
                 yield m.name, m.offset_data, m.size, data
 
@@ -157,11 +158,11 @@ def index(
     M.check_same_store(root, uris)
     # A sample is (shard, key): keys are a shard's own (WebDataset repeats them across shards).
     Sample = tuple[int, str]
-    samples: dict[
-        Sample, dict[str, tuple[int, int, int]]
-    ] = {}  # (shard, key) -> {ext: (object, offset, size)}
+    # (shard, key) -> {ext: (object, offset, size)}.
+    samples: dict[Sample, dict[str, tuple[int, int, int]]] = {}
     order: list[Sample] = []
-    texts: dict[Sample, dict[str, str]] = {}  # (shard, key) -> {ext: str}
+    # (shard, key) -> {ext: str}.
+    texts: dict[Sample, dict[str, str]] = {}
     objects = [M.object_name(u) for u in uris]
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
@@ -188,7 +189,8 @@ def index(
                     need_text.append((sk, ext, off, size, packed))
                 elif packed is None:
                     samples[sk][ext] = (oi, off, size)
-                else:  # deflated: a virtual object of its own, read from 0 (inflated)
+                else:
+                    # Deflated: a virtual object of its own, read from 0 (inflated).
                     objects.append(M.deflated_name(objects[oi], off, packed))
                     samples[sk][ext] = (len(objects) - 1, 0, size)
             for sk, ext, off, size, packed in need_text:

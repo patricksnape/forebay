@@ -545,7 +545,8 @@ def _audio_bytes(name: str, t: Audio, v: Any) -> bytes:
         )
     if a.dtype == np.float32:
         a = np.clip(np.rint(a * 32768.0), -32768, 32767).astype(np.int16)
-    pcm = np.ascontiguousarray(a.T).astype("<i2", copy=False).tobytes()  # (interleaved)
+    # Interleaved PCM.
+    pcm = np.ascontiguousarray(a.T).astype("<i2", copy=False).tobytes()
     suffix = ".flac" if t.codec is Codec.FLAC else ".m4a"
     return _encoded_file(
         name,
@@ -586,7 +587,8 @@ def _kind_of(name: str, t: Any) -> "Kind | None":
         return Kind(t.codec, dtype=dt, shape=t.shape)
     if isinstance(t, Image):
         if t.codec is Codec.RAW:
-            assert t.geometry is not None  # (checked in Image.__post_init__)
+            # Checked in Image.__post_init__.
+            assert t.geometry is not None
             return Kind(Codec.RAW, DType.UINT8, (3, *t.geometry.out))
         return Kind(t.codec)
     if isinstance(t, Video):
@@ -667,10 +669,10 @@ class Writer:
             )
         if "://" not in self.dataset_dir:
             os.makedirs(os.path.join(self.dataset_dir, "data"), exist_ok=True)
-        self._pending: list[list[bytes]] = []  # per row: its blob values
-        self._groups: list[
-            list[tuple[list[bytes], bytes, bytes]]
-        ] = []  # (per column: the rows' values, offsets, valid)
+        # Per row: its blob values.
+        self._pending: list[list[bytes]] = []
+        # Per column: the rows' values, offsets, valid.
+        self._groups: list[list[tuple[list[bytes], bytes, bytes]]] = []
         self._group_rows: list[int] = []
         self._size = 0
         self._objects: list[str] = []
@@ -693,9 +695,7 @@ class Writer:
             and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)
         ]
         # Image and video sizes, as forebay.index.files records them, so lanes need not read media:
-        # `width`/`height` for one sized column, else `<column>_width`/`<column>_height`
-        # (forebay_runtime::size_columns finds either). An image column is an `Image`, or encoded
-        # bytes of an image codec with no tensor dtype.
+        # `width`/`height` for one sized column, else `<column>_width`/`<column>_height`.
         sized = [
             c
             for c in self._schema_blobs
@@ -711,7 +711,8 @@ class Writer:
             for c in sized
         }
         self._sizes = {c: wh for c, wh in names.items() if not set(wh) & set(schema)}
-        self._derived: dict[str, Any] = {}  # the columns the writer adds, with their types
+        # The columns the writer adds, with their types.
+        self._derived: dict[str, Any] = {}
         # Tensors that vary past their first axis: each row's length per varying axis
         from forebay.keys import dim_of
 
@@ -771,10 +772,11 @@ class Writer:
             c: [_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self._schema_blobs
         }
         facts = {c: [_media_facts(v) if v else (b"", {}) for v in vals[c]] for c in self._indexed}
+        # A video's from its index, an image's from its header.
         for c, (
             wn,
             hn,
-        ) in self._sizes.items():  # (a video's from its index, an image's from its header)
+        ) in self._sizes.items():
             sizes = (
                 [(s.get("width", 0), s.get("height", 0)) for _, s in facts[c]]
                 if c in facts
@@ -826,9 +828,7 @@ class Writer:
             return
         if self.blobs:
             path = f"{self.dataset_dir.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
-            _, ranges = _forebay.media_write(
-                self.blobs, self._groups, path, self.endpoint
-            )  # (written in Rust)
+            _, ranges = _forebay.media_write(self.blobs, self._groups, path, self.endpoint)
             for ci, c in enumerate(self.blobs):
                 offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64).tolist()
                 lens = np.frombuffer(ranges[ci][1], np.uint64).astype(np.int64).tolist()

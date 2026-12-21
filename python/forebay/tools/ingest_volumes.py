@@ -235,8 +235,7 @@ def ingest(
         if rows:
             yield dict(zip(sch, (list(col) for col in zip(*rows))))
 
-    # (one volume per record batch: a patch read touches one row's chunks)
-    # (this kind routes a Tensor of them on boxes to the box engine)
+    # One volume per record batch; this kind routes it to the box engine.
     chunked = Kind(Codec.VOLUME)
     fl.write(
         out,

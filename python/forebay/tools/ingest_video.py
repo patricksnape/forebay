@@ -70,10 +70,12 @@ def schema() -> dict[str, Any]:
     }
 
 
-TRANSCODE: str | None = None  # set from --transcode-audio
+# Set from --transcode-audio.
+TRANSCODE: str | None = None
 # (gop seconds | None, short side | None, encoder), set from --gop / --short-side / --encoder
 REENCODE: "tuple[float | None, int | None, Encoder] | None" = None
-FFMPEG = "ffmpeg"  # set from --ffmpeg
+# Set from --ffmpeg.
+FFMPEG = "ffmpeg"
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 

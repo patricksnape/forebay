@@ -82,9 +82,8 @@ class _Attach:
         out = dict(b)
         unit = np.asarray(b["unit"])
         out["lmk"], out["faceboxes"] = self.lmk[unit], self.box[unit]
-        if not isinstance(
-            b["image"], np.ndarray
-        ):  # (a torch batch: the targets on the image's device)
+        # A torch batch: the targets on the image's device.
+        if not isinstance(b["image"], np.ndarray):
             import torch
 
             dev = b["image"].device

@@ -25,9 +25,8 @@ def test_hardware_needs_gpu_resize():
         fb.Pipeline(
             fb.Plan(_UNREAD), fb.Image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU)
         ).transform(fb.RandomResizedCrop(64), fb.HFlip())
-    with pytest.raises(
-        TypeError, match="forebay.Jpeg.HARDWARE"
-    ):  # (strings rejected, naming the members)
+    # Strings rejected, naming the members.
+    with pytest.raises(TypeError, match="forebay.Jpeg.HARDWARE"):
         fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg="nvjpeg")).transform(
             fb.RandomResizedCrop(64), fb.HFlip()
         )
@@ -116,11 +115,12 @@ def test_share_one_matches_gpu_decode(tmp_path):
     root = _folder(tmp_path)
     a, _ = _batches(root, fb.Jpeg.GPU)
     b, r = _batches(root, fb.Jpeg.HARDWARE, share=1.0)
-    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]  # (storage order: shuffle=fb.Shuffle.NONE)
+    # Storage order: shuffle=fb.Shuffle.NONE.
+    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]
     d = np.abs(a[rows] - b[rows])
     assert d.max() <= 8 and d.mean() < 0.5
     done, total = r.hw_jpeg.decoded, r.hw_jpeg.jpegs
-    # (lookahead decodes past the 3 batches read) every 8th image is progressive: CPU fallback
+    # every 8th image is progressive (CPU fallback); lookahead decodes past the 3 batches read
     assert total > 0 and 0 < done <= total * 7 / 8 + 1
 
 

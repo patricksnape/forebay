@@ -14,7 +14,8 @@ gpu = pytest.mark.skipif(
     reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA GPU",
 )
 
-S = 64  # (the stored images' side)
+# The stored images' side.
+S = 64
 
 
 @pytest.fixture(scope="module")
@@ -81,23 +82,25 @@ def _check(b):
     img = np.asarray(b["image"])[:, 0]
     mask = np.asarray(b["mask"])
     mpng = np.asarray(b["mask_png"])[:, 0]
+    # Nearest: labels never blend.
     assert set(np.unique(mask)) <= {0, 7} and set(np.unique(mpng)) <= {
         0,
         7,
-    }  # (nearest: labels never blend)
-    assert np.array_equal(mask, mpng)  # (the tensor and the decoded mask: one crop, one filter)
+    }
+    # The tensor and the decoded mask: one crop, one filter.
+    assert np.array_equal(mask, mpng)
     flips = np.asarray(b["flip"])
     assert flips.any() and not flips.all()
     for i in range(len(img)):
         lit, m = img[i] > 127, mask[i] == 7
         if m.sum() < 4:
-            continue  # (the crop missed the square)
+            # The crop missed the square.
+            continue
         assert (lit & m).sum() / (lit | m).sum() > 0.8, i
         ys, xs = np.nonzero(m)
         p = np.asarray(b["pts"])[i]
-        box = np.clip(
-            np.asarray(b["box"])[i, 0], 0, 32
-        )  # (boxes are mapped, not clipped: the output clips the mask)
+        # Boxes are mapped, not clipped: the output clips the mask.
+        box = np.clip(np.asarray(b["box"])[i, 0], 0, 32)
         # (the corners and the box bound the mask's pixels, to a pixel of resampling)
         assert abs(box[0] - xs.min()) <= 1.5 and abs(box[2] - (xs.max() + 1)) <= 1.5, (
             i,

@@ -34,9 +34,11 @@ def test_blob_table_matches_the_definition():
         n = int(rng.integers(1, 60))
         cols = ["a", "b", "v", "v_index"]
         loc = {}
-        for c in cols:  # (few distinct ranges: blobs repeat across rows and columns)
+        # Few distinct ranges: blobs repeat across rows and columns.
+        for c in cols:
             loc[c] = (rng.integers(0, 3, n), rng.integers(0, 4, n) * 10, rng.integers(1, 3, n))
-        loc["b"] = loc["a"] if trial % 2 else loc["b"]  # (a and b share every blob, same transcode)
+        # a and b share every blob and its transcode.
+        loc["b"] = loc["a"] if trial % 2 else loc["b"]
         transcode = {"b": "jpeg"} if trial % 3 == 0 else {}
         derived = {"v_index": "v"}
         perm = rng.permutation(n) if trial % 4 else rng.integers(0, n, n)

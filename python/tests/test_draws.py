@@ -61,9 +61,8 @@ def _view(vds, draws):
     )
     pipe = forebay.Pipeline(plan, forebay.Video()).transform(forebay.Resize((16, 16)))
     pipe = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=1)))
-    return pipe.view(
-        steps=12, resolve=True
-    ).samples  # (as this pipeline reads it: its tuning sizes the pool)
+    # As this pipeline reads it: its tuning sizes the pool.
+    return pipe.view(steps=12, resolve=True).samples
 
 
 def test_exact_repeats_are_served_by_the_video_pool(vds):

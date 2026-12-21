@@ -80,7 +80,8 @@ def test_limits_cap_hidden_sandbox(monkeypatch):
     fake_fs(monkeypatch, {}, 300 << 30)
     host.limits(cores=1, ram_gb=32)
     assert host.cores() == 1
-    rss = host.rss_bytes()  # (before: RSS only grows by the time available_ram_bytes reads it)
+    # Before: RSS only grows by the time available_ram_bytes reads it.
+    rss = host.rss_bytes()
     ram = host.available_ram_bytes()
     assert 0 < ram <= 32e9 - rss + 1
     host.limits()
@@ -127,7 +128,8 @@ def test_default_threads_follow_cores(monkeypatch, tmp_path):
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path))))
     host.limits(cores=3)
     assert p._threads is None and p._worker_threads() == min(3, host.cores())
-    assert p._lane_threads(2) == 2  # cores shared among lanes, at least 2
+    # Cores shared among lanes, at least 2.
+    assert p._lane_threads(2) == 2
     assert (
         p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=5)))._worker_threads()
         == 5
@@ -163,6 +165,7 @@ def test_stated_cores_are_the_process_share(monkeypatch, tmp_path):
         forebay.Plan(ds, global_batch_size=8, seed=0, world_size=2, rank=0), forebay.Image()
     ).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     object.__setattr__(p, "_device", "cuda:0")
-    assert p._process_cores() == max(1, host.cores() // 2)  # detected: shared by the GPUs' ranks
+    # Detected: shared by the GPUs' ranks.
+    assert p._process_cores() == max(1, host.cores() // 2)
     host.limits(cores=2)
     assert host.stated_cores() == 2 and p._process_cores() == 2

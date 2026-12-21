@@ -69,7 +69,8 @@ def _fifo_hits(rows, cap):
 
 def test_pool_hits_follow_next_use_and_batches_do_not_change(tmp_path):
     ds = _dataset(tmp_path)
-    pv = _pipe(ds, 1).view(steps=24)  # (as this pipeline reads it: its tuning sizes the pool)
+    # As this pipeline reads it: its tuning sizes the pool.
+    pv = _pipe(ds, 1).view(steps=24)
     rows, hit = np.asarray(pv.samples["row"]), np.asarray(pv.samples["pool_hit"], bool)
     # Next use beats first-in-first-out on the same uses and pool size.
     assert hit.sum() > _fifo_hits(rows.tolist(), 16) > 0

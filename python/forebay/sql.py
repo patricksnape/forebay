@@ -40,9 +40,8 @@ def literal(v: SqlValue) -> str:
     if isinstance(v, bool):
         return "TRUE" if v else "FALSE"
     if isinstance(v, (int, np.integer)):
-        return (
-            f"({int(v)})" if v < 0 else str(int(v))
-        )  # (parenthesised: `10-?` with -3 is not a `--` comment)
+        # Parenthesised: `10-?` with -3 is not a `--` comment.
+        return f"({int(v)})" if v < 0 else str(int(v))
     if isinstance(v, (float, np.floating)):
         f = float(v)
         if math.isnan(f):
@@ -149,7 +148,8 @@ def labels(ds: Any) -> dict[str, Any]:
             texts = all(isinstance(n, str) for n in names)
             if texts:
                 out[c] = [names[i] if 0 <= i < len(names) else None for i in np.asarray(v).tolist()]
-            else:  # (integer names; a code of -1, a null, is NULL)
+            else:
+                # Integer names; a code of -1, a null, is NULL.
                 codes = np.asarray(v)
                 out[c] = np.ma.MaskedArray(
                     np.asarray(
@@ -196,9 +196,8 @@ def write_labels(ds: Any) -> list[str]:
 
     cols = labels(ds)
     root = ds._root.rstrip("/")
-    man = M.manifest_path(
-        f"{root}/_forebay", ds.endpoint
-    )  # (the version being committed: its label table)
+    # The version being committed: its label table.
+    man = M.manifest_path(f"{root}/_forebay", ds.endpoint)
     name = re.split(r"[\\/]", man)[-1].removesuffix(".penstock")
     rel = f"labels/{name if name != '_forebay' else 'v00000000'}-part-00000.parquet"
     with tempfile.TemporaryDirectory(prefix="forebay-labels-") as tmp:

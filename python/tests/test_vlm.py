@@ -26,7 +26,8 @@ def processor() -> Any:
     transformers = pytest.importorskip("transformers")
     try:
         return transformers.AutoProcessor.from_pretrained(MODEL)
-    except OSError as e:  # (no network and not in the cache)
+    except OSError as e:
+        # No network and not in the cache.
         pytest.skip(f"{MODEL}: {e}")
 
 
@@ -97,9 +98,8 @@ def _reference(
         for r in rows
     ]
     side = processor.tokenizer.truncation_side
-    processor.tokenizer.truncation_side = (
-        "right"  # (forebay keeps a conversation's start; SmolVLM's cuts it)
-    )
+    # forebay keeps a conversation's start; SmolVLM's cuts it.
+    processor.tokenizer.truncation_side = "right"
     try:
         return DataCollatorForVisionLanguageModeling(processor, max_length=max_length)(examples)
     finally:
@@ -139,11 +139,13 @@ def test_ids_labels_and_pixels_match_the_processor(
     rows = batch["row"].tolist()
     got = vlm_inputs(batch, pad_id=processor.tokenizer.pad_token_id)
     ref = _reference(processor, tmp_path, rows, records, max_length)
-    if max_length is not None:  # (the long turn is cut, in its text: its image is kept)
+    # The long turn is cut, in its text: its image is kept.
+    if max_length is not None:
         assert int(got["attention_mask"].sum(1).max()) == max_length
     for key in ("input_ids", "attention_mask", "labels", "pixel_attention_mask"):
         assert torch.equal(got[key], ref[key]), key
-    d = (got["pixel_values"] - ref["pixel_values"]).abs() * 127.5  # (in 8-bit levels)
+    # In 8-bit levels.
+    d = (got["pixel_values"] - ref["pixel_values"]).abs() * 127.5
     assert float(d.mean()) < 0.5 and float(d.max()) <= 16, (float(d.mean()), float(d.max()))
     # Each image's first id is the processor's first token around it, and its frames add up.
     ids, starts = batch["input_ids"], batch["image_starts"]
@@ -178,10 +180,11 @@ def test_loss_mask_counts_the_assistant_turn_only(tmp_path: Path, processor: Any
         text = processor.apply_chat_template(m, add_generation_prompt=gen)
         return len(processor(text=[text], images=[img], add_special_tokens=False)["input_ids"][0])
 
+    # The newline after <end_of_utterance> does not count.
     begin, end = (
         n(msgs[:1], True),
         n(msgs, False) - 1,
-    )  # (the newline after <end_of_utterance> does not count)
+    )
     mask = batch["loss_mask"].numpy()
     expect = np.zeros(len(mask), np.uint8)
     expect[begin:end] = 1
@@ -229,9 +232,8 @@ def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, process
     clean = _batch(str(tmp_path / "ds"), 3)
     blob = tmp_path / "ds" / "images.bin"
     raw = bytearray(blob.read_bytes())
-    at = raw.index(
-        b"\xff\xd8\xff", raw.index(b"FBTL", 4)
-    )  # (the first JPEG of the second container on)
+    # The first JPEG of the second container on.
+    at = raw.index(b"\xff\xd8\xff", raw.index(b"FBTL", 4))
     raw[at : at + 600] = bytes(600)
     blob.write_bytes(bytes(raw))
     batch = _batch(str(tmp_path / "ds"), 3)
@@ -255,9 +257,8 @@ def test_the_model_loss_matches_trl_collator(tmp_path: Path, processor: Any) -> 
     import transformers
     from vlm_chat_map import vlm_inputs
 
-    device = (
-        "cpu"  # (the suite's workers share one GPU: the model's activations would crowd them out)
-    )
+    # The suite's workers share one GPU: the model's activations would crowd them out.
+    device = "cpu"
     try:
         model = transformers.AutoModelForImageTextToText.from_pretrained(
             MODEL, torch_dtype=torch.float32

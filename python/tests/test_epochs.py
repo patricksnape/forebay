@@ -39,7 +39,8 @@ def test_a_pass_is_one_epoch_and_the_next_pass_the_next(pipe):
     assert ep.epoch == 1 and len(first) == 5
     assert sorted(r for b in first for r in b) == list(range(20))
     second = _rows(ep)
-    assert len(second) == 5 and second != first  # (epoch 1: another order)
+    # Epoch 1: another order.
+    assert len(second) == 5 and second != first
     assert "epoch=2" in repr(ep) and "max_failures" in repr(ep)
 
 
@@ -52,17 +53,20 @@ def test_a_checkpoint_resumes_at_its_step_with_the_same_samples(pipe):
             state = ep.state_dict()
     whole = forebay.Epochs(pipe)
     whole.load_state_dict(state)
-    assert whole.epoch == 0 and len(whole) == 5  # (WHOLE, the default: as a DataLoader's length)
+    # WHOLE, the default: as a DataLoader's length.
+    assert whole.epoch == 0 and len(whole) == 5
     rest = forebay.Epochs(pipe, length=forebay.EpochLength.LEFT)
     rest.load_state_dict(state)
-    assert rest.epoch == 0 and len(rest) == 3  # (LEFT: the steps left in the epoch it resumes)
+    # LEFT: the steps left in the epoch it resumes.
+    assert rest.epoch == 0 and len(rest) == 3
     assert _rows(rest) == run[2:]
-    assert len(rest) == 5 and rest.epoch == 1  # (the next epoch, whole)
+    # The next epoch, whole.
+    assert len(rest) == 5 and rest.epoch == 1
 
 
 def test_a_checkpoint_after_an_epoch_s_last_batch_resumes_at_the_next_epoch(pipe):
     ep = forebay.Epochs(pipe)
-    list(ep)  # (the whole epoch 0)
+    list(ep)
     state = ep.state_dict()
     rest = forebay.Epochs(pipe)
     rest.load_state_dict(state)

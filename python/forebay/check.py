@@ -277,7 +277,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     "StorageWindow(pool_mb >= 8 x block_mb)",
                 )
             )
-    tuning = getattr(pipe, "_tuning", None)  # (Plan.check passes a stand-in without one)
+    # Plan.check passes a stand-in without one.
+    tuning = getattr(pipe, "_tuning", None)
     gpu_pool_mb = (tuning.image.gpu_pool_mb or 0) if tuning is not None else 0
     if win is not None and gpu_pool_mb:
         if gpu_pool_mb < 4 * win.pool_mb:
@@ -340,7 +341,8 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
     view = pipe._view(steps=steps)
     sm, st = view.samples, view.steps
     w, rule, groups = _units_and_groups(pipe)
-    key = "unit" if "unit" in sm else "row"  # rule groups are per planned unit (= row for images)
+    # Rule groups are per planned unit (the row, for images).
+    key = "unit" if "unit" in sm else "row"
     share = _rule_share(rule, groups, sm, key)
     if share is None and "well_formed" in st and len(st["well_formed"]):
         share = float(np.mean(st["well_formed"]))
@@ -502,7 +504,8 @@ def warn_on_start(pipe: Pipeline) -> None:
 
     try:
         issues = _spec_checks(pipe)
-    except Exception:  # checks must never stop a pipeline that would otherwise run
+    except Exception:
+        # Checks must never stop a pipeline that would otherwise run.
         return
     for i in issues:
         if i.severity in (Severity.ERROR, Severity.WARNING):

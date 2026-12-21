@@ -27,9 +27,8 @@ class Diversity(TypedDict):
     distinct_iid: float
     #: distinct labels per batch / the i.i.d. expectation.
     diversity: float
-    #: What the expectation draws from: "plan" (the plan's intended label distribution) or
-    #: "window" (the viewed samples' own labels, when no distribution is known: a window that
-    #: misses labels still scores high).
+    #: "plan" (the plan's intended label distribution) or "window" (the viewed labels, when none is
+    #: known: a window that misses labels still scores high).
     baseline: str
     #: Labels the plan intends to use that no viewed batch holds (None with the "window" baseline).
     missing_labels: int | None
@@ -111,8 +110,7 @@ def diversity(
             return int((n * (n - 1) // 2).sum())
 
         for e0, e1 in zip(ue[:-1], ue[1:]):
-            # (counted, not enumerated: pairs grow as the batch squared; a repeated row counts at
-            # its first use)
+            # (counted, not enumerated: pairs grow as the batch squared)
             r0, s0 = first_steps(e0)
             r1, s1 = first_steps(e1)
             both, i0, i1 = np.intersect1d(r0, r1, assume_unique=True, return_indices=True)
@@ -127,7 +125,8 @@ def diversity(
     cov: list[float] = []
     for e in ue:
         m = epochs == e
-        if m.sum() >= 0.98 * view.epoch_samples:  # complete epochs only
+        # Complete epochs only.
+        if m.sum() >= 0.98 * view.epoch_samples:
             cov.append(len(np.unique(rows[m])) / view.epoch_samples)
     return {
         "batch": batch,
@@ -190,14 +189,16 @@ def diversity_across(
     dist = pipe._distribution(by)
     codes, intended = (None, None) if dist is None else dist
     world = pipe.plan.world_size
-    starts: list[tuple[int, int]] = []  # (epoch, first step)
+    # (epoch, first step).
+    starts: list[tuple[int, int]] = []
     per = max(1, windows // max(epochs, 1))
     for e in range(epochs):
         a, b = pipe._epoch_bounds(e)
         span = max(b - a - steps, 0)
         starts += [(e, a + span * i // max(per - 1, 1)) for i in range(per)]
         if e + 1 < epochs:
-            starts.append((e, max(a, b - steps // 2)))  # (across the epoch boundary)
+            # Across the epoch boundary.
+            starts.append((e, max(a, b - steps // 2)))
     out: list[Window] = []
     gaps: list[int] = []
     for i, (e, s0) in enumerate(starts):

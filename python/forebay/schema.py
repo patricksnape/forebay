@@ -59,12 +59,13 @@ def describe(value: Any) -> BatchField:
     if shape is None or not hasattr(value, "dtype"):
         return BatchField("other", t)
     device: str | None = None
-    if hasattr(value, "devices") and callable(value.devices):  # (JAX)
+    if hasattr(value, "devices") and callable(value.devices):
         devs = sorted(str(d) for d in value.devices())
         device = devs[0] if len(devs) == 1 else ", ".join(devs)
     elif hasattr(value, "device"):
         d = value.device
-        if isinstance(d, int):  # (forebay's tensors: the CUDA ordinal, -1 for host memory)
+        # forebay's tensors: the CUDA ordinal, -1 for host memory.
+        if isinstance(d, int):
             device = "cpu" if d < 0 else f"cuda:{d}"
         else:
             device = str(d)
@@ -82,7 +83,7 @@ class BatchSchema(Mapping[str, BatchField]):
 
     def __init__(self, fields: Mapping[str, BatchField], step: int) -> None:
         self._fields = dict(fields)
-        #: The step the batch described was.
+        #: The batch's step.
         self.step = step
 
     def __getitem__(self, key: str) -> BatchField:

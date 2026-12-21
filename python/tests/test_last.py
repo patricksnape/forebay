@@ -94,9 +94,8 @@ def test_drop_skips_the_partial_step(root, dev):
     got = _epoch(p, 2)
     assert [g[0] for g in got] == list(range(14))
     assert all(g[3][0] == 8 for g in got)
-    assert [r for g in got[:7] for r in g[1]] == list(
-        range(56)
-    )  # (storage order: rows 56..60 sit out)
+    # Storage order: rows 56..60 sit out.
+    assert [r for g in got[:7] for r in g[1]] == list(range(56))
     assert [r for g in got[7:] for r in g[1]] == list(range(56))
     assert [set(g[2]) for g in got] == [{0}] * 7 + [{1}] * 7
 
@@ -210,7 +209,8 @@ def test_python_draw_is_per_use_whatever_the_threads(root):
         out = {}
         it = iter(p)
         for step, b in it:
-            assert np.array_equal(b["draw"], b["d"])  # (the batch carries the keys too)
+            # The batch carries the keys too.
+            assert np.array_equal(b["draw"], b["d"])
             for pos, d, u in zip(b["position"], b["d"], b["u"]):
                 out[int(pos)] = (int(d), float(u))
             if step == 3:

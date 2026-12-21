@@ -110,7 +110,8 @@ def ensure_compiled(device: int = 0) -> dict[str, str]:
     try:
         major, minor = _forebay.cuda_compute_capability(int(device))
         arch = 10 * major + minor
-    except RuntimeError:  # (no usable GPU: nothing to compile for)
+    except RuntimeError:
+        # No usable GPU: nothing to compile for.
         return {}
     return once(_DONE, arch, lambda: _compile_all(arch))
 
@@ -137,7 +138,8 @@ def _compile_all(arch: int) -> dict[str, str]:
             out[name] = f"KernelNotCached: {name}"
             failed.append(name)
             continue
-        except Exception as e:  # noqa: BLE001 (any failure: the baseline PTX serves)
+        except Exception as e:  # noqa: BLE001
+            # Any failure: the baseline PTX serves.
             out[name] = f"{type(e).__name__}: {e}"
             failed.append(name)
             continue
@@ -147,6 +149,7 @@ def _compile_all(arch: int) -> dict[str, str]:
         )
     if failed:
         why = out[failed[0]]
+        # Points at the caller of ensure_compiled, past once and its lambda.
         warnings.warn(
             f"forebay: {len(failed)} GPU kernels could not be loaded or compiled for sm_{arch} "
             f"({why}); they run from the prebuilt baseline PTX (compiled by the driver; may be "
@@ -154,5 +157,5 @@ def _compile_all(arch: int) -> dict[str, str]:
             "forebay.kernels.cache(path, compile=False).",
             RuntimeWarning,
             stacklevel=5,
-        )  # (the caller of ensure_compiled: via once and its lambda)
+        )
     return out

@@ -54,7 +54,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             return
         size = os.path.getsize(path)
         m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
-        if m and not m.group(1):  # (a suffix range: the last N bytes)
+        # A suffix range: the last N bytes.
+        if m and not m.group(1):
             a, b = max(size - int(m.group(2)), 0), size - 1
         elif m:
             a, b = int(m.group(1)), min(int(m.group(2)), size - 1) if m.group(2) else size - 1
@@ -74,7 +75,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         except (
             BrokenPipeError,
             ConnectionResetError,
-        ):  # (a read cancelled when the iterator closes)
+        ):
+            # A read cancelled when the iterator closes.
             return
         if "/_forebay/" not in self.path:
             with self.server.lock:
@@ -98,9 +100,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
                 ]
             else:
                 for d, ds, fs in os.walk(path):
-                    rel = os.path.relpath(d, path).replace(
-                        os.sep, "/"
-                    )  # (URL paths: '/' on Windows too)
+                    # URL paths: '/' on Windows too.
+                    rel = os.path.relpath(d, path).replace(os.sep, "/")
                     pre = base if rel == "." else f"{base}/{rel}"
                     entries += [(f"{pre}/{n}/", os.path.join(d, n)) for n in ds]
                     entries += [(f"{pre}/{n}", os.path.join(d, n)) for n in fs]
@@ -180,7 +181,8 @@ def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffl
     for _ in range(8):
         next(it)
     last, still = -1, 0
-    while still < 10:  # (until the read-ahead is full: no new request for two seconds)
+    # Until the read-ahead is full: no new request for two seconds.
+    while still < 10:
         time.sleep(0.2)
         with srv.lock:
             n = len(srv.media)
@@ -189,10 +191,13 @@ def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffl
     with srv.lock:
         gets, fetched = len(srv.media), sum(srv.media)
     it.close()
-    view = pipe.view(steps=64)  # (as this pipeline reads it)
-    if lane == "image":  # (merged reads: whole merge groups, so whole steps)
+    # As this pipeline reads it.
+    view = pipe.view(steps=64)
+    # Merged reads: whole merge groups, so whole steps.
+    if lane == "image":
         g, f = np.cumsum(view.steps["gets"]), np.cumsum(view.steps["fetched"])
-    else:  # (one GET per sample: the tensor lane's read-ahead stops between samples)
+    else:
+        # One GET per sample: the tensor lane's read-ahead stops between samples.
         g, f = np.arange(1, len(view.samples["bytes"]) + 1), np.cumsum(view.samples["bytes"])
     prefix = [k + 1 for k in range(len(g)) if round(g[k]) == gets and round(f[k]) == fetched]
     assert prefix and fetched >= f[8 * 32 - 1 if lane == "tensor" else 7], (

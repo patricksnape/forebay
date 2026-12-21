@@ -22,9 +22,8 @@ _Path: TypeAlias = str | os.PathLike[str]
 _Arr: TypeAlias = tuple[bytes, str, list[int]]
 #: Per-batch values the executors read through the buffer protocol (a NumPy array), or a sequence.
 _Ints: TypeAlias = NDArray | Sequence[int]
-_PackedBoxes: TypeAlias = tuple[
-    bytearray, bytearray, list[int]
-]  # (float32 [m, 4], int64 [m], boxes per image)
+#: float32 [m, 4], int64 [m], and boxes per image.
+_PackedBoxes: TypeAlias = tuple[bytearray, bytearray, list[int]]
 _Floats: TypeAlias = NDArray | Sequence[float]
 #: A lane's `fields=` column: (name, values as uint8, dtype name, and for a list column
 #: (int64 offsets, offsets key, lengths key)).
@@ -2262,8 +2261,8 @@ class AudioLane:
     def counters(self) -> dict[str, int]: ...
     def next(self) -> _NextAudio: ...
 
-# BoxLane / PatchPlanner / RowSource take their options as **kw at runtime (read by name in Rust,
-# unknown names ignored, None: the default); the stub names the keys Rust reads.
+# BoxLane / PatchPlanner / RowSource read their **kw options by name in Rust; unknown names are
+# ignored, and None is the default.
 
 @final
 class PatchPlanner:

@@ -122,9 +122,8 @@ def _sides(b: dict[str, Any]) -> list[dict[str, list[int]]]:
             ids = np.asarray(b[f"{side}_ids"])[off[i] : off[i + 1]].tolist()
             mask = np.asarray(b[f"{side}_loss_mask"])[off[i] : off[i + 1]].tolist()
             n = mask.index(1) if 1 in mask else len(mask)
-            assert mask == [0] * n + [1] * (
-                len(mask) - n
-            )  # (the prompt is masked, the response counts)
+            # The prompt is masked, the response counts.
+            assert mask == [0] * n + [1] * (len(mask) - n)
             pair["prompt_ids"] = ids[:n]
             pair[f"{side}_ids"] = ids[n:]
         out.append(pair)
@@ -185,7 +184,8 @@ def test_a_pair_is_one_example_on_one_rank(tmp_path: Path) -> None:
             .epoch(0)
         )
     )
-    first = _sides(b0)  # (rows 0..3: the four pairs, as stored)
+    # Rows 0..3: the four pairs, as stored.
+    first = _sides(b0)
     seen: list[int] = []
     for rank in range(2):
         plan = forebay.Plan(

@@ -209,7 +209,8 @@ def _steady(st: _Stats) -> _Stats:
         st["steps"] - 1,
     )
     s["wait_s"] = st["wait_s"] - st.get("first_wait", 0.0)
-    if len(st["waits"]) == st["steps"]:  # (the first wait is still in the window)
+    # The first wait is still in the window.
+    if len(st["waits"]) == st["steps"]:
         s["waits"] = collections.deque(
             itertools.islice(st["waits"], 1, None), maxlen=st["waits"].maxlen
         )
@@ -393,7 +394,8 @@ def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
     m = st.get("map_ns") or {}
     if not m:
         return
-    per = {k: ns / 1e6 / max(calls, 1) for k, (ns, calls) in m.items()}  # (from the third batch on)
+    # Timings count from the third batch on.
+    per = {k: ns / 1e6 / max(calls, 1) for k, (ns, calls) in m.items()}
     total = sum(per.values())
     wait = 1e3 * st["wait_s"] / max(st["steps"], 1)
     ahead = pipe._prefetch_depth()
@@ -543,10 +545,10 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     out_px = vd.size[0] * vd.size[1]
     src_px = c["src_pixels"] / n
     long_gop = gop > max(1.0, 1.5 * clip)
-    side = max(
-        256, 32 * round(1.43 * min(vd.size) / 32)
-    )  # 320 for 224 outputs (crop / scale jitter room)
-    short_src = math.sqrt(src_px * 3 / 4)  # mean short side, assuming ~4:3
+    # 320 for 224 outputs: room for crop and scale jitter.
+    side = max(256, 32 * round(1.43 * min(vd.size) / 32))
+    # Mean short side, assuming ~4:3.
+    short_src = math.sqrt(src_px * 3 / 4)
     new_px = src_px * (side / short_src) ** 2 if short_src > 0 else src_px
     oversized = short_src > 1.25 * side
     gop_s = max(0.5, round(clip / 2, 1))
@@ -558,9 +560,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
     uri = plan.dataset._root.rstrip("/")
     ingest = f"python -m forebay.tools.ingest_video {uri}-ds {uri}{flags}"
-    # --- CPU decoders next to NVDEC. Per-clip CPU decode cost ~ fed frames x source pixels; the
-    # constant is fitted on this machine class (Ryzen, K400 320p: 26.5 clips/s per thread at 34 fed
-    # frames of 166k px, i.e. ~6.7 ns per pixel per frame; colour conversion stays on the GPU).
+    # --- CPU decoders next to NVDEC: ~6.7 ns per source pixel per fed frame (Ryzen, K400 320p).
     import os
 
     from forebay.host import cores as _cores
@@ -612,8 +612,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 f"{facts['objects']} small objects on S3: one GET per clip per object, no "
                 "coalescing"
             )
-        # Indexing runs during start-up and the run (up to max(4, cores // 2) builder threads), so
-        # measure it against both; against the run alone it reads as hundreds of busy cores.
+        # Indexing overlaps start-up and the run, so measure it against both.
         elapsed = wall + setup
         busy_cores = c["index_build_ns"] / 1e9 / elapsed
         if busy_cores > 0.05:
@@ -642,9 +641,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 kind=FindingKind.SPEED if gain > 1.05 else FindingKind.COST,
             )
         )
-    # --- Sessions vs. the NVDEC engine: session time is engine waits (decode calls blocking on
-    # surfaces, mapping finished frames) plus host work (parsing, feeding, flushing); more
-    # sessions only overlap the host work.
+    # --- Sessions vs. the NVDEC engine: more sessions only overlap the host work.
     engine_share = (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) / max(
         c["decode_ns"], 1
     )
@@ -700,8 +697,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 else FindingKind.QUALITY,
             )
         )
-    # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often
-    # below the output size; the pre-crop finding covers those.)
+    # --- Source resolution. Not with crops: shrinking frames shrinks crops below the output size.
     if oversized and vd.crop is None:
         f.append(
             Finding(
@@ -717,9 +713,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 gain=(picture_px + src_px) / (picture_px + new_px) if loader_bound else 1.0,
             )
         )
-    # --- Small crops: every frame is decoded whole, so a small region costs a full-frame decode.
-    # 300VW faces (~10-20% of 720p), 32-frame clips, frames/s: whole H.264 2.7k (hybrid),
-    # pre-cropped H.264 18-19k, crop regions as JPEG frames (region decode) 12.75k.
+    # --- Small crops: frames decode whole (300VW faces: 2.7k frames/s, pre-cropped 18-19k).
     boxes = None
     if vd.crop is VideoCrop.UNITS:
         boxes = list(getattr(pipe._units, "box", None) or [])
@@ -744,8 +738,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                     gain=gain,
                 )
             )
-    # --- Units sharing clips (multi-view crops of one clip, several boxes per clip): without the
-    # decoded pool each unit decodes the clip again (K400 5 clips x 3 crops: 3 decodes per clip).
+    # --- Units sharing clips: without the decoded pool each unit decodes the clip again.
     from forebay import _UnitTable
 
     units = pipe._units
@@ -804,17 +797,13 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     c: dict[str, int] = {}
     from forebay import _CountingLane
 
-    image_lanes = [
-        lane for lane in st["lanes"] if isinstance(lane, _CountingLane)
-    ]  # (tensor lanes have none)
+    image_lanes = [lane for lane in st["lanes"] if isinstance(lane, _CountingLane)]
     for lane in image_lanes:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
     wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     n = max(c.get("images", 0), 1)
-    threads = pipe._lane_threads(len(image_lanes)) * max(
-        len(image_lanes), 1
-    )  # (what the lanes ran)
+    threads = pipe._lane_threads(len(image_lanes)) * max(len(image_lanes), 1)
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     r = Report()
     if c.get("staging_full", 0):
@@ -860,8 +849,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         r.summary.append(f"extras: {c['extra_bytes'] / 1e6:.0f} MB read with the clips")
     r.summary.append(verdict.line())
     if c.get("png", 0) > 0.5 * n:
-        # MPI-Sintel (1024x436): PNG 2.1x of raw; HEVC 4:4:4 CRF 10 ~20x smaller than PNG at 43-45
-        # dB (mean |err| < 1 level); lossless RGB video ~1.4x smaller than PNG but 4-8x slower.
+        # MPI-Sintel: HEVC 4:4:4 CRF 10 is ~20x smaller than PNG at 43-45 dB.
         r.findings.append(
             Finding(
                 "Near-lossless video would store these frames ~20x smaller (lossless sources as "
@@ -879,8 +867,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             )
         )
     if c.get("png", 0) > 0.5 * n and loader_bound and busy > 0.6:
-        # MPI-Sintel (1024x436): FBZC rgb8 32 KiB chunks at zstd 3 2.76x / 2.26x of raw (PNG 2.87x /
-        # 2.20x); nvCOMP decodes 2,500-2,800 frames/s per 12-frame call (RTX 2060 SUPER).
+        # MPI-Sintel: FBZC matches PNG's ratio; nvCOMP 2.5-2.8k frames/s (RTX 2060 SUPER).
         r.findings.append(
             Finding(
                 "Store the frames as FBZC and decompress them on the GPU",
@@ -910,7 +897,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 )
             )
         else:
-            # (More threads than hardware threads only time-slice the same cores.)
+            # More threads than hardware threads only time-slice the same cores.
             jpeg = c.get("jpeg", 0) > 0.5 * n
             r.findings.append(
                 Finding(
@@ -954,7 +941,8 @@ def _explain_reads(
 
     lanes = st["lanes"]
     lane = lanes[0] if lanes else None
-    if not isinstance(lane, _forebay.ImageLane):  # (finished lanes are snapshots: no plan to read)
+    # Finished lanes are snapshots with no plan to read.
+    if not isinstance(lane, _forebay.ImageLane):
         return
     assert pipe._image is not None
     cur = lane.read_plan(READ_PLAN_STEPS)
@@ -972,8 +960,7 @@ def _explain_reads(
     )
     if mb >= SMALL_GET_MB or per <= 1.5 * primed or not remote:
         return
-    # Alternatives: shuffles keeping runs of adjacent rows (item datasets; clips are already whole
-    # runs), each read with the merge window the lane would use for it.
+    # Alternatives: shuffles keeping runs of adjacent rows, each with the lane's merge window.
     alts = []
     if not pipe._image.clips:
         b = pipe.plan.local_batch_size
@@ -1269,9 +1256,8 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 kind=FindingKind.SPEED,
             )
         )
-    elif (
-        loader_bound and busy < 0.5 and not gpu
-    ):  # (GPU mode: idle workers say nothing about reads)
+    elif loader_bound and busy < 0.5 and not gpu:
+        # In GPU mode idle workers say nothing about reads.
         f.append(
             Finding(
                 "Reading binds (workers idle)"
@@ -1522,9 +1508,7 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     n = st["samples"]
     from forebay import _CountingLane
 
-    if (
-        pipe._windowed() is not None
-    ):  # (a window lane: the engine reads and cuts; its counters say what it read)
+    if pipe._windowed() is not None:
         c: dict[str, int] = {}
         for lane in st["lanes"]:
             if isinstance(lane, _CountingLane):
@@ -1550,7 +1534,8 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 )
             )
         return r
-    if pipe._decoders:  # (decode lanes: the engines read and decode; no Python per sample)
+    # Decode lanes run no Python per sample.
+    if pipe._decoders:
         by = " and ".join(
             f"the {d.decoder.name!r} decoder of {d.decoder.column!r}" for d in pipe._decoders
         )
