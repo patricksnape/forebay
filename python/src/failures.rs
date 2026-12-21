@@ -43,6 +43,11 @@ impl FailureLog {
             .record(step, row, forebay_runtime::failures::Why::decode(reason));
     }
 
+    /// (step, reason) of the first step with a read that failed because the store is down.
+    fn outage(&self) -> Option<(u64, String)> {
+        self.0.outage()
+    }
+
     /// The newest failures, oldest first. Lanes work ahead: a step may not be delivered yet.
     fn failures(&self) -> Vec<FailureRow> {
         self.0

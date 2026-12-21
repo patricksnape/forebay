@@ -129,6 +129,9 @@ impl Transport for InflateTransport {
     fn latency_signals_congestion(&self) -> bool {
         self.inner.latency_signals_congestion()
     }
+    fn remote(&self) -> bool {
+        self.inner.remote()
+    }
     fn coalesce_gap(&self) -> u64 {
         self.inner.coalesce_gap()
     }

@@ -2453,6 +2453,9 @@ class FailureLog:
 
         Lanes work ahead: a step may not be delivered yet."""
 
+    def outage(self) -> tuple[int, str] | None:
+        """(step, reason) of the first step with a read that failed because the store is down."""
+
 @final
 class RowSource:
     """The planner's rows per step and their blob bytes, for per-sample Python code (`Python`)."""

@@ -1568,7 +1568,7 @@ impl AudioLane {
                             .collect();
                         let bufs = parts
                             .into_iter()
-                            .map(|mut p| p.pop().expect("one read per clip").map_err(Why::read))
+                            .map(|mut p| p.pop().expect("one read per clip").map_err(Why::from))
                             .collect();
                         let real = items.len() as u64;
                         Some(((s, items, real, bufs, None), (reader, s + 1)))
@@ -1611,7 +1611,7 @@ impl AudioLane {
                         async move {
                             let got = sched.read_many(reqs).await;
                             let mut bufs: Vec<std::result::Result<Buf, Why>> =
-                                got.into_iter().map(|b| b.map_err(Why::read)).collect();
+                                got.into_iter().map(|b| b.map_err(Why::from)).collect();
                             // (test hook: forebay._forebay.inject_failures(io_rows=) fails the rows' reads)
                             for (b, &(row, _, _)) in bufs.iter_mut().zip(&items) {
                                 if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row) {

@@ -60,6 +60,45 @@ class Loader:
 
 
 @dataclass(frozen=True)
+class Retry:
+    """Set how long and how often a failing read of a remote store is sent again.
+
+    A read that fails for a reason that may pass (a lost connection, a server error, or the store
+    asking for fewer requests) is sent again after a wait that doubles each time, with some
+    randomness. The loop waits meanwhile, and no sample is replaced. When a read has failed for
+    `timeout_ms`, the loop raises [`ReadFailed`][forebay.errors.ReadFailed]. Errors that do not
+    pass, such as a missing object or refused access, fail at once.
+
+    ```python
+    # Wait out an hour's maintenance of the store.
+    tuning = forebay.Tuning(
+        io=forebay.tuning.IO(retry=forebay.tuning.Retry(timeout_ms=3_600_000))
+    )
+    ```
+
+    Args:
+        timeout_ms: How long a read may keep failing before the loop raises.
+        first_wait_ms: The first wait after a lost connection or a server error.
+        max_wait_ms: The longest such wait.
+        overload_first_wait_ms: The first wait when the store is overloaded: HTTP 429 or 503, or
+            S3's `SlowDown`. The engine also sends fewer requests at once.
+        overload_max_wait_ms: The longest such wait."""
+
+    timeout_ms: float = 120_000
+    first_wait_ms: float = 20
+    max_wait_ms: float = 2_000
+    overload_first_wait_ms: float = 500
+    overload_max_wait_ms: float = 30_000
+
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            if not 0 <= getattr(self, f.name) < 1e12:
+                raise ValueError(
+                    f"Retry({f.name}={getattr(self, f.name)}): milliseconds, 0 or more"
+                )
+
+
+@dataclass(frozen=True)
 class IO:
     """Set how many reads run at once, how large they are, and whether to cache remote data locally.
 
@@ -101,7 +140,9 @@ class IO:
             (`RAM`), or on disk and read directly into GPU memory (`GPU_DIRECT`).
         cache_dir: The directory of an on-disk cache (default `~/.cache/forebay/data`). Later runs
             reuse it, and several processes can share it.
-        cache_prefetch: Fill the cache ahead of time when the store is idle (default on)."""
+        cache_prefetch: Fill the cache ahead of time when the store is idle (default on).
+        retry: How a failing read of a remote store is sent again ([`Retry`][forebay.tuning.Retry]):
+            by default for up to 2 minutes."""
 
     io_limit: int | None = None
     io_threads: int | None = None
@@ -114,6 +155,7 @@ class IO:
     cache_store: CacheStore | None = None
     cache_dir: str | None = None
     cache_prefetch: bool | None = None
+    retry: Retry | None = None
 
 
 @dataclass(frozen=True)
@@ -406,14 +448,14 @@ class Tuning:
             return {"gpu_pool_mb": int(self.image.gpu_pool_mb)}
         return {}
 
-    def as_kw(self) -> dict[str, int | bool | str]:
+    def as_kw(self) -> dict[str, int | float | bool | str]:
         """Return the engines' `tuning` argument: IO knobs by the engines' names, sizes in bytes."""
 
         def b(v: float | None) -> int | None:
             return None if v is None else int(v * _MB)
 
         io, im, te, vi = self.io, self.image, self.tensor, self.video
-        kw = dict(
+        kw: dict[str, int | float | bool | str | None] = dict(
             io_threads=io.io_threads,
             part_size=b(io.part_mb),
             chunk=b(te.chunk_mb),
@@ -438,6 +480,8 @@ class Tuning:
             cache_dir=None if io.cache_dir is None else os.path.expanduser(io.cache_dir),
             cache_prefetch=io.cache_prefetch,
         )
+        if io.retry is not None:
+            kw |= {f"retry_{k}": float(v) for k, v in asdict(io.retry).items()}
         return {k: v for k, v in kw.items() if v is not None}
 
     def save(self, json_path: str, note: str | None = None) -> str:
@@ -488,7 +532,11 @@ class Tuning:
                     raise ValueError(f"{json_path}: unknown keys {sorted(bad)} in section {name!r}")
                 kw[name] = cls(
                     **{
-                        k: _ENUMS[name, k](v) if (name, k) in _ENUMS else v
+                        k: _ENUMS[name, k](v)
+                        if (name, k) in _ENUMS
+                        else Retry(**v)
+                        if (name, k) == ("io", "retry")
+                        else v
                         for k, v in d[name].items()
                     }
                 )

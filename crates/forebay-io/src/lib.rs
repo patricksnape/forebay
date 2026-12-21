@@ -11,8 +11,8 @@ pub use plan_cache::{
     FileStore, MemStore, NextUse, PlanCache, Store, View as PlanCacheView, object_hash,
 };
 pub use scheduler::{
-    Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts, WeakScheduler,
-    coalesce, coalesce_disjoint,
+    Cache, Chunk, Config, HedgeConfig, Read, Retry, Scheduler, StatsSnapshot, StreamOpts,
+    WeakScheduler, coalesce, coalesce_disjoint,
 };
 pub use transport::{
     Cancel, ChunkSink, Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult,
@@ -21,4 +21,4 @@ pub use transport::{
 #[cfg(feature = "crt")]
 pub use transport::{CrtStats, CrtTransport};
 #[cfg(feature = "object-store")]
-pub use transport::{ObjectStoreTransport, Remote, remote_store, s3_store};
+pub use transport::{ObjectStoreTransport, Remote, remote_store, retry_brief, s3_store};

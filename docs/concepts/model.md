@@ -128,7 +128,7 @@ A sample's *position* is its index in the plan's whole stream, which is also in 
 Three things can make the result differ from training:
 
 - CPU and GPU decoders can differ slightly, so ask the pipeline that you train with, output included.
-- A failed read moves the samples after it.
+- A sample that cannot be read is replaced by another of its batch.
 - Your own `.map` and `forebay.Python` functions follow the plan only if they take their random numbers from
   [`forebay.random.Random`][forebay.random.Random].
 
@@ -343,6 +343,22 @@ The errors are in [`forebay.errors`](../reference/diagnostics.md#errors). Each i
 - [`TooManyFailures`][forebay.errors.TooManyFailures]: a limit was exceeded. The batch that exceeds it is not delivered.
   `state_dict()` still names its step, so a resumed run tries it again.
 - [`ReadFailed`][forebay.errors.ReadFailed]: reads keep failing, as when a store is unreachable.
+
+### When a store is down
+
+A store that fails for a while does not cost samples. A read of a remote store that fails is sent again, with growing waits,
+and the loop waits for it. After two minutes of failures the loop raises `ReadFailed`. A checkpoint resumes at the step that
+was not delivered. A missing object or refused access fails at once and counts as a failed sample.
+
+When the store answers that it is overloaded, forebay waits longer between attempts and sends fewer requests at once.
+[`forebay.tuning.Retry`][forebay.tuning.Retry] sets the times, in milliseconds:
+
+```python
+retry = forebay.tuning.Retry(timeout_ms=600_000, overload_first_wait_ms=1_000)
+tuning = forebay.Tuning(io=forebay.tuning.IO(retry=retry))
+```
+
+`pipe.explain()` reports how many reads were sent again and how long they waited.
 
 In [`forebay.Python`][forebay.Python], an exception in your function stops the run, unless you pass
 `on_error=forebay.OnError.REPLACE`. The sample then counts as failed, and `on_failure=` applies to it. A step in which the

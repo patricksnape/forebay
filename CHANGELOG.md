@@ -16,13 +16,19 @@ All notable changes to forebay are recorded here. The format follows
   sample lists that step's.
 - `to_torch(on_failure=forebay.OnFailure.ZERO)` sets each failed sample to zero in place, with `batch["valid"]` False,
   instead of replacing it: use it for evaluation.
+- `forebay.tuning.IO(retry=forebay.tuning.Retry(...))` sets how long a failing read of a remote store is sent again, and the
+  waits in between, in milliseconds. A store that answers 429, 503 or `SlowDown` gets longer waits (0.5 to 30 s) than a lost
+  connection (20 ms to 2 s). `pipe.explain()` reports the reads that were sent again.
 - `forebay.Fields("label", missing=-100)` sets what a missing integer or class is delivered as (default -1), for a loss
   that ignores that class.
 - `forebay.attributes` of a folder of videos (`SourceKind.FOLDER`) has each video's `label`, its first sub-directory, and
-  `forebay.Fields("label")` delivers it.
+  that of a `forebay.Pack` each image's class number. `forebay.Fields("label")` delivers them.
 
 ### Changed
 
+- A store that is down for a while no longer costs samples. A read that fails is sent again for up to two minutes, where it
+  gave up after 5 attempts in under a second, and the loop then raises `forebay.errors.ReadFailed` instead of replacing the
+  samples.
 - `batch["label"]` is delivered only when the pipeline reads it: add `forebay.Fields("label")` beside the image or video
   source. It has the type `Fields` delivers (a float label keeps its fraction); the label
   image and video batches always held was cast to int64, and was -1 for a dataset without one.
@@ -62,6 +68,8 @@ All notable changes to forebay are recorded here. The format follows
   corrupted.
 - Iterating or indexing a `Dataset` with a column of lists returns each row's list; it raised.
 - Reading some columns of a dataset's tables no longer fails when they are not its first columns.
+- An HTTP error from a store is classified by its status code. An object whose name contained `403` or `503` could be taken
+  for a refused or a throttled read.
 - An image, audio or box pipeline whose reads all fail raises with the reads' error, not `engine stopped`.
 
 ## [0.1.0rc4] - 2026-12-21

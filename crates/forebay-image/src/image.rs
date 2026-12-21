@@ -1291,14 +1291,14 @@ fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut 
 }
 
 /// Row `row`'s bytes as read, or why it has none (test hook: `forebay._forebay.inject_failures(io_rows=)`).
-fn usable<E: std::fmt::Display>(
+fn usable<E: Into<Why>>(
     read: std::result::Result<Buf, E>,
     row: u64,
 ) -> std::result::Result<Buf, Why> {
     if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row) {
         return Err(Why::read("injected read failure"));
     }
-    read.map_err(Why::read)
+    read.map_err(Into::into)
 }
 
 /// Why `blob` did not decode, from decoding it again with the decoders that report their errors (a decode worker
@@ -3549,7 +3549,7 @@ fn open_source(
             let idx = rt.block_on(async {
                 use object_store::ObjectStoreExt;
                 let path = object_store::path::Path::from(format!("{p}/images.idx"));
-                store.get(&path).await?.bytes().await
+                forebay_io::retry_brief(|| async { store.get(&path).await?.bytes().await }).await
             });
             let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
             let object: Arc<str> = format!("{p}/images.pack").into();

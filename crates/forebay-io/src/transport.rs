@@ -20,6 +20,8 @@ pub enum ErrorKind {
     Throttled,
     /// Connection reset, timeout, 5xx, short body: retry.
     Transient,
+    /// A store kept failing past the retry time ([`crate::Retry::timeout`]): it is down, not the object.
+    Unavailable,
     /// Object or range does not exist.
     NotFound,
     /// Anything else (auth, bad request): do not retry.
@@ -101,6 +103,11 @@ pub trait Transport: Send + Sync + 'static {
     /// congestion and the scheduler cuts concurrency. False for local files: a read's time is its whole
     /// transfer, and more reads in flight fill the device's own queue, so concurrency follows goodput alone.
     fn latency_signals_congestion(&self) -> bool {
+        true
+    }
+    /// True for a store reached over a network, whose errors may pass: they are retried for
+    /// [`crate::Retry::timeout`]. A failing local read is retried a few times only.
+    fn remote(&self) -> bool {
         true
     }
     /// True when [`Transport::get_stream`] is implemented: one request whose body is cut into
@@ -405,29 +412,53 @@ mod object_store_impl {
         }
     }
 
-    fn classify(e: &object_store::Error) -> ErrorKind {
-        if matches!(e, object_store::Error::NotFound { .. }) {
-            return ErrorKind::NotFound;
-        }
-        // RetryError (which carries the status) is crate-private, so classify from the error chain.
+    /// The HTTP status and body an error reports. `object_store` keeps the type that carries them private, so they
+    /// are read from its debug text: `Status { status: 503, body: Some("...") }`.
+    fn status(e: &object_store::Error) -> Option<(u16, String)> {
         let s = format!("{e:?}");
-        if s.contains("SlowDown")
-            || s.contains("503")
-            || s.contains("SERVICE_UNAVAILABLE")
-            || s.contains("429")
-            || s.contains("TOO_MANY_REQUESTS")
-        {
-            ErrorKind::Throttled
-        } else if s.contains("400")
-            || s.contains("401")
-            || s.contains("403")
-            || s.contains("InvalidRange")
-            || s.contains("416")
-        {
-            ErrorKind::Fatal
-        } else {
-            ErrorKind::Transient
+        let at = s.split_once("Status { status: ")?.1;
+        let (code, body) = at.split_at_checked(3)?;
+        Some((code.parse().ok()?, body.to_string()))
+    }
+
+    pub(crate) fn classify(e: &object_store::Error) -> ErrorKind {
+        use object_store::Error as E;
+        match e {
+            E::NotFound { .. } => return ErrorKind::NotFound,
+            E::PermissionDenied { .. } | E::Unauthenticated { .. } => return ErrorKind::Fatal,
+            _ => {}
         }
+        match status(e) {
+            Some((429 | 503, _)) => ErrorKind::Throttled,
+            Some((_, body)) if body.contains("SlowDown") => ErrorKind::Throttled,
+            // S3 answers 400 RequestTimeout when a connection stalls.
+            Some((400, body)) if body.contains("RequestTimeout") => ErrorKind::Transient,
+            Some((408 | 500.., _)) => ErrorKind::Transient,
+            Some((404 | 410, _)) => ErrorKind::NotFound,
+            Some(_) => ErrorKind::Fatal,
+            // A connection that failed or broke off.
+            None => ErrorKind::Transient,
+        }
+    }
+
+    /// Send a store request again, up to 3 times, when it fails for a reason that may pass: for the few requests made
+    /// while a dataset opens, where a wrong address must fail soon. Waits 0.1 s, 0.4 s and 1.6 s.
+    pub async fn retry_brief<T, F, Fut>(f: F) -> object_store::Result<T>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = object_store::Result<T>>,
+    {
+        let mut wait = Duration::from_millis(100);
+        for _ in 0..3 {
+            match f().await {
+                Err(e) if matches!(classify(&e), ErrorKind::Throttled | ErrorKind::Transient) => {
+                    tokio::time::sleep(wait).await;
+                    wait *= 4;
+                }
+                r => return r,
+            }
+        }
+        f().await
     }
 
     impl Transport for ObjectStoreTransport {
@@ -592,11 +623,15 @@ mod object_store_impl {
         else {
             return Ok(None);
         };
-        use object_store::ClientOptions;
         use object_store::http::HttpBuilder;
+        use object_store::{ClientOptions, RetryConfig};
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         let store = HttpBuilder::new()
             .with_url(format!("{scheme}://{host}"))
+            .with_retry(RetryConfig {
+                max_retries: 0,
+                ..Default::default()
+            })
             .with_client_options(
                 ClientOptions::new()
                     .with_pool_max_idle_per_host(1024)
@@ -613,7 +648,9 @@ mod object_store_impl {
 }
 
 #[cfg(feature = "object-store")]
-pub use self::object_store_impl::{Remote, remote_store, s3_store};
+pub(crate) use self::object_store_impl::classify;
+#[cfg(feature = "object-store")]
+pub use self::object_store_impl::{Remote, remote_store, retry_brief, s3_store};
 
 #[cfg(all(test, feature = "object-store"))]
 mod remote_tests {
@@ -1011,6 +1048,9 @@ impl Transport for FileTransport {
         }
     }
     fn latency_signals_congestion(&self) -> bool {
+        false
+    }
+    fn remote(&self) -> bool {
         false
     }
     fn coalesce_gap(&self) -> u64 {

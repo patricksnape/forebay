@@ -238,9 +238,11 @@ async fn survives_slowdown_storm() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn retries_transient_errors() {
     let store = Arc::new(Faulty::new(SimStore::new(fast_sim()), 0.05, 0.15, 3));
-    // 15% transient failures: allow enough attempts that exhausting them is astronomically rare.
     let cfg = Config {
-        max_transient_attempts: 12,
+        retry: forebay_io::Retry {
+            first_wait: Duration::from_millis(1),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let s = Scheduler::new(store.clone(), Arena::heap(64 << 20), cfg);
@@ -526,7 +528,10 @@ async fn read_stream_resumes_broken_bodies() {
         ..fast_sim()
     };
     let cfg = Config {
-        max_transient_attempts: 50,
+        retry: forebay_io::Retry {
+            first_wait: Duration::from_millis(1),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let (s, store) = sched(sim, cfg, 64);

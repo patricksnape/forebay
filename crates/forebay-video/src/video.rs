@@ -3836,7 +3836,7 @@ impl VideoLane {
                             }
                             let mut bufs = Vec::with_capacity(groups.len());
                             for b in got {
-                                bufs.push(b.map_err(Why::read)?);
+                                bufs.push(b.map_err(Why::from)?);
                             }
                             Ok::<_, Why>((ix, groups, bufs, shown, t0))
                         }

@@ -303,6 +303,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     _apply_ceiling(pipe, st, r)
     _tuning_note(pipe, verdict, r)
     _cache_note(pipe, verdict, r)
+    _retry_note(st, r)
     if "startup" in st:
         r.summary.append(
             f"first batch after {st['startup']:.1f} s (planning, engine start-up; excluded above)"
@@ -337,6 +338,26 @@ def _cpu_paths(pipe: Pipeline) -> list[str]:
             "(decompress=forebay.Decompress.GPU)"
         )
     return paths
+
+
+def _retry_note(st: _Stats, r: Report) -> None:
+    """How often reads of the store were sent again, and how long they waited for it."""
+    import re
+
+    total = {"retries": 0.0, "throttles": 0.0, "waited": 0.0}
+    for lane in st["lanes"]:
+        line = lane.io_stats()
+        for k in total:
+            m = re.search(rf"{k} ([\d.]+)", line)
+            total[k] += float(m.group(1)) if m else 0.0
+    if not total["retries"]:
+        return
+    r.summary.append(
+        f"store: {total['retries']:.0f} reads failed and were sent again "
+        f"({total['throttles']:.0f} because the store was overloaded), after waits of "
+        f"{total['waited'] / 1e3:.1f} s in all (reads wait at the same time); "
+        "forebay.tuning.Retry sets the waits"
+    )
 
 
 def _cpu_note(pipe: Pipeline, r: Report) -> None:

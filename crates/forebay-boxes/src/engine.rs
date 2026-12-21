@@ -81,7 +81,7 @@ enum Get {
     Hit(Arc<HostCell<Decoded>>),
     /// Read: its stored blobs (one per array), and the pool's filler when the pool keeps it.
     Load {
-        bufs: std::result::Result<Vec<Buf>, String>,
+        bufs: std::result::Result<Vec<Buf>, Why>,
         fill: Mutex<Option<Filler<Decoded>>>,
     },
 }
@@ -630,15 +630,12 @@ fn staged(
     log: FailureLog,
 ) -> Staged {
     let mut got = got.into_iter();
-    let mut bufs: Vec<Option<std::result::Result<Vec<Buf>, String>>> =
+    let mut bufs: Vec<Option<std::result::Result<Vec<Buf>, Why>>> =
         (0..pre.len()).map(|_| None).collect();
     let mut read_bytes = 0u64;
     for (i, n) in want {
-        let v: std::result::Result<Vec<Buf>, String> = got
-            .by_ref()
-            .take(n)
-            .map(|r| r.map_err(|e| e.to_string()))
-            .collect();
+        let v: std::result::Result<Vec<Buf>, Why> =
+            got.by_ref().take(n).map(|r| r.map_err(Why::from)).collect();
         if let Ok(v) = &v {
             read_bytes += v.iter().map(|b| b.len() as u64).sum::<u64>();
         }
@@ -662,7 +659,7 @@ fn staged(
                 Pre::Load(f) => {
                     loads += 1;
                     Get::Load {
-                        bufs: b.unwrap_or_else(|| Err("not read".into())),
+                        bufs: b.unwrap_or_else(|| Err(Why::read("not read"))),
                         fill: Mutex::new(f),
                     }
                 }
@@ -706,12 +703,12 @@ type Scratch = (Decoded, Vec<u8>);
 fn decode(
     m: &BoxModel,
     key: ChunkKey,
-    bufs: &std::result::Result<Vec<Buf>, String>,
+    bufs: &std::result::Result<Vec<Buf>, Why>,
     out: &mut Decoded,
     scratch: &mut Vec<u8>,
     ctr: &Counters,
 ) -> std::result::Result<(), String> {
-    let bufs = bufs.as_ref().map_err(|e| e.clone())?;
+    let bufs = bufs.as_ref().map_err(|e| e.reason.clone())?;
     out.resize_with(m.store.arrays().len(), Vec::new);
     ctr.decoded.fetch_add(1, Relaxed);
     m.store.decode(key, bufs, out, scratch)
@@ -804,7 +801,7 @@ fn cut_slot(
         if let Err(e) = r {
             pad_all(&mut outs);
             return Err(match &ch.get {
-                Get::Load { bufs: Err(_), .. } => Why::read(e),
+                Get::Load { bufs: Err(why), .. } => why.clone(),
                 _ => Why::decode(e),
             });
         }
@@ -1360,7 +1357,7 @@ fn gpu_step(
                 .chunks
                 .iter()
                 .find_map(|&(_, k)| match &bt.chunks[k as usize].get {
-                    Get::Load { bufs: Err(e), .. } => Some(Why::read(e)),
+                    Get::Load { bufs: Err(why), .. } => Some(why.clone()),
                     _ => None,
                 });
         let why =

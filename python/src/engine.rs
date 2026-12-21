@@ -3325,6 +3325,22 @@ pub(crate) fn kwarg<'py, T: FromPyObjectOwned<'py>>(
     }
 }
 
+/// The `retry_*_ms` keys of forebay.Tuning.as_kw() (missing / None keys: defaults).
+fn retry_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_io::Retry> {
+    let ms = |key: &str, default: std::time::Duration| -> PyResult<std::time::Duration> {
+        Ok(kwarg::<Option<f64>>(d, key, None)?
+            .map_or(default, |v| std::time::Duration::from_secs_f64(v / 1e3)))
+    };
+    let r = forebay_io::Retry::default();
+    Ok(forebay_io::Retry {
+        timeout: ms("retry_timeout_ms", r.timeout)?,
+        first_wait: ms("retry_first_wait_ms", r.first_wait)?,
+        max_wait: ms("retry_max_wait_ms", r.max_wait)?,
+        overload_first_wait: ms("retry_overload_first_wait_ms", r.overload_first_wait)?,
+        overload_max_wait: ms("retry_overload_max_wait_ms", r.overload_max_wait)?,
+    })
+}
+
 /// forebay_runtime::Tuning from forebay.Tuning.as_kw() (a dict; missing / None keys: defaults).
 pub(crate) fn tuning_of(
     d: Option<&Bound<'_, pyo3::types::PyDict>>,
@@ -3341,6 +3357,7 @@ pub(crate) fn tuning_of(
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
         coalesce_gap: kwarg(d, "coalesce_gap", None)?,
+        retry: retry_of(d)?,
         staging_buffers: kwarg(d, "staging_buffers", None)?,
         decode_chunk: kwarg(d, "decode_chunk", None)?,
         hw_jpeg_batch: kwarg(d, "hw_jpeg_batch", None)?,

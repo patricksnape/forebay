@@ -411,7 +411,7 @@ impl Indexes {
                         MediaIndex::from_bytes(&bytes)
                             .map_err(|e| Why::decode(format!("its stored index: {e}")))
                     }
-                    Err(e) => Err(Why::read(format!("its stored index: {e}"))),
+                    Err(e) => Err(Why::from(e).within("its stored index")),
                 }
             }
             None => self.build(row).await,
@@ -477,9 +477,12 @@ impl Indexes {
                 // Downloads overlap freely (up to `downloads`); only indexing is limited by `builders`.
                 let bytes = {
                     let _d = self.downloads.acquire().await.map_err(Why::read)?;
-                    async { store.get(&p).await?.bytes().await }
+                    self.sched
+                        .config()
+                        .retry
+                        .run(|| async { store.get(&p).await?.bytes().await })
                         .await
-                        .map_err(|e| Why::read(format!("downloading {object}: {e}")))?
+                        .map_err(|e| Why::from(e).within(&format!("downloading {object}")))?
                 };
                 if let Some(w) = &self.whole {
                     w.insert(object.clone(), &bytes);

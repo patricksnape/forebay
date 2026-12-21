@@ -76,9 +76,8 @@ arguments with the checkpoint.
 
 Two indices address what training receives. A sample's **position** is its absolute index in the plan's stream
 of samples, all ranks together: `batch["position"]`, and what `state_dict()` saves. A batch's **step** is its
-index. In a plain plan, while no read has failed, a position's step is `position // plan.global_batch_size`; duration buckets
-and budgets regroup positions, and failed reads move them on. `positions_of(row, epochs=)` returns positions, `item_at(position)` takes one, and
-`batch_at(step)` takes a step. With several ranks, `batch_at` gives this rank's part of the batch, and `item_at`
+index. In a plain plan, a position's step is `position // plan.global_batch_size`; duration buckets and budgets regroup
+positions. `positions_of(row, epochs=)` returns positions, `item_at(position)` takes one, and `batch_at(step)` takes a step. With several ranks, `batch_at` gives this rank's part of the batch, and `item_at`
 names the rank that delivers a position another rank holds.
 
 `positions_of` computes a row's positions by inverting the plan's shuffle and weights, so finding a row in epoch
@@ -92,8 +91,7 @@ batch does not hold it.
 A sample is the same wherever you ask for it, with three exceptions:
 
 - **A failed read.** A sample that cannot be read is replaced by another of its batch, so `item_at` raises an error for its
-  position. No other sample moves. A read that fails only sometimes, as over a network, can fail in the run and not when
-  you ask for the sample.
+  position. No other sample moves.
 - **CPU and GPU decoding.** Pixels can differ slightly between them, so ask the pipeline that trains, with its
   output call.
 - **User randomness.** A `.map` or `forebay.Python` function that draws its own random numbers is outside the rule unless

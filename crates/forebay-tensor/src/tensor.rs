@@ -2297,13 +2297,13 @@ where
                                     slots3.clone(),
                                     sp.clone(),
                                     (s, slot, col),
-                                    buf.map(Some).map_err(Why::read),
+                                    buf.map(Some).map_err(Why::from),
                                     None,
                                     values3.clone(),
                                 ));
                                 continue;
                             }
-                            let buf = buf.map_err(Why::read).and_then(|b| match sp.fits(b.len()) {
+                            let buf = buf.map_err(Why::from).and_then(|b| match sp.fits(b.len()) {
                                 true => Ok(b),
                                 false => Err(misfit(sp, b.len())),
                             });
@@ -2542,7 +2542,7 @@ where
                                     let blob = if len == 0 {
                                         Ok(None)
                                     } else {
-                                        sched.read(read).await.map(Some).map_err(Why::read)
+                                        sched.read(read).await.map(Some).map_err(Why::from)
                                     };
                                     compressed_msg(
                                         slots,
@@ -2643,7 +2643,7 @@ where
                                                     step,
                                                     slot,
                                                     col,
-                                                    why: Why::read(e),
+                                                    why: e.into(),
                                                 },
                                             })
                                             .boxed()
@@ -2664,7 +2664,7 @@ where
                                                 step,
                                                 slot,
                                                 col,
-                                                why: Why::read(e),
+                                                why: e.into(),
                                             },
                                         }
                                     })
@@ -2684,7 +2684,7 @@ where
                                             step,
                                             slot,
                                             col,
-                                            why: Why::read(e),
+                                            why: e.into(),
                                         },
                                     })
                                     .boxed(),

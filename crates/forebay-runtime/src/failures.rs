@@ -30,6 +30,20 @@ impl Stage {
 pub struct Why {
     pub stage: Stage,
     pub reason: String,
+    /// The store is down ([`forebay_io::ErrorKind::Unavailable`]): the run stops, whatever its failure budget.
+    pub unavailable: bool,
+}
+
+impl From<forebay_io::Error> for Why {
+    fn from(e: forebay_io::Error) -> Self {
+        match e.kind {
+            forebay_io::ErrorKind::Unavailable => Why {
+                unavailable: true,
+                ..Why::read(e.msg)
+            },
+            _ => Why::read(e),
+        }
+    }
 }
 
 impl Why {
@@ -37,6 +51,7 @@ impl Why {
         Why {
             stage: Stage::Read,
             reason: e.to_string(),
+            unavailable: false,
         }
     }
 
@@ -44,7 +59,16 @@ impl Why {
         Why {
             stage: Stage::Decode,
             reason: e.to_string(),
+            unavailable: false,
         }
+    }
+}
+
+impl Why {
+    /// The same, with what was being done in front of the reason.
+    pub fn within(mut self, what: &str) -> Self {
+        self.reason = format!("{what}: {}", self.reason);
+        self
     }
 }
 
@@ -63,6 +87,8 @@ pub struct Failure {
 pub struct FailureLog {
     source: Arc<str>,
     kept: Arc<Mutex<VecDeque<Failure>>>,
+    /// The first step with a read that a store's outage failed, and the reason.
+    outage: Arc<Mutex<Option<(u64, String)>>>,
 }
 
 impl Default for FailureLog {
@@ -70,6 +96,7 @@ impl Default for FailureLog {
         FailureLog {
             source: "".into(),
             kept: Arc::default(),
+            outage: Arc::default(),
         }
     }
 }
@@ -80,6 +107,7 @@ impl FailureLog {
         FailureLog {
             source: source.into(),
             kept: self.kept.clone(),
+            outage: self.outage.clone(),
         }
     }
 
@@ -94,6 +122,12 @@ impl FailureLog {
                 why.reason
             ),
         );
+        if why.unavailable {
+            let mut out = self.outage.lock().unwrap();
+            if out.as_ref().is_none_or(|o| step < o.0) {
+                *out = Some((step, why.reason.clone()));
+            }
+        }
         let mut kept = self.kept.lock().unwrap();
         if kept.len() == KEPT {
             kept.pop_front();
@@ -104,6 +138,12 @@ impl FailureLog {
             row,
             why,
         });
+    }
+
+    /// The first step that a store's outage failed, and the reason. Engines work ahead, so the step may not be
+    /// delivered yet.
+    pub fn outage(&self) -> Option<(u64, String)> {
+        self.outage.lock().unwrap().clone()
     }
 
     /// The failures kept, oldest first.

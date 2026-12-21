@@ -6,6 +6,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::reader::FileReader;
 use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
 use arrow::record_batch::RecordBatch;
+use forebay_io::retry_brief as retry;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pyo3::exceptions::{PyFileNotFoundError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -74,27 +75,6 @@ type StoreKey = (String, Option<String>);
 static STORES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<StoreKey, Arc<dyn object_store::ObjectStore>>>,
 > = std::sync::LazyLock::new(Default::default);
-
-/// Retry a store request on transient errors (connection, timeout, server): 3 more attempts, backing off 0.1 s,
-/// 0.4 s, 1.6 s. A missing object, an existing one (create-only puts) and failed preconditions are answers, not
-/// faults, and return at once.
-async fn retry<T, F, Fut>(f: F) -> object_store::Result<T>
-where
-    F: Fn() -> Fut,
-    Fut: std::future::Future<Output = object_store::Result<T>>,
-{
-    let mut wait = std::time::Duration::from_millis(100);
-    for _ in 0..3 {
-        match f().await {
-            Err(object_store::Error::Generic { .. }) => {
-                tokio::time::sleep(wait).await;
-                wait *= 4;
-            }
-            r => return r,
-        }
-    }
-    f().await
-}
 
 fn not_found(uri: &str) -> PyErr {
     PyFileNotFoundError::new_err(format!("{uri}: no such object"))

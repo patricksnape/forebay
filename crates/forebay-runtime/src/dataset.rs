@@ -130,6 +130,7 @@ pub fn fetch_manifest(
     prefix: &str,
     source: RemoteSource<'_>,
 ) -> Result<PathBuf> {
+    use forebay_io::retry_brief;
     use object_store::ObjectStoreExt;
     let dir = forebay_manifest::default_cache_dir()
         .join("remote")
@@ -139,7 +140,7 @@ pub fn fetch_manifest(
     // Manifest::open reads as a version. Index parts are fetched when a row of theirs is first read.
     let base = object_store::path::Path::from(format!("{prefix}/_forebay"));
     let listed = rt
-        .block_on(async { store.list_with_delimiter(Some(&base)).await })
+        .block_on(async { retry_brief(|| store.list_with_delimiter(Some(&base))).await })
         .map_err(|e| Error::Read(format!("{base}: {e}")))?;
     let version = listed
         .objects
@@ -158,7 +159,7 @@ pub fn fetch_manifest(
         ..Default::default()
     };
     let got = rt
-        .block_on(async { store.get_opts(&path, opts).await })
+        .block_on(async { retry_brief(|| store.get_opts(&path, opts.clone())).await })
         .map_err(read)?;
     let size = got.meta.size;
     let tail = rt.block_on(got.bytes()).map_err(read)?;
@@ -189,7 +190,9 @@ pub fn fetch_manifest(
         .filter(|e| e.name != penstock::MARKER_NAME && !e.name.starts_with("index/"))
     {
         let b = rt
-            .block_on(async { store.get_range(&path, e.offset..e.offset + e.len).await })
+            .block_on(async {
+                retry_brief(|| store.get_range(&path, e.offset..e.offset + e.len)).await
+            })
             .map_err(read)?;
         std::fs::write(local.join(&e.name), b)?;
     }

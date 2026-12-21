@@ -301,7 +301,7 @@ fn attach_disk(
 type Win = Arc<HashMap<u32, (u64, Vec<Vec<Part>>)>>;
 
 /// One read of a unit: its bytes, or why its block could not be read.
-pub type Part = std::result::Result<Buf, Arc<str>>;
+pub type Part = std::result::Result<Buf, forebay_io::Error>;
 
 pub struct WindowReader {
     sched: Scheduler,
@@ -378,12 +378,7 @@ impl WindowReader {
                 spans.push((range.start + i as u32, first, reqs.len(), br.parts));
                 reqs.extend(br.runs);
             }
-            let bufs: Vec<Part> = sched
-                .read_many(reqs.clone())
-                .await
-                .into_iter()
-                .map(|b| b.map_err(|e| e.to_string().into()))
-                .collect();
+            let bufs: Vec<Part> = sched.read_many(reqs.clone()).await.into_iter().collect();
             drop(done);
             let map = spans
                 .into_iter()

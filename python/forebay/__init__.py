@@ -3683,11 +3683,11 @@ class Pipeline:
         from forebay.annotations import attributes
 
         src = self.plan.dataset
-        if isinstance(src, Dataset) and src.kind is SourceKind.FOLDER:
-            # Listed once per pipeline.
-            if "_folder" not in self._state:
-                self._state["_folder"] = attributes(src)
-            listed: Attributes = self._state["_folder"]
+        if src.kind in (SourceKind.FOLDER, SourceKind.PACK):
+            # Read once per pipeline.
+            if "_listed" not in self._state:
+                self._state["_listed"] = attributes(src)
+            listed: Attributes = self._state["_listed"]
             return listed
         return attributes(src)
 
@@ -5574,9 +5574,24 @@ class Pipeline:
         except _forebay.StepLost as e:
             message, step = e.args
             self._state["_refused"] = step
+            self._check_outage(step)
             raise StepFailed(message, self._failed(step, step + 1), step) from None
         except _forebay.ReadStopped as e:
             raise ReadFailed(str(e)) from None
+
+    def _check_outage(self, step: int) -> None:
+        """Raise if a store that is down failed a read of `step`: no sample is bad, so none is
+        replaced."""
+        log: _forebay.FailureLog | None = self._state.get("_failures")
+        out = log.outage() if log is not None else None
+        if out is not None and out[0] <= step:
+            self._state["_refused"] = out[0]
+            raise ReadFailed(
+                f"forebay: reading stopped at step {out[0]}: {out[1]}\nReads of a store are "
+                "sent again for forebay.tuning.Retry(timeout_ms=), and a checkpoint resumes at this "
+                "step.",
+                self._failed(out[0], out[0] + 1),
+            )
 
     def _check_failures(
         self, st: _Stats, item: _Step, counted: int | None = None, samples: int = 0
@@ -5597,6 +5612,7 @@ class Pipeline:
         if not new:
             return
         step = item[0]
+        self._check_outage(step)
         before = st.get("failures", 0)
         st["failures"] = before + new
         f, n = st["failures"], st["samples"] + samples

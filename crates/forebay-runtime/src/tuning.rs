@@ -29,6 +29,8 @@ pub struct Tuning {
     /// Merge reads of one object at most this many bytes apart into one request, for every lane
     /// (default: the transport's, `forebay_io::Transport::coalesce_gap`).
     pub coalesce_gap: Option<u64>,
+    /// How reads that fail are sent again.
+    pub retry: forebay_io::Retry,
     /// Image lane: pinned staging regions (batches between IO and upload at once; default 6).
     pub staging_buffers: Option<usize>,
     /// Image lane: decode jobs a decode thread takes per pull from the shared queue (default 1). Each
@@ -118,6 +120,7 @@ impl Tuning {
         if let Some(v) = self.coalesce_gap {
             c.coalesce_gap = Some(v);
         }
+        c.retry = self.retry.clone();
         c
     }
 }

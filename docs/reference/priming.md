@@ -103,6 +103,10 @@ A `Tuning` is divided into these sections.
     options:
       heading_level: 3
 
+::: forebay.tuning.Retry
+    options:
+      heading_level: 3
+
 ::: forebay.tuning.Image
     options:
       heading_level: 3

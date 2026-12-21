@@ -18,8 +18,8 @@
 //!   while there is queued demand and time-to-first-byte (TTFB) stays near the observed baseline, is
 //!   cut when TTFB inflates (server queueing), and halved on 503 SlowDown. In-flight bytes are capped
 //!   too (the bandwidth-delay product).
-//! * **Retries** with jittered exponential backoff; throttles are never fatal (bounded by
-//!   `request_timeout`).
+//! * **Retries** with jittered exponential backoff ([`Retry`]), gentler when throttled (bounded by
+//!   [`Retry::timeout`]).
 //! * **Hedging.** A read (or a part of a multi-part read) that runs much longer than recent reads of
 //!   its size, and whose deadline would be missed, gets a duplicate request into a second buffer;
 //!   the first to finish wins and the other is cancelled. A single-part read keeps the winner's
@@ -62,11 +62,8 @@ pub struct Config {
     pub latency_slack: Duration,
     /// A probe (limit raised) is kept only if goodput rose by more than this fraction.
     pub probe_gain: f64,
-    /// Attempts for transient errors (throttles are retried until `request_timeout`).
-    pub max_transient_attempts: u32,
-    pub backoff_base: Duration,
-    pub backoff_max: Duration,
-    pub request_timeout: Duration,
+    /// How reads that fail are sent again.
+    pub retry: Retry,
     pub hedge: Option<HedgeConfig>,
     /// Poll each single-part read once on the caller's task before spawning it. Reads that complete
     /// immediately (page-cache hits on `FileTransport`, cache-hook hits) then skip a task spawn and
@@ -75,6 +72,142 @@ pub struct Config {
     /// reads from one task loses parallel copies (64 KiB x16 in flight: 16 -> 8.7 GB/s). For
     /// sequential readers; off by default.
     pub inline_first: bool,
+}
+
+/// How a failing read is sent again: after a wait that doubles each time, with jitter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Retry {
+    /// A read of a remote store that has failed for this long gives up ([`ErrorKind::Unavailable`]).
+    pub timeout: Duration,
+    /// The first wait after a failed connection or a server error, and the longest.
+    pub first_wait: Duration,
+    pub max_wait: Duration,
+    /// The same when the store asks for fewer requests (429, 503, SlowDown).
+    pub overload_first_wait: Duration,
+    pub overload_max_wait: Duration,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Retry {
+            timeout: Duration::from_secs(120),
+            first_wait: Duration::from_millis(20),
+            max_wait: Duration::from_secs(2),
+            overload_first_wait: Duration::from_millis(500),
+            overload_max_wait: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Retry {
+    /// Attempts of a local read: its errors rarely pass.
+    const LOCAL_ATTEMPTS: u32 = 5;
+
+    /// The wait before attempt `n` (from 1) after an error of `kind`, scaled by `jitter` (0 to 1) to between half
+    /// and all of it.
+    fn wait(&self, kind: ErrorKind, n: u32, jitter: f64) -> Duration {
+        let (first, max) = match kind {
+            ErrorKind::Throttled => (self.overload_first_wait, self.overload_max_wait),
+            _ => (self.first_wait, self.max_wait),
+        };
+        let cap = first
+            .saturating_mul(1u32 << n.saturating_sub(1).min(16))
+            .min(max);
+        cap.mul_f64(0.5 + 0.5 * jitter)
+    }
+
+    /// `f`, a request to a remote store, sent again until it succeeds, fails for good, or `timeout` has passed since
+    /// its first failure.
+    #[cfg(feature = "object-store")]
+    pub async fn run<T, F, Fut>(&self, f: F) -> Result<T, Error>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = object_store::Result<T>>,
+    {
+        let mut since = None;
+        for n in 1u32.. {
+            let e = match f().await {
+                Ok(v) => return Ok(v),
+                Err(e) => Error::new(crate::transport::classify(&e), e.to_string()),
+            };
+            if !e.is_retryable() {
+                return Err(e);
+            }
+            let since: Instant = *since.get_or_insert_with(Instant::now);
+            let left = self.timeout.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                return Err(Error::unavailable(n, since, &e));
+            }
+            // (requests of different tasks spread by the clock's low digits)
+            let jitter = f64::from(since.elapsed().subsec_nanos() % 1000) / 1000.0;
+            tokio::time::sleep(self.wait(e.kind, n, jitter).min(left)).await;
+        }
+        unreachable!("attempts run out")
+    }
+}
+
+impl Error {
+    /// The final error of a request that failed `failed` times since `since`, last with `last`.
+    fn unavailable(failed: u32, since: Instant, last: &Error) -> Self {
+        Error::new(
+            ErrorKind::Unavailable,
+            format!(
+                "the store failed {failed} times in {} ms: {}",
+                since.elapsed().as_millis(),
+                last.msg
+            ),
+        )
+    }
+}
+
+/// One read's failures so far.
+#[derive(Default)]
+struct Failing {
+    since: Option<Instant>,
+    throttled: u32,
+    transient: u32,
+}
+
+impl Failing {
+    /// What follows the failure `e`: the wait before the next attempt, or the final error.
+    fn next(&mut self, inner: &Inner, e: Error) -> Result<Duration, Error> {
+        let r = &inner.cfg.retry;
+        let n = match e.kind {
+            ErrorKind::Throttled => {
+                inner.c.throttles.fetch_add(1, Ordering::Relaxed);
+                inner.lim.on_throttle();
+                self.throttled += 1;
+                self.throttled
+            }
+            ErrorKind::Transient => {
+                inner.c.transient_errors.fetch_add(1, Ordering::Relaxed);
+                self.transient += 1;
+                self.transient
+            }
+            _ => return Err(e),
+        };
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let failed = self.throttled + self.transient;
+        if !inner.transport.remote() && self.transient >= Retry::LOCAL_ATTEMPTS {
+            return Err(e);
+        }
+        let left = r.timeout.saturating_sub(since.elapsed());
+        if left.is_zero() {
+            return Err(Error::unavailable(failed, since, &e));
+        }
+        inner.c.retries.fetch_add(1, Ordering::Relaxed);
+        // The last attempt is at the timeout.
+        Ok(r.wait(e.kind, n, inner.jitter()).min(left))
+    }
+
+    /// Wait, counted as time the reads waited on a failing store.
+    async fn sleep(inner: &Inner, wait: Duration) {
+        tokio::time::sleep(wait).await;
+        inner
+            .c
+            .retry_wait_us
+            .fetch_add(wait.as_micros() as u64, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,10 +256,7 @@ impl Default for Config {
             latency_ceiling: 8.0,
             latency_slack: Duration::from_millis(5),
             probe_gain: 0.05,
-            max_transient_attempts: 5,
-            backoff_base: Duration::from_millis(20),
-            backoff_max: Duration::from_secs(2),
-            request_timeout: Duration::from_secs(120),
+            retry: Retry::default(),
             hedge: Some(HedgeConfig::default()),
             inline_first: false,
         }
@@ -629,6 +759,8 @@ pub struct Counters {
     pub retries: AtomicU64,
     pub throttles: AtomicU64,
     pub transient_errors: AtomicU64,
+    /// Time reads spent waiting to be sent again, summed over reads.
+    pub retry_wait_us: AtomicU64,
     pub failures: AtomicU64,
     pub hedges: AtomicU64,
     pub hedge_wins: AtomicU64,
@@ -650,6 +782,7 @@ pub struct StatsSnapshot {
     pub retries: u64,
     pub throttles: u64,
     pub transient_errors: u64,
+    pub retry_wait: Duration,
     pub failures: u64,
     pub hedges: u64,
     pub hedge_wins: u64,
@@ -672,7 +805,7 @@ impl std::fmt::Display for StatsSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} reads ({} parts, {:.1} MB), limit {:.0} (in flight {}, queued {}), latency p50 {:.1} / p99 {:.1} ms, ttfb p50 {:.1} / p99 {:.1} ms (base {:.1}), retries {} (throttles {}, transient {}), failures {}, hedges {} (won {}), coalesced {} (+{:.1} MB over-read), cache hits {}, limit restarts {}",
+            "{} reads ({} parts, {:.1} MB), limit {:.0} (in flight {}, queued {}), latency p50 {:.1} / p99 {:.1} ms, ttfb p50 {:.1} / p99 {:.1} ms (base {:.1}), retries {} (throttles {}, transient {}, waited {:.0} ms), failures {}, hedges {} (won {}), coalesced {} (+{:.1} MB over-read), cache hits {}, limit restarts {}",
             self.requests,
             self.parts,
             self.bytes as f64 / 1e6,
@@ -687,6 +820,7 @@ impl std::fmt::Display for StatsSnapshot {
             self.retries,
             self.throttles,
             self.transient_errors,
+            self.retry_wait.as_secs_f64() * 1e3,
             self.failures,
             self.hedges,
             self.hedge_wins,
@@ -841,6 +975,7 @@ impl Scheduler {
             retries: c.retries.load(Ordering::Relaxed),
             throttles: c.throttles.load(Ordering::Relaxed),
             transient_errors: c.transient_errors.load(Ordering::Relaxed),
+            retry_wait: us(c.retry_wait_us.load(Ordering::Relaxed)),
             failures: c.failures.load(Ordering::Relaxed),
             hedges: c.hedges.load(Ordering::Relaxed),
             hedge_wins: c.hedge_wins.load(Ordering::Relaxed),
@@ -1439,15 +1574,6 @@ impl Inner {
         (*s >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn backoff(&self, attempt: u32) -> Duration {
-        let cap = self
-            .cfg
-            .backoff_base
-            .saturating_mul(1u32 << attempt.min(16))
-            .min(self.cfg.backoff_max);
-        cap.mul_f64(0.5 + 0.5 * self.jitter())
-    }
-
     fn take_hedge_token(&self) -> bool {
         let mut t = self.hedge_tokens.lock().unwrap();
         if *t >= 1.0 {
@@ -1490,9 +1616,10 @@ async fn stream_segment(
     deadline: Option<Instant>,
 ) {
     let t_start = Instant::now();
-    let (mut transient, mut throttled) = (0u32, 0u32);
+    let mut failing = Failing::default();
     loop {
-        let len = (sink.end() - sink.offset()) as usize;
+        let from = sink.offset();
+        let len = (sink.end() - from) as usize;
         if len == 0 {
             return;
         }
@@ -1527,32 +1654,18 @@ async fn stream_segment(
             return; // consumer gone
         }
         sink.discard_partial();
-        let n = match e.kind {
-            ErrorKind::Throttled => {
-                inner.c.throttles.fetch_add(1, Ordering::Relaxed);
-                inner.lim.on_throttle();
-                throttled += 1;
-                throttled
-            }
-            ErrorKind::Transient if transient + 1 < inner.cfg.max_transient_attempts => {
-                inner.c.transient_errors.fetch_add(1, Ordering::Relaxed);
-                transient += 1;
-                transient
-            }
-            _ => {
+        // Chunks that arrived mean the store answers: the clock starts again.
+        if sink.offset() > from {
+            failing = Failing::default();
+        }
+        match failing.next(&inner, e) {
+            Ok(wait) => Failing::sleep(&inner, wait).await,
+            Err(e) => {
                 inner.c.failures.fetch_add(1, Ordering::Relaxed);
                 sink.fail(e).await;
                 return;
             }
-        };
-        if t_start.elapsed() > inner.cfg.request_timeout {
-            inner.c.failures.fetch_add(1, Ordering::Relaxed);
-            let msg = format!("gave up after {:?}: {}", inner.cfg.request_timeout, e.msg);
-            sink.fail(Error::new(e.kind, msg)).await;
-            return;
         }
-        inner.c.retries.fetch_add(1, Ordering::Relaxed);
-        tokio::time::sleep(inner.backoff(n)).await;
     }
 }
 
@@ -1661,9 +1774,7 @@ async fn run_part_c(
     deadline: Option<Instant>,
     cancel: Option<Cancel>,
 ) -> Result<BufMut, (Error, Option<BufMut>)> {
-    let t_start = Instant::now();
-    let mut transient = 0u32;
-    let mut throttled = 0u32;
+    let mut failing = Failing::default();
     loop {
         let had_buf = matches!(dst, Dst::Buf(_));
         let len = dst.len();
@@ -1684,34 +1795,10 @@ async fn run_part_c(
                     None if e.kind == ErrorKind::Fatal => return Err((e, None)),
                     None => Dst::Alloc(len),
                 };
-                let n = match e.kind {
-                    ErrorKind::Throttled => {
-                        inner.c.throttles.fetch_add(1, Ordering::Relaxed);
-                        inner.lim.on_throttle();
-                        throttled += 1;
-                        throttled
-                    }
-                    ErrorKind::Transient => {
-                        inner.c.transient_errors.fetch_add(1, Ordering::Relaxed);
-                        transient += 1;
-                        if transient >= inner.cfg.max_transient_attempts {
-                            return Err((e, None));
-                        }
-                        transient
-                    }
-                    _ => return Err((e, None)),
-                };
-                if t_start.elapsed() > inner.cfg.request_timeout {
-                    return Err((
-                        Error::new(
-                            e.kind,
-                            format!("gave up after {:?}: {}", inner.cfg.request_timeout, e.msg),
-                        ),
-                        None,
-                    ));
+                match failing.next(&inner, e) {
+                    Ok(wait) => Failing::sleep(&inner, wait).await,
+                    Err(e) => return Err((e, None)),
                 }
-                inner.c.retries.fetch_add(1, Ordering::Relaxed);
-                tokio::time::sleep(inner.backoff(n)).await;
             }
         }
     }
@@ -2079,5 +2166,25 @@ mod tests {
         assert!(!lim.st.lock().unwrap().epoch_demand);
         lim.st.lock().unwrap().queue.remove(&id);
         let _ = a.as_mut().poll(&mut cx);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn waits_double_to_their_limit_and_are_longer_when_throttled() {
+        let r = Retry::default();
+        let ms = |kind, n| r.wait(kind, n, 1.0).as_millis();
+        assert_eq!(
+            [1, 2, 3, 20].map(|n| ms(ErrorKind::Transient, n)),
+            [20, 40, 80, 2_000]
+        );
+        assert_eq!(
+            [1, 2, 3, 20].map(|n| ms(ErrorKind::Throttled, n)),
+            [500, 1_000, 2_000, 30_000]
+        );
+        assert_eq!(r.wait(ErrorKind::Transient, 1, 0.0).as_millis(), 10);
     }
 }

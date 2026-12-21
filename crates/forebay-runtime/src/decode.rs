@@ -946,11 +946,7 @@ fn read_group(
         .read(&rows, None, window)?
         .into_iter()
         .zip(&rows)
-        .map(|(mut r, &row)| {
-            r.pop()?
-                .map_err(|e| log.record(g.step, row, Why::read(e)))
-                .ok()
-        })
+        .map(|(mut r, &row)| r.pop()?.map_err(|e| log.record(g.step, row, e.into())).ok())
         .collect();
     bufs.resize_with(uses.len(), || None);
     Ok(ReadStep {
