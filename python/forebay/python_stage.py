@@ -236,16 +236,16 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         return
     src = row_source(pipe)
     engines.append(src)
-    table = isinstance(spec.fn, FieldsOf)
-    builtin = table
+    if isinstance(spec.fn, FieldsOf):
+        yield from _iter_fields(pipe, src)
+        return
     fields = None
     if pipe._fields:
         from forebay import _resolve_fields
 
         fields = _resolve_fields(pipe)  # (typed as the built-in engines deliver them)
-    # (the built-in stages, fields alone and raw_bytes: the scalar fields go into the batch, gathered by its rows
-    # with NumPy, which releases the GIL to the reader thread; a function's samples hold them. The list fields are
-    # gathered natively by the delivered rows, after this stage: `Pipeline._per_step`.)
+    # (a function's samples hold the scalar fields; the list fields are gathered natively by the delivered rows,
+    # after this stage: `Pipeline._per_step`)
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 
@@ -287,7 +287,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             empty = n == 0 and len(uses) > 0
             uses = uses[:max(n, 1 if empty else 0)]
         t = time.perf_counter()
-        blobs = [] if table else src.read([u[0] for u in uses], step=s, copy=copy)
+        blobs = src.read([u[0] for u in uses], step=s, copy=copy)
         add_time("read_s", t)
         return s, uses, blobs, empty
 
@@ -360,7 +360,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             raise item
         s, uses, blobs, empty = item
         futs = []
-        for (row, position, epoch, copy, draw), b in zip(uses, [] if table else blobs):
+        for (row, position, epoch, copy, draw), b in zip(uses, blobs):
             smp = {Meta.ROW.value: row, Meta.POSITION.value: position, Meta.EPOCH.value: epoch,
                    Meta.DRAW.value: draw, SampleKey.COPY.value: copy, SampleKey.READ.value: read}
             smp.update(zip(cols, b))
@@ -399,22 +399,17 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             if fails_out is not None:
                 fails_out.append(len(fails))
             t = time.perf_counter()
-            if table:
-                batch = {}
-            else:
-                # (default collate on a GPU: arrays stacked straight into pinned memory, copied from there)
-                batch = (spec.collate(outs) if spec.collate is not None
-                         else default_collate(outs, pinned=dev is not None and dev.type == "cuda"))
-                if empty:
-                    batch = _none_of(batch)
-                if dev is not None:
-                    batch = _to_device(batch, dev)
+            # (default collate on a GPU: arrays stacked straight into pinned memory, copied from there)
+            batch = (spec.collate(outs) if spec.collate is not None
+                     else default_collate(outs, pinned=dev is not None and dev.type == "cuda"))
+            if empty:
+                batch = _none_of(batch)
+            if dev is not None:
+                batch = _to_device(batch, dev)
             add_time("collate_s", t)
             if isinstance(batch, dict):
                 rows, positions, epochs = np.asarray([u[:3] for u in delivered], np.int64).reshape(-1, 3).T.copy()
                 draws = np.asarray([u[4] for u in delivered], np.int64)
-                if builtin and fields:
-                    batch.update({k: pipe._lib.device(v[rows]) for k, v in fields.items()})
                 for name, v in ((Meta.ROW, rows), (Meta.POSITION, positions), (Meta.EPOCH, epochs),
                                 (Meta.DRAW, draws), (Meta.FAILURES, len(fails))):
                     batch.setdefault(name.value, v)
@@ -436,6 +431,51 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                 except queue.Empty:
                     break
             th.join(timeout=10)
+
+
+def _iter_fields(pipe: Pipeline, src: _forebay.RowSource) -> Generator[tuple[int, Any], None, None]:
+    """Run a pipeline of `Fields` alone: each step's uses as arrays from the source, its fields gathered by them.
+
+    No blob is read and no function called, so a step is its uses: the source plans them as packed int64 columns
+    on helper threads (the GIL released), `Tuning.python.steps_in_flight` steps ahead, and the batch is the fields
+    gathered by the rows with NumPy."""
+    from forebay import _resolve_fields
+
+    fields = _resolve_fields(pipe) if pipe._fields else {}
+    lib = pipe._lib
+    partial = pipe.plan.last is Last.PARTIAL
+    planner = pipe._state.get("_planner") if partial else None
+    if partial and planner is None:
+        planner = pipe._state["_planner"] = pipe._planner()
+    fails_out = pipe._state.get("_fails")
+    pipe._state.setdefault("python_stage", {"read_s": 0.0, "fn_s": 0.0, "collate_s": 0.0})
+
+    def plan_step(s: int) -> tuple[int, NDArray]:
+        cols = np.frombuffer(src.step_columns(s), np.int64).reshape(5, -1)
+        n = cols.shape[1] if planner is None else min(int(planner.valid(s)), cols.shape[1])
+        return s, cols[:, :n].copy()  # (writable, and only the delivered uses: a partial epoch's real ones)
+
+    _, _, ahead_n = knobs(pipe)
+    pool = ThreadPoolExecutor(max_workers=max(1, ahead_n), thread_name_prefix="forebay-python-io")
+    ahead: deque[Future[tuple[int, NDArray]]] = deque()
+    s = pipe._start_step or 0
+    try:
+        while True:
+            while len(ahead) < max(1, ahead_n):
+                ahead.append(pool.submit(plan_step, s))
+                s += 1
+            step, cols = ahead.popleft().result()
+            rows, positions, epochs, _, draws = cols
+            batch: dict[str, Any] = {k: lib.device(v[rows]) for k, v in fields.items()}
+            for name, v in ((Meta.ROW, rows), (Meta.POSITION, positions), (Meta.EPOCH, epochs),
+                            (Meta.DRAW, draws), (Meta.FAILURES, 0)):
+                batch.setdefault(name.value, v)
+            if fails_out is not None:
+                fails_out.append(0)
+            pipe._propose(step + 1)
+            yield step, batch
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:

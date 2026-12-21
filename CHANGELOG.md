@@ -274,6 +274,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A pipeline that delivers fields alone takes each step's rows, positions, epochs and draws from the engine as arrays
+  in one call and gathers its fields by them, instead of building a sample per row: about 3.5 times as many rows per
+  second (Ryzen 5 3600, RTX 2060 SUPER).
 - The wheel builds every crate at full optimisation (opt-level 3) instead of building the libraries off the data
   path for size: audio decoding is about 16% faster (Ryzen 5 3600, RTX 2060 SUPER), and the wheel is larger
   (about 37 MB instead of 24 MB compressed, before its bundled libraries).

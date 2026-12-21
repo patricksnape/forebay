@@ -3574,6 +3574,28 @@ impl RowSource {
         }))
     }
 
+    /// Step `step`'s uses as one buffer of int64 `[5, n]`: the rows, positions, epochs, copies and draw keys
+    /// (`np.frombuffer(b, np.int64).reshape(5, -1)`). The same uses as `steps`, for a pipeline that reads no
+    /// blob (fields alone): no tuple per use.
+    fn step_columns<'py>(&self, py: Python<'py>, step: u64) -> PyResult<Bound<'py, PyBytes>> {
+        let src = self.src.get()?;
+        let buf = py.detach(|| {
+            let uses = src.step(step);
+            let n = uses.len();
+            let mut out = vec![0i64; 5 * n];
+            for (i, u) in uses.iter().enumerate() {
+                out[i] = u.row as i64;
+                out[n + i] = u.position as i64;
+                out[2 * n + i] = u.epoch as i64;
+                out[3 * n + i] = u.copy as i64;
+                out[4 * n + i] = u.draw as i64;
+            }
+            out
+        });
+        let bytes: Vec<u8> = buf.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        Ok(PyBytes::new(py, &bytes))
+    }
+
     /// The same uses as `steps`, for a preview: the disk cache is left as it is.
     fn preview_steps(&self, py: Python<'_>, start: u64, count: u64) -> PyResult<Vec<Vec<RowUseT>>> {
         let src = self.src.get()?;
