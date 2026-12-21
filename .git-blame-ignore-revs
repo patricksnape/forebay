@@ -1,0 +1,5 @@
+# Mechanical reformatting, left out of `git blame` (GitHub reads this file; locally:
+# git config blame.ignoreRevsFile .git-blame-ignore-revs).
+
+# style: format python/ with ruff format at 100 columns
+881d217fbda05fb0a2ad1e1d5d530b4e6fa2de74
