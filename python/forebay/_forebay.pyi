@@ -187,6 +187,9 @@ __all__ = [
     "CpuHeatmapExec",
     "quiesce",
     "set_debug",
+    "FailureLog",
+    "StepLost",
+    "ReadStopped",
     "inject_failures",
     "PatchPlanner",
     "RowSource",
@@ -1351,11 +1354,11 @@ class DeviceView:
 #: A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered
 #: zeroed with their planned identity.
 _Settled: TypeAlias = tuple[list[tuple[int, int]], list[int]]
-#: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end
-#: position, crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when
-#: not drawn), extra, units, epochs, valid items, labels on the GPU (None on the CPU)), [(field,
-#: tensor)], short-edge (height, width) per item (empty otherwise), failed examples (`_Settled`));
-#: labels, positions, rows, units, epochs and sizes as int64 buffers.
+#: ImageLane.next: (step, images, labels, positions, (rows, failures, crops (float32 x, y, w, h per
+#: image, as bytes), flips (one byte per image; empty when not drawn), extra, units, epochs, valid
+#: items, labels on the GPU (None on the CPU)), [(field, tensor)], short-edge (height, width) per
+#: item (empty otherwise), failed examples (`_Settled`)); labels, positions, rows, units, epochs and
+#: sizes as int64 buffers.
 _NextBatch: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
@@ -1363,8 +1366,6 @@ _NextBatch: TypeAlias = tuple[
     bytearray,
     tuple[
         bytearray,
-        int,
-        int,
         int,
         bytes,
         bytes,
@@ -1378,11 +1379,10 @@ _NextBatch: TypeAlias = tuple[
     bytearray,
     _Settled,
 ]
-#: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items
-#: skipped, failed examples (`_Settled`), end position, bucket, short, frame index, crop rects,
-#: units, feature windows and their rows, epochs, real clips), labels on the GPU (None on the CPU),
-#: [(field, tensor)]); per-clip values as little-endian buffers (int64; starts float64, crops
-#: float32).
+#: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (failures, failed examples
+#: (`_Settled`), bucket, short, frame index, crop rects, units, feature windows and their rows,
+#: epochs, real clips), labels on the GPU (None on the CPU), [(field, tensor)]); per-clip values as
+#: little-endian buffers (int64; starts float64, crops float32).
 _NextClips: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
@@ -1393,9 +1393,7 @@ _NextClips: TypeAlias = tuple[
     bytearray,
     tuple[
         int,
-        int,
         _Settled,
-        int,
         int,
         int,
         bytearray,
@@ -1480,7 +1478,6 @@ class ImageLane:
         region: str = ...,
         kind: str = ...,
         resize: str = ...,
-        start_position: int | None = ...,
         clip_frames: int = ...,
         clip_units: Sequence[tuple[int, int, Sequence[float]]] | None = ...,
         clip_jitter: tuple[float, float] = ...,
@@ -1524,8 +1521,9 @@ class ImageLane:
         tiff: str = ...,
         nvtiff_lib: str | None = ...,
         pool_sizes: Sequence[tuple[int, int]] | None = ...,
-        failed_step: str = ...,
+        on_failure: str = ...,
         report_failures: bool = ...,
+        failure_log: FailureLog | None = ...,
         feed: JoinFeed | None = ...,
         media: MediaFeed | None = ...,
     ) -> Self: ...
@@ -1586,7 +1584,6 @@ class ImagePlanner:
         region: str = ...,
         kind: str = ...,
         resize: str = ...,
-        start_position: int | None = ...,
         clip_frames: int = ...,
         clip_units: Sequence[tuple[int, int, Sequence[float]]] | None = ...,
         clip_jitter: tuple[float, float] = ...,
@@ -1673,7 +1670,6 @@ class VideoPlanner:
         audio_channels: int = ...,
         audio_seconds: float | None = ...,
         feats: Sequence[tuple[str, float | None, int, str, Sequence[int]]] = ...,
-        start_position: int | None = ...,
         source: str = ...,
         align: str = ...,
         short: str = ...,
@@ -1762,7 +1758,6 @@ class VideoLane:
         audio_channels: int = ...,
         audio_seconds: float | None = ...,
         feats: Sequence[tuple[str, float | None, int, str, Sequence[int]]] = ...,
-        start_position: int | None = ...,
         source: str = ...,
         align: str = ...,
         short: str = ...,
@@ -1797,8 +1792,9 @@ class VideoLane:
         blob: str = ...,
         fields: Sequence[_FieldArg] | None = ...,
         fields_by_unit: bool = ...,
-        failed_step: str = ...,
+        on_failure: str = ...,
         report_failures: bool = ...,
+        failure_log: FailureLog | None = ...,
         feed: JoinFeed | None = ...,
         media: MediaFeed | None = ...,
     ) -> Self: ...
@@ -2088,7 +2084,7 @@ class Join:
         cls,
         lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane | AudioLane],
         names: Sequence[str],
-        failed_step: str = ...,
+        on_failure: str = ...,
     ) -> Self: ...
     #: (step, each member's part, failures, real examples, slots delivered zeroed).
     def next(self) -> tuple[int, list[Any], int, int, list[int]]: ...
@@ -2131,8 +2127,9 @@ class TensorLane:
         fields: Sequence[_FieldArg] | None = ...,
         threads: int = ...,
         nvcomp_lib: str | None = ...,
-        failed_step: str = ...,
+        on_failure: str = ...,
         report_failures: bool = ...,
+        failure_log: FailureLog | None = ...,
         feed: JoinFeed | None = ...,
         media: MediaFeed | None = ...,
         shapes: Sequence[Sequence[Sequence[int]]] | None = ...,
@@ -2248,8 +2245,9 @@ class AudioLane:
         decoded_pool_mb: int = ...,
         budget: _BudgetArgs | None = ...,
         fields: Sequence[_FieldArg] | None = ...,
-        failed_step: str = ...,
+        on_failure: str = ...,
         report_failures: bool = ...,
+        failure_log: FailureLog | None = ...,
         feed: JoinFeed | None = ...,
     ) -> Self: ...
     @property
@@ -2389,7 +2387,8 @@ class BoxLane:
         groups: Sequence[int] | None = ...,
         window_columns: Sequence[str] | None = ...,
         window_plan: WindowPlan | None = ...,
-        failed_step: str | None = ...,
+        on_failure: str | None = ...,
+        failure_log: FailureLog | None = ...,
     ) -> BoxLane: ...
     @staticmethod
     def grid(
@@ -2435,6 +2434,28 @@ class FieldGather:
         Per output: (key, little-endian values, numpy dtype name, shape).
 
         The rows from `valid` on hold empty lists."""
+
+class StepLost(RuntimeError):
+    """Every sample of a step failed. Args: the message, the step."""
+
+class ReadStopped(RuntimeError):
+    """An engine stopped because its reads fail. Args: the message."""
+
+@final
+class FailureLog:
+    """The failures of one run, shared by its lanes (`failure_log=`)."""
+
+    def __new__(cls) -> Self: ...
+    def named(self, source: str) -> FailureLog:
+        """The same log, recording as `source` (a batch key)."""
+
+    def record(self, step: int, row: int, reason: str) -> None:
+        """Record a sample that failed in Python."""
+
+    def failures(self) -> list[tuple[str, int, int, str, str]]:
+        """The newest failures, oldest first, as (source, step, row, stage, reason).
+
+        Lanes work ahead: a step may not be delivered yet."""
 
 @final
 class RowSource:
@@ -2805,14 +2826,14 @@ def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
     Each is written as `<prefix>.<column>.offsets / .data / .valid`."""
 
 def substitutes(
-    failed: list[bool], valid: int, step: int, failed_step: str = ...
+    failed: list[bool], valid: int, step: int, on_failure: str = ...
 ) -> tuple[list[int] | None, list[int]]:
     """How a group's failures resolve under the engine's whole-example policy, as (src, zeroed).
 
     `src` is None when nothing is replaced, else the source slot of every slot; `zeroed` lists the
-    failed slots delivered zeroed (`failed_step="deliver"` when every example of the valid prefix
-    failed). Raises `RuntimeError` when every example of the valid prefix failed under
-    `failed_step="raise"`."""
+    failed slots delivered zeroed (under `on_failure="zero"`, or `"replace_or_zero"` when every
+    example of the valid prefix failed). Raises `StepLost` when every one failed under
+    `on_failure="replace"`."""
 
 def draw_keys(draws: str, seed: int, units: Any, epochs: Any, positions: Any) -> bytes:
     """Each sample's draw key under `draws` (per-use, per-epoch, per-row).

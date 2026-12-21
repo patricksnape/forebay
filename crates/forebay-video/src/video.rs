@@ -39,6 +39,7 @@ use forebay_runtime::dataset::Dataset;
 use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use forebay_runtime::failures::Why;
 
 /// How the T frames of a clip are spaced.
 #[derive(Debug, Clone, PartialEq)]
@@ -135,9 +136,6 @@ pub struct VideoConfig {
     pub start_step: u64,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: forebay_runtime::Rank,
-    /// Index in this rank's item stream the first batch starts at (default start_step * batch;
-    /// from a saved state when items were skipped before it).
-    pub start_position: Option<u64>,
     pub shuffle: Shuffle,
     /// NVDEC sessions (decode threads). One session is latency-bound per clip (feed, flush, copy);
     /// a few overlap that even on a GPU with a single NVDEC engine.
@@ -218,6 +216,8 @@ pub struct VideoConfig {
     pub fields_by_unit: bool,
     /// What a failed clip becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
+    /// Where failed samples are recorded.
+    pub failure_log: forebay_runtime::failures::FailureLog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +299,7 @@ impl VideoConfig {
             fields: Vec::new(),
             fields_by_unit: false,
             failures: Default::default(),
+            failure_log: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -310,7 +311,6 @@ impl VideoConfig {
             seed: 0,
             start_step: 0,
             rank: forebay_runtime::Rank::default(),
-            start_position: None,
             shuffle: Shuffle::GLOBAL,
             sessions: 3,
             lookahead: 32,
@@ -368,16 +368,10 @@ pub struct VideoBatch {
     pub audio: Option<BatchTensor>,
     /// Per `VideoConfig::feats` column: `[B, rows, *shape]` (zero past the tensor) and each slot's real rows.
     pub feats: Vec<(BatchTensor, Vec<i64>)>,
-    /// Items skipped before/within this batch because they could not be read or planned (the
-    /// batch was filled from the following items instead: later steps shift).
-    pub skipped: usize,
     /// (slot, source slot): slots whose decode failed, filled with a copy of another item.
     pub replaced: Vec<(usize, usize)>,
     /// Failed clips delivered zeroed, with their planned identity (slots; see [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
-    /// Index in this rank's item stream after the batch's last item: resume from here
-    /// (`VideoConfig::start_position`).
-    pub end_position: u64,
     pub failures: usize,
     /// Bucket of this batch (0 unless bucketing) and its (frames, height, width).
     pub bucket: u32,
@@ -398,8 +392,8 @@ pub struct LaneStats {
     pub items: AtomicU64,
     /// Clips served from the decoded pool (no read, no decode).
     pub pool_hits: AtomicU64,
-    pub skipped: AtomicU64,
-    pub decode_failed: AtomicU64,
+    /// Clips that could not be read or decoded.
+    pub failed: AtomicU64,
     pub short: AtomicU64,
     pub media_reads: AtomicU64,
     pub media_bytes: AtomicU64,
@@ -509,10 +503,6 @@ const BUDGET_UNIT: u64 = 64 << 10;
 /// Test hook: rows listed in env var `name` (comma-separated) fail on purpose.
 fn injected(fault: forebay_runtime::debug::Fault, row: u64) -> bool {
     forebay_runtime::debug::injected(fault, row)
-}
-
-fn debug(m: std::fmt::Arguments) {
-    forebay_runtime::debug::log("video", m);
 }
 
 /// Display-order pts, and the frame period in seconds (median gap).
@@ -1028,6 +1018,8 @@ type PoolHit = (
 
 struct Batch {
     step: u64,
+    /// Where its failed clips are recorded.
+    log: forebay_runtime::failures::FailureLog,
     bucket: u32,
     /// (frames, height, width) of every slot.
     shape: (u32, u32, u32),
@@ -1052,8 +1044,6 @@ struct Batch {
     positions: Mutex<Vec<u64>>,
     starts: Mutex<Vec<f64>>,
     failed: Mutex<Vec<bool>>,
-    skipped: AtomicUsize,
-    end_position: std::sync::atomic::AtomicU64,
     /// Pinned float32 [B, C, S] audio for the batch (when configured).
     audio: Option<Arc<forebay_gpu::pinned::PinnedRegion>>,
     /// The feature windows, [B, rows, row_bytes], and the rows each slot really holds (when configured).
@@ -1275,10 +1265,8 @@ impl Session {
             b.copies.lock().unwrap().push(ev);
             Ok(())
         })();
-        if let Err(e) = &ok
-            && forebay_runtime::debug::log_enabled()
-        {
-            eprintln!("forebay video item failed: {e}");
+        if let Err(e) = &ok {
+            b.log.record(b.step, row, Why::decode(e));
         }
         self.stats
             .decode_ns
@@ -1543,7 +1531,7 @@ fn complete(
         }
     }
     if !ok {
-        stats.decode_failed.fetch_add(1, Relaxed);
+        stats.failed.fetch_add(1, Relaxed);
         b.fails.fetch_add(1, Relaxed);
         b.failed.lock().unwrap()[f.slot] = true;
         b.starts.lock().unwrap()[f.slot] = f64::NAN;
@@ -1708,7 +1696,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         .cpu_decode_ns
         .fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
     if let Err(e) = &r {
-        debug(format_args!("CPU decode row {row}: {e}"));
+        b.log.record(b.step, row, Why::decode(e));
         // Zero the slot (replaced by another item's frames at hand-out).
         let n = frames as usize * frame_bytes;
         match (w.stream(), &b.writable) {
@@ -1952,13 +1940,13 @@ impl Decoders {
 }
 
 /// Plan one item's clip from its media index: the frames to show, the packet groups to read and
-/// decode, the crop and the audio cut (None: unplannable or skipped). Counts into `stats`; a video no decoder of
+/// decode, the crop and the audio cut (an error: unplannable). Counts into `stats`; a video no decoder of
 /// the lane takes is reported into `refused` (the lane's error).
 #[allow(clippy::too_many_arguments)]
 fn plan_clip(
     decoders: &Decoders,
     refused: &Mutex<Option<String>>,
-    ix: Option<Arc<MediaIndex>>,
+    ix: std::result::Result<Arc<MediaIndex>, Why>,
     tl: Option<Arc<forebay_index::Timeline>>,
     it: &PlanItem,
     frames: u32,
@@ -1971,20 +1959,20 @@ fn plan_clip(
     short_policy: Short,
     audio_secs: Option<f64>,
     stats: &LaneStats,
-) -> Option<Planned> {
+) -> std::result::Result<Planned, Why> {
     let row = it.span.sample;
     let ix = ix?;
-    let v = ix.video.as_ref()?;
-    if v.packets.pts.is_empty() {
-        return None;
-    }
-    let tl = tl?;
+    let v = ix
+        .video
+        .as_ref()
+        .ok_or_else(|| Why::decode("no video track"))?;
+    let tl = tl
+        .filter(|_| !v.packets.pts.is_empty())
+        .ok_or_else(|| Why::decode("its video track holds no frames"))?;
     if !decoders.takes(v.codec) {
-        refused
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| decoders.refusal(row, v.codec));
-        return None;
+        let why = decoders.refusal(row, v.codec);
+        refused.lock().unwrap().get_or_insert_with(|| why.clone());
+        return Err(Why::decode(why));
     }
     let clamp = unit_clamp.and_then(|c| c.get(it.unit as usize).copied());
     let anchored = matches!(spacing, Spacing::Offsets(_));
@@ -2033,12 +2021,10 @@ fn plan_clip(
                 .flatten()
         });
     if ct.short && short_policy == Short::Skip {
-        debug(format_args!("row {row}: shorter than the clip, skipped"));
-        return None;
+        return Err(Why::decode("shorter than the clip"));
     }
-    let groups = forebay_index::plan_frames_ordered(&ix, &tl.order, &ct.times)
-        .map_err(|e| debug(format_args!("plan row {row}: {e}")))
-        .ok()?;
+    let groups =
+        forebay_index::plan_frames_ordered(&ix, &tl.order, &ct.times).map_err(Why::decode)?;
     let distinct: u64 = groups.iter().map(|g| g.keep.len() as u64).sum();
     stats.frames_distinct.fetch_add(distinct, Relaxed);
     stats.frames_out.fetch_add(frames as u64, Relaxed);
@@ -2062,7 +2048,7 @@ fn plan_clip(
             buf: None,
         })
     });
-    Some(Planned {
+    Ok(Planned {
         ix: ix.clone(),
         groups,
         shown: ct.shown,
@@ -2076,8 +2062,8 @@ fn plan_clip(
     })
 }
 
-/// The rank's item stream from step `start` (`start_pos`: its stream index): (index in the stream,
-/// planner item, bucket). Bucketed: every batch one bucket, scanned in stream order.
+/// The rank's item stream from step `start`: (index in the stream, planner item, bucket). Bucketed: every
+/// batch one bucket, scanned in stream order.
 /// The rank's item stream from `start` (window plans: each composed batch's uses, as planner items
 /// with their clip draws; stream index q = step * b + slot). The lane, its pool's read-ahead and
 /// the planner walk the same stream.
@@ -2087,7 +2073,6 @@ fn rank_feed(
     bucketed: bool,
     rank: forebay_runtime::Rank,
     start: u64,
-    start_pos: u64,
     b: u64,
 ) -> Feed {
     match window {
@@ -2105,7 +2090,7 @@ fn rank_feed(
                 })
                 .collect::<Vec<_>>()
         })),
-        None => video_feed(plan, bucketed, rank, start, start_pos, b),
+        None => video_feed(plan, bucketed, rank, start, b),
     }
 }
 
@@ -2163,7 +2148,6 @@ fn video_feed(
     bucketed: bool,
     rank: forebay_runtime::Rank,
     start: u64,
-    start_pos: u64,
     b: u64,
 ) -> Feed {
     if bucketed {
@@ -2183,7 +2167,7 @@ fn video_feed(
             .flatten(),
         )
     } else {
-        Box::new((start_pos..).map(move |q| (q, plan.item(rank.position(b, q)), 0)))
+        Box::new((start * b..).map(move |q| (q, plan.item(rank.position(b, q)), 0)))
     }
 }
 
@@ -2627,17 +2611,7 @@ impl VideoPlanner {
             .as_ref()
             .filter(|_| shuffle.is_none())
             .map(|(wp, _)| wp.clone());
-        let feed = || {
-            rank_feed(
-                wmode.clone(),
-                plan.clone(),
-                m.bucketed,
-                cfg.rank,
-                s0,
-                s0 * b,
-                b,
-            )
-        };
+        let feed = || rank_feed(wmode.clone(), plan.clone(), m.bucketed, cfg.rank, s0, b);
         let items: Vec<(u64, PlanItem, u32)> = match &wmode {
             Some(_) => feed().take_while(|(q, ..)| *q < (s0 + steps) * b).collect(),
             None => feed().take((steps * b) as usize).collect(),
@@ -2651,7 +2625,7 @@ impl VideoPlanner {
         };
         let stats = LaneStats::default();
         let planned: Vec<Option<Planned>> = if resolve {
-            let ixs: Vec<Option<Arc<MediaIndex>>> = self.rt.block_on(
+            let ixs: Vec<std::result::Result<Arc<MediaIndex>, Why>> = self.rt.block_on(
                 futures::stream::iter(items.iter().map(|(_, it, _)| it.span.sample))
                     .map(|r| {
                         let ix = m.indexes.clone();
@@ -2673,6 +2647,7 @@ impl VideoPlanner {
                     let sh = m.shapes[*bucket as usize];
                     let tl = ix
                         .as_ref()
+                        .ok()
                         .and_then(|x| m.indexes.timeline(it.span.sample, x));
                     plan_clip(
                         &decoders,
@@ -2691,6 +2666,7 @@ impl VideoPlanner {
                         audio_secs,
                         &stats,
                     )
+                    .ok()
                 })
                 .collect()
         } else {
@@ -3160,7 +3136,7 @@ fn open_video(
         .collect();
     if !missing.is_empty() {
         let ix2 = indexes.clone();
-        let got: Vec<(u64, Option<Arc<MediaIndex>>)> = rt.block_on(
+        let got: Vec<(u64, std::result::Result<Arc<MediaIndex>, Why>)> = rt.block_on(
             futures::stream::iter(missing)
                 .map(|r| {
                     let ix = ix2.clone();
@@ -3170,7 +3146,7 @@ fn open_video(
                 .collect(),
         );
         for (r, ix) in got {
-            if let Some(ix) = ix {
+            if let Ok(ix) = ix {
                 let m = &mut meta[r as usize];
                 m.0 = ix.duration_s;
                 if let Some(v) = &ix.video {
@@ -3533,9 +3509,6 @@ impl VideoLane {
 
         // IO: item by item, in planner order, `lookahead` items in flight.
         let rank = cfg.rank;
-        let start_pos = cfg
-            .start_position
-            .unwrap_or(cfg.start_step * cfg.batch as u64);
         let (b, start, spacing, short_policy) = (
             cfg.batch as u64,
             cfg.start_step,
@@ -3564,7 +3537,7 @@ impl VideoLane {
                 .max(b);
             let of_block: forebay_runtime::plan_cache::ReadsIn = Arc::new(move |k| {
                 let q0 = k * block;
-                video_feed(p.clone(), bucketed, rank, q0 / b, q0, b)
+                video_feed(p.clone(), bucketed, rank, q0 / b, b)
                     .take_while(|(q, ..)| *q < q0 + block)
                     .map(|(q, it, _)| (q, vec![media(&rw, &ob, it.span.sample)]))
                     .collect()
@@ -3582,17 +3555,7 @@ impl VideoLane {
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with
         // stream index q = step * b + slot.
         let wp_feed = window.as_ref().map(|(wp, _)| wp.clone());
-        let own = || {
-            rank_feed(
-                wp_feed.clone(),
-                plan.clone(),
-                bucketed,
-                rank,
-                start,
-                start_pos,
-                b,
-            )
-        };
+        let own = || rank_feed(wp_feed.clone(), plan.clone(), bucketed, rank, start, b);
         // (in a join, the groups every lane of the join shares)
         let media_fed = media.is_some();
         let (feed, generation) = match (join, media) {
@@ -3614,7 +3577,7 @@ impl VideoLane {
             .then(|| {
                 clip_uses(
                     cfg.draws,
-                    rank_feed(wp_feed, plan.clone(), bucketed, rank, start, start_pos, b),
+                    rank_feed(wp_feed, plan.clone(), bucketed, rank, start, b),
                     b,
                     Arc::new(meta_io.clone()),
                     shapes.clone(),
@@ -3624,7 +3587,6 @@ impl VideoLane {
         let draws_mode = cfg.draws;
         let wcache = window.clone();
         let window_sched = window.as_ref().map(|(_, rc)| rc.scheduler().clone());
-        let no_skip = bucketed || window.is_some() || join.is_some() || media_fed;
         let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2, frames_rx) = (
             sched.clone(),
             rows.clone(),
@@ -3648,6 +3610,7 @@ impl VideoLane {
         let jobs_io = CloseOnDrop(jobs.clone());
         let chunked = disk.is_some();
         let (decoders_io, refused_io) = (decoders.clone(), panicked.clone());
+        let failure_log = cfg.failure_log.clone();
         let io = rt.spawn(async move {
             let mut current: Option<Arc<Batch>> = None;
             // Stage 1 (concurrent, in order): index (cached / built) + frame plan. Small memory.
@@ -3668,8 +3631,11 @@ impl VideoLane {
                         let frames = shapes[bucket as usize].0;
                         let shape_hw = (shapes[bucket as usize].1, shapes[bucket as usize].2);
                         let ix = indexes.get(row).await;
-                        let ix = ix.filter(|_| !injected(forebay_runtime::debug::Fault::Io, row));
-                        let tl = ix.as_ref().and_then(|x| indexes.timeline(row, x));
+                        let ix = match injected(forebay_runtime::debug::Fault::Io, row) {
+                            true => Err(Why::read("injected read failure")),
+                            false => ix,
+                        };
+                        let tl = ix.as_ref().ok().and_then(|x| indexes.timeline(row, x));
                         let planned = plan_clip(
                             &decoders,
                             &refused,
@@ -3703,6 +3669,7 @@ impl VideoLane {
                 let budget = budget2.clone();
                 let pool = match planned
                     .as_ref()
+                    .ok()
                     .and_then(|p| Some((p, p.ix.video.as_ref()?)))
                 {
                     Some((p, v)) if pool_cap > 0 => placement.place(
@@ -3720,10 +3687,11 @@ impl VideoLane {
                         // A hit reads only its audio (the frames come from the pool).
                         planned
                             .as_ref()
+                            .ok()
                             .and_then(|p| p.aud.as_ref())
                             .map_or(0, |a| a.range.end - a.range.start)
                     } else {
-                        planned.as_ref().map_or(0, |p| {
+                        planned.as_ref().ok().map_or(0, |p| {
                             p.groups
                                 .iter()
                                 .map(|g| g.range.end - g.range.start)
@@ -3766,10 +3734,11 @@ impl VideoLane {
                         let mut audio = None;
                         // (per tensor column: its bytes, its leading rows before the tensor's start, its rows)
                         let mut feat: Vec<(Option<BufMut>, usize, usize)> = Vec::new();
-                        let short = planned.as_ref().is_some_and(|p| p.short);
-                        let crop = planned.as_ref().and_then(|p| p.crop);
+                        let short = planned.as_ref().is_ok_and(|p| p.short);
+                        let crop = planned.as_ref().ok().and_then(|p| p.crop);
                         let frame_index = planned
                             .as_ref()
+                            .ok()
                             .map(|p| p.frame_index.clone())
                             .unwrap_or_default();
                         let hit = pool.is_hit();
@@ -3873,16 +3842,12 @@ impl VideoLane {
                             }
                             let mut bufs = Vec::with_capacity(groups.len());
                             for b in got {
-                                bufs.push(
-                                    b.map_err(|e| debug(format_args!("media read row {row}: {e}")))
-                                        .ok()?,
-                                );
+                                bufs.push(b.map_err(Why::read)?);
                             }
-                            Some((ix, groups, bufs, shown, t0))
+                            Ok::<_, Why>((ix, groups, bufs, shown, t0))
                         }
                         .await;
                         (
-                            q,
                             it,
                             bucket,
                             item,
@@ -3894,13 +3859,10 @@ impl VideoLane {
                 })
                 .buffered(lookahead);
             futures::pin_mut!(items);
-            // Skip + shift: an item that could not be read or planned is skipped and the batch is
-            // filled from the following items (deterministic: the same failures give the same
-            // batches). Decode failures are handled at the batch (a copy of another item); so are
-            // read failures when bucketing (every batch is one bucket's planned items).
-            let (mut step, mut slot, mut skipped) = (start, 0usize, 0usize);
+            // An item that could not be read or planned keeps its slot and fails there, as one that does not
+            // decode.
+            let (mut step, mut slot) = (start, 0usize);
             while let Some((
-                q,
                 it,
                 bucket,
                 item,
@@ -3909,12 +3871,6 @@ impl VideoLane {
                 (short, crop, frame_index, pool, feat),
             )) = items.next().await
             {
-                if item.is_none() && !no_skip {
-                    skipped += 1;
-                    stats2.skipped.fetch_add(1, Relaxed);
-                    debug(format_args!("position {q}: skipped (read / plan failed)"));
-                    continue;
-                }
                 // (this step's clips: its bucket's batch size, else the lane's)
                 let bb = bucket_batch
                     .get(bucket as usize)
@@ -3964,6 +3920,7 @@ impl VideoLane {
                     }
                     current = Some(Arc::new(Batch {
                         step,
+                        log: failure_log.clone(),
                         bucket,
                         shape: shapes2[bucket as usize],
                         short: AtomicUsize::new(0),
@@ -3981,8 +3938,6 @@ impl VideoLane {
                         positions: Mutex::new(vec![0; bb]),
                         starts: Mutex::new(vec![f64::NAN; bb]),
                         failed: Mutex::new(vec![false; bb]),
-                        skipped: AtomicUsize::new(std::mem::take(&mut skipped)),
-                        end_position: AtomicU64::new(0),
                         audio: audio_buf,
                         feat_len: Mutex::new(vec![vec![0; bb]; feat_buf.len()]),
                         feats: feat_buf,
@@ -3991,6 +3946,7 @@ impl VideoLane {
                 }
                 let batch = current.clone().unwrap();
                 let row = it.span.sample;
+                let item = item.map_err(|why| batch.log.record(step, row, why)).ok();
                 for (k, (region, f)) in batch.feats.iter().zip(&feats_slot).enumerate() {
                     // The slot's window: its rows inside the tensor, zero before and after.
                     let per = f.rows * f.row_bytes;
@@ -4016,14 +3972,6 @@ impl VideoLane {
                 if short {
                     batch.short.fetch_add(1, Relaxed);
                     stats2.short.fetch_add(1, Relaxed);
-                }
-                if skipped > 0 {
-                    batch
-                        .skipped
-                        .fetch_add(std::mem::take(&mut skipped), Relaxed);
-                }
-                if slot + 1 == bb {
-                    batch.end_position.store(q + 1, Relaxed);
                 }
                 {
                     let n = batch.shape.0 as usize;
@@ -4240,8 +4188,11 @@ impl VideoLane {
                 if served {
                     self.stats.pool_hits.fetch_add(1, Relaxed);
                 } else {
-                    // Its fill failed (or was skipped): the slot fails like a decode failure.
-                    self.stats.decode_failed.fetch_add(1, Relaxed);
+                    // Its fill failed: so does this use.
+                    let row = b.rows.lock().unwrap()[slot];
+                    let why = Why::decode("the decode it shares with an earlier use failed");
+                    b.log.record(b.step, row, why);
+                    self.stats.failed.fetch_add(1, Relaxed);
                     b.fails.fetch_add(1, Relaxed);
                     b.failed.lock().unwrap()[slot] = true;
                     b.starts.lock().unwrap()[slot] = f64::NAN;
@@ -4520,10 +4471,8 @@ impl VideoLane {
             epochs,
             valid,
             starts,
-            skipped: b.skipped.load(Relaxed),
             replaced,
             zeroed,
-            end_position: b.end_position.load(Relaxed),
             audio,
             feats,
             failures,
@@ -4594,8 +4543,7 @@ impl VideoLane {
             ("nvdec_run_ns", self.jobs.nvdec_run_ns.load(Relaxed)),
             ("nvdec_item_ns", self.jobs.nvdec_ns.load(Relaxed)),
             ("batch_interval_ns", self.jobs.batch_ns.load(Relaxed)),
-            ("skipped", s.skipped.load(Relaxed)),
-            ("decode_failed", s.decode_failed.load(Relaxed)),
+            ("failed", s.failed.load(Relaxed)),
             ("short", s.short.load(Relaxed)),
             ("media_reads", s.media_reads.load(Relaxed)),
             ("media_bytes", s.media_bytes.load(Relaxed)),
@@ -4696,10 +4644,10 @@ impl forebay_source::JoinPart for ReportedVideo {
     }
 
     /// `Gather` copies each failed slot's frames, audio, tensor windows, label and fields from its donor (on the
-    /// lane's stream; host: in place) with its identity, frame numbers and crop; `ZeroAll` zeroes every real clip's
-    /// frames, audio and tensor windows (its label and fields stay the planned clip's: [`Decision::ZeroAll`]).
+    /// lane's stream; host: in place) with its identity, frame numbers and crop; `Zero` zeroes its slots'
+    /// frames, audio and tensor windows (their labels and fields stay the planned clips': [`Decision::Zero`]).
     ///
-    /// [`Decision::ZeroAll`]: forebay_source::Decision::ZeroAll
+    /// [`Decision::Zero`]: forebay_source::Decision::Zero
     fn resolve(
         self,
         d: forebay_source::Decision<'_>,
@@ -4748,20 +4696,19 @@ impl forebay_source::JoinPart for ReportedVideo {
                 }
                 b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
             }
-            Decision::ZeroAll => {
-                let real: Vec<usize> = (0..valid).collect();
+            Decision::Zero(slots) => {
                 for t in std::iter::once(&mut b.frames)
                     .chain(b.audio.as_mut())
                     .chain(b.feats.iter_mut().map(|(t, _)| t))
                 {
-                    t.zero_slots(&real)?;
+                    t.zero_slots(slots)?;
                 }
                 for (_, n) in &mut b.feats {
-                    for &s in &real {
+                    for &s in slots {
                         n[s] = 0;
                     }
                 }
-                b.zeroed = real;
+                b.zeroed = slots.to_vec();
             }
         }
         Ok(b)

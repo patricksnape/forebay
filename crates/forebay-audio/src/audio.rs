@@ -33,6 +33,7 @@ use forebay_runtime::dataset::Dataset;
 use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use forebay_runtime::failures::Why;
 
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
@@ -89,6 +90,8 @@ pub struct AudioConfig {
     /// What a failed clip becomes (see [`forebay_source::example`]): replaced, whole, by another clip of its batch,
     /// or reported to a join (`Policy::Report`).
     pub failures: forebay_source::example::Policy,
+    /// Where failed samples are recorded.
+    pub failure_log: forebay_runtime::failures::FailureLog,
 }
 
 /// Lhotse DynamicBucketingSampler-style batch budget, in seconds.
@@ -171,6 +174,7 @@ impl AudioConfig {
             draws: Default::default(),
             fields: Vec::new(),
             failures: Default::default(),
+            failure_log: Default::default(),
             uri: uri.into(),
             endpoint: None,
             region: "us-east-1".into(),
@@ -211,7 +215,7 @@ pub struct AudioBatch {
     pub positions: Vec<u64>,
     pub bucket: u32,
     /// Real clips that failed to read or decode, each replaced, whole, by another clip of the batch (or, in a step
-    /// that lost every real clip under `FailedStep::Deliver`, delivered as zeros of length 0).
+    /// that lost every real clip under `OnFailure::ReplaceOrZero`, delivered as zeros of length 0).
     pub failures: usize,
     /// Failed real clips replaced, as (slot, source slot) pairs.
     pub replaced: Vec<(usize, usize)>,
@@ -258,25 +262,29 @@ struct Batch {
     /// Slots whose clip failed to read or decode.
     failed: Mutex<Vec<bool>>,
     /// The first error of the step's reads (named when the step loses every clip).
-    read_err: Option<String>,
+    log: forebay_runtime::failures::FailureLog,
     budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 struct Job {
     batch: Arc<Batch>,
     slot: usize,
-    file: Option<Buf>,
+    file: std::result::Result<Buf, Why>,
     position: u64,
     pool: forebay_runtime::decoded_pool::HostUse<Planes>,
 }
 
 /// Decode, downmix and resample a file into `planes` ([C, total]); total samples per channel.
-fn decode_planes(file: &[u8], shape: Shape, planes: &mut Vec<f32>) -> Option<usize> {
-    let a = forebay_codec::audio::decode_file(file).ok()?;
+fn decode_planes(
+    file: &[u8],
+    shape: Shape,
+    planes: &mut Vec<f32>,
+) -> std::result::Result<usize, Why> {
+    let a = forebay_codec::audio::decode_file(file).map_err(Why::decode)?;
     let total = clip_samples(&a, shape);
     planes.resize(shape.channels as usize * total, 0.0f32);
     forebay_codec::audio::resample_into(&a, shape.rate, shape.channels, planes);
-    Some(total)
+    Ok(total)
 }
 
 /// The samples per channel of decoded clip `a` at the lane's rate, cut to `max_samples`.
@@ -341,7 +349,7 @@ fn decode_worker(
                 }
                 Err(HostUse::Hit(_)) => unreachable!("hits are resolved above"),
                 Err(HostUse::Fill(f)) => {
-                    let file = job.file.as_ref()?;
+                    let file = job.file.as_ref().map_err(Clone::clone)?;
                     stats.bytes.fetch_add(file.len() as u64, Relaxed);
                     let mut v = Vec::new();
                     let t = decode_planes(file, shape, &mut v)?;
@@ -352,9 +360,9 @@ fn decode_worker(
                     (&p.0[..], p.1)
                 }
                 Err(HostUse::Miss) => {
-                    let file = job.file.as_ref()?;
+                    let file = job.file.as_ref().map_err(Clone::clone)?;
                     stats.bytes.fetch_add(file.len() as u64, Relaxed);
-                    let a = forebay_codec::audio::decode_file(file).ok()?;
+                    let a = forebay_codec::audio::decode_file(file).map_err(Why::decode)?;
                     let total = clip_samples(&a, shape);
                     if !matches!(shape.window, Some(w) if total > w) {
                         // No window to draw: the clip is resampled straight into its slot, cut to it.
@@ -376,7 +384,7 @@ fn decode_worker(
                             cap,
                             dst,
                         );
-                        return Some(len);
+                        return Ok(len);
                     }
                     planes.resize(shape.channels as usize * total, 0.0f32);
                     forebay_codec::audio::resample_into(
@@ -410,14 +418,17 @@ fn decode_worker(
                 };
                 dst.copy_from_slice(&src[c * total + start..c * total + start + len]);
             }
-            Some(len)
+            Ok(len)
         })();
         match n {
-            Some(n) => {
+            Ok(n) => {
                 b.lengths.lock().unwrap()[job.slot] = n as u32;
                 stats.clips.fetch_add(1, Relaxed);
             }
-            None => {
+            Err(why) => {
+                if (job.slot as u64) < b.real {
+                    b.log.record(b.step, b.rows[job.slot], why);
+                }
                 b.fails.fetch_add(1, Relaxed);
                 b.failed.lock().unwrap()[job.slot] = true;
                 stats.failed.fetch_add(1, Relaxed);
@@ -1519,6 +1530,7 @@ impl AudioLane {
             let lead = lookahead as u64 + 1;
             forebay_runtime::plan_cache::attach(&sched, dc, plan, lead, steps);
         }
+        let log = cfg.failure_log.clone();
         let io = rt.spawn(async move {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
             // read bytes in step order; stage 2: the reads, `lookahead` batches at once.
@@ -1526,8 +1538,7 @@ impl AudioLane {
                 u64,
                 Vec<(u64, u64, u32)>,
                 u64,
-                Vec<Option<Buf>>,
-                Option<String>,
+                Vec<std::result::Result<Buf, Why>>,
                 Option<tokio::sync::OwnedSemaphorePermit>,
             );
             let reads: futures::stream::BoxStream<'static, Step> = if let Some(wp) = window {
@@ -1555,14 +1566,12 @@ impl AudioLane {
                             .enumerate()
                             .map(|(i, x)| (x.unit, pos0 + i as u64, buckets[x.unit as usize]))
                             .collect();
-                        let bufs: Vec<Option<Buf>> =
-                            parts.into_iter().map(|mut p| p.pop().flatten()).collect();
-                        let err = bufs
-                            .iter()
-                            .all(|b| b.is_none())
-                            .then(|| "unreadable".to_string());
+                        let bufs = parts
+                            .into_iter()
+                            .map(|mut p| p.pop().expect("one read per clip").map_err(Why::read))
+                            .collect();
                         let real = items.len() as u64;
-                        Some(((s, items, real, bufs, err, None), (reader, s + 1)))
+                        Some(((s, items, real, bufs, None), (reader, s + 1)))
                     }
                 })
                 .boxed()
@@ -1601,25 +1610,22 @@ impl AudioLane {
                         let sched = sched3.clone();
                         async move {
                             let got = sched.read_many(reqs).await;
-                            let mut err = got
-                                .iter()
-                                .find_map(|b| b.as_ref().err().map(|e| e.to_string()));
-                            let mut bufs: Vec<Option<Buf>> = got.into_iter().map(|b| b.ok()).collect();
+                            let mut bufs: Vec<std::result::Result<Buf, Why>> =
+                                got.into_iter().map(|b| b.map_err(Why::read)).collect();
                             // (test hook: forebay._forebay.inject_failures(io_rows=) fails the rows' reads)
                             for (b, &(row, _, _)) in bufs.iter_mut().zip(&items) {
                                 if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row) {
-                                    *b = None;
-                                    err.get_or_insert_with(|| "injected read failure".into());
+                                    *b = Err(Why::read("injected read failure"));
                                 }
                             }
-                            (s, items, real, bufs, err, permit)
+                            (s, items, real, bufs, permit)
                         }
                     })
                     .buffered(lookahead);
                 reads.boxed()
             };
             futures::pin_mut!(reads);
-            while let Some((s, items, real, bufs, err, permit)) = reads.next().await {
+            while let Some((s, items, real, bufs, permit)) = reads.next().await {
                 let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                     return;
                 };
@@ -1652,7 +1658,7 @@ impl AudioLane {
                     left: AtomicUsize::new(k),
                     fails: AtomicUsize::new(0),
                     failed: Mutex::new(vec![false; k]),
-                    read_err: err,
+                    log: log.clone(),
                     budget: Mutex::new(permit),
                 });
                 for (slot, buf) in bufs.into_iter().enumerate() {
@@ -1805,10 +1811,7 @@ impl AudioLane {
                 Err(e) => {
                     // (no upload reads this staging: it goes back to the IO task)
                     let _ = self.free_tx.send(b.staging.clone());
-                    return Err(match &b.read_err {
-                        Some(r) => Error::Read(format!("{e} (its reads failed, e.g. {r})")),
-                        None => e.into(),
-                    });
+                    return Err(e.into());
                 }
             }
         };
@@ -2018,8 +2021,8 @@ impl forebay_source::JoinPart for ReportedAudio {
     }
 
     /// `Gather` copies each failed slot's samples and fields from its donor (on the lane's stream; host: in place)
-    /// with its length and identity (a donor's samples fit: the batch is as long as its longest clip); `ZeroAll`
-    /// zeroes every real clip.
+    /// with its length and identity (a donor's samples fit: the batch is as long as its longest clip); `Zero`
+    /// zeroes the clips of its slots.
     fn resolve(
         self,
         d: forebay_source::Decision<'_>,
@@ -2048,13 +2051,12 @@ impl forebay_source::JoinPart for ReportedAudio {
                 b.epochs = gather(&b.epochs, Some(src));
                 b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
             }
-            Decision::ZeroAll => {
-                let real: Vec<usize> = (0..valid).collect();
-                b.audio.zero_slots(&real)?;
-                for &s in &real {
+            Decision::Zero(slots) => {
+                b.audio.zero_slots(slots)?;
+                for &s in slots {
                     b.lengths[s] = 0;
                 }
-                b.zeroed = real;
+                b.zeroed = slots.to_vec();
             }
         }
         Ok(b)

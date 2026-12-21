@@ -266,7 +266,7 @@ indexes a capture came from survive a new index of the data.
 
 The failure workloads fail about 1% of their samples at fixed rows, except `audio-replace` (2%) and
 `patches-replace` (one volume in 8). The `*-replace` workloads deliver a step whose every sample failed
-(`forebay.FailedStep.DELIVER`).
+(`forebay.OnFailure.REPLACE_OR_ZERO`).
 
 ## Which workloads exercise which code
 

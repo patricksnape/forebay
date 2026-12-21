@@ -31,6 +31,7 @@ use forebay_runtime::decoded_pool::{Filler, HostCell, HostPlacement, HostUse};
 use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use forebay_runtime::failures::{FailureLog, Why};
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::example::Policy;
 use forebay_source::{
@@ -59,12 +60,12 @@ pub struct BoxBatch {
     pub classes: Vec<i32>,
     pub centres: Vec<[u32; 3]>,
     /// Real boxes whose chunks could not be read or decoded: each replaced, whole, by another box of the batch (or,
-    /// in a step that lost every real box under `FailedStep::Deliver`, delivered as padding).
+    /// in a step that lost every real box under `OnFailure::ReplaceOrZero`, delivered as padding).
     pub failures: usize,
     /// Failed boxes replaced, as (slot, source slot) pairs.
     pub replaced: Vec<(usize, usize)>,
     /// Failed boxes delivered padded with their planned identity (a lane that reports to a join, or a step that
-    /// lost every real box under `FailedStep::Deliver`).
+    /// lost every real box under `OnFailure::ReplaceOrZero`).
     pub zeroed: Vec<usize>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
     pub valid: u64,
@@ -102,6 +103,7 @@ struct Staged {
     staging: Arc<PinnedRegion>,
     left: AtomicUsize,
     failed: Mutex<Vec<bool>>,
+    log: FailureLog,
     slots: Vec<SlotPlan>,
     chunks: Vec<StepChunk>,
     /// GPU decompression: staging bytes taken by stored chunks (bump-allocated by the workers) and each real
@@ -398,7 +400,8 @@ where
                         } else {
                             cut_slot(&m, &bt, i, &layout, &mut scratch, &ctr)
                         };
-                        if !ok {
+                        if let Err(why) = ok {
+                            bt.log.record(bt.step, bt.slots[i].u.row, why);
                             bt.failed.lock().unwrap()[i] = true;
                         }
                         ctr.worker_ns
@@ -448,6 +451,7 @@ where
             free.clone(),
         );
         let (lookahead, start) = (cfg.lookahead.max(1), cfg.start_step);
+        let log = cfg.failure_log.clone();
         let io = rt.spawn(async move {
             let m3 = m2.clone();
             let steps = futures::stream::iter(start..).map(move |step| {
@@ -504,7 +508,7 @@ where
                         Err(_) => return,
                     }
                 };
-                let bt = Arc::new(staged(p, gets, want, got, staging));
+                let bt = Arc::new(staged(p, gets, want, got, staging, log.clone()));
                 if bt.slots.is_empty() {
                     fatal2
                         .lock()
@@ -623,6 +627,7 @@ fn staged(
     want: Vec<(usize, usize)>,
     got: Vec<std::result::Result<Buf, forebay_io::Error>>,
     staging: Arc<PinnedRegion>,
+    log: FailureLog,
 ) -> Staged {
     let mut got = got.into_iter();
     let mut bufs: Vec<Option<std::result::Result<Vec<Buf>, String>>> =
@@ -678,6 +683,7 @@ fn staged(
         staging,
         left: AtomicUsize::new(p.valid),
         failed: Mutex::new(vec![false; n]),
+        log,
         tally: [
             box_chunks,
             chunks.len() as u64,
@@ -720,7 +726,7 @@ fn cut_slot(
     layout: &[(usize, usize)],
     scratch: &mut Scratch,
     ctr: &Counters,
-) -> bool {
+) -> std::result::Result<(), Why> {
     let s = &bt.slots[i];
     let row = s.u.row;
     let arrays = m.store.arrays();
@@ -739,7 +745,7 @@ fn cut_slot(
     // (test hook: forebay._forebay.inject_failures(decode_rows=) fails the row's boxes)
     if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Decode, row) {
         pad_all(&mut outs);
-        return false;
+        return Err(Why::decode("injected decode failure"));
     }
     if !m.inside(row, &s.at.origin) {
         pad_all(&mut outs);
@@ -795,20 +801,23 @@ fn cut_slot(
                 },
             },
         };
-        if r.is_err() {
+        if let Err(e) = r {
             pad_all(&mut outs);
-            return false;
+            return Err(match &ch.get {
+                Get::Load { bufs: Err(_), .. } => Why::read(e),
+                _ => Why::decode(e),
+            });
         }
     }
-    true
+    Ok(())
 }
 
 /// GPU decompression: stage slot `i`'s chunks (each chunk of the step once) and record its chunk table; false for
 /// a test fault.
-fn stage_slot(m: &BoxModel, bt: &Staged, i: usize, cap: usize) -> bool {
+fn stage_slot(m: &BoxModel, bt: &Staged, i: usize, cap: usize) -> std::result::Result<(), Why> {
     let s = &bt.slots[i];
     if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Decode, s.u.row) {
-        return false;
+        return Err(Why::decode("injected decode failure"));
     }
     let grid = m.store.grid(s.u.row);
     for &(c, k) in &s.chunks {
@@ -822,7 +831,7 @@ fn stage_slot(m: &BoxModel, bt: &Staged, i: usize, cap: usize) -> bool {
         });
     }
     bt.gpu_slots.lock().unwrap()[i] = Some(slot_table(grid, &s.at.origin[..3], &m.size));
-    true
+    Ok(())
 }
 
 /// Copy each replaced slot `i` (`src[i] != i`) of every array's batch from its source slot: `(base, slot bytes)` of
@@ -1238,8 +1247,8 @@ impl BoxLane {
             ),
             failures,
             replaced,
-            // (reported to a join, or a lost step delivered under `FailedStep::Deliver`: every real box failed)
-            zeroed: if policy.is_none() || (failures > 0 && failures == valid) {
+            // (a failed box that was not replaced stays padding, and is reported)
+            zeroed: if src.is_none() {
                 (0..failed.len()).filter(|&i| failed[i]).collect()
             } else {
                 Vec::new()
@@ -1250,8 +1259,8 @@ impl BoxLane {
     }
 
     /// The step's failures under the engine's policy ([`forebay_source::example::settle`]): each slot's source slot
-    /// when a box is replaced, None when the batch is delivered as cut (no failure, a lost step under
-    /// `FailedStep::Deliver`: its failed boxes stay padding, or a policy of None: reported to a join).
+    /// when a box is replaced, None when the batch is delivered as cut (no failure, failed boxes that
+    /// stay padding under `OnFailure::Zero` or `ReplaceOrZero`, or a policy of None: reported to a join).
     fn settle(&self, bt: &Staged, policy: Option<Policy>) -> Result<Option<Vec<usize>>> {
         use forebay_source::example::{Resolution, settle};
         let Some(policy) = policy else {
@@ -1331,7 +1340,8 @@ fn gpu_step(
         })
         .collect();
     let a = &m.store.arrays()[0];
-    g.batch(
+    let before = failed.clone();
+    let r = g.batch(
         stream,
         &bt.staging,
         bt.gpu_used.load(Relaxed),
@@ -1343,7 +1353,21 @@ fn gpu_step(
         a.elem,
         &a.pad,
         out,
-    )
+    );
+    for i in (0..bt.valid).filter(|&i| failed[i] && !before[i]) {
+        let unread =
+            bt.slots[i]
+                .chunks
+                .iter()
+                .find_map(|&(_, k)| match &bt.chunks[k as usize].get {
+                    Get::Load { bufs: Err(e), .. } => Some(Why::read(e)),
+                    _ => None,
+                });
+        let why =
+            unread.unwrap_or_else(|| Why::decode("one of its chunks is not a whole FBZC blob"));
+        bt.log.record(bt.step, bt.slots[i].u.row, why);
+    }
+    r
 }
 
 impl forebay_source::Batch for BoxBatch {
@@ -1435,7 +1459,7 @@ impl JoinPart for ReportedBoxes {
     }
 
     /// `Gather` copies each failed slot of every array and field from its donor (in place, on the engine's stream:
-    /// a donor never failed) with its identity; `ZeroAll` zeroes every real slot's arrays.
+    /// a donor never failed) with its identity; `Zero` zeroes its slots' arrays.
     fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<BoxBatch> {
         use forebay_source::example::gather;
         let axes = self.axes;
@@ -1468,12 +1492,11 @@ impl JoinPart for ReportedBoxes {
                 b.origins = gather(&o, Some(src)).concat();
                 b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
             }
-            Decision::ZeroAll => {
-                let real: Vec<usize> = (0..valid).collect();
+            Decision::Zero(slots) => {
                 for t in &mut b.arrays {
-                    t.zero_slots(&real)?;
+                    t.zero_slots(slots)?;
                 }
-                b.zeroed = real;
+                b.zeroed = slots.to_vec();
             }
         }
         Ok(b)

@@ -51,7 +51,7 @@ except RuntimeError as e:
     assert "max_failures=10" in str(e), e
     print("max_failures raised:", str(e)[:90])
 p = pipe().to_torch("cuda:0")
-n = sum(int(b["failures"]) + int(b["skipped"]) for i, (_, b) in zip(range(16), p))
+n = sum(int(b["failures"]) for i, (_, b) in zip(range(16), p))
 assert n > 0
 print(f"no budget: {n} failures in an epoch, no error")
 fb._forebay.inject_failures()

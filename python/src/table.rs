@@ -734,11 +734,20 @@ fn arrow_decode<'py>(
                     .filter(|&i| c.iter().any(|n| n == fields.field(i).name()))
                     .collect::<Vec<usize>>()
             });
-            let r = match projection {
-                Some(p) => FileReader::try_new(std::io::Cursor::new(data), Some(p))?,
-                None => r,
+            // (a projected reader still reports the whole file's schema)
+            let (r, schema) = match projection {
+                Some(p) => {
+                    let schema = Arc::new(r.schema().project(&p)?);
+                    (
+                        FileReader::try_new(std::io::Cursor::new(data), Some(p))?,
+                        schema,
+                    )
+                }
+                None => {
+                    let schema = r.schema();
+                    (r, schema)
+                }
             };
-            let schema = r.schema();
             let batches = r.collect::<Result<Vec<RecordBatch>, _>>()?;
             Ok((schema, batches))
         })

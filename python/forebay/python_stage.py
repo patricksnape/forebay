@@ -37,8 +37,9 @@ import numpy as np
 
 from forebay._typing import NDArray
 from forebay.arrays import pinned_copy
-from forebay.keys import Meta, SampleKey
-from forebay.options import Blobs, ViewKind, Last, OnError
+from forebay.errors import StepFailed
+from forebay.keys import _ZEROED, Meta, SampleKey
+from forebay.options import Blobs, ViewKind, Last, OnError, OnFailure
 
 if TYPE_CHECKING:
     import torch
@@ -167,6 +168,24 @@ def _torch_dtype(dtype: np.dtype[Any]) -> torch.dtype | None:
         return torch.from_numpy(np.empty(0, dtype)).dtype
     except (TypeError, ValueError):
         return None
+
+
+def _zero_of(obj: Any) -> Any:
+    """Return a result shaped like `obj` with its arrays, tensors and numbers zero, and text empty.
+
+    Dicts and tuples are zeroed item by item. Anything else becomes None."""
+    if isinstance(obj, dict):
+        return {k: _zero_of(v) for k, v in obj.items()}
+    if isinstance(obj, tuple):
+        return tuple(_zero_of(v) for v in obj)
+    if isinstance(obj, np.ndarray):
+        return np.zeros_like(obj)
+    if isinstance(obj, (numbers.Number, str, bytes, list)):
+        return type(obj)()
+    if hasattr(obj, "new_zeros"):
+        # A torch tensor.
+        return obj.new_zeros(obj.shape)
+    return None
 
 
 def _none_of(obj: Any) -> Any:
@@ -363,6 +382,10 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         except Exception as e:  # noqa: BLE001
             # User code can raise anything.
             if spec.on_error is OnError.RAISE:
+                e.add_note(
+                    f"forebay: raised by the Python function for row {sample[Meta.ROW.value]} "
+                    "(Python(on_error=forebay.OnError.REPLACE) replaces such samples)"
+                )
                 raise
             return None, e
         finally:
@@ -384,6 +407,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         )
     # Each step's failures, beside the batch: any collate's output.
     fails_out = pipe._state.get("_fails")
+    log = pipe._state["_failures"].named("python")
 
     def submit() -> None:
         item = q.get()
@@ -417,24 +441,34 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             fails = [i for i, (_, e) in enumerate(results) if e is not None]
             outs = [r for r, _ in results]
             delivered = list(uses)
+            zeroed: list[int] = []
+            for i in fails:
+                log.record(s, uses[i][0], repr(results[i][1]))
             if fails:
                 if len(fails) == len(outs):
-                    # (failed_step= does not apply: the outputs have no declared shape to zero)
-                    raise RuntimeError(
-                        f"forebay python stage: every sample of step {s} failed, so none can "
-                        "replace them (to_torch(failed_step=) does not apply to Python, whose "
-                        f"outputs have no declared shape): {results[fails[0]][1]!r}"
+                    # (nothing to zero either: the shape of an output is known from another's)
+                    pipe._state["_refused"] = s
+                    raise StepFailed(
+                        f"forebay: every sample of step {s} failed in the Python function, so none "
+                        "can replace them",
+                        pipe._failed(s, s + 1),
+                        s,
                     ) from results[fails[0]][1]
+
                 from forebay import _forebay
 
                 # (replaced whole by another sample of the batch, as the engines do, and counted)
                 subs = (
                     _forebay.substitutes([r[1] is not None for r in results], len(outs), s)[0] or []
                 )
+                zero = pipe._on_failure is OnFailure.ZERO
                 for i in fails:
-                    outs[i] = outs[subs[i]]
-                    # Its identity: the sample the slot holds.
-                    delivered[i] = uses[subs[i]]
+                    outs[i] = _zero_of(outs[subs[i]]) if zero else outs[subs[i]]
+                    if zero:
+                        zeroed.append(i)
+                    else:
+                        # Its identity: the sample the slot holds.
+                        delivered[i] = uses[subs[i]]
             if empty:
                 # The padding use gave the structure; nothing of it is delivered.
                 fails, delivered = (
@@ -468,6 +502,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                     (Meta.FAILURES, len(fails)),
                 ):
                     batch.setdefault(name.value, v)
+                if zeroed:
+                    batch[_ZEROED] = zeroed
             pipe._propose(s + 1)
             yield s, batch
     finally:

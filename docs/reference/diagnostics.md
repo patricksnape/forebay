@@ -107,6 +107,34 @@ What `explain` and `stats` return, and a timeline of a run.
     options:
       heading_level: 3
 
+## Errors
+
+What a pipeline raises about its data. See [When samples fail](../concepts/model.md#find-out-what-failed).
+
+::: forebay.errors.StepFailed
+    options:
+      heading_level: 3
+
+::: forebay.errors.TooManyFailures
+    options:
+      heading_level: 3
+
+::: forebay.errors.ReadFailed
+    options:
+      heading_level: 3
+
+::: forebay.errors.DataError
+    options:
+      heading_level: 3
+
+::: forebay.errors.FailedSample
+    options:
+      heading_level: 3
+
+::: forebay.errors.Stage
+    options:
+      heading_level: 3
+
 ## The machine
 
 What forebay can use on this machine.

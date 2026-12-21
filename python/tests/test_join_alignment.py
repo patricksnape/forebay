@@ -99,7 +99,7 @@ def test_an_image_read_failure_beside_a_failed_tensor_is_one_replaced_example(
     finally:
         forebay._forebay.inject_failures()
     first = ORDERS[order][:4]
-    assert (s0, int(b0["failures"]), int(b0["skipped"])) == (0, 1, 0)
+    assert (s0, int(b0["failures"])) == (0, 1)
     assert b0["row"].tolist() == [*first[:3], first[0]] and b0["position"].tolist() == [0, 1, 2, 0]
     # One example per slot: the image's grey level, the tensor and the row agree.
     for b in (
@@ -110,7 +110,7 @@ def test_an_image_read_failure_beside_a_failed_tensor_is_one_replaced_example(
         np.testing.assert_array_equal(np.asarray(b["raw"]).reshape(-1), b["row"])
         np.testing.assert_array_equal(np.asarray(b["image"])[:, 0, 0, 0], b["row"])
         np.testing.assert_array_equal(np.asarray(b["label"]), b["row"])
-    assert state["step"] == 1 and "position" not in state
+    assert state["step"] == 1
     assert s1 == r1 == 1 and b1["position"].tolist() == c1["position"].tolist() == [4, 5, 6, 7]
     assert b1["row"].tolist() == c1["row"].tolist() == ORDERS[order][4:8]
 
@@ -134,7 +134,7 @@ def test_a_join_without_failures_is_unchanged(rows: str) -> None:
 
 
 def test_a_failed_tensor_alone_is_still_replaced_whole(rows: str) -> None:
-    """No lane skips: the tensor lane's failed slot takes a healthy example in every lane, counted
+    """The tensor lane's failed slot takes a healthy example in every lane, counted
     once."""
     (s, b), *_ = list(_joined(rows, ORDERS["distinct"][:8]).epoch(0))
     assert s == 0 and int(b["failures"]) == 1
@@ -143,9 +143,9 @@ def test_a_failed_tensor_alone_is_still_replaced_whole(rows: str) -> None:
     np.testing.assert_array_equal(np.asarray(b["image"])[:, 0, 0, 0], b["row"])
 
 
-def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
-    """Without a join, an unreadable image is skipped for the next item and a checkpoint resumes
-    after it."""
+def test_a_standalone_image_lane_keeps_an_unreadable_image_s_slot(rows: str) -> None:
+    """Without a join too, an unreadable image fails in its slot: the next step starts at its
+    planned position, and a checkpoint resumes there."""
     plan = forebay.Plan(
         forebay.Dataset(rows), global_batch_size=4, order=forebay.Order(ORDERS["distinct"])
     )
@@ -166,7 +166,9 @@ def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
         it2.close()
     finally:
         forebay._forebay.inject_failures()
-    assert b["row"].tolist() == [4, 5, 6, 7] and int(b["skipped"]) == 1 and state["position"] == 5
+    first = ORDERS["distinct"][:4]
+    assert b["row"].tolist() == [*first[:3], first[0]] and int(b["failures"]) == 1
+    assert b1["position"].tolist() == [4, 5, 6, 7]
     assert (
         r1["row"].tolist() == b1["row"].tolist()
         and r1["position"].tolist() == b1["position"].tolist()
@@ -174,7 +176,7 @@ def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
 
 
 def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
-    """A step whose every example failed raises (failed_step=RAISE) and shuts its lanes down, and a
+    """A step whose every example failed raises (on_failure=REPLACE) and shuts its lanes down, and a
     new pipeline opened straight after runs (bounded: a process that hangs fails the test)."""
     code = f"""
         import warnings
@@ -191,7 +193,7 @@ def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
                 for _ in pipe({ORDERS["distinct"]!r}).epoch(0):
                     raise AssertionError("a lost step was delivered")
             except RuntimeError as e:
-                assert "every example of step 0 failed" in str(e), e
+                assert "every sample of step 0 failed" in str(e), e
             finally:
                 forebay._forebay.inject_failures()
             assert len(list(pipe({CLEAN!r}).epoch(0))) == 2

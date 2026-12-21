@@ -78,8 +78,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if i == 2 {
             println!(
-                "batch {} rows {:?} skipped {} replaced {:?} end_position {}",
-                b.step, b.rows, b.skipped, b.replaced, b.end_position
+                "batch {} rows {:?} replaced {:?}",
+                b.step, b.rows, b.replaced
             );
             // Sanity: copy the batch back, check frames are non-trivial and change over time.
             let n = frames.bytes();

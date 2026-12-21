@@ -220,7 +220,8 @@ def decode_lane(
         threads=threads,
         lookahead=lookahead,
         steps_in_flight=steps_in_flight,
-        failed_step=pipe._failed_step.value,
+        on_failure=pipe._on_failure.value,
+        failure_log=pipe._log_as(name if not raw else column),
         # (raw bytes stay on the host: a batch holds them as Python bytes)
         device=None if raw else pipe._device,
         pinned_bytes=pinned_bytes(pipe),

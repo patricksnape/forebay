@@ -163,7 +163,7 @@ same data and assert, with numbers printed:
    aspect, flip rate, op choice, magnitudes, per-class counts under weights) over thousands of samples, with a
    stated test (KS for continuous, total variation for categorical).
 4. **Shapes, dtypes, devices and keys** of everything the training loop reads.
-5. **No silent replacements**: `batch["failures"] == 0` and `batch["skipped"] == 0` on every batch.
+5. **No silent replacements**: `batch["failures"] == 0` on every batch.
 
 [reference/verify.md](reference/verify.md) has the code for each check and the tolerances that the forebay zoo
 uses. A difference you cannot remove is a finding: report it with its size, do not loosen the tolerance until it

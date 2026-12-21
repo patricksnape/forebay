@@ -197,8 +197,8 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
 
 @pytest.mark.filterwarnings("ignore:forebay. .* sample")
 def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -> None:
-    """With failed_step=DELIVER, a step whose only window lies on a corrupt chunk is delivered
-    zeroed, and `batch["valid"]` is False for it and True for every other window."""
+    """With on_failure=REPLACE_OR_ZERO, a step whose only window lies on a corrupt chunk is
+    delivered zeroed, and `batch["valid"]` is False for it and True for every other window."""
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
@@ -214,7 +214,7 @@ def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -
         plan, forebay.Tensor("t2m"), forebay.Fields("origin_time", "origin_lat", "origin_lon")
     )
     lost = 0
-    for _, b in pipe.to_numpy(failed_step=forebay.FailedStep.DELIVER).epoch(0):
+    for _, b in pipe.to_numpy(on_failure=forebay.OnFailure.REPLACE_OR_ZERO).epoch(0):
         corrupt = (int(b["origin_time"][0]), int(b["origin_lat"][0]), int(b["origin_lon"][0])) == (
             8,
             0,

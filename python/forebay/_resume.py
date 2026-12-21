@@ -71,16 +71,14 @@ class ResumeState(TypedDict):
     """The exact resume point of a pipeline (`Pipeline.state_dict()`), as a plain dict.
 
     Plain values, so `torch.save` / `torch.load(weights_only=True)` and the frameworks that
-    checkpoint data loaders keep it as is. Keys: `step` (the next step), `position` (where this
-    rank's item stream stands; absent before the first batch), `ranks` and `rank` (the data-parallel
-    layout it was saved under), `format` (the version of the plan fingerprint), `plan` (the plan's
-    fingerprint), `plan_fields` (a short form of each field, to name what changed when the
-    fingerprint differs) and `data` (for a forebay manifest: the manifest version's rows and
+    checkpoint data loaders keep it as is. Keys: `step` (the next step), `ranks` and `rank` (the
+    data-parallel layout it was saved under), `format` (the version of the plan fingerprint), `plan`
+    (the plan's fingerprint), `plan_fields` (a short form of each field, to name what changed when
+    the fingerprint differs) and `data` (for a forebay manifest: the manifest version's rows and
     locations, as the iterator that saved the state read them)."""
 
     step: int
     format: NotRequired[int]
-    position: NotRequired[int]
     ranks: NotRequired[int]
     rank: NotRequired[int]
     plan: NotRequired[str]

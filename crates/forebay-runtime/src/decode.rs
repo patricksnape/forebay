@@ -36,6 +36,7 @@ use forebay_source::{
 };
 
 use crate::device::{DType as DeviceDType, DeviceTensor, LaneGpu, Staging, Uploads, region_bytes};
+use crate::failures::{FailureLog, Why};
 use crate::group::{PlanFeed, RowGroups, RowSelection};
 use crate::rows::{RowConfig, RowSource, RowUse};
 use crate::{Error, Result};
@@ -161,6 +162,8 @@ pub struct ItemConfig {
     pub steps_in_flight: usize,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: Policy,
+    /// Where failed examples are recorded.
+    pub failure_log: FailureLog,
     /// A lane on a GPU: its outputs are decoded into its pinned staging and uploaded by the decode thread, ahead of
     /// the consumer ([`DecodedStep::device`]); the staging is sized from the steps held when its cap is not given.
     /// None: host outputs.
@@ -347,7 +350,9 @@ impl Parallel for Pool {
 
 /// Decode one step's items and resolve its failures under `policy`: a failed example is replaced, whole, by another
 /// of the step (outputs and identity alike); a step whose every example failed fails, or is delivered with its
-/// failed examples zeroed (a failed item's slots are zeros and it has no rows).
+/// failed examples zeroed (a failed item's slots are zeros and it has no rows). An example whose bytes were read and
+/// do not decode is recorded in `log`.
+#[allow(clippy::too_many_arguments)]
 pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
     dec: &D,
     par: &P,
@@ -356,6 +361,7 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
     step: u64,
     uses: &[RowUse],
     bufs: &[Option<impl AsRef<[u8]>>],
+    log: &FailureLog,
 ) -> Result<DecodedStep> {
     let items: Vec<Option<Item<'_>>> = uses
         .iter()
@@ -371,16 +377,17 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
     // (failed items keep what they measured until the step settles: a replacement then copies each output once)
     let mut decoded = forebay_source::decoder::decode_items_in(dec, &items, par, buffers)
         .map_err(|e| Error::Other(format!("decoder: {e}")))?;
+    for (i, why) in decoded.failed.iter().enumerate() {
+        if let (Some(why), Some(_)) = (why, &bufs[i]) {
+            log.record(step, uses[i].row, Why::decode(why));
+        }
+    }
     let failed = decoded.failures();
     let n = uses.len();
     let mut uses = uses.to_vec();
     let failures = forebay_source::example::failed_examples(&failed, n);
     let mut zeroed = Vec::new();
-    let settled =
-        forebay_source::example::settle(&failed, n, policy, "decoder", step).map_err(|e| {
-            let why = decoded.failed.iter().flatten().next().cloned();
-            Error::Read(format!("{e} ({})", why.unwrap_or_default()))
-        })?;
+    let settled = forebay_source::example::settle(&failed, n, policy, "decoder", step)?;
     match settled {
         forebay_source::example::Resolution::Intact | forebay_source::example::Resolution::Lost => {
             decoded.clear_failed(dec.outputs(), buffers);
@@ -463,24 +470,20 @@ impl JoinPart for ReportedStep {
                 step.draws = gather(&step.draws, Some(src));
             }
             step.zeroed = match d {
-                Decision::ZeroAll => (0..step.rows.len()).collect(),
+                Decision::Zero(slots) => slots.to_vec(),
                 _ => Vec::new(),
             };
             return Ok(step);
         }
         match d {
             Decision::Keep => step.zeroed.clear(),
-            Decision::ZeroAll => {
-                // (a step holds its real items only: every slot is zeroed)
-                for (c, o) in step.decoded.columns.iter_mut().zip(&outputs) {
-                    if o.is_ragged() {
-                        c.values = forebay_source::decoder::Values::zeros(o.dtype, 0);
-                        c.rows.iter_mut().for_each(|r| *r = 0);
-                    } else {
-                        c.values = forebay_source::decoder::Values::zeros(o.dtype, c.values.len());
-                    }
-                }
-                step.zeroed = (0..step.rows.len()).collect();
+            Decision::Zero(slots) => {
+                step.decoded.failed = (0..step.rows.len())
+                    .map(|i| slots.contains(&i).then(String::new))
+                    .collect();
+                step.decoded
+                    .clear_failed(&outputs, &forebay_source::decoder::Fresh);
+                step.zeroed = slots.to_vec();
             }
             Decision::Gather(src) => {
                 // The gathered outputs' bytes, from the donors' lengths, before anything is allocated.
@@ -517,8 +520,8 @@ impl JoinPart for ReportedStep {
 
 /// Resolve a reported step's outputs uploaded to the device with `d`, as [`ReportedStep::resolve`] resolves host
 /// outputs: a gather copies each failed slot's fixed values and null flag from its donor in place, and rebuilds a
-/// ragged output from the donors' rows (its new values charged to `cx` before they are allocated); `ZeroAll` zeroes
-/// every fixed value and empties every ragged output.
+/// ragged output from the donors' rows (its new values charged to `cx` before they are allocated); `Zero` zeroes its
+/// slots' fixed values and gives them no rows in a ragged output.
 fn resolve_on_device(
     device: &mut [DeviceOutput],
     outputs: &[forebay_source::decoder::Output],
@@ -528,20 +531,18 @@ fn resolve_on_device(
 ) -> Result<()> {
     match d {
         Decision::Keep => {}
-        Decision::ZeroAll => {
+        Decision::Zero(slots) => {
             for (out, o) in device.iter_mut().zip(outputs) {
+                let unit = o.elements() * o.dtype.size();
                 if o.is_ragged() {
-                    let mut shape = out.values.shape.clone();
-                    shape[0] = 0;
-                    out.values = out.values.gathered(&[], shape)?;
-                    out.ragged = Some((
-                        out.values.sibling_i64(&vec![0; n + 1])?,
-                        out.values.sibling_i64(&vec![0; n])?,
-                    ));
-                    out.rows = vec![0; n];
+                    let donors: Vec<Option<usize>> =
+                        (0..n).map(|i| (!slots.contains(&i)).then_some(i)).collect();
+                    regather(out, &donors, unit)?;
                 } else {
-                    let slot = o.elements() * o.dtype.size();
-                    out.values.zero_slots(&(0..n).collect::<Vec<_>>(), slot)?;
+                    out.values.zero_slots(slots, unit)?;
+                }
+                if let Some(m) = &mut out.nulls {
+                    m.zero_slots(slots, 1)?;
                 }
             }
         }
@@ -569,33 +570,8 @@ fn resolve_on_device(
             for (out, o) in device.iter_mut().zip(outputs) {
                 let unit = o.elements() * o.dtype.size();
                 if o.is_ragged() {
-                    let mut at = Vec::with_capacity(out.rows.len());
-                    let mut off = 0usize;
-                    for &r in &out.rows {
-                        at.push(off);
-                        off += r;
-                    }
-                    let rows: Vec<usize> = src.iter().map(|&j| out.rows[j]).collect();
-                    let ranges: Vec<(usize, usize)> = src
-                        .iter()
-                        .map(|&j| (at[j] * unit, out.rows[j] * unit))
-                        .collect();
-                    let mut shape = out.values.shape.clone();
-                    shape[0] = rows.iter().sum::<usize>() as i64;
-                    out.values = out.values.gathered(&ranges, shape)?;
-                    let mut offsets = Vec::with_capacity(rows.len() + 1);
-                    let mut a = 0i64;
-                    offsets.push(0);
-                    for &r in &rows {
-                        a += r as i64;
-                        offsets.push(a);
-                    }
-                    let lens: Vec<i64> = rows.iter().map(|&r| r as i64).collect();
-                    out.ragged = Some((
-                        out.values.sibling_i64(&offsets)?,
-                        out.values.sibling_i64(&lens)?,
-                    ));
-                    out.rows = rows;
+                    let donors: Vec<Option<usize>> = src.iter().map(|&j| Some(j)).collect();
+                    regather(out, &donors, unit)?;
                 } else {
                     out.values.copy_slots(&moves, unit)?;
                 }
@@ -605,6 +581,40 @@ fn resolve_on_device(
             }
         }
     }
+    Ok(())
+}
+
+/// Rebuild a ragged device output, slot `i` holding the rows of slot `donors[i]` (None: no rows) of `unit` bytes.
+fn regather(out: &mut DeviceOutput, donors: &[Option<usize>], unit: usize) -> Result<()> {
+    let mut at = Vec::with_capacity(out.rows.len());
+    let mut off = 0usize;
+    for &r in &out.rows {
+        at.push(off);
+        off += r;
+    }
+    let rows: Vec<usize> = donors
+        .iter()
+        .map(|d| d.map_or(0, |j| out.rows[j]))
+        .collect();
+    let ranges: Vec<(usize, usize)> = donors
+        .iter()
+        .flatten()
+        .map(|&j| (at[j] * unit, out.rows[j] * unit))
+        .collect();
+    let mut shape = out.values.shape.clone();
+    shape[0] = rows.iter().sum::<usize>() as i64;
+    out.values = out.values.gathered(&ranges, shape)?;
+    let lens: Vec<i64> = rows.iter().map(|&r| r as i64).collect();
+    let mut offsets = vec![0i64];
+    offsets.extend(lens.iter().scan(0, |a, r| {
+        *a += r;
+        Some(*a)
+    }));
+    out.ragged = Some((
+        out.values.sibling_i64(&offsets)?,
+        out.values.sibling_i64(&lens)?,
+    ));
+    out.rows = rows;
     Ok(())
 }
 
@@ -700,6 +710,7 @@ pub struct PreparedItems<D> {
     lookahead: usize,
     steps_in_flight: usize,
     failures: Policy,
+    failure_log: FailureLog,
     gpu: Option<LaneGpu>,
     rank: u64,
 }
@@ -722,6 +733,7 @@ impl<D: CpuDecoder + 'static> PreparedItems<D> {
             lookahead: cfg.lookahead,
             steps_in_flight: cfg.steps_in_flight,
             failures: cfg.failures,
+            failure_log: cfg.failure_log,
             gpu: cfg.gpu,
             rank,
         })
@@ -758,6 +770,7 @@ where
             lookahead,
             steps_in_flight,
             failures,
+            failure_log,
             gpu,
             rank,
             ..
@@ -783,6 +796,7 @@ where
         for k in 0..n {
             let (rtx, rrx) = sync_channel::<Result<ReadStep>>(1);
             let (src, deal, stop) = (src.clone(), deal.clone(), stop.clone());
+            let log = failure_log.clone();
             handles.push(
                 std::thread::Builder::new()
                     .name(format!("forebay-decode-io-{k}"))
@@ -794,7 +808,7 @@ where
                             let Some(g) = deal.lock().unwrap().take(i) else {
                                 return;
                             };
-                            let got = g.and_then(|g| read_group(&src, g.borrow(), padded));
+                            let got = g.and_then(|g| read_group(&src, g.borrow(), padded, &log));
                             let end = got.is_err();
                             if rtx.send(got).is_err() || end {
                                 return;
@@ -831,7 +845,14 @@ where
                         let out = got.and_then(|r| {
                             let _span = forebay_core::trace::span(c"decode.step");
                             let mut s = decode_step(
-                                &*dec2, &pool, &*values2, failures, r.step, &r.uses, &r.bufs,
+                                &*dec2,
+                                &pool,
+                                &*values2,
+                                failures,
+                                r.step,
+                                &r.uses,
+                                &r.bufs,
+                                &failure_log,
                             )?;
                             s.valid = r.valid;
                             match &gpu {
@@ -903,7 +924,12 @@ where
 
 /// Read a group's real examples. `padded`: the step keeps its padding slots after them (a part of a join, whose
 /// branches agree on every slot), unread: they decode as failed items, zeroed, and the join ignores them.
-fn read_group(src: &RowSource, g: &Group<RowSelection>, padded: bool) -> Result<ReadStep> {
+fn read_group(
+    src: &RowSource,
+    g: &Group<RowSelection>,
+    padded: bool,
+    log: &FailureLog,
+) -> Result<ReadStep> {
     src.reading(g.step);
     // (a Last::Partial epoch's last step: only its real examples are read; the rest is padding)
     let sel = &g.selection;
@@ -919,7 +945,12 @@ fn read_group(src: &RowSource, g: &Group<RowSelection>, padded: bool) -> Result<
     let mut bufs: Vec<Option<forebay_core::Buf>> = src
         .read(&rows, None, window)?
         .into_iter()
-        .map(|mut r| r.pop().flatten())
+        .zip(&rows)
+        .map(|(mut r, &row)| {
+            r.pop()?
+                .map_err(|e| log.record(g.step, row, Why::read(e)))
+                .ok()
+        })
         .collect();
     bufs.resize_with(uses.len(), || None);
     Ok(ReadStep {
@@ -1163,7 +1194,7 @@ pub static RAW_BYTES: Registration<RawBytes> = Registration {
 mod tests {
     use super::*;
     use forebay_source::decoder::{DecodeError, Fresh, Outcome, Sequential, Slots};
-    use forebay_source::example::{FailedStep, Policy};
+    use forebay_source::example::{OnFailure, Policy};
 
     /// One i64 per item: its first byte; a first byte of 0 is corrupt.
     struct First(Vec<Output>);
@@ -1213,6 +1244,7 @@ mod tests {
             3,
             &uses(4),
             &bufs,
+            &FailureLog::default(),
         )
         .unwrap();
         for cap in [0, 1 << 20] {
@@ -1225,6 +1257,7 @@ mod tests {
                 3,
                 &uses(4),
                 &bufs,
+                &FailureLog::default(),
             )
             .unwrap();
             assert_eq!(
@@ -1254,6 +1287,7 @@ mod tests {
             3,
             &uses(4),
             &bufs,
+            &FailureLog::default(),
         )
         .unwrap();
         assert_eq!(s.decoded.columns[0].values, Values::I64(vec![5, 7, 7, 7]));
@@ -1274,20 +1308,21 @@ mod tests {
             9,
             &uses(2),
             &bufs,
+            &FailureLog::default(),
         )
         .err()
         .unwrap();
         assert!(
-            e.to_string().contains("every example of step 9 failed"),
+            e.to_string().contains("every sample of step 9 failed"),
             "{e}"
         );
-        assert!(e.to_string().contains("failed_step="), "{e}");
+        assert!(e.to_string().contains("on_failure="), "{e}");
     }
 
     #[test]
     fn a_lost_step_is_delivered_zeroed_with_its_planned_identity() {
         let dec = First(vec![Output::fixed("x", DType::I64, &[])]);
-        let deliver = Policy::Replace(FailedStep::Deliver);
+        let deliver = Policy::Settle(OnFailure::ReplaceOrZero);
         let s = decode_step(
             &dec,
             &Sequential,
@@ -1296,6 +1331,7 @@ mod tests {
             9,
             &uses(2),
             &[buf(&[0]), None],
+            &FailureLog::default(),
         )
         .unwrap();
         assert_eq!(s.decoded.columns[0].values, Values::I64(vec![0, 0]));

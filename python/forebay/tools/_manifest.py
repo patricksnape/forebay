@@ -256,6 +256,34 @@ def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
     return int(sum(np.asarray(t[c], np.int64).sum() for c in cols if c in t))
 
 
+def blob_uris(
+    dataset_dir: str, column: str | None, rows: Sequence[int], endpoint: str | None = None
+) -> list[str]:
+    """The path or URI of the object that holds each row's value of blob column `column`.
+
+    `column` None: the first blob column.
+
+    Raises:
+        KeyError: The manifest has no such blob column."""
+    d = current(f"{dataset_dir.rstrip('/')}/_forebay", endpoint)
+    columns = read_meta(d, endpoint)["blob_columns"]
+    if column is None and columns:
+        column = str(columns[0])
+    if column is None or column not in columns:
+        raise KeyError(column)
+    at = np.asarray(rows, np.int64)
+    objects = _table.read(d + "/objects.arrow", endpoint, ["path"])["path"]
+    held: Any
+    try:
+        held = _table.read(d + "/rows.arrow", endpoint, [f"{column}_object"])[f"{column}_object"]
+    except (KeyError, ValueError):
+        # Grouped: in the index; else every row's object is its own.
+        grouped = grouped_locations(d, [column], endpoint)
+        held = grouped.get(f"{column}_object")
+    of = at if held is None else np.asarray(held, np.int64)[at]
+    return [_object_uri(dataset_dir, str(objects[int(o)])) for o in of]
+
+
 def read_text_table(
     manifest_path: str, endpoint: str | None = None, columns: Sequence[str] | None = None
 ) -> _table.Table | None:

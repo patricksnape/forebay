@@ -171,7 +171,7 @@ def test_a_step_whose_every_cloud_is_corrupt_fails(tmp_path: Path) -> None:
     pipe = forebay.Pipeline(
         plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))
     ).to_numpy()
-    with pytest.raises(RuntimeError, match="every example of step 0 failed"):
+    with pytest.raises(RuntimeError, match="every sample of step 0 failed"):
         next(iter(pipe.epoch(0)))
 
 

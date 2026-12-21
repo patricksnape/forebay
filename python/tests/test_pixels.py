@@ -225,7 +225,7 @@ def test_a_colour_image_does_not_become_grey(tmp_path):
         forebay.Resize((8, 8))
     )
     # (every image of the step fails, so none can replace them: the step fails)
-    with pytest.raises(RuntimeError, match="every example of step 0 failed"):
+    with pytest.raises(RuntimeError, match="every sample of step 0 failed"):
         next(iter(pipe.to_numpy()))
 
 

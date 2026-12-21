@@ -169,7 +169,7 @@ its numbers:
 4. **Evaluation.** One pass over all ranks covers each item exactly once, and the metric equals a single-rank pass.
 5. **Devices and copies.** Each rank's tensors are on its own device, and `nvidia-smi` shows one process per GPU.
    No host round trip happens between the pipeline and the model.
-6. **No silent replacements.** `batch["failures"]` and `batch["skipped"]` are 0, or reported.
+6. **No silent replacements.** `batch["failures"]` is 0, or reported.
 7. **Throughput.** Measure the training rate with the real step against the old loader, using the optimize-loader
    skill's method (`scripts/measure.py` with `step=`, `pipe.ceiling(train_step)`, `pipe.explain()`).
 

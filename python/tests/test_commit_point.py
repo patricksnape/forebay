@@ -131,7 +131,7 @@ def test_an_exceeded_failure_limit_leaves_the_checkpoint_at_its_step(
     tuning = forebay.Tuning(loader=Loader(prefetch=prefetch))
     pipe = _images(ds).to_numpy(tuning=tuning, max_failures=0)
     state = _fail_on_step_1(pipe, mode, "max_failures=0")
-    assert state["step"] == 1 and state["position"] == 4
+    assert state["step"] == 1
     stats = pipe.stats()
     assert stats["steps"] == 1 and stats["samples"] == 4
     # The refused batch's failure is still reported.

@@ -78,6 +78,8 @@ pub struct BoxConfig {
     /// What a failed box does: replaced, whole, by another box of its batch (and a step that lost every box
     /// raises or is delivered), or reported to a join ([`forebay_source::example`]).
     pub failures: Policy,
+    /// Where failed samples are recorded.
+    pub failure_log: forebay_runtime::failures::FailureLog,
     /// Decompress the chunks on the GPU (nvCOMP zstd, a store of FBZC chunks) and cut the boxes there (a gather
     /// kernel); the workers only stage the stored chunks.
     pub gpu_decompress: bool,
@@ -116,7 +118,8 @@ impl BoxConfig {
             max_batches_out: 4,
             io_limit: 32,
             arena_bytes: 512 << 20,
-            failures: Policy::Replace(Default::default()),
+            failures: Policy::Settle(Default::default()),
+            failure_log: Default::default(),
             gpu_decompress: false,
             nvcomp_lib: None,
             decoded_pool_bytes: 0,

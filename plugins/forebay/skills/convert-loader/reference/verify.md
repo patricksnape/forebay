@@ -98,9 +98,10 @@ unpacks a tuple, change the loop.
 
 ## 5. No silent replacements
 
-An unreadable sample is replaced by another and counted in `batch["failures"]` and `batch["skipped"]`. Assert
-both are 0 on every batch of the check, and use `.to_torch(device, max_failures=0)` (or `to_numpy`) for evaluation
-pipelines so a replacement raises.
+An unreadable sample is replaced by another and counted in `batch["failures"]`. Assert it
+is 0 on every batch of the check. For evaluation pipelines, use `.to_torch(device, max_failures=0)` (or `to_numpy`) so a
+failed sample raises, or `on_failure=forebay.OnFailure.ZERO` with the metric masked by `batch["valid"]`.
+`pipe.failed_samples()` lists each failed row, its file and the reason.
 
 ## Determinism and resume
 

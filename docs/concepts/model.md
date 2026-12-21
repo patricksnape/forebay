@@ -277,8 +277,8 @@ Each source writes:
 
 | source | entries, besides `row`, `position`, `epoch` and `draw` |
 |---|---|
-| `forebay.Image` | `image`, `label`, `crop`, `failures`, `skipped`. Depending on the plan and the transforms: `flip`, `unit`, `bucket`, `image_size` |
-| `forebay.Video` | `video`, `label`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced`. With `audio=`: `audio`; with a [`forebay.Tensor`](../guides/video.md#features-with-the-clip) beside it: each tensor with its `<name>_len` |
+| `forebay.Image` | `image`, `label`, `crop`, `failures`. Depending on the plan and the transforms: `flip`, `unit`, `bucket`, `image_size` |
+| `forebay.Video` | `video`, `label`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `replaced`. With `audio=`: `audio`; with a [`forebay.Tensor`](../guides/video.md#features-with-the-clip) beside it: each tensor with its `<name>_len` |
 | `forebay.Audio` | `audio`, `length`, `bucket`, `failures`, `replaced` |
 | `forebay.Tensor` | each column, `failures`. With `pad=`: `<name>_len`. Under `Boxes`: `class`, `centre`, `start`, `replaced` |
 | `forebay.Python` | what your function returns |
@@ -293,11 +293,17 @@ reads too many:
 ```
 
 ```text
-step 0: failures 2, skipped 0, image (64, 3, 64, 64)
-step 1: failures 1, skipped 0, image (64, 3, 64, 64)
-step 2: failures 3, skipped 0, image (64, 3, 64, 64)
-step 0: failures 2, skipped 0, image (64, 3, 64, 64)
+step 0: failures 2
+step 1: failures 1
+step 2: failures 3
+  row 160, 032.jpg: unsupported JPEG: JPEG without a frame header
+step 0: failures 2
 raised: forebay: 3 failed samples in 128 delivered exceeds max_failures=2
+  row 160, 032.jpg: unsupported JPEG: JPEG without a frame header
+step 0: failures 2, valid 62 of 64
+step 1: failures 1, valid 63 of 64
+step 2: failures 3, valid 61 of 64
+  row 160, 032.jpg: unsupported JPEG: JPEG without a frame header
 ```
 
 !!! warning "No limit is set by default"
@@ -305,35 +311,42 @@ raised: forebay: 3 failed samples in 128 delivered exceeds max_failures=2
     which every sample failed raises an error. For real runs, set `max_failures`, or `max_failure_rate`, which is
     checked after the first 1,000 samples. [`pipe.explain()`][forebay.Pipeline.explain] also reports failures.
 
-The batch size stays the same in both cases that can occur:
+A sample that cannot be read or decoded keeps its place in the batch, so the batch size, the other samples and all later
+steps stay as planned. `batch["failures"]` counts such samples. `on_failure=`, an argument of every `to_*` method, chooses
+what takes the place:
 
-- **A sample that cannot be read or decoded is replaced** by another sample of its batch, and counted in
-  `batch["failures"]`. The whole sample is replaced: its data, label, `row` and all other entries. In a pipeline with
-  several sources, a sample that fails in one source is replaced in all of them.
-- **A row that the plan cannot read at all is skipped**, and the batch is filled from the samples after it. It is counted
-  in `batch["skipped"]`, and moves the positions of later samples.
+| `on_failure=` | a failed sample | a step whose every sample failed | use it for |
+|---|---|---|---|
+| [`OnFailure.REPLACE`][forebay.OnFailure], the default | is replaced by another sample of its batch | raises [`StepFailed`][forebay.errors.StepFailed] | training |
+| `OnFailure.REPLACE_OR_ZERO` | is replaced by another sample of its batch | is delivered with its data set to zero | training in which all ranks must run every step |
+| `OnFailure.ZERO` | has its data set to zero | is delivered with its data set to zero | evaluation |
 
-The batch that exceeds a limit is not delivered. `state_dict()` still names its step, so a resumed run tries it again.
+- **Replaced** means the whole sample: its data, label, `row` and all other entries. In a pipeline with several sources, a
+  sample that fails in one source is replaced in all of them.
+- **Set to zero** covers the data of every source. `row`, `label` and the other columns keep the sample's own values.
+
+With `REPLACE_OR_ZERO` and `ZERO`, every batch has `batch["valid"]`
+([`forebay.keys.Meta.VALID`][forebay.keys.Meta.VALID]). It is a bool array on the output device with one value per
+sample, like the label, and is False for each sample set to zero. Compute the loss or the metric per sample, and average
+it over the samples whose `valid` is True.
+
+A checkpoint can be loaded under any of the three settings.
+
+### Find out what failed
+
+The loop warns once, at its first failed sample. The warning names the samples of that step, with the file and the
+reason. [`pipe.failed_samples()`][forebay.Pipeline.failed_samples] lists the failures of all steps delivered so far.
+
+The errors are in [`forebay.errors`](../reference/diagnostics.md#errors). Each is a `RuntimeError` with a `samples` list:
+
+- [`StepFailed`][forebay.errors.StepFailed]: every sample of a step failed.
+- [`TooManyFailures`][forebay.errors.TooManyFailures]: a limit was exceeded. The batch that exceeds it is not delivered.
+  `state_dict()` still names its step, so a resumed run tries it again.
+- [`ReadFailed`][forebay.errors.ReadFailed]: reads keep failing, as when a store is unreachable.
 
 In [`forebay.Python`][forebay.Python], an exception in your function stops the run, unless you pass
-`on_error=forebay.OnError.REPLACE`. The sample is then replaced and counted like any other failure.
-
-### A step whose every sample failed
-
-When a whole batch fails, no sample is left to copy. `failed_step=`, an argument of every `to_*` method, chooses what
-happens:
-
-- [`FailedStep.RAISE`][forebay.FailedStep], the default, raises a `RuntimeError` that names the step.
-- `FailedStep.DELIVER` delivers the step with its data set to zero. `row`, `label` and the other columns keep the values
-  of the planned samples. The failures count towards `max_failures`. Use it when all ranks must run every step.
-  Every batch then has `batch["valid"]` ([`forebay.keys.Meta.VALID`][forebay.keys.Meta.VALID]), a bool array on the
-  output device with one value per sample, like the label: False for each sample of such a step, True for every
-  other. Mask the
-  loss with it, so the zeroed samples do not train the model: compute the loss per sample and average it over the
-  samples whose `valid` is True.
-
-The step keeps its number either way, and a checkpoint can be loaded under either setting. A step in which a `forebay.Python`
-function failed on every sample always raises.
+`on_error=forebay.OnError.REPLACE`. The sample then counts as failed, and `on_failure=` applies to it. A step in which the
+function failed on every sample always raises, because the shape of its result is not known.
 
 ## Sources, stages and outputs
 

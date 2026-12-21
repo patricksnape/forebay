@@ -84,4 +84,4 @@ def test_prune_deletes_media_only_old_versions_used(tmp_path):
         .to_numpy()
     )
     _, b = next(iter(pipe.epoch(0)))
-    assert b["failures"] == 0 and b["skipped"] == 0
+    assert b["failures"] == 0

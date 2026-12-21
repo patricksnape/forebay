@@ -43,10 +43,10 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// Every real example of step `step` of source `what` failed, so none can replace them, and the policy raises
-    /// ([`example::FailedStep::Raise`]).
+    /// ([`example::OnFailure::Replace`]).
     Lost { what: &'static str, step: u64 },
-    /// A `failed_step` that is neither `"raise"` nor `"deliver"` ([`example::FailedStep::parse`]).
-    FailedStep(String),
+    /// An `on_failure` that is none of `"replace"`, `"replace_or_zero"` and `"zero"` ([`example::OnFailure::parse`]).
+    OnFailure(String),
 }
 
 impl std::fmt::Display for Error {
@@ -54,13 +54,15 @@ impl std::fmt::Display for Error {
         match self {
             Error::Lost { what, step } => write!(
                 f,
-                "{what}: every example of step {step} failed, so none can replace them (a failed example is \
-                 replaced, whole, by another example of its batch); \
-                 to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step with its failed examples \
-                 zeroed; the step's items: pipe.view(steps=1, start={step})"
+                "{what}: every sample of step {step} failed, so none can replace them; \
+                 to_torch(on_failure=forebay.OnFailure.REPLACE_OR_ZERO) delivers such a step with its samples zeroed \
+                 and batch['valid'] False"
             ),
-            Error::FailedStep(s) => {
-                write!(f, "failed_step={s:?}: expected \"raise\" or \"deliver\"")
+            Error::OnFailure(s) => {
+                write!(
+                    f,
+                    "on_failure={s:?}: expected \"replace\", \"replace_or_zero\" or \"zero\""
+                )
             }
         }
     }
@@ -152,10 +154,10 @@ pub enum Decision<'a> {
     /// Slot `i` of every output becomes the example of slot `src[i]` (one donor per slot; `src[i] == i` for a slot
     /// that keeps its own): payloads, identity (row, position, epoch, draw), labels and fields alike.
     Gather(&'a [usize]),
-    /// Every real example failed in some branch and the step is delivered: every slot keeps its planned identity,
-    /// labels and fields (the columns read from the table), and every real slot's payload is cleared (zeros; ragged
-    /// outputs empty, lengths 0), in every branch.
-    ZeroAll,
+    /// These real slots, each failed in some branch, are delivered zeroed: they keep their planned identity, labels
+    /// and fields (the columns read from the table), and their payload is cleared (zeros; ragged outputs empty,
+    /// lengths 0) in every branch.
+    Zero(&'a [usize]),
 }
 
 /// The memory a joined step's recovery may allocate beside the engines' own buffers: a replacement whose outputs

@@ -227,8 +227,8 @@ A [`forebay.Fields`][forebay.Fields] source adds columns of the dataset itself t
   requests for each step from dataset metadata on the CPU. You query it with SQL
   ([Querying the plan](../guides/plan-view.md)). `pipe.check()` finds specs the data cannot meet before the
   first read.
-- **Why was a sample skipped or replaced?** `forebay.debug(log=True)` prints the reason for each one.
-  `batch["failures"]` and `batch["skipped"]` count them. The output's `max_failures` and `max_failure_rate`
+- **Why did a sample fail?** [`pipe.failed_samples()`][forebay.Pipeline.failed_samples] lists the row, the file and the
+  reason of each one, and `forebay.debug(log=True)` prints them as they happen. `batch["failures"]` counts them. The output's `max_failures` and `max_failure_rate`
   limits stop a run that is consuming bad data. `forebay.debug(no_skip=True)` and `verify=True` are for
   video decode problems.
 - **Where does the time go?** `with forebay.trace("run.json"):` records per-item decode, the sources'

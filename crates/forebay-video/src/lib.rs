@@ -18,8 +18,8 @@ pub enum Error {
     Read(String),
     #[error("{0}")]
     Other(String),
-    /// The source interface's error; a lost step reads as a read error.
-    #[error("{}{}", if matches!(.0, forebay_source::Error::Lost { .. }) { "read: " } else { "" }, .0)]
+    /// The source interface's error: a step whose every sample failed.
+    #[error("{0}")]
     Source(#[from] forebay_source::Error),
     /// The runtime services' error (reads, plans, the dataset's manifest).
     #[error(transparent)]

@@ -55,8 +55,8 @@ several cameras each take a `name=`.
 - `Plan(global_batch_size=)` is the batch over all ranks: `batch_size * world_size` of a torch loader. Pass the
   data-parallel layout as `Plan(world_size=, rank=)`.
 - A batch is a **dict**: the sources' tensors (`image`, `label`, ...) already on the output device and ready on the
-  current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as int64 NumPy arrays, `failures` and
-  `skipped` as counts). No `.cuda()`, no `pin_memory`.
+  current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as int64 NumPy arrays, `failures` as
+  a count). No `.cuda()`, no `pin_memory`.
 - Randomness is drawn per sample from the seed and its draw key, `batch["draw"]`: its position, so every use is
   augmented afresh, unless `Plan(draws=forebay.Draws.PER_EPOCH / PER_ROW)` makes a row's repeats exact. The same
   seed gives the same batches on any machine, thread count or rank layout (pixels can differ slightly between CPU
@@ -73,7 +73,8 @@ several cameras each take a `name=`.
   the main path.
 - `for step, batch in pipe` (`pipe.steps()`) never ends; `pipe.epoch(e)` is one epoch; `plan.steps(e)` counts
   its steps. Evaluation plans use
-  `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`.
+  `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`, or `on_failure=forebay.OnFailure.ZERO` with the
+  metric masked by `batch["valid"]`. `pipe.failed_samples()` says what failed, where and why.
 - A trainer that takes a data loader (Lightning, the Transformers `Trainer`) gets `forebay.Epochs(pipe)`: one
   epoch per pass, `len`, `set_epoch`, and the epoch and position as checkpoint state (the Transformers `Trainer`
   wants `length=forebay.EpochLength.LEFT`: the steps left after a resume).
@@ -85,11 +86,10 @@ several cameras each take a `name=`.
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
   change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
 - Any sample can be seen before training reaches it. A sample's position is its absolute index in the plan's
-  stream (`batch["position"]`); in a plain plan with no failed reads its step is `position // plan.global_batch_size`.
+  stream (`batch["position"]`); in a plain plan its step is `position // plan.global_batch_size`.
   `pipe.positions_of(row, epochs=)` says where a row is delivered, and `pipe.item_at(position)` /
   `pipe.batch_at(step)` make the sample or batch exactly as training will get it (same samples, same random
-  draws), the last epoch included. After failed reads, pass a saved state: `item_at(position, start_step=,
-  start_position=)`.
+  draws), the last epoch included.
 - `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
   the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
   (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.

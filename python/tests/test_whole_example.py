@@ -210,7 +210,7 @@ def test_a_step_whose_every_example_failed_raises(images: str) -> None:
         shuffle=forebay.Shuffle.NONE,
     )
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
-    with pytest.raises(RuntimeError, match="every example of step 0 failed"):
+    with pytest.raises(RuntimeError, match="every sample of step 0 failed"):
         next(iter(pipe))
 
 
@@ -892,10 +892,10 @@ def test_an_audio_step_whose_reads_all_failed_raises_in_step_order(
     forebay._forebay.inject_failures(io_rows=[3, 6, 7])
     try:
         pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
-        with pytest.raises(RuntimeError, match="every example of step 3 failed") as e:
+        with pytest.raises(RuntimeError, match="every sample of step 3 failed") as e:
             for step, b in pipe.epoch(0):
                 seen.append((step, np.asarray(b["row"]).tolist()))
     finally:
         forebay._forebay.inject_failures()
     assert seen == [(0, [0, 1]), (1, [2, 2]), (2, [4, 5])], seen
-    assert "its reads failed" in str(e.value) and "failed_step=" in str(e.value)
+    assert "read failed" in str(e.value) and "on_failure=" in str(e.value)

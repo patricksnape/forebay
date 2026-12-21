@@ -188,7 +188,7 @@ belong to. Those used most are also available directly under `forebay`.
       show_attribute_values: false
       show_bases: false
 
-::: forebay.options.FailedStep
+::: forebay.options.OnFailure
     options:
       heading_level: 3
       show_labels: false

@@ -58,21 +58,21 @@ context.
 
 A complete training example is the unit of failure. When a required component of an example fails (an image that
 does not decode, a tensor that is corrupt or too large for its column, an audio clip or a 3-D patch whose bytes do
-not read or decode), the whole example is replaced by another
+not read or decode), the example keeps its slot, and by default the whole example is replaced by another
 example of the same batch: every output of the slot (pixels, tensors, label, fields, row, position, epoch and draw
 key) comes from the substitute. The substitute is the next slot of the batch's real examples, in planned order and
 wrapping around, whose example succeeded; it keeps its own draw key. A step whose real examples all failed raises an
-error, or with `to_torch(failed_step=forebay.FailedStep.DELIVER)` is delivered with each failed example zeroed: its
-payload is zeros (ragged outputs empty, patches the pad value), its slot keeps its planned identity, and
-`batch["valid"]` is False at its slot (every batch of such a run has `valid`). The step keeps its number, so every
+error, or with `to_torch(on_failure=forebay.OnFailure.REPLACE_OR_ZERO)` is delivered with each failed example zeroed.
+With `OnFailure.ZERO` every failed example is zeroed instead of replaced. A zeroed example's payload is zeros (ragged outputs empty, patches the pad value), its slot keeps its planned identity, and
+`batch["valid"]` is False at its slot (every batch of a run that can zero has `valid`). The step keeps its number, so every
 rank delivers the same steps, and `batch["failures"]` counts each failed example once. Replacement copies and zeroing
 run on the engine's stream after the slots' own writes; they never add a host synchronisation. An engine reports a lost
 step when the consumer reaches it, after the steps before it.
 
 Beside other engines (images with tensor columns, several cameras), each engine zeroes its failed examples and reports
 them; a slot that any engine failed takes, in every engine, the example the same policy picks from the slots no engine
-failed, and a step with no such slot follows `failed_step`. Several cameras read one shared clip plan and never skip
-a clip: a clip that one camera cannot read fails in that camera, and is replaced in every camera like any failure.
+failed, or is zeroed in every engine under `OnFailure.ZERO`, and a step with no such slot follows `on_failure`. Several
+cameras read one shared clip plan: a clip that one camera cannot read fails in that camera, and is replaced in every camera like any failure.
 
 ## Reservation
 

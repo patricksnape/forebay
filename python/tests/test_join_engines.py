@@ -70,12 +70,12 @@ def _plan(ds: str, batch: int = 6, **kw: Any) -> forebay.Plan:
 
 
 def _out(
-    p: forebay.Pipeline, device: str, failed_step: forebay.FailedStep | None = None
+    p: forebay.Pipeline, device: str, on_failure: forebay.OnFailure | None = None
 ) -> forebay.Pipeline:
     return (
-        p.to_numpy(failed_step=failed_step)
+        p.to_numpy(on_failure=on_failure)
         if device == "cpu"
-        else p.to_torch("cuda:0", failed_step=failed_step)
+        else p.to_torch("cuda:0", on_failure=on_failure)
     )
 
 
@@ -199,8 +199,8 @@ def test_raw_byte_columns_join_each_other_and_a_tensor(rows: str) -> None:
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str) -> None:
     """A step every example of which failed in some engine is delivered zeroed under
-    FailedStep.DELIVER: the image zeroed, every cloud empty, each slot with its planned row and
-    `valid` False."""
+    OnFailure.REPLACE_OR_ZERO: the image zeroed, every cloud empty, each slot with its planned row
+    and `valid` False."""
     # Step 0: both clouds corrupt.
     order = forebay.Order([5, 13, 0, 1])
     pipe = _out(
@@ -208,7 +208,7 @@ def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str)
             forebay.Resize((12, 12))
         ),
         device,
-        failed_step=forebay.FailedStep.DELIVER,
+        on_failure=forebay.OnFailure.REPLACE_OR_ZERO,
     )
     (_, b), (_, after) = itertools.islice(pipe.epoch(0), 2)
     assert _host(b["row"]).tolist() == [5, 13] and int(b["failures"]) == 2

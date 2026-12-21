@@ -10,8 +10,11 @@
 //!   succeeded; a substitute keeps its own draw key, so its augmentation is the one it drew;
 //! - a padding slot (past the valid prefix) that failed takes the first successful example; the consumer trims
 //!   padding, so this only keeps its bytes defined;
-//! - a group whose valid prefix holds failures and no successful example cannot substitute: [`FailedStep`] says
+//! - a group whose valid prefix holds failures and no successful example cannot substitute: [`OnFailure`] says
 //!   whether the group fails (the default) or is delivered with its failed examples zeroed.
+//!
+//! [`OnFailure::Zero`] substitutes nothing: every failed example is delivered zeroed, as an evaluation wants, which
+//! would count a substitute twice.
 //!
 //! The group keeps its step, so the global step count is the same on every rank, and each failed example counts
 //! once however many of its components failed.
@@ -22,23 +25,26 @@
 
 use crate::Error;
 
-/// What a group whose every real example failed does (`to_torch(failed_step=)`).
+/// What a failed example's slot delivers (`to_torch(on_failure=)`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FailedStep {
-    /// The group fails: the lane returns an error.
+pub enum OnFailure {
+    /// Another example of its group; a group with none to copy fails: the lane returns an error.
     #[default]
-    Raise,
-    /// The group is delivered with its failed examples zeroed ([`Resolution::Zeroed`]).
-    Deliver,
+    Replace,
+    /// Another example of its group; a group with none to copy is delivered zeroed ([`Resolution::Zeroed`]).
+    ReplaceOrZero,
+    /// Its planned identity and a zeroed payload ([`Resolution::Zeroed`]).
+    Zero,
 }
 
-impl FailedStep {
-    /// `"raise"` or `"deliver"` (the values of `forebay.FailedStep`).
+impl OnFailure {
+    /// `"replace"`, `"replace_or_zero"` or `"zero"` (the values of `forebay.OnFailure`).
     pub fn parse(s: &str) -> Result<Self, Error> {
         match s {
-            "raise" => Ok(FailedStep::Raise),
-            "deliver" => Ok(FailedStep::Deliver),
-            _ => Err(Error::FailedStep(s.to_string())),
+            "replace" => Ok(OnFailure::Replace),
+            "replace_or_zero" => Ok(OnFailure::ReplaceOrZero),
+            "zero" => Ok(OnFailure::Zero),
+            _ => Err(Error::OnFailure(s.to_string())),
         }
     }
 }
@@ -46,28 +52,28 @@ impl FailedStep {
 /// How a lane treats its failed examples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
-    /// Replace each failed example by another of its group; a group with none to copy follows the [`FailedStep`].
-    Replace(FailedStep),
-    /// Zero every failed example and report it: the lane runs beside others, and their join resolves the slots
+    /// Settle them itself, as the [`OnFailure`] says.
+    Settle(OnFailure),
+    /// Zero every failed example and report it: the lane runs beside others, and their join settles the slots
     /// that failed in any lane with this module's policy.
     Report,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy::Replace(FailedStep::Raise)
+        Policy::Settle(OnFailure::Replace)
     }
 }
 
 impl Policy {
-    /// The policy of a lane opened with `failed_step` (`"raise"` / `"deliver"`), reporting its failures to a join
-    /// when `report`.
-    pub fn parse(failed_step: &str, report: bool) -> Result<Self, Error> {
-        let f = FailedStep::parse(failed_step)?;
+    /// The policy of a lane opened with `on_failure` ([`OnFailure::parse`]), reporting its failures to a join when
+    /// `report`.
+    pub fn parse(on_failure: &str, report: bool) -> Result<Self, Error> {
+        let f = OnFailure::parse(on_failure)?;
         Ok(if report {
             Policy::Report
         } else {
-            Policy::Replace(f)
+            Policy::Settle(f)
         })
     }
 }
@@ -113,8 +119,9 @@ pub fn resolve(failed: &[bool], valid: usize) -> Resolution {
     Resolution::Substituted(src)
 }
 
-/// Resolve `failed` under `policy`: [`resolve`], then a lost group fails (`FailedStep::Raise`, the error of
-/// [`lost`] for lane `what`) or is zeroed (`FailedStep::Deliver`); [`Policy::Report`] zeroes any failure.
+/// Resolve `failed` under `policy`: [`resolve`], then a lost group fails (`OnFailure::Replace`, the error of
+/// [`lost`] for lane `what`) or is zeroed (`OnFailure::ReplaceOrZero`); `OnFailure::Zero` and [`Policy::Report`]
+/// zero any failure.
 /// Never returns [`Resolution::Lost`].
 pub fn settle(
     failed: &[bool],
@@ -125,10 +132,10 @@ pub fn settle(
 ) -> Result<Resolution, Error> {
     match (policy, resolve(failed, valid)) {
         (_, Resolution::Intact) => Ok(Resolution::Intact),
-        (Policy::Report, _) => Ok(Resolution::Zeroed),
-        (Policy::Replace(FailedStep::Raise), Resolution::Lost) => Err(lost(what, step)),
-        (Policy::Replace(FailedStep::Deliver), Resolution::Lost) => Ok(Resolution::Zeroed),
-        (Policy::Replace(_), r) => Ok(r),
+        (Policy::Report | Policy::Settle(OnFailure::Zero), _) => Ok(Resolution::Zeroed),
+        (Policy::Settle(OnFailure::Replace), Resolution::Lost) => Err(lost(what, step)),
+        (Policy::Settle(OnFailure::ReplaceOrZero), Resolution::Lost) => Ok(Resolution::Zeroed),
+        (Policy::Settle(_), r) => Ok(r),
     }
 }
 
@@ -185,17 +192,16 @@ mod tests {
 
     #[test]
     fn settle_follows_the_policy() {
-        let deliver = Policy::Replace(FailedStep::Deliver);
+        let deliver = Policy::Settle(OnFailure::ReplaceOrZero);
         assert!(settle(&[true, true], 2, Policy::default(), "engine", 3).is_err());
         let e = settle(&[true, true], 2, Policy::default(), "engine", 3)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("failed_step="), "{e}");
         assert_eq!(
             e,
-            "engine: every example of step 3 failed, so none can replace them (a failed example is replaced, whole, by \
-             another example of its batch); to_torch(failed_step=forebay.FailedStep.DELIVER) delivers such a step \
-             with its failed examples zeroed; the step's items: pipe.view(steps=1, start=3)"
+            "engine: every sample of step 3 failed, so none can replace them; \
+             to_torch(on_failure=forebay.OnFailure.REPLACE_OR_ZERO) delivers such a step with its samples zeroed \
+             and batch['valid'] False"
         );
         assert_eq!(
             settle(&[true, true], 2, deliver, "engine", 3).unwrap(),
@@ -207,6 +213,15 @@ mod tests {
             settle(&f, 2, deliver, "engine", 3).unwrap(),
             Resolution::Substituted(vec![1, 1])
         );
+        let zero = Policy::Settle(OnFailure::Zero);
+        assert_eq!(
+            settle(&f, 2, zero, "engine", 3).unwrap(),
+            Resolution::Zeroed
+        );
+        assert_eq!(
+            settle(&[false; 2], 2, zero, "engine", 3).unwrap(),
+            Resolution::Intact
+        );
         // Reported failures are zeroed, never substituted; no failure is intact.
         assert_eq!(
             settle(&f, 2, Policy::Report, "engine", 3).unwrap(),
@@ -216,11 +231,11 @@ mod tests {
             settle(&[false; 2], 2, Policy::Report, "engine", 3).unwrap(),
             Resolution::Intact
         );
-        assert_eq!(Policy::parse("deliver", false).unwrap(), deliver);
-        assert_eq!(Policy::parse("raise", true).unwrap(), Policy::Report);
+        assert_eq!(Policy::parse("replace_or_zero", false).unwrap(), deliver);
+        assert_eq!(Policy::parse("replace", true).unwrap(), Policy::Report);
         assert_eq!(
-            Policy::parse("zero", false).unwrap_err().to_string(),
-            "failed_step=\"zero\": expected \"raise\" or \"deliver\""
+            Policy::parse("skip", false).unwrap_err().to_string(),
+            "on_failure=\"skip\": expected \"replace\", \"replace_or_zero\" or \"zero\""
         );
     }
 

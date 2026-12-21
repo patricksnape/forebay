@@ -18,7 +18,7 @@ mod tests {
         use forebay_source::decoder::{
             CpuDecoder, DType, DecodeError, Item, Outcome, Output, Slots, Values,
         };
-        use forebay_source::example::{FailedStep, Policy};
+        use forebay_source::example::{OnFailure, Policy};
         use forebay_source::{Engine, JoinPart, Reports, Start};
 
         /// A dataset of one blob column `x`, row `i`'s value `blobs[i]`, under a fresh directory.
@@ -125,6 +125,7 @@ mod tests {
                 lookahead: 2,
                 steps_in_flight: 3,
                 failures,
+                failure_log: Default::default(),
                 gpu: None,
             }
         }
@@ -173,7 +174,7 @@ mod tests {
             let none = forebay_plan::Shuffle::NONE;
             let mut deliver = started(
                 First::new(),
-                ordered(&dir, 0, Policy::Replace(FailedStep::Deliver), none),
+                ordered(&dir, 0, Policy::Settle(OnFailure::ReplaceOrZero), none),
             );
             let (mut replaced, mut zeroed) = (0, 0);
             for _ in 0..4 {
@@ -202,7 +203,7 @@ mod tests {
                     Err(e) => break e,
                 }
             };
-            assert!(e.to_string().contains("every example of step 3"), "{e}");
+            assert!(e.to_string().contains("every sample of step 3"), "{e}");
             raise.finish().unwrap();
             let mut again = started(First::new(), config(&dir, 0, Policy::default()));
             assert_eq!(again.next_batch().unwrap().step, 0);

@@ -328,10 +328,11 @@ impl DecodeLane {
             lookahead: kwarg(kw, "lookahead", 4usize)?,
             steps_in_flight: kwarg(kw, "steps_in_flight", 2usize)?,
             failures: forebay_source::example::Policy::parse(
-                &kwarg(kw, "failed_step", "raise".to_string())?,
+                &kwarg(kw, "on_failure", "replace".to_string())?,
                 report,
             )
             .map_err(err)?,
+            failure_log: crate::failures::log_kw(kw)?,
             gpu,
         };
         let join = shared.map(|j| j as &dyn forebay_runtime::decode::Joining);
@@ -363,7 +364,7 @@ impl DecodeLane {
         let (s, pool) = open_lane(py, &self.lane, "decode", |l| {
             Ok::<_, forebay_runtime::Error>((l.run.next_step()?, l.run.buffers()))
         })?
-        .map_err(err)?;
+        .map_err(crate::failures::engine_err)?;
         self.step_tuple(py, s, pool)
     }
 

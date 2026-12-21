@@ -116,7 +116,7 @@ for _ in range(max(1, 10_000 // 64)):
         aspect_f.append(np.log(w / h))
         flips.append(bool(b["flip"][i]))
         drawn_rows.append(r)
-    assert b["failures"] == 0 and b["skipped"] == 0
+    assert b["failures"] == 0
 it.close()
 area_t, aspect_t = [], []
 for r in drawn_rows:
@@ -140,7 +140,7 @@ p = float(np.mean(flips))
 check("flip rate 0.5", abs(p - 0.5) < 3 * np.sqrt(0.25 / len(flips)), rate=round(p, 3), n=len(flips))
 
 # 4. What the training loop reads.
-check("batch keys", {"image", "label", "row", "failures", "skipped"} <= set(check_keys), keys=check_keys)
+check("batch keys", {"image", "label", "row", "failures"} <= set(check_keys), keys=check_keys)
 
 print("\nall checks passed" if not failed else f"\n{len(failed)} failed: {failed}")
 sys.exit(1 if failed else 0)

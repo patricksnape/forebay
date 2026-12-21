@@ -97,7 +97,7 @@ from forebay.options import (
     MixupMode,
     Multi,
     OnError,
-    FailedStep,
+    OnFailure,
     Reads,
     ResizeOn,
     Role,
@@ -114,6 +114,7 @@ from forebay.options import (
     shuffle_of,
 )
 from forebay.options import VideoCrop as _VideoCrop
+from forebay.errors import FailedSample, ReadFailed, Stage, StepFailed, TooManyFailures, listing
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import FrameClips
 from forebay import units as _units_mod
@@ -422,7 +423,7 @@ __all__ = [
     "Fit",
     "VideoOutput",
     "OnError",
-    "FailedStep",
+    "OnFailure",
     "Blobs",
     "DType",
     "Dist",
@@ -446,6 +447,7 @@ __all__ = [
 _SUBMODULES = (
     "annotations",
     "augment",
+    "errors",
     "geometric",
     "gop",
     "heatmap",
@@ -694,8 +696,8 @@ class _FactsLane(_CountingLane, Protocol):
     def facts(self) -> _forebay._VideoFacts: ...
 
 
-#: `Pipeline._state` keys of progress proposed with a batch, committed on delivery.
-_NEXT_STEP, _NEXT_POSITION = "_next_step", "_next_position"
+#: `Pipeline._state` key of the progress proposed with a batch, committed on delivery.
+_NEXT_STEP = "_next_step"
 
 
 class _Stats(TypedDict):
@@ -1385,7 +1387,7 @@ class Order:
 
 
 def _count(v: object) -> int:
-    """A batch's `failures` / `skipped` count: an int, else 0 (e.g. a user column of that name)."""
+    """A batch's `failures` count: an int, else 0 (e.g. a user column of that name)."""
     if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
         return int(v)
     return 0
@@ -2237,10 +2239,8 @@ class Pipeline:
     _prime_plan: tuple[StorageWindow | None, TradeoffRow, dict[str, float]] | None = None
     #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
     _prefetch: int | None = None
-    #: Resume point set by load_state_dict: the first step, and its position in this rank's item
-    #: stream (None: step x batch; differs once unreadable items were skipped).
+    #: Resume point set by load_state_dict: the first step.
     _start_step: int = 0
-    _start_position: int | None = None
     #: load_state_dict's step until an iteration starts: the epoch(e) holding it resumes there.
     _resume_step: int | None = None
     #: The data-parallel world size the loaded state was saved under (None: no state or none named).
@@ -2252,7 +2252,9 @@ class Pipeline:
     _map_overlap: bool = True
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
-    _failed_step: FailedStep = FailedStep.RAISE
+    _on_failure: OnFailure = OnFailure.REPLACE
+    #: The failure log of the run whose engines this copy builds (`_iterate`); None: a run's own.
+    _failure_log: _forebay.FailureLog | None = None
     #: Media plan: the image and video engines take its steps in turn, or the tensor engine all.
     _media: MediaPlan | None = None
     #: Under a media plan: per used key, the tensor engine's item shapes; empty: each tensor's own.
@@ -2755,8 +2757,8 @@ class Pipeline:
                 owned.setdefault(m.value, f"forebay.keys.{enum.__name__}.{m.name}")
 
         add(K.Meta)
-        if self._failed_step is not FailedStep.DELIVER:
-            # Only failed_step=DELIVER batches carry it.
+        if self._on_failure is OnFailure.REPLACE:
+            # Only batches that can hold zeroed samples carry it.
             del owned[K.Meta.VALID.value]
         if self._image is not None or self._more_images:
             add(K.ImageKey)
@@ -3173,7 +3175,8 @@ class Pipeline:
             *args,
             **kw,
             fields=_lane_fields(self),
-            failed_step=self._failed_step.value,
+            on_failure=self._on_failure.value,
+            failure_log=self._log_as(PatchKey.IMAGE.value),
             report_failures=feed is not None,
             feed=feed,
         )
@@ -3410,7 +3413,7 @@ class Pipeline:
         device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
         max_failures: int | None = None,
         max_failure_rate: float | None = None,
-        failed_step: FailedStep | None = None,
+        on_failure: OnFailure | None = None,
         tuning: Tuning | None = None,
     ) -> Pipeline:
         """Deliver batches as PyTorch tensors.
@@ -3429,14 +3432,16 @@ class Pipeline:
             device: A device string, index or `torch.device`. With a list of CUDA devices, each step
                 yields a list with one batch per device. With `n` devices, device `i` takes
                 data-parallel rank `rank * n + i`.
-            max_failures: Raise once more than this many samples could not be read. `None` sets no
-                limit.
-            max_failure_rate: Raise once more than this fraction of samples could not be read.
-                Checked after the first 1,000 samples.
-            failed_step: What to do with a step in which every sample failed. `FailedStep.RAISE`,
-                the default, stops the run. `DELIVER` delivers the step with the samples' data set
-                to zero, and adds `batch["valid"]` to every batch, on the output device: False for
-                those samples, so the loss can be masked.
+            max_failures: Raise [`TooManyFailures`][forebay.errors.TooManyFailures] once more than
+                this many samples failed. `None` sets no limit.
+            max_failure_rate: Raise it once more than this fraction of the samples failed. Checked
+                after the first 1,000 samples.
+            on_failure: What a sample that cannot be read or decoded becomes. `OnFailure.REPLACE`,
+                the default, puts another sample of the batch in its place, which suits training.
+                `ZERO` sets it to zero, which suits evaluation. `REPLACE_OR_ZERO` replaces it, and
+                sets a step to zero when all of its samples failed. The last two add
+                `batch["valid"]`, a bool per sample on the output device that is False for the
+                samples set to zero.
             tuning: Settings for threads, prefetching and IO, as a [`Tuning`][forebay.Tuning].
                 [`forebay.tune`][forebay.tune] measures good values. `None` keeps the current ones.
 
@@ -3449,9 +3454,9 @@ class Pipeline:
             _max_failure_rate=self._max_failure_rate
             if max_failure_rate is None
             else max_failure_rate,
-            _failed_step=self._failed_step
-            if failed_step is None
-            else FailedStep.of(failed_step, "to_torch(failed_step=)"),
+            _on_failure=self._on_failure
+            if on_failure is None
+            else OnFailure.of(on_failure, "to_torch(on_failure=)"),
             _tuning=tuning,
         )
         if isinstance(device, (list, tuple)):
@@ -3474,7 +3479,7 @@ class Pipeline:
         device: int = 0,
         max_failures: int | None = None,
         max_failure_rate: float | None = None,
-        failed_step: FailedStep | None = None,
+        on_failure: OnFailure | None = None,
         tuning: Tuning | None = None,
     ) -> Pipeline:
         """Deliver batches as JAX arrays on a GPU.
@@ -3495,7 +3500,7 @@ class Pipeline:
                 limit.
             max_failure_rate: Raise once more than this fraction could not be read, after the first
                 1,000 samples.
-            failed_step: What to do with a step in which every sample failed, as in
+            on_failure: What a sample that cannot be read or decoded becomes, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
 
@@ -3505,7 +3510,7 @@ class Pipeline:
             device,
             max_failures=max_failures,
             max_failure_rate=max_failure_rate,
-            failed_step=failed_step,
+            on_failure=on_failure,
             tuning=tuning,
         )
         return replace(p, _library="jax")._finalized()
@@ -3515,7 +3520,7 @@ class Pipeline:
         device: int | None = 0,
         max_failures: int | None = None,
         max_failure_rate: float | None = None,
-        failed_step: FailedStep | None = None,
+        on_failure: OnFailure | None = None,
         tuning: Tuning | None = None,
     ) -> Pipeline:
         """Deliver batches as forebay's own tensors, for libraries reading DLPack or a raw pointer.
@@ -3546,7 +3551,7 @@ class Pipeline:
                 limit.
             max_failure_rate: Raise once more than this fraction could not be read, after the first
                 1,000 samples.
-            failed_step: What to do with a step in which every sample failed, as in
+            on_failure: What a sample that cannot be read or decoded becomes, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
 
@@ -3556,7 +3561,7 @@ class Pipeline:
             "cpu" if device is None else device,
             max_failures=max_failures,
             max_failure_rate=max_failure_rate,
-            failed_step=failed_step,
+            on_failure=on_failure,
             tuning=tuning,
         )
         return replace(p, _library="dlpack")._finalized()
@@ -3566,7 +3571,7 @@ class Pipeline:
         device: int | None = None,
         max_failures: int | None = None,
         max_failure_rate: float | None = None,
-        failed_step: FailedStep | None = None,
+        on_failure: OnFailure | None = None,
         tuning: Tuning | None = None,
     ) -> Pipeline:
         """Deliver batches as NumPy arrays in host memory.
@@ -3585,7 +3590,7 @@ class Pipeline:
                 limit.
             max_failure_rate: Raise once more than this fraction could not be read, after the first
                 1,000 samples.
-            failed_step: What to do with a step in which every sample failed, as in
+            on_failure: What a sample that cannot be read or decoded becomes, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
 
@@ -3601,7 +3606,7 @@ class Pipeline:
                 device,
                 max_failures=max_failures,
                 max_failure_rate=max_failure_rate,
-                failed_step=failed_step,
+                on_failure=on_failure,
                 tuning=tuning,
             ),
             _library="numpy",
@@ -4315,7 +4320,7 @@ class Pipeline:
         one runs the maps, so the consumer's step overlaps both and each batch costs the slowest
         stage rather than their sum (RAFT primed: the engine gathers, Augment and uploads ran one
         after the other on the training thread). Each thread works on its own copy of the pipeline's
-        state; every batch carries its step / position, restored when the consumer takes it, so
+        state; every batch carries its step, restored when the consumer takes it, so
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
         prefetch = self._prefetch_depth()
         post = self._epoch_post()
@@ -4350,7 +4355,7 @@ class Pipeline:
         pg, pm = clone(), clone()
         # Lane buffers must cover every batch held ahead, or gather and consumer deadlock.
         object.__setattr__(pg, "_max_batches_out", self._lanes_max_batches_out())
-        keys = (_NEXT_STEP, _NEXT_POSITION, "_mapped_n")
+        keys = (_NEXT_STEP, "_mapped_n")
         # Shutdown order: map thread (reads lane buffers), device sync, then gather thread.
         stop_m, stop_g, end = threading.Event(), threading.Event(), object()
         q1: queue.Queue[_Handoff] = queue.Queue(prefetch)
@@ -4515,7 +4520,7 @@ class Pipeline:
                 item = post(item)
             b = item[1]
             if not own and isinstance(b, dict):
-                fails.append(_count(b.get("failures")) + _count(b.get("skipped")))
+                fails.append(_count(b.get("failures")))
             if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
                 got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
                 b.update({k: lib.device(v) for k, v in got.items()})
@@ -4597,9 +4602,7 @@ class Pipeline:
 
         def launch(item: _Step) -> tuple[int, Batch, Batch, dict[str, Any], torch.cuda.Event]:
             step, b = item
-            snap: dict[str, Any] = {
-                k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state
-            }
+            snap: dict[str, Any] = {k: self._state[k] for k in (_NEXT_STEP,) if k in self._state}
             # The batch is ready on the current stream.
             side.wait_stream(torch.cuda.current_stream(dev))
             with torch.cuda.stream(side):
@@ -4626,7 +4629,7 @@ class Pipeline:
                         # Made on the side stream, used on the consumer's.
                         t.record_stream(cs)
                 after: dict[str, Any] = {
-                    k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state
+                    k: self._state[k] for k in (_NEXT_STEP,) if k in self._state
                 }
                 self._state.update(snap)
                 self._state["_mapped_n"] = count(inp)
@@ -4718,27 +4721,22 @@ class Pipeline:
             pass
         self._state["_data"] = _resume.data_identity(self.plan)
 
-    def _propose(self, step: int, position: int | None = None) -> None:
-        """Record where the stream continues after the batch being made: next step and position.
+    def _propose(self, step: int) -> None:
+        """Record where the stream continues after the batch being made: the next step.
 
         A source calls it as it hands a batch on. Nothing is committed: `_commit` copies the
         proposal into the progress `state_dict()` reports only once the batch is about to reach the
         caller, after its maps, conversion and checks, so a batch that fails on the way is never
         counted as delivered."""
-        st = self._state
-        st[_NEXT_STEP] = step
-        if position is not None:
-            st[_NEXT_POSITION] = position
+        self._state[_NEXT_STEP] = step
 
     def _commit(self) -> None:
         """Make the batch about to be yielded the delivered one.
 
-        Its proposed step and position become progress."""
+        Its proposed step becomes progress."""
         st = self._state
         if _NEXT_STEP in st:
             st["step"] = st[_NEXT_STEP]
-        if _NEXT_POSITION in st:
-            st["position"] = st[_NEXT_POSITION]
 
     def state_dict(self) -> ResumeState:
         """Return what is needed to resume after the last delivered batch.
@@ -4749,9 +4747,8 @@ class Pipeline:
         torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, path)
         ```
 
-        It holds the next step, this rank's position in the sample stream, and a fingerprint of the
-        plan. [`load_state_dict`][forebay.Pipeline.load_state_dict] explains when a state can be
-        loaded.
+        It holds the next step and a fingerprint of the plan.
+        [`load_state_dict`][forebay.Pipeline.load_state_dict] explains when a state can be loaded.
 
         Returns:
             The state, as a [`ResumeState`][forebay.ResumeState]. It has no fingerprint when the
@@ -4759,8 +4756,6 @@ class Pipeline:
         from forebay import _resume
 
         d: ResumeState = {"step": self._state.get("step", self._start_step)}
-        if "position" in self._state:
-            d["position"] = self._state["position"]
         d["ranks"], d["rank"] = int(self.plan.world_size), int(self.plan.rank)
         if not (self.plan.order is not None and callable(self.plan.order.source)):
             d["format"] = _resume.FORMAT
@@ -4839,23 +4834,14 @@ class Pipeline:
         self._check_resume_layout(
             int(state["step"]), None if state.get("ranks") is None else int(state["ranks"])
         )
-        layout = (state.get("ranks"), state.get("rank"))
-        same = "position" in state and (
-            layout == (None, None) or layout == (self.plan.world_size, self.plan.rank)
-        )
-        position = int(state["position"]) if same else None
         object.__setattr__(self, "_start_step", int(state["step"]))
-        object.__setattr__(self, "_start_position", position)
-        for k in ("position", _NEXT_STEP, _NEXT_POSITION):
-            self._state.pop(k, None)
+        self._state.pop(_NEXT_STEP, None)
         self._state["step"] = int(state["step"])
         # An epoch(e) loop continues from it.
         object.__setattr__(self, "_resume_step", int(state["step"]))
         object.__setattr__(
             self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"])
         )
-        if position is not None:
-            self._state["position"] = position
 
     def _check_resume_layout(self, step: int, ranks: int | None) -> None:
         """Refuse a loaded state that this pipeline's plan cannot resume under its rank layout.
@@ -4946,7 +4932,7 @@ class Pipeline:
                 out += [int(x) for x in v["position"][(v["row"] == row) & v["real"]]]
         return sorted(out)
 
-    def batch_at(self, step: int, start_position: int | None = None) -> Batch:
+    def batch_at(self, step: int) -> Batch:
         """Return one batch exactly as training will receive it.
 
         Use it to look at the batch behind a loss spike, from the step in your log:
@@ -4960,17 +4946,12 @@ class Pipeline:
         many steps, iterate [`steps`][forebay.Pipeline.steps] instead, since each call starts the
         pipeline anew.
 
-        The result is exact as long as no read failed earlier in the run. Otherwise, pass
-        `start_position`.
-
         Args:
             step: The step.
-            start_position: The stream position at which the run started this step, from
-                `state_dict()["position"]` saved just before it. Needed only after failed reads.
 
         Returns:
             The batch, on the same device as in training."""
-        it = self._iter_from(step, start_position)
+        it = self._iter_from(step)
         try:
             got, batch = next(it)
         finally:
@@ -4979,8 +4960,8 @@ class Pipeline:
             raise RuntimeError(f"batch_at({step}): the pipeline delivered step {got}")
         return cast(Batch, batch)
 
-    def _iter_from(self, step: int, start_position: int | None, progress: bool = False) -> _Gen:
-        """Iterate a copy of this pipeline from `step`, at stream position `start_position` if set.
+    def _iter_from(self, step: int, progress: bool = False) -> _Gen:
+        """Iterate a copy of this pipeline from `step`.
 
         The pipeline's own resume point is unchanged. With `progress`, the copy reports its progress
         to this pipeline (`state_dict`, `stats`): the step stream; without, it is an inspection that
@@ -4988,7 +4969,6 @@ class Pipeline:
         sub = replace(
             self,
             _start_step=step,
-            _start_position=None if start_position is None else int(start_position),
             _resume_step=None,
             _window_plan=self._shared_window_plan(),
             _token_plan=self._shared_token_plan() if self._tokens is not None else None,
@@ -5043,36 +5023,28 @@ class Pipeline:
             f"on rank {self.plan.rank} of {self.plan.world_size}"
         )
 
-    def item_at(
-        self, position: int, start_step: int | None = None, start_position: int | None = None
-    ) -> dict[str, Any]:
+    def item_at(self, position: int) -> dict[str, Any]:
         """Return one sample exactly as training will receive it, augmentation included.
 
         Use it to check an augmentation on a particular image, or to look at a sample named in a
-        log. For many samples, iterate [`steps`][forebay.Pipeline.steps] instead, since each call
-        starts the pipeline anew.
-
-        The result is exact as long as no read failed earlier in the run. A failed read moves all
-        later samples on by one. To reproduce a run after that, pass the step and position of a
-        state saved shortly before:
+        log:
 
         ```python
-        sample = pipe.item_at(
-            position, start_step=state["step"], start_position=state["position"]
-        )
+        sample = pipe.item_at(int(batch["position"][3]))
         ```
+
+        For many samples, iterate [`steps`][forebay.Pipeline.steps] instead, since each call starts
+        the pipeline anew.
 
         Args:
             position: The sample's position, as in `batch["position"]`.
-            start_step: The `step` of a saved state, at or before the sample's step.
-            start_position: The `position` of the same state.
 
         Returns:
             The sample's entries of its batch, with `step` added.
 
         Raises:
-            ValueError: Another rank delivers this position, `start_position` is given without
-                `start_step`, or failed reads moved the sample out of its batch."""
+            ValueError: Another rank delivers this position, or the sample could not be read, so
+                another was delivered in its place."""
         import numpy as np
 
         p = self.plan
@@ -5084,23 +5056,14 @@ class Pipeline:
                     f"item_at({position}): rank {i // p.local_batch_size} of {size} delivers it, "
                     f"not rank {rank}"
                 )
-        if start_position is not None and start_step is None:
+        step = self._step_of(position)
+        batch = self.batch_at(step)
+        hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
+        if not len(hit):
             raise ValueError(
-                f"item_at({position}): start_position is a position at a step: pass that state's "
-                "start_step too"
+                f"item_at({position}): step {step} delivers another sample in its place, since it "
+                "could not be read or decoded; on_failure=forebay.OnFailure.ZERO keeps its slot"
             )
-        if start_step is None:
-            step = self._step_of(position)
-            batch = self.batch_at(step)
-            hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
-            if not len(hit):
-                raise ValueError(
-                    f"item_at({position}): step {step}'s batch does not hold it: its read failed "
-                    "and was replaced, or a failed read before it moved it on (pass a saved "
-                    "state's start_step and start_position)"
-                )
-        else:
-            step, batch, hit = self._find(position, start_step, start_position)
         item = self._sample_of(batch, int(hit[0]))
         item["step"] = step
         return item
@@ -5110,8 +5073,8 @@ class Pipeline:
 
         A per-sample key gives the sample's entry. A token batch's `cu_seqlens`, offsets in the
         flattened `(B * seq_len)` inputs, gives the offsets within the sample's window, from 0, and
-        `max_seqlen` the longest of those segments. Batch-wide counts (`failures`, `skipped`) are
-        left out."""
+        `max_seqlen` the longest of those segments. The batch-wide count `failures` is left
+        out."""
         from forebay._outputs import sample_of
 
         return sample_of(self._outputs(), batch, slot)
@@ -5130,8 +5093,8 @@ class Pipeline:
             k.value: Output(sample, DType.INT64, host)
             for k in (K.Meta.ROW, K.Meta.POSITION, K.Meta.EPOCH, K.Meta.DRAW)
         }
-        out[K.Meta.FAILURES.value] = out[K.Meta.SKIPPED.value] = Output(Slicing.BATCH)
-        if self._failed_step is FailedStep.DELIVER:
+        out[K.Meta.FAILURES.value] = Output(Slicing.BATCH)
+        if self._on_failure is not OnFailure.REPLACE:
             out[K.Meta.VALID.value] = Output(sample, DType.BOOL, Place.OUTPUT)
         tk = self._tokens
         if tk is not None:
@@ -5205,35 +5168,6 @@ class Pipeline:
                     out[f.out] = Output(sample, DType.INT64, Place.OUTPUT)
         return out
 
-    def _find(
-        self, position: int, start_step: int, start_position: int | None
-    ) -> tuple[int, Batch, Any]:
-        """The step, batch and slots holding `position` in a run resumed at the given start.
-
-        The run resumed at (`start_step`, `start_position`).
-
-        Raises:
-            ValueError: The batches pass the position without holding it (its read failed), or it
-                lies before the state, or beyond the epoch after its own."""
-        import numpy as np
-
-        _, end = self._epoch_bounds(int(self._planner().epochs_of([position])[0]) + 1)
-        it = self._iter_from(start_step, start_position)
-        try:
-            for step, batch in it:
-                pos = np.asarray(batch.get("position", []))
-                hit = np.flatnonzero(pos == position)
-                if len(hit):
-                    return step, batch, hit
-                if len(pos) and int(pos.min()) > position or step + 1 >= end:
-                    break
-        finally:
-            it.close()
-        raise ValueError(
-            f"item_at({position}): no batch from step {start_step} (at position {start_position}) "
-            "holds it: its read failed and it was replaced, or it lies before that state"
-        )
-
     def steps(self, start_step: int | None = None) -> _Gen:
         """Iterate over steps without end, continuing from one epoch into the next.
 
@@ -5256,7 +5190,7 @@ class Pipeline:
             buffers."""
         if start_step is None:
             return self.__iter__()
-        return self._iter_from(start_step, None, progress=True)
+        return self._iter_from(start_step, progress=True)
 
     def stats(self) -> PipelineStats:
         """Return counters for the batches delivered so far.
@@ -5407,11 +5341,11 @@ class Pipeline:
                     # The consumer's time between batches.
                     rec("python.step", st["step_ns"], w0)
                 with _nvtx_range("forebay.wait"):
-                    item = next(gen)
+                    item = self._next(gen)
                 st["step_ns"] = time.monotonic_ns()
                 rec("python.wait", w0, st["step_ns"])
             else:
-                item = next(gen)
+                item = self._next(gen)
             t0 = _trace.start()
             # to_numpy: the host copies count as loader time.
             item = lib.finish(item)
@@ -5490,7 +5424,7 @@ class Pipeline:
         )
         # (list fields and decoders' ragged outputs: padding items hold empty lists)
         ragged = {offsets_of(n): n for n in [*_list_fields(self), *self._ragged_decoded()]}
-        deliver = self._failed_step is FailedStep.DELIVER
+        deliver = self._on_failure is not OnFailure.REPLACE
         # Meta.VALID goes to the output device: the loss is masked there.
         lib = self._lib if deliver else None
 
@@ -5537,6 +5471,73 @@ class Pipeline:
 
         return post
 
+    def _log_as(self, column: str) -> _forebay.FailureLog:
+        """This run's failure log for the engine that reads `column`, under its batch key."""
+        # (an engine opened outside a loop, to measure or describe it, has a log of its own)
+        log = self._failure_log or self._state.get("_failures") or _forebay.FailureLog()
+        return log.named(self._key_of(column))
+
+    def failed_samples(self) -> list[FailedSample]:
+        """Return the samples that could not be read or decoded in the current or last loop.
+
+        ```python
+        for s in pipe.failed_samples():
+            print(s.step, s.row, s.path, s.reason)
+        ```
+
+        The list covers the steps delivered so far, and at most the newest 1,024 failures of the
+        loop. A sample that failed in two sources is listed for each.
+
+        Returns:
+            A [`FailedSample`][forebay.errors.FailedSample] for each failure, by step."""
+        # Engines work ahead of the loop: their later steps are left out.
+        end = max(int(self._state.get("step", 0)), int(self._state.get("_refused", -1)) + 1)
+        return self._failed(0, end)
+
+    def _failed(self, start: int, end: int) -> list[FailedSample]:
+        """The run's recorded failures in steps `start` to `end` (exclusive), by step."""
+        log: _forebay.FailureLog | None = self._state.get("_failures")
+        rows = [f for f in log.failures() if start <= f[1] < end] if log is not None else []
+        rows.sort(key=lambda f: (f[1], f[0], f[2]))
+        paths = self._paths_of([(source, row) for source, _, row, _, _ in rows])
+        return [
+            FailedSample(step, row, source, Stage(stage), reason, path)
+            for (source, step, row, stage, reason), path in zip(rows, paths)
+        ]
+
+    def _paths_of(self, at: Sequence[tuple[str, int]]) -> list[str | None]:
+        """The file of each `(batch key, row)`, from the manifest; None where it names none."""
+        out: list[str | None] = [None] * len(at)
+        src = self.plan.dataset
+        if not at or not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):
+            return out
+        from forebay.tools import _manifest as M
+
+        for key in {k for k, _ in at}:
+            slots = [i for i, (k, _) in enumerate(at) if k == key]
+            # (a Python function's first column: the manifest's first without `columns=`)
+            read = self._python.columns if self._python is not None else (self._engine_key(key),)
+            column = read[0] if read else None
+            try:
+                uris = M.blob_uris(src.dataset_dir, column, [at[i][1] for i in slots], src.endpoint)
+            except (OSError, KeyError, ValueError, RuntimeError):
+                # A message still helps without its paths.
+                continue
+            for i, uri in zip(slots, uris):
+                out[i] = uri
+        return out
+
+    def _next(self, gen: _Gen) -> _Step:
+        """`next(gen)`, an engine's error raised as its `forebay.errors` type."""
+        try:
+            return next(gen)
+        except _forebay.StepLost as e:
+            message, step = e.args
+            self._state["_refused"] = step
+            raise StepFailed(message, self._failed(step, step + 1), step) from None
+        except _forebay.ReadStopped as e:
+            raise ReadFailed(str(e)) from None
+
     def _check_failures(
         self, st: _Stats, item: _Step, counted: int | None = None, samples: int = 0
     ) -> None:
@@ -5548,43 +5549,42 @@ class Pipeline:
         batch (device sub-pipelines' dicts). The failures are added to the statistics even when the
         batch is refused, so `stats()` and `explain()` show them."""
         bs = item[1] if isinstance(item[1], list) else [item[1]]
-        # Failed samples: failures replaced in the batch, plus unreadable items skipped.
         new = (
             counted
             if counted is not None
-            else sum(
-                _count(b.get("failures")) + _count(b.get("skipped"))
-                for b in bs
-                if isinstance(b, dict)
-            )
+            else sum(_count(b.get("failures")) for b in bs if isinstance(b, dict))
         )
         if not new:
             return
+        step = item[0]
         before = st.get("failures", 0)
         st["failures"] = before + new
         f, n = st["failures"], st["samples"] + samples
         if not before and self._max_failures != 0:
+            became = (
+                "was set to zero, with batch['valid'] False"
+                if self._on_failure is OnFailure.ZERO
+                else "was replaced by another sample of the batch"
+            )
             warnings.warn(
-                f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed "
-                "sample is replaced, whole (every output of its slot), by another sample of its "
-                "batch, and an unreadable one is skipped for the samples after it "
-                "(batch['failures'] and batch['skipped'] count them); pipe.explain() shows the "
-                "engines' counters, and to_torch(max_failures=0) raises instead. Warned once per "
-                "loop.",
+                f"forebay: {new} sample(s) of step {step} failed to read or decode, and each "
+                f"{became} (to_torch(on_failure=)). pipe.failed_samples() lists every failure, and "
+                "to_torch(max_failures=0) raises instead. Warned once per loop."
+                + listing(self._failed(step, step + 1)),
                 RuntimeWarning,
                 skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
             )
+        over = None
         if self._max_failures is not None and f > self._max_failures:
-            raise RuntimeError(
-                f"forebay: {f} failed samples in {n} delivered exceeds "
-                f"max_failures={self._max_failures} (each failed sample was replaced by another "
-                "sample of its batch; pipe.stats() / pipe.explain() show the engines' counters)"
-            )
-        if self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
-            raise RuntimeError(
-                f"forebay: failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
+            over = f"{f} failed samples in {n} delivered exceeds max_failures={self._max_failures}"
+        elif self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
+            over = (
+                f"failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
                 f"{self._max_failure_rate:.2%}"
             )
+        if over is not None:
+            self._state["_refused"] = step
+            raise TooManyFailures(f"forebay: {over}", self._failed(0, step + 1), f, n)
 
     def check(
         self,
@@ -5729,9 +5729,10 @@ class Pipeline:
         object.__setattr__(self, "_resume_step", None)
         # A proposal of an earlier iteration is not this one's progress.
         self._state.pop(_NEXT_STEP, None)
-        self._state.pop(_NEXT_POSITION, None)
         # A token lane's loss-mask counts: this iteration's own, if any.
         self._state.pop("_supervised", None)
+        # This run's failed samples, recorded by every engine it opens.
+        self._state["_failures"] = self._failure_log or _forebay.FailureLog()
         self._pin_fingerprint()
         self._check_lanes()
         self._check_built_targets()
@@ -5768,6 +5769,7 @@ class Pipeline:
                         plan=replace(self.plan, world_size=size * n, rank=r * n + i),
                         _devices=(),
                         _device=d,
+                        _failure_log=self._state["_failures"],
                     )
                 )
                 for i, d in enumerate(self._devices)
@@ -5960,6 +5962,7 @@ class Pipeline:
             _video=None,
             _more_videos=(),
             _window_columns=wc,
+            _failure_log=self._state.get("_failures"),
             _window_plan=shared,
             _box_uses=self._patches.samples if self._patches is not None else 1,
         )
@@ -6098,7 +6101,7 @@ class Pipeline:
             batch_ofs.append(functools.partial(_batch_part, of))
             members.append(lane)
             names.append(name)
-        join = _forebay.Join(members, names, failed_step=self._failed_step.value)
+        join = _forebay.Join(members, names, on_failure=self._on_failure.value)
         shared = {
             Meta.ROW.value,
             Meta.POSITION.value,
@@ -6123,11 +6126,7 @@ class Pipeline:
                         merged[name if k == VideoKey.VIDEO.value else camera_key(name, k)] = v
                     elif k not in merged:
                         merged[k] = v
-                    elif (
-                        not camera
-                        and k not in shared
-                        and k not in (Meta.FAILURES.value, Meta.SKIPPED.value)
-                    ):
+                    elif not camera and k not in shared and k != Meta.FAILURES.value:
                         merged[_copy_key(name, k)] = v
             merged[Meta.FAILURES.value] = failures
             # The join decides, not a member.
@@ -6165,7 +6164,8 @@ class Pipeline:
             *args,
             **kw,
             fields=_lane_fields(self),
-            failed_step=self._failed_step.value,
+            on_failure=self._on_failure.value,
+            failure_log=self._log_as(au.blob),
             report_failures=feed is not None,
             feed=feed,
         )
@@ -6238,7 +6238,8 @@ class Pipeline:
             *args,
             **kw,
             fields=lane_fields,
-            failed_step=self._failed_step.value,
+            on_failure=self._on_failure.value,
+            failure_log=self._log_as(self._tensors[0][0]),
             report_failures=feed is not None,
             feed=feed,
             media=media,
@@ -6552,8 +6553,8 @@ class Pipeline:
         """The video engine's batches."""
         lane, batch_of = self._video_lane(lanes)
         while True:
-            step, batch, end_position = _trace.next_batch(lane, batch_of)
-            self._propose(step + 1, end_position)
+            step, batch = _trace.next_batch(lane, batch_of)
+            self._propose(step + 1)
             yield step, batch
 
     def _video_lane(
@@ -6561,8 +6562,8 @@ class Pipeline:
         lanes: list[_Lane],
         feed: _forebay.JoinFeed | None = None,
         media: _forebay.MediaFeed | None = None,
-    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
-        """The video engine and its batches: `of(engine.next())` is `(step, batch, end position)`.
+    ) -> tuple[Any, Callable[[Any], _Step]]:
+        """The video engine and its batches: `of(engine.next())` is `(step, batch)`.
 
         `feed`: the engine is one camera of a join, which takes its clips from the shared feed and
         reports its failed clips to the join."""
@@ -6577,20 +6578,19 @@ class Pipeline:
             **kw,
             fields=lane_fields,
             fields_by_unit=per_unit,
-            failed_step=self._failed_step.value,
+            on_failure=self._on_failure.value,
+            failure_log=self._log_as(vd.column),
             report_failures=feed is not None,
             feed=feed,
             media=media,
         )
         lanes.append(lane)
 
-        def of(got: Any) -> tuple[int, Batch, int]:
+        def of(got: Any) -> _Step:
             step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = got
             (
                 failures,
-                skipped,
                 (replaced, zeroed),
-                end_position,
                 bucket,
                 short,
                 frame_b,
@@ -6615,7 +6615,6 @@ class Pipeline:
                 Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
                 VideoKey.START.value: np.frombuffer(start_b, np.float64),
                 Meta.FAILURES.value: failures,
-                Meta.SKIPPED.value: skipped,
                 VideoKey.REPLACED.value: replaced,
                 VideoKey.BUCKET.value: bucket,
                 VideoKey.SHORT.value: short,
@@ -6637,7 +6636,7 @@ class Pipeline:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             if zeroed:
                 batch[_ZEROED] = zeroed
-            return step, batch, end_position
+            return step, batch
 
         return lane, of
 
@@ -6781,7 +6780,6 @@ class Pipeline:
             audio_channels=vd.audio_channels,
             audio_seconds=vd.audio_seconds,
             feats=self._feats_arg(vd),
-            start_position=self._start_position,
             source=p.dataset.kind.value,
             align=vd.align.value,
             short=vd.short.value,
@@ -7043,7 +7041,6 @@ class Pipeline:
             region=p.dataset.region,
             kind=p.dataset.kind.value,
             resize=self._resize(im).value,
-            start_position=self._start_position,
             clip_frames=im.clips.frames if im.clips else 0,
             clip_units=im.clips._units_wire() if im.clips else None,
             clip_jitter=im.clips.jitter if im.clips else (0.0, 0.0),
@@ -7467,13 +7464,7 @@ class Pipeline:
         if resume is not None and a <= resume < b:
             start = resume
             object.__setattr__(self, "_resume_step", None)
-            # The saved step and stream position, also at the epoch's first step.
-            it = sub.steps()
-        elif self._state.get("step") == a and self._state.get("position") is not None:
-            # The next epoch's stream position (skips move it past step x batch).
-            start = a
-            object.__setattr__(sub, "_start_step", a)
-            object.__setattr__(sub, "_start_position", int(self._state["position"]))
+            # The saved step.
             it = sub.steps()
         else:
             start = a
@@ -7484,6 +7475,7 @@ class Pipeline:
                 # Report progress; the state names data and plan, so a re-indexed dataset won't
                 # resume.
                 self._state["step"] = sub._state.get("step", item[0] + 1)
+                self._state["_failures"] = sub._state["_failures"]
                 if "_data" in sub._state:
                     self._state["_data"] = sub._state["_data"]
                     fps = sub._state.get("_plan_fingerprints", {})
@@ -7491,16 +7483,13 @@ class Pipeline:
                         self._state.setdefault("_plan_fingerprints", {})[id(self.plan)] = fps[
                             id(self.plan)
                         ]
-                if "position" in sub._state:
-                    self._state["position"] = sub._state["position"]
-                else:
-                    self._state.pop("position", None)
                 yield item
         finally:
             it.close()
             # stats() and explain() report this epoch's run.
-            if "stats" in sub._state:
-                self._state["stats"] = sub._state["stats"]
+            for k in ("stats", "_failures", "_refused"):
+                if k in sub._state:
+                    self._state[k] = sub._state[k]
 
     def token_budget(self, tokens: int, epochs: int | None = None) -> TokenBudget:
         """Work out what a language-model run will see in a given number of training tokens.
@@ -7871,7 +7860,7 @@ class Pipeline:
 
         lib = self._lib
 
-        saved = dict(step=self._state.get("step"), position=self._state.get("position"))
+        saved = dict(step=self._state.get("step"))
         maps = self._maps
         object.__setattr__(self, "_maps", ())
         try:
@@ -7936,17 +7925,10 @@ class Pipeline:
         assert mp is not None
         native, rank, s = mp._native, self.plan.rank, self._start_step
         used = {f for f, _, _ in native.used_keys()}
-        lane_of: dict[int, tuple[Any, Callable[[Any], tuple[int, Batch, int]]]] = {}
+        lane_of: dict[int, tuple[Any, Callable[[Any], _Step]]] = {}
         if self._tensors:
-            lane, tensors_of = self._tensor_lane(
-                lanes, media=_forebay.MediaFeed(native, None, rank, s)
-            )
-
-            def of_tensors(got: Any) -> tuple[int, Batch, int]:
-                step, batch = tensors_of(got)
-                return step, batch, 0
-
-            lane_of = {m.value: (lane, of_tensors) for m in Medium}
+            made = self._tensor_lane(lanes, media=_forebay.MediaFeed(native, None, rank, s))
+            lane_of = {m.value: made for m in Medium}
         else:
             assert self._image is not None or self._video is not None
             if 1 in used:
@@ -7961,7 +7943,7 @@ class Pipeline:
         while True:
             medium, frames, real, weight = native.rank_step(s, rank)
             lane, of = lane_of[medium]
-            _, batch, _ = _trace.next_batch(lane, of)
+            _, batch = _trace.next_batch(lane, of)
             t0 = _trace.start()
             if medium == Medium.IMAGE.value and self._image is not None:
                 img = batch.pop(self._image.column)
@@ -7982,8 +7964,8 @@ class Pipeline:
         """The image engine's batches."""
         lane, batch_of = self._image_lane(lanes)
         while True:
-            step, batch, end_position = _trace.next_batch(lane, batch_of)
-            self._propose(step + 1, end_position)
+            step, batch = _trace.next_batch(lane, batch_of)
+            self._propose(step + 1)
             yield step, batch
 
     def _image_lane(
@@ -7991,10 +7973,10 @@ class Pipeline:
         lanes: list[_Lane],
         feed: _forebay.JoinFeed | None = None,
         media: _forebay.MediaFeed | None = None,
-    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+    ) -> tuple[Any, Callable[[Any], _Step]]:
         """The image engine (appended to `engines`) and the function making batches of `next()`.
 
-        The function returns the step, its batch and the stream position after it. `feed`: the
+        The function returns the step and its batch. `feed`: the
         engine takes its groups from a native join's shared feed and reports its failures to that
         join (an unreadable item keeps its slot)."""
         lib = self._lib
@@ -8036,7 +8018,8 @@ class Pipeline:
             *args,
             **kw,
             fields=lane_fields,
-            failed_step=self._failed_step.value,
+            on_failure=self._on_failure.value,
+            failure_log=self._log_as(im.column),
             report_failures=feed is not None,
             feed=feed,
             media=media,
@@ -8044,7 +8027,7 @@ class Pipeline:
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
 
-        def batch_of(got: Any) -> tuple[int, Batch, int]:
+        def batch_of(got: Any) -> _Step:
             (
                 step,
                 images,
@@ -8053,8 +8036,6 @@ class Pipeline:
                 (
                     row_b,
                     failures,
-                    skipped,
-                    end_position,
                     crop_b,
                     flip_b,
                     extra,
@@ -8112,7 +8093,6 @@ class Pipeline:
                 **({ImageKey.UNIT.value: units} if im.clips else {}),
                 **({ImageKey.FLIP.value: flips} if flips is not None else {}),
                 Meta.FAILURES.value: failures,
-                Meta.SKIPPED.value: skipped,
                 # One per position, as `position`.
                 Meta.EPOCH.value: epochs,
                 Meta.DRAW.value: draws,
@@ -8130,7 +8110,7 @@ class Pipeline:
                 )
             if zeroed:
                 batch[_ZEROED] = zeroed
-            return step, batch, end_position
+            return step, batch
 
         return lane, batch_of
 
@@ -8312,7 +8292,7 @@ def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | N
     Arguments that you leave out keep their current setting.
 
     Args:
-        log: Print why each failed or skipped sample could not be read.
+        log: Print why each failed sample could not be read or decoded.
         verify: Check every video clip against a second, independent decode. This is slow.
         no_skip: Decode video pictures that could be skipped because no other picture needs them."""
     _forebay.set_debug(log, verify, no_skip)

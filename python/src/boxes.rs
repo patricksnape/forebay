@@ -32,10 +32,11 @@ fn box_cfg(
     let mut c = BoxConfig::new(uri, batch, store, unit);
     c.tuning = tuning_kw(kw)?;
     c.failures = Policy::parse(
-        &kwarg(kw, "failed_step", "raise".to_string())?,
+        &kwarg(kw, "on_failure", "replace".to_string())?,
         report_failures,
     )
     .map_err(err)?;
+    c.failure_log = crate::failures::log_kw(kw)?;
     c.seed = kwarg(kw, "seed", 0u64)?;
     c.start_step = kwarg(kw, "start_step", 0u64)?;
     c.rank = Rank {
@@ -414,7 +415,8 @@ impl BoxLane {
 
     /// The next step ([`NextBoxes`]).
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextBoxes<'py>> {
-        let b = open_lane(py, &self.lane, "box", |l| l.next_batch())?.map_err(err)?;
+        let b = open_lane(py, &self.lane, "box", |l| l.next_batch())?
+            .map_err(crate::failures::engine_err)?;
         Ok(box_next(py, b))
     }
 }

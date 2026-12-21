@@ -7,14 +7,37 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `forebay.errors`: a loop raises `StepFailed` (every sample of a step failed), `TooManyFailures` (`max_failures`,
+  `max_failure_rate`) or `ReadFailed` (reads keep failing). Each is a `RuntimeError` with a `samples` list, and its message
+  names each sample's row, file and reason.
+- `pipe.failed_samples()` lists the samples that failed in the steps delivered so far. The warning at a loop's first failed
+  sample lists that step's.
+- `to_torch(on_failure=forebay.OnFailure.ZERO)` sets each failed sample to zero in place, with `batch["valid"]` False,
+  instead of replacing it: use it for evaluation.
+
 ### Changed
 
+- `to_torch(on_failure=forebay.OnFailure...)` replaces `failed_step=forebay.FailedStep...`, in every `to_*` method.
+  `REPLACE` is `RAISE`, and `REPLACE_OR_ZERO` is `DELIVER`.
+- An image or video that cannot be read is replaced by another sample of its batch, as one that cannot be decoded always
+  was. The samples after it no longer move up, so every step holds its planned samples.
 - A loop started in a `torch.distributed` group of several processes warns when its `Plan` was given no `world_size`,
   since every process then reads the same samples; `Pipeline.check()` reports it too. Pass `world_size=1` where that
   is intended.
 
+### Removed
+
+- `batch["skipped"]`: every failed sample is counted in `batch["failures"]`.
+- `position` in `state_dict()`, `start_position=` of `batch_at`, and `start_step=` and `start_position=` of `item_at`: a step
+  always starts at its planned position. A state saved by 0.1.0rc4 after a skipped sample resumes at its step's planned
+  samples.
+- `forebay.arrays.Library.zero_slots`.
+
 ### Fixed
 
+- `forebay.debug(log=True)` prints the failures of every engine, images included.
 - Reading more local files than forebay keeps open (at most 4,096) opened them one at a time. Files open concurrently,
   which matters most for folders of many files on a network filesystem.
 - The first batch of a large dataset hashed every row's key, although the manifest records the digest; the recorded one

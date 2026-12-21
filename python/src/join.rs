@@ -275,6 +275,19 @@ enum LaneError {
     Audio(forebay_audio::Error),
 }
 
+impl std::error::Error for LaneError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(match self {
+            LaneError::Image(e) => e,
+            LaneError::Tensor(e) => e,
+            LaneError::Decode(e) => e,
+            LaneError::Boxes(e) => e,
+            LaneError::Video(e) => e,
+            LaneError::Audio(e) => e,
+        })
+    }
+}
+
 impl From<forebay_audio::Error> for LaneError {
     fn from(e: forebay_audio::Error) -> Self {
         LaneError::Audio(e)
@@ -405,7 +418,7 @@ enum Adapter<'a> {
 
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
 /// they hold the same examples, settles their failures once (a failed example is replaced, whole, in every lane, or
-/// the step follows `failed_step`) and returns `(step, [each lane's batch, as its own next() returns it], failures,
+/// the step follows `on_failure`) and returns `(step, [each lane's batch, as its own next() returns it], failures,
 /// valid)`. The lanes keep their own `stop()` and `close()`. Trace spans: `join.lock` (taking the lanes), the
 /// coordinator's (`forebay_pipeline::join`), and `join.export` (the parts as Python objects, the GIL held).
 #[pyclass(module = "forebay._forebay")]
@@ -417,8 +430,8 @@ pub struct Join {
 #[pymethods]
 impl Join {
     #[new]
-    #[pyo3(signature = (lanes, names, failed_step="raise"))]
-    fn new(lanes: Vec<Bound<'_, PyAny>>, names: Vec<String>, failed_step: &str) -> PyResult<Self> {
+    #[pyo3(signature = (lanes, names, on_failure="replace"))]
+    fn new(lanes: Vec<Bound<'_, PyAny>>, names: Vec<String>, on_failure: &str) -> PyResult<Self> {
         if lanes.len() < 2 || lanes.len() != names.len() {
             return Err(PyValueError::new_err(
                 "Join: two or more engines, each with a name",
@@ -446,7 +459,7 @@ impl Join {
                 }
             })
             .collect::<PyResult<Vec<_>>>()?;
-        let fs = forebay_source::example::FailedStep::parse(failed_step).map_err(err)?;
+        let fs = forebay_source::example::OnFailure::parse(on_failure).map_err(err)?;
         Ok(Join {
             members,
             join: Mutex::new(Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES))),
@@ -563,7 +576,7 @@ impl Join {
                 let joined = join.step(list.as_mut_slice(), &mut out)?;
                 Ok::<_, forebay_pipeline::join::Error<LaneError>>((joined, out, pools))
             })
-            .map_err(err)?;
+            .map_err(crate::failures::engine_err)?;
         let _export = forebay_core::trace::span(c"join.export");
         let mut pools = pools.into_iter();
         let decoders = refs.iter().filter_map(|r| match r {

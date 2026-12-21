@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use forebay_index::MediaIndex;
 use forebay_io::{Read, Scheduler};
+use forebay_runtime::failures::Why;
 
 use crate::{Error, Result};
 
@@ -352,9 +353,9 @@ impl Indexes {
         }
     }
 
-    /// The index of `row` (None when it cannot be read, built or parsed; a failure is not kept,
+    /// The index of `row` (an error when it cannot be read, built or parsed; a failure is not kept,
     /// the next use tries again).
-    pub async fn get(&self, row: u64) -> Option<Arc<MediaIndex>> {
+    pub async fn get(&self, row: u64) -> std::result::Result<Arc<MediaIndex>, Why> {
         let media = self.rows.get(row).media;
         let cell = {
             let mut m = self.memory.lock().unwrap();
@@ -367,37 +368,34 @@ impl Indexes {
         let ix = cell
             .get_or_try_init(|| {
                 loaded = true;
-                async { self.load(row).await.map(Arc::new).ok_or(()) }
+                async { self.load(row).await.map(Arc::new) }
             })
             .await
-            .ok()
             .cloned();
-        if !loaded && ix.is_some() {
+        if !loaded && ix.is_ok() {
             self.stats.memory_hits.fetch_add(1, Relaxed);
         }
         ix
     }
 
-    async fn load(&self, row: u64) -> Option<MediaIndex> {
+    async fn load(&self, row: u64) -> std::result::Result<MediaIndex, Why> {
         let r = &self.rows.get(row);
         let ix = match r.index {
             Some((o, off, len)) => {
                 let rd = Read::new(self.objects[o as usize].clone(), off..off + len as u64);
-                let bytes = self
-                    .sched
-                    .read(rd)
-                    .await
-                    .map_err(|e| debug(format_args!("index read row {row}: {e}")))
-                    .ok()?;
-                self.stats.blob_reads.fetch_add(1, Relaxed);
-                self.stats.blob_bytes.fetch_add(len as u64, Relaxed);
-                MediaIndex::from_bytes(&bytes)
-                    .map_err(|e| debug(format_args!("index parse row {row}: {e}")))
-                    .ok()
+                match self.sched.read(rd).await {
+                    Ok(bytes) => {
+                        self.stats.blob_reads.fetch_add(1, Relaxed);
+                        self.stats.blob_bytes.fetch_add(len as u64, Relaxed);
+                        MediaIndex::from_bytes(&bytes)
+                            .map_err(|e| Why::decode(format!("its stored index: {e}")))
+                    }
+                    Err(e) => Err(Why::read(format!("its stored index: {e}"))),
+                }
             }
             None => self.build(row).await,
         };
-        if ix.is_none() {
+        if ix.is_err() {
             self.stats.failed.fetch_add(1, Relaxed);
         }
         ix
@@ -438,7 +436,7 @@ impl Indexes {
     }
 
     /// Build the index of a folder row: disk cache, else index it (downloading S3 objects first).
-    async fn build(&self, row: u64) -> Option<MediaIndex> {
+    async fn build(&self, row: u64) -> std::result::Result<MediaIndex, Why> {
         let r = &self.rows.get(row);
         let object = self.objects[r.media.0 as usize].clone();
         let key = self.disk_key(&object, r.media.2);
@@ -447,7 +445,7 @@ impl Indexes {
             && let Ok(ix) = MediaIndex::from_bytes(&b)
         {
             self.stats.disk_hits.fetch_add(1, Relaxed);
-            return Some(ix);
+            return Ok(ix);
         }
         let t = Instant::now();
         let (path, tmp) = match &self.store {
@@ -457,11 +455,10 @@ impl Indexes {
                 let p = object_store::path::Path::from(&*object);
                 // Downloads overlap freely (up to `downloads`); only indexing is limited by `builders`.
                 let bytes = {
-                    let _d = self.downloads.acquire().await.ok()?;
+                    let _d = self.downloads.acquire().await.map_err(Why::read)?;
                     async { store.get(&p).await?.bytes().await }
                         .await
-                        .map_err(|e| debug(format_args!("download {object}: {e}")))
-                        .ok()?
+                        .map_err(|e| Why::read(format!("downloading {object}: {e}")))?
                 };
                 if let Some(w) = &self.whole {
                     w.insert(object.clone(), &bytes);
@@ -470,14 +467,16 @@ impl Indexes {
                     .download_bytes
                     .fetch_add(bytes.len() as u64, Relaxed);
                 let dir = cache_root().join("tmp");
-                std::fs::create_dir_all(&dir).ok()?;
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| Why::read(format!("{}: {e}", dir.display())))?;
                 let ext = object.rsplit_once('.').map_or("mp4", |(_, x)| x);
                 let f = dir.join(format!("{}-{row}.{ext}", std::process::id()));
-                std::fs::write(&f, &bytes).ok()?;
+                std::fs::write(&f, &bytes)
+                    .map_err(|e| Why::read(format!("{}: {e}", f.display())))?;
                 (f.clone(), Some(f))
             }
         };
-        let _permit = self.builders.acquire().await.ok()?;
+        let _permit = self.builders.acquire().await.map_err(Why::read)?;
         let ix = tokio::task::spawn_blocking(move || {
             let mut ix = forebay_index::ingest_with(
                 &path,
@@ -489,9 +488,8 @@ impl Indexes {
             Ok::<_, forebay_index::IngestError>(ix)
         })
         .await
-        .ok()?
-        .map_err(|e| debug(format_args!("index build {object}: {e}")))
-        .ok();
+        .map_err(Why::decode)
+        .and_then(|r| r.map_err(Why::decode));
         if let Some(f) = tmp {
             let _ = std::fs::remove_file(f);
         }
@@ -508,7 +506,7 @@ impl Indexes {
                 let _ = std::fs::rename(&tmp, &k);
             }
         }
-        Some(ix)
+        Ok(ix)
     }
 }
 

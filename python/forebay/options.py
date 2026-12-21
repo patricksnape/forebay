@@ -670,23 +670,28 @@ class OnError(Option):
     `batch["failures"]`."""
 
 
-class FailedStep(Option):
-    """Choose what happens when every sample of a step failed to read, for `to_torch(failed_step=)`.
+class OnFailure(Option):
+    """Choose what a sample that cannot be read or decoded becomes, for `to_torch(on_failure=)`.
 
-    When only some samples of a step fail, each is replaced by another sample of the same batch.
-    This option applies when there is none left to copy. The step keeps its number either way, so
-    all ranks stay in step."""
+    A failed sample keeps its place whichever you choose, so the other samples, later steps and
+    other ranks are not affected. It counts towards `batch["failures"]`, `max_failures` and
+    `max_failure_rate`, and `pipe.failed_samples()` says why it failed.
 
-    RAISE = "raise"
-    """Raise a `RuntimeError` at that step."""
-    DELIVER = "deliver"
-    """Deliver the step with its data set to zero. Patches hold the pad value, and lists are empty.
-    `row`, `label` and the other columns keep the values of the planned samples. The failures count
-    towards `max_failures` and `max_failure_rate`.
+    With `REPLACE_OR_ZERO` and `ZERO`, every batch has `batch["valid"]`
+    ([`Meta.VALID`][forebay.keys.Meta.VALID]): one bool per sample, on the output device like the
+    label, False for each sample set to zero. Mask the loss or the metric with it."""
 
-    Every batch then has `batch["valid"]` ([`Meta.VALID`][forebay.keys.Meta.VALID]): one bool per
-    sample, on the output device like the label, False for each sample delivered zeroed. Mask the
-    loss with it, so the zeroed samples do not train the model."""
+    REPLACE = "replace"
+    """Put another sample of the batch in its place, with that sample's label and metadata. This
+    suits training. A step whose every sample failed raises
+    [`StepFailed`][forebay.errors.StepFailed]."""
+    REPLACE_OR_ZERO = "replace_or_zero"
+    """As `REPLACE`, but a step whose every sample failed is delivered with all of them set to
+    zero, as `ZERO` does."""
+    ZERO = "zero"
+    """Set its data to zero, in every source. Patches hold the pad value, and lists are empty.
+    `row`, `label` and the other columns keep the sample's own values. This suits evaluation, where
+    a replacement would count another sample twice."""
 
 
 class Blobs(Option):
@@ -1123,7 +1128,7 @@ __all__ = [
     "VideoCrop",
     "VideoOutput",
     "OnError",
-    "FailedStep",
+    "OnFailure",
     "Blobs",
     "DType",
     "BlobFilter",

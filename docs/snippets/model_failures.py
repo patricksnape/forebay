@@ -15,9 +15,11 @@ forebay.index.files(
 )
 
 
-def run(**limits: int) -> None:
-    """Run three steps with the failure limits `limits`, printing each step or
-    the error raised."""
+def run(
+    on_failure: forebay.OnFailure = forebay.OnFailure.REPLACE,
+    max_failures: int | None = None,
+) -> None:
+    """Run three steps, printing each step or the error raised."""
     pipe = (
         forebay.Pipeline(
             forebay.Plan(
@@ -26,19 +28,24 @@ def run(**limits: int) -> None:
             forebay.Image(),
         )
         .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
-        .to_torch("cuda:0", **limits)
+        .to_torch("cuda:0", on_failure=on_failure, max_failures=max_failures)
     )
     try:
         for step, batch in pipe:
-            print(
-                f"step {step}: failures {batch['failures']}, skipped {batch['skipped']}, "
-                f"image {tuple(batch['image'].shape)}"
-            )
+            line = f"step {step}: failures {batch['failures']}"
+            if "valid" in batch:
+                line += f", valid {int(batch['valid'].sum())} of 64"
+            print(line)
             if step == 2:
                 break
-    except RuntimeError as e:
-        print("raised:", str(e).split(" (")[0])
+    except forebay.errors.TooManyFailures as e:
+        print("raised:", e.message)
+    first = pipe.failed_samples()[0]
+    print(
+        f"  row {first.row}, {pathlib.Path(first.path or '').name}: {first.reason}"
+    )
 
 
 run()
 run(max_failures=2)
+run(on_failure=forebay.OnFailure.ZERO)

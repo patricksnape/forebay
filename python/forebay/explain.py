@@ -776,14 +776,13 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 kind=FindingKind.QUALITY,
             )
         )
-    if c["skipped"] or c["decode_failed"]:
+    if c["failed"]:
         f.append(
             Finding(
-                f"{c['skipped']} items skipped (unreadable) and {c['decode_failed']} replaced "
-                "(decode failed)",
-                "skipped items shift later batches (resume stays exact through state_dict); "
-                "replaced slots repeat another clip of the same batch",
-                "forebay.debug(log=True) prints each failure",
+                f"{c['failed']} clips failed to read or decode",
+                "each was replaced by another clip of its batch, or set to zero "
+                "(to_torch(on_failure=))",
+                "pipe.failed_samples() lists them, each with its file and the reason",
                 kind=FindingKind.QUALITY,
             )
         )

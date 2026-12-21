@@ -6,7 +6,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use forebay_pipeline::join::{Branches, Join};
-use forebay_source::example::FailedStep;
+use forebay_source::example::OnFailure;
 use forebay_source::{
     Batch, Branch, BranchOf, Decision, Engine, Error, Export, GroupKey, JoinPart, Recovery,
     Reports, Staged, Stop,
@@ -163,7 +163,7 @@ fn engines(fail_every: u64) -> (Free, Free) {
 fn join() -> Join {
     Join::new(
         vec!["image".into(), "tensor".into()],
-        FailedStep::Raise,
+        OnFailure::Replace,
         Recovery::new(1 << 20),
     )
 }

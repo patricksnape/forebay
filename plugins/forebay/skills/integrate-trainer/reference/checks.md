@@ -130,8 +130,7 @@ tensors if one does.
 
 ## 6. No silent replacements
 
-Assert `batch["failures"] == 0 and batch["skipped"] == 0` on the check's batches. On real data, log both during
-training. Evaluation pipelines use `.to_torch(device, max_failures=0)`, so a failed read raises.
+Assert `batch["failures"] == 0` on the check's batches. On real data, log it during training. Evaluation pipelines use `.to_torch(device, max_failures=0)`, so a failed read raises.
 
 ## 7. Throughput
 

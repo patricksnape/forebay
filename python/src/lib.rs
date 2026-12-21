@@ -9,6 +9,7 @@ mod cuda;
 mod decode;
 mod encode;
 mod engine;
+mod failures;
 mod host;
 mod index;
 mod join;
@@ -38,6 +39,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
     cuda::register(m)?;
     engine::register(m)?;
+    failures::register(m)?;
     join::register(m)?;
     media::register(m)?;
     decode::register(m)?;

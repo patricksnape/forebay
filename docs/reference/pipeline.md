@@ -209,6 +209,14 @@ pipeline's sources read for them, use [`Pipeline.view`][forebay.Pipeline.view].
     options:
       heading_level: 3
 
+::: forebay.Pipeline.failed_samples
+    options:
+      heading_level: 3
+
+::: forebay.Pipeline.batch_schema
+    options:
+      heading_level: 3
+
 ::: forebay.Pipeline.explain
     options:
       heading_level: 3

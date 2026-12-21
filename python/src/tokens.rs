@@ -268,7 +268,8 @@ impl TokenLane {
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTokens<'py>> {
-        let b = open_lane(py, &self.lane, "token", |l| l.next_batch())?.map_err(err)?;
+        let b = open_lane(py, &self.lane, "token", |l| l.next_batch())?
+            .map_err(crate::failures::engine_err)?;
         let buf = |v: &[u64]| i64_buffer(py, v.iter().map(|&x| x as i64));
         let i32s = |v: &[i32]| {
             PyByteArray::new(

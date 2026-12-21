@@ -38,6 +38,7 @@ use forebay_runtime::dataset::Dataset;
 use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use forebay_runtime::failures::Why;
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_runtime::rows::RowUse;
 use forebay_source::{
@@ -557,9 +558,6 @@ pub struct ImageConfig {
     pub size: (u32, u32),
     pub seed: u64,
     pub start_step: u64,
-    /// Index in this rank's item stream the first batch starts at (default start_step * batch; from
-    /// a saved state once unreadable items were skipped).
-    pub start_position: Option<u64>,
     /// Clips of consecutive images (video frames stored as JPEGs, in order): batches of `batch`
     /// clips x `frames` images, each clip cropped around its unit's box (only the box is decoded).
     pub clips: Option<ImageClips>,
@@ -650,6 +648,8 @@ pub struct ImageConfig {
     pub fields: Vec<forebay_runtime::device::FieldColumn>,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
+    /// Where failed samples are recorded.
+    pub failure_log: forebay_runtime::failures::FailureLog,
 }
 
 impl ImageConfig {
@@ -658,12 +658,12 @@ impl ImageConfig {
             draws: Default::default(),
             fields: Vec::new(),
             failures: Default::default(),
+            failure_log: Default::default(),
             source,
             batch,
             size: (224, 224),
             seed: 0,
             start_step: 0,
-            start_position: None,
             clips: None,
             format: forebay_codec::image::Format::Auto,
             pixels: Pixels::RGB8,
@@ -864,11 +864,6 @@ pub struct ImageBatch {
     /// Failed examples delivered zeroed, with their planned identity (slots of examples: images or clips; see
     /// [`forebay_source::example`]).
     pub zeroed: Vec<usize>,
-    /// Unreadable items skipped before / within this batch (filled from the following items: later
-    /// steps shift).
-    pub skipped: usize,
-    /// Index in this rank's item stream after the batch's last item (resume: `start_position`).
-    pub end_position: u64,
     /// The batch's dataset fields (`Pipeline.fields`): one tensor of its items' values per column.
     pub fields: Vec<(String, BatchTensor)>,
     /// `CropMode::ShortEdge`: each item's resized (height, width) inside the padded canvas, from the draw its decode
@@ -892,6 +887,8 @@ fn slot_sizes(roles: &[Option<forebay_runtime::decoded_pool::Role>], n: usize) -
 }
 
 struct Batch {
+    /// Where its failed images are recorded.
+    log: forebay_runtime::failures::FailureLog,
     crops: Vec<[f32; 4]>,
     /// Each slot's source (width, height) as its decode read it from the image's header, packed
     /// `w << 32 | h` (0: not read): the batch's crops are replayed from these, so they are the ones
@@ -901,8 +898,6 @@ struct Batch {
     units: Vec<u64>,
     /// Staging offset of each clip's decoded extra (None: failed / none).
     extra_offs: Mutex<Vec<Option<usize>>>,
-    skipped: usize,
-    end_position: u64,
     step: u64,
     staging: Arc<PinnedRegion>,
     used: AtomicUsize,
@@ -1299,9 +1294,50 @@ fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut 
     [cx - rw / 2.0, cy - rh / 2.0, rw, rh]
 }
 
-/// Test hook (forebay._forebay.inject_failures): rows whose reads fail.
-fn injected_fail(row: u64) -> bool {
-    forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row)
+/// Row `row`'s bytes as read, or why it has none (test hook: `forebay._forebay.inject_failures(io_rows=)`).
+fn usable<E: std::fmt::Display>(
+    read: std::result::Result<Buf, E>,
+    row: u64,
+) -> std::result::Result<Buf, Why> {
+    if forebay_runtime::debug::injected(forebay_runtime::debug::Fault::Io, row) {
+        return Err(Why::read("injected read failure"));
+    }
+    read.map_err(Why::read)
+}
+
+/// Why `blob` did not decode, from decoding it again with the decoders that report their errors (a decode worker
+/// tries several, and only this rare path needs the reason).
+fn undecodable(blob: &[u8], aug: Aug) -> Why {
+    if blob.is_empty() {
+        return Why::decode("the image is empty (0 bytes)");
+    }
+    let retry = || -> forebay_codec::image::Result<()> {
+        if forebay_codec::image::is_lossless(blob, aug.format) {
+            let (w, h) = forebay_codec::image::lossless_size(blob, aug.format)?;
+            let mut rgb = vec![0; w as usize * h as usize * 3];
+            forebay_codec::image::lossless_decode_rgb(blob, aug.format, &mut rgb, &mut Vec::new())?;
+        } else {
+            forebay_codec::image::image_size(blob, aug.format)?;
+            Decoder::new()?.decode_full(blob, &mut Vec::new())?;
+        }
+        Ok(())
+    };
+    match retry() {
+        Err(e) => Why::decode(e),
+        Ok(()) => Why::decode(format!(
+            "its layout is not one this source reads as {:?}",
+            aug.px
+        )),
+    }
+}
+
+/// Record that slot `slot`'s image was read and did not decode (one that was not read is recorded already).
+fn record_undecodable(job: &Job, aug: Aug) {
+    if let Some(blob) = &job.jpeg {
+        let b = &job.batch;
+        b.log
+            .record(b.step, b.rows[job.slot], undecodable(blob, aug));
+    }
 }
 
 /// Where an item's decode job goes: the CPU decode threads' queue, or (JpegDecode::Hardware) the batched
@@ -2665,6 +2701,7 @@ fn decode_worker(
                 decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.draw, job.crop, aug)
             });
             if ok.is_none() {
+                record_undecodable(&job, aug);
                 b.failed.lock().unwrap()[job.slot] = true;
                 b.fails.fetch_add(1, Relaxed);
                 let n = aug.px.bytes() * (aug.out.0 * aug.out.1) as usize;
@@ -2686,7 +2723,7 @@ fn decode_worker(
                     forebay_core::trace::span(c"image.decode.native").arg("bytes", j.len() as u64);
                 decode_px(&mut native, b, j, job.draw, job.crop, aug)
             });
-            record_desc(&job, d);
+            record_desc(&job, d, aug);
         } else {
             let d = job.jpeg.as_ref().and_then(|j| {
                 let name = if aug.format == forebay_codec::image::Format::Fbzc {
@@ -2721,7 +2758,7 @@ fn decode_worker(
                 }
                 decode_one(&mut dec, b, j, job.draw, job.crop, aug)
             });
-            record_desc(&job, d);
+            record_desc(&job, d, aug);
         }
         if !end_item(job, t0, &stats, &done) {
             return;
@@ -3038,7 +3075,7 @@ fn hw_decode_worker(
                 }
                 decode_one(&mut dec, &job.batch, j, job.draw, job.crop, a)
             });
-            record_desc(&job, d);
+            record_desc(&job, d, aug);
             // (the chunk's time is counted once, as hw_ns)
             if !end_item(job, std::time::Instant::now(), &stats, &done) {
                 return;
@@ -3101,7 +3138,7 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
 
 /// An item's decode result on the GPU-resize path: its descriptor (and the decoded-pool copy it fills),
 /// or a failure (zero image).
-fn record_desc(job: &Job, d: Option<CropDesc>) {
+fn record_desc(job: &Job, d: Option<CropDesc>, aug: Aug) {
     let b = &job.batch;
     let fill = match b.pool_roles.get(job.slot) {
         Some(Some(forebay_runtime::decoded_pool::Role::Fill(off, bytes, e))) => {
@@ -3144,6 +3181,7 @@ fn record_desc(job: &Job, d: Option<CropDesc>) {
             if let Some((_, _, e)) = fill {
                 e.failed.store(true, Relaxed);
             }
+            record_undecodable(job, aug);
             b.fails.fetch_add(1, Relaxed);
         }
     }
@@ -4318,11 +4356,9 @@ impl PreparedImage {
         self.planner.is_empty()
     }
 
-    /// The source's groups: the steps of its plan from the one that holds its start position (its first
-    /// `start_position % batch` uses were delivered before the start).
+    /// The source's groups: the steps of its plan from its start step.
     pub fn feed(&self) -> PlanFeed<RowGroups> {
         let b = self.cfg.batch as u64;
-        let start_pos = self.cfg.start_position.unwrap_or(self.cfg.start_step * b);
         let groups = RowGroups::new(
             self.plan.clone(),
             self.planner.model.window.clone(),
@@ -4331,7 +4367,7 @@ impl PreparedImage {
             self.cfg.seed,
             self.cfg.draws,
         );
-        PlanFeed::new(groups, start_pos / b)
+        PlanFeed::new(groups, self.cfg.start_step)
     }
 }
 
@@ -4558,9 +4594,8 @@ where
         let out_size = cfg.size;
         let bucket_batch_io = cfg.bucket_batch.clone();
         let (sample_buckets_io2, buckets_io2) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
-        let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
-        let failures = cfg.failures;
+        let failure_log = cfg.failure_log.clone();
         let (sched2, idx2, objects2) = (sched.clone(), idx.clone(), objects.clone());
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
@@ -4689,15 +4724,16 @@ where
                     let Some(parts) = reader.batch(&b).await else {
                         return;
                     };
-                    let bufs: Vec<Option<Buf>> =
-                        parts.into_iter().map(|mut p| p.pop().flatten()).collect();
-                    if !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
-                        *fatal_io.lock().unwrap() = Some(format!(
-                            "every read of step {s} failed ({} reads)",
-                            bufs.len()
-                        ));
-                        return;
-                    }
+                    let bufs: Vec<Option<Buf>> = parts
+                        .into_iter()
+                        .zip(&b.uses)
+                        .map(|(mut p, u)| {
+                            let read = p.pop().expect("one read per image");
+                            usable(read, u.unit)
+                                .map_err(|w| failure_log.record(s, u.unit, w))
+                                .ok()
+                        })
+                        .collect();
                     let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.take()) else {
                         return;
                     };
@@ -4812,8 +4848,6 @@ where
                         gpu_frames: Mutex::new(vec![None; k]),
                         gpu_extras: Mutex::new(Vec::new()),
                         step: s,
-                        skipped: 0,
-                        end_position: pos0 + k as u64,
                         staging,
                         used: AtomicUsize::new(zero),
                         tail: AtomicUsize::new(desc_tail(k)),
@@ -4844,6 +4878,7 @@ where
                         rows: b.uses.iter().map(|x| x.unit).collect(),
                         failed: Mutex::new(vec![false; k]),
                         zeroed: Mutex::default(),
+                        log: failure_log.clone(),
                         budget: Mutex::new(Vec::new()),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
@@ -4869,7 +4904,7 @@ where
                         let job = Job {
                             batch: bt.clone(),
                             slot,
-                            jpeg: buf.filter(|_| !injected_fail(bt.rows[slot])),
+                            jpeg: buf,
                             draw: forebay_plan::draw_key(
                                 draws_mode,
                                 aug.seed,
@@ -5003,14 +5038,6 @@ where
                     win,
                 )) = reads.next().await
                 {
-                    if !bufs.is_empty() && bufs.iter().all(|b| b.is_err()) {
-                        let e = bufs.iter().find_map(|b| b.as_ref().err()).unwrap();
-                        *fatal_io.lock().unwrap() = Some(format!(
-                            "every read of step {s} failed ({} reads), e.g. {e}",
-                            bufs.len()
-                        ));
-                        return;
-                    }
                     let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.take()) else {
                         return;
                     };
@@ -5096,8 +5123,6 @@ where
                         gpu_frames: Mutex::new(vec![None; k]),
                         gpu_extras: Mutex::new(vec![None; k / t as usize]),
                         step: s,
-                        skipped: 0,
-                        end_position: (s + 1) * batch as u64,
                         staging,
                         used: AtomicUsize::new(zero),
                         tail: AtomicUsize::new(desc_tail(k)),
@@ -5115,6 +5140,7 @@ where
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
                         zeroed: Mutex::default(),
+                        log: failure_log.clone(),
                         budget: Mutex::new(permit.into_iter().collect()),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
@@ -5140,7 +5166,9 @@ where
                         let job = Job {
                             batch: b.clone(),
                             slot,
-                            jpeg: buf.ok().filter(|_| !injected_fail(rows[slot])),
+                            jpeg: usable(buf, rows[slot])
+                                .map_err(|w| b.log.record(s, rows[slot], w))
+                                .ok(),
                             draw: draws[slot],
                             crop: Some(crops[slot]),
                             extra: if slot % t as usize == 0 {
@@ -5192,10 +5220,7 @@ where
                 // Reads in groups of `group` batches of consecutive stream positions (one read_many
                 // each, so runs of adjacent items coalesce, across batches too: a block shuffle
                 // spreads each window's blocks over the batches that consume it); unreadable items
-                // are dropped and batches are filled from the following positions (skip + shift,
-                // deterministic for the same failures), except beside other sources, where an
-                // unreadable item keeps its slot and is reported as failed.
-                let report = matches!(failures, forebay_source::example::Policy::Report);
+                // keep their slots and fail there, as items that do not decode.
                 // Fed by a media plan: each group is one step of its own size and bucket, every slot kept.
                 let media = !bucket_batch_io.is_empty();
                 let span = (group * batch) as u64;
@@ -5206,17 +5231,15 @@ where
                 // group, and the head group waited for arena space only they held (the CLIP bench
                 // hung in fb.tune with no read in flight). Stage 2 (concurrent, in order): reads.
                 let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
-                // The first group's uses before the start position were delivered before the start.
-                let skip = (start_pos % batch as u64) as usize;
                 let fatal_feed = fatal_io.clone();
-                let planned = futures::stream::unfold((feed, skip), move |(mut feed, skip)| {
+                let planned = futures::stream::unfold(feed, move |mut feed| {
                     let (idx, objects, budget) = (idx2.clone(), objects2.clone(), budget.clone());
                     let (disk, fatal) = (disk.clone(), fatal_feed.clone());
                     async move {
                         // `group` successive groups from the feed, each use with its index in this rank's stream.
                         let mut items: Vec<(u64, RowUse)> = Vec::with_capacity(span as usize);
                         let mut sizes: Vec<usize> = Vec::with_capacity(group);
-                        for k in 0..group {
+                        for _ in 0..group {
                             let h = match feed.take_group() {
                                 Ok(h) => h,
                                 Err(e) => {
@@ -5225,14 +5248,14 @@ where
                                 }
                             };
                             let g: &Group<RowSelection> = h.borrow();
-                            let from = if k == 0 { skip } else { 0 };
                             sizes.push(g.slots);
                             let q0 = g.step * batch as u64;
                             items.extend(
-                                g.selection.uses[from..]
+                                g.selection
+                                    .uses
                                     .iter()
                                     .enumerate()
-                                    .map(|(i, u)| (q0 + (from + i) as u64, *u)),
+                                    .map(|(i, u)| (q0 + i as u64, *u)),
                             );
                         }
                         let q_end = items.last().map_or(0, |x| x.0 + 1);
@@ -5258,7 +5281,7 @@ where
                             .iter()
                             .map(|&u| all.as_mut().and_then(|p| p.split(u as usize)))
                             .collect();
-                        Some(((items, reqs, permits, sizes), (feed, 0)))
+                        Some(((items, reqs, permits, sizes), feed))
                     }
                 });
                 let reads = planned
@@ -5271,11 +5294,14 @@ where
                     })
                     .buffered(lookahead.div_ceil(group).max(1) + usize::from(group > 1));
                 futures::pin_mut!(reads);
-                type Good = (u64, RowUse, Option<Buf>, Option<tokio::sync::OwnedSemaphorePermit>);
+                type Good = (
+                    RowUse,
+                    std::result::Result<Buf, Why>,
+                    Option<tokio::sync::OwnedSemaphorePermit>,
+                );
                 let mut good: std::collections::VecDeque<Good> = Default::default();
-                let (mut s, mut skipped) = (start, 0usize);
-                // Consecutive failed reads: skip + shift would otherwise read an unreadable dataset
-                // forever. A run this long with no success means reading cannot succeed.
+                let mut s = start;
+                // Consecutive failed reads: a run this long with no success means reading cannot succeed.
                 let (mut run, give_up) = (0usize, (64 * batch).max(1024));
                 // (fed by a media plan: the sizes of the steps read, in order)
                 let mut step_sizes: std::collections::VecDeque<usize> = Default::default();
@@ -5283,22 +5309,10 @@ where
                     if media {
                         step_sizes.extend(sizes);
                     }
-                    for (((q, it), buf), permit) in items.into_iter().zip(bufs).zip(permits) {
-                        match buf {
-                            Ok(b) if !injected_fail(it.row) => {
-                                run = 0;
-                                good.push_back((q, it, Some(b), permit))
-                            }
-                            // Beside other sources an unreadable item keeps its slot and fails there: the
-                            // join resolves it in every source.
-                            Ok(_) if report || media => good.push_back((q, it, None, permit)),
-                            Ok(_) => skipped += 1,
+                    for (((_, it), buf), permit) in items.into_iter().zip(bufs).zip(permits) {
+                        match &buf {
+                            Ok(_) => run = 0,
                             Err(e) => {
-                                if report || media {
-                                    good.push_back((q, it, None, permit));
-                                } else {
-                                    skipped += 1;
-                                }
                                 run += 1;
                                 if run >= give_up {
                                     *fatal_io.lock().unwrap() = Some(format!(
@@ -5308,6 +5322,7 @@ where
                                 }
                             }
                         }
+                        good.push_back((it, usable(buf, it.row), permit));
                     }
                     loop {
                     // (this step's images: a media plan's step is its own size)
@@ -5324,20 +5339,17 @@ where
                     }
                     step_sizes.pop_front();
                     let taken: Vec<_> = good.drain(..batch).collect();
-                    let end_position = taken.last().unwrap().0 + 1;
                     let Ok(staging) = tokio::task::block_in_place(|| free_rx.take()) else {
                         return;
                     };
                     let mut permits = Vec::with_capacity(batch);
                     let (items, bufs): (Vec<_>, Vec<_>) = taken
                         .into_iter()
-                        .map(|(_, it, b, p)| {
+                        .map(|(it, b, p)| {
                             permits.extend(p);
                             (it, b)
                         })
                         .unzip();
-                    // Items read past this batch's end are counted with the next batch.
-                    let skipped_here = std::mem::take(&mut skipped);
                     let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; batch],
@@ -5347,8 +5359,6 @@ where
                         gpu_frames: Mutex::new(vec![None; batch]),
                         gpu_extras: Mutex::new(Vec::new()),
                         step: s,
-                        skipped: skipped_here,
-                        end_position,
                         staging,
                         // [0, zero_px): the zero pixel for failed items
                         used: AtomicUsize::new(zero),
@@ -5367,6 +5377,7 @@ where
                         rows: items.iter().map(|it| it.row).collect(),
                         failed: Mutex::new(vec![false; batch]),
                         zeroed: Mutex::default(),
+                        log: failure_log.clone(),
                         budget: Mutex::new(permits),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
@@ -5383,7 +5394,7 @@ where
                         let job = Job {
                             batch: b.clone(),
                             slot,
-                            jpeg: buf,
+                            jpeg: buf.map_err(|w| b.log.record(b.step, it.row, w)).ok(),
                             draw: it.draw,
                             crop: None,
                             extra: None,
@@ -5989,6 +6000,11 @@ impl ImageLane {
                         failed[i] = e.failed.load(Relaxed);
                         if failed[i] {
                             b.fails.fetch_add(1, Relaxed);
+                            b.log.record(
+                                b.step,
+                                b.rows[i],
+                                Why::decode("the decode it shares with an earlier use failed"),
+                            );
                             *d = zero_desc();
                             d.offset = base;
                         }
@@ -6439,8 +6455,6 @@ impl ImageLane {
                 let per: Vec<bool> = f.chunks(t).map(|c| c.iter().any(|&x| x)).collect();
                 forebay_source::example::failed_examples(&per, valid as usize)
             },
-            skipped: b.skipped,
-            end_position: b.end_position,
         }
     }
 }
@@ -6713,8 +6727,8 @@ impl JoinPart for ReportedImage {
     }
 
     /// `Gather` copies each failed slot's image, extra bytes, label and fields from its donor on the lane's stream
-    /// (in place: a donor never failed) and gathers the slots' identity, crops and flips; `ZeroAll` zeroes every
-    /// real slot's image and extra bytes (its label and fields stay the planned example's: [`Decision::ZeroAll`]).
+    /// (in place: a donor never failed) and gathers the slots' identity, crops and flips; `Zero` zeroes its
+    /// slots' image and extra bytes (their labels and fields stay the planned examples': [`Decision::Zero`]).
     fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<ImageBatch> {
         let mut b = self.batch;
         let valid = b.valid as usize;
@@ -6748,13 +6762,12 @@ impl JoinPart for ReportedImage {
                 gather_slots(&mut b.image_sizes, src);
                 b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
             }
-            Decision::ZeroAll => {
-                let real: Vec<usize> = (0..valid).collect();
-                b.images.zero_slots(&real)?;
+            Decision::Zero(slots) => {
+                b.images.zero_slots(slots)?;
                 if let Some(t) = &mut b.extra {
-                    t.zero_slots(&real)?;
+                    t.zero_slots(slots)?;
                 }
-                b.zeroed = real;
+                b.zeroed = slots.to_vec();
             }
         }
         Ok(b)

@@ -187,7 +187,7 @@ def _run(pipe: forebay.Pipeline, epochs: int = 2) -> list[tuple[int, dict[str, A
 def _state(pipe: forebay.Pipeline) -> dict[str, Any]:
     """The checkpoint's layout and progress (the fingerprint has its own tests)."""
     s = pipe.state_dict()
-    return {k: s[k] for k in ("step", "position", "ranks", "rank") if k in s}  # type: ignore[literal-required]
+    return {k: s[k] for k in ("step", "ranks", "rank") if k in s}  # type: ignore[literal-required]
 
 
 def _record(
@@ -361,9 +361,9 @@ GOLDEN: dict[str, str] = {
     "fields-wrap": "2b009b10b1c12d20",
     "fields-drop": "2efb6bc3a9623d6b",
     "fields-partial": "479a83920900ce98",
-    "image-wrap": "567dcd0c6f534732",
-    "image-drop": "3cd69cb8e92bd558",
-    "image-partial": "3b0ea68f568aa1d4",
+    "image-wrap": "daf024a0a32970e3",
+    "image-drop": "c1f86e66595654e1",
+    "image-partial": "1f2719270f41d92d",
     "tokens-global-packed-partial-rank1": "78b76d2ee29df2b4",
     "tensor-raw-global-wrap-failures": "d4f7708ef418d11b",
     "tensor-fbzc-global-wrap-failures": "d4f7708ef418d11b",

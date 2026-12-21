@@ -141,11 +141,11 @@ def test_draws_per_use_is_the_default_and_keys_on_the_use(ds):
     assert len(us) >= 2 and not np.array_equal(us[0][0], us[1][0])
 
 
-def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
-    """Row 0's file is gone: the run replaces it and every later sample moves one position on.
-    batch_at(step) alone gives the plan's batch; with the cursor the run saved before the step, the
-    run's own."""
+def test_a_failed_read_moves_no_other_sample(tmp_path):
+    """Row 0's file is gone: the run replaces it in its slot, and every other sample stays where the
+    plan put it, so batch_at and item_at give what the run delivered."""
     import os
+    import warnings
 
     paths = []
     for i in range(7):
@@ -167,31 +167,28 @@ def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
     pipe = (
         forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(16)).to_numpy()
     )
-    live, cursors, positions, images = {}, {}, {}, {}
-    import warnings
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
+    live = {}
+    with pytest.warns(RuntimeWarning, match="failed to read or decode") as warned:
         for step, b in pipe.steps(start_step=0):
-            live[step] = np.asarray(b["row"]).tolist()
-            positions[step] = np.asarray(b["position"]).tolist()
-            images[step] = np.array(b["image"])
-            cursors[step + 1] = pipe.state_dict()["position"]
+            live[step] = {k: np.array(b[k]) for k in ("row", "position", "image")}
             if step == 1:
                 break
-        assert live[0] == [1, 2, 3, 4] and live[1] == [5, 6, 1, 2]
-        # The plan's step 1.
-        assert np.asarray(pipe.batch_at(1)["row"]).tolist() == [4, 5, 6, 1]
-        assert np.asarray(pipe.batch_at(1, start_position=cursors[1])["row"]).tolist() == live[1]
-        with pytest.raises(ValueError, match="does not hold it"):
-            # Row 0 is never delivered: replaced.
+    # The warning, and the pipeline afterwards, name the file and the reason.
+    (failed, again) = pipe.failed_samples()
+    assert (failed.step, failed.row, failed.source, failed.path) == (0, 0, "image", paths[0])
+    assert (again.step, again.row) == (1, 0) and failed.stage is forebay.errors.Stage.READ
+    assert paths[0] in str(warned[0].message) and failed.reason in str(warned[0].message)
+    assert live[0]["row"][1:].tolist() == [1, 2, 3] and live[0]["row"][0] in (1, 2, 3)
+    assert live[1]["position"][:3].tolist() == [4, 5, 6]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        assert pipe.batch_at(1)["row"].tolist() == live[1]["row"].tolist()
+        with pytest.raises(ValueError, match="another sample in its place"):
             pipe.item_at(0)
-        # From the saved state, every sample of step 1 comes back with its step and its pixels.
-        for slot, p in enumerate(positions[1]):
-            item = pipe.item_at(p, start_step=1, start_position=cursors[1])
-            assert item["step"] == 1 and np.array_equal(np.asarray(item["image"]), images[1][slot])
-        with pytest.raises(ValueError, match="start_step"):
-            pipe.item_at(positions[1][0], start_position=cursors[1])
+        for slot in range(3):
+            item = pipe.item_at(4 + slot)
+            assert item["step"] == 1
+            np.testing.assert_array_equal(np.asarray(item["image"]), live[1]["image"][slot])
 
 
 @pytest.fixture(scope="module")

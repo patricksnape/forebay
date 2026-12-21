@@ -2031,7 +2031,6 @@ def _check_loader(
             _prime_plan=None,
             _devices=(),
             _start_step=0,
-            _start_position=None,
             _units=None,
         )
 

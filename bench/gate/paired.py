@@ -512,6 +512,14 @@ def _tensor_lists(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
                             forebay.Fields("uid", "hist")).to_torch("cuda:0")
 
 
+def _lost_steps(forebay: Any) -> dict[str, Any]:
+    """`to_torch`'s arguments that deliver a step whose every sample failed, in the forebay under test."""
+    if hasattr(forebay, "OnFailure"):
+        return {"on_failure": forebay.OnFailure.REPLACE_OR_ZERO}
+    # (a baseline of 0.1.0rc4 or earlier)
+    return {"failed_step": forebay.FailedStep.DELIVER}
+
+
 @_workload("audio-budget", "audio-replace")
 def _audio(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
@@ -525,7 +533,7 @@ def _audio(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
                         last=forebay.Last.PARTIAL)
     pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000))
     if name == "audio-replace":
-        return pipe.to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER)
+        return pipe.to_torch("cuda:0", **_lost_steps(forebay))
     return pipe.to_torch("cuda:0")
 
 
@@ -540,7 +548,7 @@ def _patches(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
                         units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", 0.5)))
     return (forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
                              forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))
-            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+            .to_torch("cuda:0", **_lost_steps(forebay)))
 
 
 @_workload("image-tensor")
@@ -761,7 +769,7 @@ def _image_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
     plan = forebay.Plan(forebay.Dataset(str(data / "image-replace" / "ds")), global_batch_size=128, seed=0)
     return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
-            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+            .to_torch("cuda:0", **_lost_steps(forebay)))
 
 
 @_workload("tensor-replace")
@@ -771,7 +779,7 @@ def _tensor_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> 
     # (a tensor per file, every 100th file too short: each replaced, whole, in its batch)
     plan = forebay.Plan(forebay.Dataset(str(data / "tensor-replace" / "ds")), global_batch_size=256, seed=0)
     return (forebay.Pipeline(plan, forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(16,)))
-            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+            .to_torch("cuda:0", **_lost_steps(forebay)))
 
 
 @_workload("video-replace")
@@ -783,7 +791,7 @@ def _video_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
     plan = forebay.Plan(forebay.Dataset(str(data / "video" / "ds")), global_batch_size=8, seed=0,
                         units=forebay.Clips(frames=16))
     return (forebay.Pipeline(plan, forebay.Video(decode=forebay.VideoDecode.NVDEC))
-            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+            .to_torch("cuda:0", **_lost_steps(forebay)))
 
 
 @_workload("npy-replace")
@@ -793,7 +801,7 @@ def _npy_replace(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any
     # (npy over rows of which every 100th blob is not whole rows: each replaced, whole, in its batch)
     plan = forebay.Plan(forebay.Dataset(str(data / "npy-rows-replace")), global_batch_size=256, seed=0)
     return (forebay.Pipeline(plan, forebay.Tensor("emb"), forebay.Fields("label"))
-            .to_torch("cuda:0", failed_step=forebay.FailedStep.DELIVER))
+            .to_torch("cuda:0", **_lost_steps(forebay)))
 
 
 def pipeline(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:

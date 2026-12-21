@@ -10,6 +10,7 @@ pub mod debug;
 pub mod decode;
 pub mod decoded_pool;
 pub mod device;
+pub mod failures;
 pub mod footprint;
 #[doc(hidden)]
 pub mod group;
@@ -188,6 +189,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("read: {0}")]
     Read(String),
+    /// The source interface's error: a step whose every sample failed.
+    #[error("{0}")]
+    Source(#[from] forebay_source::Error),
     #[error("{0}")]
     Other(String),
 }

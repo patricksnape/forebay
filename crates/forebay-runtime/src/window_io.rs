@@ -298,7 +298,10 @@ fn attach_disk(
 }
 
 /// A window's reads: read index -> (its block's first unit, each unit's parts).
-type Win = Arc<HashMap<u32, (u64, Vec<Vec<Option<Buf>>>)>>;
+type Win = Arc<HashMap<u32, (u64, Vec<Vec<Part>>)>>;
+
+/// One read of a unit: its bytes, or why its block could not be read.
+pub type Part = std::result::Result<Buf, Arc<str>>;
 
 pub struct WindowReader {
     sched: Scheduler,
@@ -375,7 +378,12 @@ impl WindowReader {
                 spans.push((range.start + i as u32, first, reqs.len(), br.parts));
                 reqs.extend(br.runs);
             }
-            let bufs = sched.read_many(reqs.clone()).await;
+            let bufs: Vec<Part> = sched
+                .read_many(reqs.clone())
+                .await
+                .into_iter()
+                .map(|b| b.map_err(|e| e.to_string().into()))
+                .collect();
             drop(done);
             let map = spans
                 .into_iter()
@@ -385,9 +393,9 @@ impl WindowReader {
                         .map(|p| {
                             p.into_iter()
                                 .map(|(g, r)| {
-                                    let b = bufs[at + g].as_ref().ok()?;
+                                    let b = bufs[at + g].as_ref().map_err(Clone::clone)?;
                                     let s = reqs[at + g].range.start;
-                                    Some(b.slice((r.start - s) as usize..(r.end - s) as usize))
+                                    Ok(b.slice((r.start - s) as usize..(r.end - s) as usize))
                                 })
                                 .collect()
                         })
@@ -399,10 +407,10 @@ impl WindowReader {
         })
     }
 
-    /// Each use's parts (None: unreadable) for batch `b`: fetches the windows it needs, starts the
+    /// Each use's parts for batch `b`: fetches the windows it needs, starts the
     /// next window's prefetch, and releases windows older than the previous one. None if a read
     /// task died (the lane is shutting down).
-    pub async fn batch(&mut self, b: &WindowBatch) -> Option<Vec<Vec<Option<Buf>>>> {
+    pub async fn batch(&mut self, b: &WindowBatch) -> Option<Vec<Vec<Part>>> {
         let (e, w) = (b.epoch, b.window);
         let mut need: Vec<(u32, u32)> = b
             .uses

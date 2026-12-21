@@ -91,12 +91,9 @@ batch does not hold it.
 
 A sample is the same wherever you ask for it, with three exceptions:
 
-- **A failed read.** A run replaces an unreadable sample with the next one (`batch["skipped"]` counts them),
-  which moves every later sample one position on. A step alone is exact while no read failed before it. To
-  rebuild what the run delivered after failures exactly, start from a state it saved before:
-  `batch_at(step, start_position=)` with the cursor saved before that step (`state_dict()["position"]`), and
-  `item_at(position, start_step=, start_position=)` with a saved state's step and cursor, from which the batches
-  are made in turn until one holds the position.
+- **A failed read.** A sample that cannot be read is replaced by another of its batch, so `item_at` raises an error for its
+  position. No other sample moves. A read that fails only sometimes, as over a network, can fail in the run and not when
+  you ask for the sample.
 - **CPU and GPU decoding.** Pixels can differ slightly between them, so ask the pipeline that trains, with its
   output call.
 - **User randomness.** A `.map` or `forebay.Python` function that draws its own random numbers is outside the rule unless

@@ -54,7 +54,7 @@ def _pipe(
     rank: int = 0,
     batch: int = 6,
     last: forebay.Last = forebay.Last.WRAP,
-    failed_step: forebay.FailedStep | None = None,
+    on_failure: forebay.OnFailure | None = None,
 ) -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset(ds), global_batch_size=batch, seed=3, world_size=world, rank=rank, last=last
@@ -63,9 +63,9 @@ def _pipe(
         plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))
     ).transform(forebay.Resize((12, 12)))
     return (
-        p.to_numpy(failed_step=failed_step)
+        p.to_numpy(on_failure=on_failure)
         if device == "cpu"
-        else p.to_torch("cuda:0", failed_step=failed_step)
+        else p.to_torch("cuda:0", on_failure=on_failure)
     )
 
 

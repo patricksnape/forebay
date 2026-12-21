@@ -54,20 +54,18 @@ class Meta(StrEnum):
     DRAW = "draw"
     """Each sample's draw key, which its random draws derive from (int64)."""
     FAILURES = "failures"
-    """Samples of the batch that failed to read or decode and were replaced (a count)."""
-    SKIPPED = "skipped"
-    """Samples the engine skipped (a count)."""
+    """Samples of the batch that failed to read or decode (a count)."""
     STEP = "step"
     """The step a sample belongs to (`Pipeline.item_at`)."""
     VALID = "valid"
     """Whether each sample holds its data (bool, on the output device, like the label).
 
-    False for a sample of a step delivered zeroed because every sample of it failed to read.
-    Present only with `to_torch(failed_step=forebay.FailedStep.DELIVER)` (or the same argument of
-    the other `to_*` methods): mask the loss with it."""
+    False for a failed sample that was set to zero. Present only with
+    `to_torch(on_failure=forebay.OnFailure.ZERO)` or `REPLACE_OR_ZERO` (or the same argument of the
+    other `to_*` methods): mask the loss with it."""
 
 
-#: Slots an engine delivered zeroed (`FailedStep.DELIVER`); becomes `Meta.VALID`.
+#: The failed slots an engine set to zero; becomes `Meta.VALID`.
 _ZEROED = "_zeroed"
 
 

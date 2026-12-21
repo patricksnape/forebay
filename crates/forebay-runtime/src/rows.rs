@@ -524,7 +524,7 @@ impl RowSource {
         rows: &[u64],
         columns: Option<&[usize]>,
         window: Option<(u32, u32)>,
-    ) -> Result<Vec<Vec<Option<Buf>>>> {
+    ) -> Result<Vec<Vec<std::result::Result<Buf, forebay_io::Error>>>> {
         let _span = forebay_core::trace::span(c"rows.read");
         if !self.cfg.read_blobs {
             return Err(Error::Other(
@@ -562,12 +562,7 @@ impl RowSource {
         let mut it = got.into_iter();
         Ok(rows
             .iter()
-            .map(|_| {
-                it.by_ref()
-                    .take(cols.len())
-                    .map(|b| b.ok())
-                    .collect::<Vec<_>>()
-            })
+            .map(|_| it.by_ref().take(cols.len()).collect::<Vec<_>>())
             .collect())
     }
 

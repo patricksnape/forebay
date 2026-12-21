@@ -8,8 +8,8 @@
 //! 2. folds each branch's failures into one union before anything is replaced: padding is ignored, and an example
 //!    that failed in several branches counts once;
 //! 3. settles the union once ([`forebay_source::example::resolve`]): no real failure keeps the parts, a failed example
-//!    takes another example of the step in every branch ([`Decision::Gather`]), and a step whose every example failed
-//!    raises or is delivered zeroed ([`FailedStep`], [`Decision::ZeroAll`]);
+//!    takes another example of the step in every branch ([`Decision::Gather`]) or is zeroed in every branch
+//!    ([`Decision::Zero`]), and a step whose every example failed raises or is zeroed, as [`OnFailure`] says;
 //! 4. resolves every part with that one decision and exports it.
 //!
 //! An error at any point retires every staged part (their buffers go back to their engines), nothing is delivered,
@@ -22,7 +22,7 @@
 //! `join.resolve` (resolving and exporting one branch's part, argument `branch`).
 
 use forebay_core::trace;
-use forebay_source::example::{FailedStep, Resolution, lost, resolve};
+use forebay_source::example::{OnFailure, Resolution, lost, resolve};
 use forebay_source::{Branch, Decision, GroupKey, Recovery, Staged};
 
 /// The recovery allowance of a join: what a step's replacements may allocate beside the engines' own buffers.
@@ -32,7 +32,7 @@ pub const RECOVERY_BYTES: usize = 64 << 20;
 #[derive(Debug)]
 pub enum Error<E> {
     /// An error of the branches' type: one a branch returned, or a step whose every example failed under
-    /// [`FailedStep::Raise`] ([`forebay_source::Error::Lost`], converted as the branches convert it).
+    /// [`OnFailure::Replace`] ([`forebay_source::Error::Lost`], converted as the branches convert it).
     Branch(E),
     /// The join refuses steps after an earlier error.
     Stopped,
@@ -222,7 +222,7 @@ pub struct Joined {
     pub failures: usize,
     /// Failed examples replaced, as (slot, source slot) pairs.
     pub replaced: Vec<(usize, usize)>,
-    /// Failed examples delivered zeroed with their planned identity (a step whose every example failed).
+    /// Failed examples delivered zeroed with their planned identity.
     pub zeroed: Vec<usize>,
 }
 
@@ -237,7 +237,7 @@ enum Kind {
 /// The coordinator of one joined run.
 pub struct Join {
     names: Vec<String>,
-    failed_step: FailedStep,
+    on_failure: OnFailure,
     recovery: Recovery,
     /// This step: the first branch's key, valid prefix and slots, its positions, the union of real failures and
     /// the donors (reused from step to step).
@@ -245,20 +245,23 @@ pub struct Join {
     positions: Vec<u64>,
     failed: Vec<bool>,
     src: Vec<usize>,
+    /// This step's slots delivered zeroed.
+    zero: Vec<usize>,
     broken: bool,
 }
 
 impl Join {
     /// A join of the branches `names` (for errors), in their order.
-    pub fn new(names: Vec<String>, failed_step: FailedStep, recovery: Recovery) -> Self {
+    pub fn new(names: Vec<String>, on_failure: OnFailure, recovery: Recovery) -> Self {
         Join {
             names,
-            failed_step,
+            on_failure,
             recovery,
             first: None,
             positions: Vec::new(),
             failed: Vec::new(),
             src: Vec::new(),
+            zero: Vec::new(),
             broken: false,
         }
     }
@@ -316,10 +319,15 @@ impl Join {
             }
         };
         let src = std::mem::take(&mut self.src);
+        let mut zero = std::mem::take(&mut self.zero);
+        zero.clear();
+        if kind == Kind::Zero {
+            zero.extend((0..valid).filter(|&i| self.failed[i]));
+        }
         let d = match kind {
             Kind::Keep => Decision::Keep,
             Kind::Gather => Decision::Gather(&src),
-            Kind::Zero => Decision::ZeroAll,
+            Kind::Zero => Decision::Zero(&zero),
         };
         for i in 0..n {
             let resolved = {
@@ -328,7 +336,7 @@ impl Join {
             };
             if let Err(e) = resolved {
                 (i + 1..n).for_each(|j| branches.retire(j));
-                self.src = src;
+                (self.src, self.zero) = (src, zero);
                 self.broken = true;
                 return Err(Error::Branch(e));
             }
@@ -346,12 +354,9 @@ impl Join {
                     .collect(),
                 _ => Vec::new(),
             },
-            zeroed: match kind {
-                Kind::Zero => (0..valid).filter(|&i| real[i]).collect(),
-                _ => Vec::new(),
-            },
+            zeroed: zero.clone(),
         };
-        self.src = src;
+        (self.src, self.zero) = (src, zero);
         Ok(joined)
     }
 
@@ -435,15 +440,18 @@ impl Join {
         if !self.failed.iter().any(|&f| f) {
             return Ok(Kind::Keep);
         }
+        if self.on_failure == OnFailure::Zero {
+            return Ok(Kind::Zero);
+        }
         match resolve(&self.failed, valid) {
             Resolution::Intact => Ok(Kind::Keep),
             Resolution::Substituted(src) => {
                 self.src = src;
                 Ok(Kind::Gather)
             }
-            Resolution::Lost | Resolution::Zeroed => match self.failed_step {
-                FailedStep::Raise => Err(Error::Branch(lost("join", step).into())),
-                FailedStep::Deliver => Ok(Kind::Zero),
+            Resolution::Lost | Resolution::Zeroed => match self.on_failure {
+                OnFailure::Replace => Err(Error::Branch(lost("join", step).into())),
+                OnFailure::ReplaceOrZero | OnFailure::Zero => Ok(Kind::Zero),
             },
         }
     }
@@ -543,9 +551,9 @@ mod tests {
                     self.payload = src.iter().map(|&j| self.payload[j].clone()).collect();
                     self.positions = src.iter().map(|&j| self.positions[j]).collect();
                 }
-                Decision::ZeroAll => {
-                    for p in &mut self.payload[..self.valid] {
-                        p.clear();
+                Decision::Zero(slots) => {
+                    for &s in slots {
+                        self.payload[s].clear();
                     }
                 }
             }
@@ -647,10 +655,10 @@ mod tests {
         (f, tx)
     }
 
-    fn join(names: &[&str], failed_step: FailedStep, limit: usize) -> Join {
+    fn join(names: &[&str], on_failure: OnFailure, limit: usize) -> Join {
         Join::new(
             names.iter().map(|s| s.to_string()).collect(),
-            failed_step,
+            on_failure,
             Recovery::new(limit),
         )
     }
@@ -679,7 +687,7 @@ mod tests {
             ta.send((4, vec![0], vec![1; 4])).unwrap();
             tb.send((4, vec![1], vec![1; 4])).unwrap();
             tc.send((4, vec![2], vec![1, 2, 0, 4])).unwrap();
-            let mut j = join(&["image", "tensor", "npy"], FailedStep::Raise, limit);
+            let mut j = join(&["image", "tensor", "npy"], OnFailure::Replace, limit);
             let got = step3(&mut j, &mut a, &mut b, &mut c);
             if !fits {
                 let e = got.err().unwrap().to_string();
@@ -711,7 +719,7 @@ mod tests {
             tb.send((valid, fb, vec![1; 4])).unwrap();
             tc.send((valid, vec![], vec![1; 4])).unwrap();
         }
-        let mut j = join(&["a", "b", "c"], FailedStep::Raise, 0);
+        let mut j = join(&["a", "b", "c"], OnFailure::Replace, 0);
         for s in 0..2 {
             let (joined, out) = step3(&mut j, &mut a, &mut b, &mut c).unwrap();
             assert_eq!((joined.key.step, joined.failures), (s, 0));
@@ -722,7 +730,11 @@ mod tests {
 
     #[test]
     fn a_step_whose_every_example_failed_raises_or_is_delivered_zeroed() {
-        for policy in [FailedStep::Raise, FailedStep::Deliver] {
+        for policy in [
+            OnFailure::Replace,
+            OnFailure::ReplaceOrZero,
+            OnFailure::Zero,
+        ] {
             let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("a"), fake("b"), fake("c"));
             ta.send((2, vec![0], vec![3; 2])).unwrap();
             tb.send((2, vec![1], vec![3; 2])).unwrap();
@@ -730,11 +742,11 @@ mod tests {
             let mut j = join(&["a", "b", "c"], policy, 0);
             let got = step3(&mut j, &mut a, &mut b, &mut c);
             match policy {
-                FailedStep::Raise => {
+                OnFailure::Replace => {
                     let e = got.err().unwrap().to_string();
-                    assert!(e.contains("every example of step 0 failed"), "{e}");
+                    assert!(e.contains("every sample of step 0 failed"), "{e}");
                 }
-                FailedStep::Deliver => {
+                OnFailure::ReplaceOrZero | OnFailure::Zero => {
                     let (joined, out) = got.unwrap();
                     assert_eq!((joined.failures, joined.zeroed.clone()), (2, vec![0, 1]));
                     for o in &out {
@@ -747,6 +759,26 @@ mod tests {
     }
 
     #[test]
+    fn zero_clears_a_failed_slot_in_every_branch_and_keeps_the_others() {
+        let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("a"), fake("b"), fake("c"));
+        for (tx, failed) in [(ta, vec![1]), (tb, vec![]), (tc, vec![])] {
+            tx.send((3, failed.clone(), vec![3; 4])).unwrap();
+            tx.send((3, vec![], vec![3; 4])).unwrap();
+        }
+        let mut j = join(&["a", "b", "c"], OnFailure::Zero, 0);
+        let (joined, out) = step3(&mut j, &mut a, &mut b, &mut c).unwrap();
+        assert_eq!((joined.failures, joined.zeroed), (1, vec![1]));
+        assert!(joined.replaced.is_empty());
+        for o in &out {
+            assert_eq!(o.positions, vec![0, 1, 2, 3]);
+            let empty: Vec<bool> = o.payload.iter().map(Vec::is_empty).collect();
+            assert_eq!(empty, vec![false, true, false, false], "{}", o.name);
+        }
+        let (joined, _) = step3(&mut j, &mut a, &mut b, &mut c).unwrap();
+        assert!(joined.zeroed.is_empty());
+    }
+
+    #[test]
     fn a_branch_that_shifted_its_slots_is_never_delivered() {
         let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("image"), fake("tensor"), fake("c"));
         b.shift = true;
@@ -755,7 +787,7 @@ mod tests {
             tb.send((4, vec![], vec![1; 4])).unwrap();
             tc.send((4, vec![], vec![1; 4])).unwrap();
         }
-        let mut j = join(&["image", "tensor", "c"], FailedStep::Raise, 0);
+        let mut j = join(&["image", "tensor", "c"], OnFailure::Replace, 0);
         step3(&mut j, &mut a, &mut b, &mut c).unwrap();
         let e = step3(&mut j, &mut a, &mut b, &mut c)
             .err()
@@ -770,7 +802,7 @@ mod tests {
     #[test]
     fn a_stalled_oldest_branch_delays_the_step_and_a_stop_ends_the_wait() {
         let ((mut a, ta), (mut b, tb), (mut c, tc)) = (fake("a"), fake("b"), fake("c"));
-        let mut j = join(&["a", "b", "c"], FailedStep::Raise, 0);
+        let mut j = join(&["a", "b", "c"], OnFailure::Replace, 0);
         // b and c are a step ahead; a's step 0 arrives late.
         for t in [&tb, &tc] {
             t.send((2, vec![], vec![1; 2])).unwrap();
@@ -937,7 +969,7 @@ mod tests {
                 tb.send((4, if s == 2 { vec![0, 3] } else { vec![] }, vec![2; 4]))
                     .unwrap();
             }
-            let mut j = join(&["a", "b"], FailedStep::Raise, 1 << 10);
+            let mut j = join(&["a", "b"], OnFailure::Replace, 1 << 10);
             let mut got = Vec::new();
             for _ in 0..4 {
                 let mut out = Vec::new();

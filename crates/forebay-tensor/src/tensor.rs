@@ -33,6 +33,7 @@ use forebay_runtime::decode::ValuePool;
 use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Staging, Waiting,
 };
+use forebay_runtime::failures::Why;
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::decoder::{Buffers, DType as SourceDType, Values};
 use forebay_source::{
@@ -242,6 +243,8 @@ pub struct TensorConfig {
     pub fields: Vec<forebay_runtime::device::FieldColumn>,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: forebay_source::example::Policy,
+    /// Where failed samples are recorded.
+    pub failure_log: forebay_runtime::failures::FailureLog,
     /// Steps of several layouts (a media plan's keys), each step's from its rows; None: every step is `batch`
     /// items of the specs' shapes.
     pub keyed: Option<Keyed>,
@@ -253,6 +256,7 @@ impl TensorConfig {
             draws: Default::default(),
             fields: Vec::new(),
             failures: Default::default(),
+            failure_log: Default::default(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -806,7 +810,12 @@ enum Msg {
         buf: Buf,
     },
     /// The item's tensor `col` failed (or had the wrong size): zero its slot.
-    Fail { step: u64, slot: usize, col: usize },
+    Fail {
+        step: u64,
+        slot: usize,
+        col: usize,
+        why: Why,
+    },
     /// A ragged item of `len` bytes (< the slot): zero the slot's rest; its chunks follow.
     Short {
         step: u64,
@@ -877,27 +886,31 @@ fn decode_item(
     blob: &[u8],
     slot: Option<forebay_core::BufMut>,
     values: &impl Buffers,
-) -> Option<Decoded> {
+) -> std::result::Result<Decoded, Why> {
     if blob.is_empty() {
         // (an absent value: no rows)
-        return spec.fits(0).then(|| Decoded::Own(Values::U8(Vec::new())));
+        return match spec.fits(0) {
+            true => Ok(Decoded::Own(Values::U8(Vec::new()))),
+            false => Err(misfit(spec, 0)),
+        };
     }
-    let total = forebay_codec::parse(blob).ok()?.total;
+    let total = forebay_codec::parse(blob).map_err(Why::decode)?.total;
     if !spec.fits(total) {
-        return None;
+        return Err(misfit(spec, total));
     }
     SCRATCH.with(|sc| {
         let mut sc = sc.borrow_mut();
         match slot {
             Some(mut dst) => {
                 let mut part = dst.split_to(total);
-                forebay_codec::decode_into(blob, &mut part, &mut sc).ok()?;
-                Some(Decoded::InSlot(total))
+                forebay_codec::decode_into(blob, &mut part, &mut sc).map_err(Why::decode)?;
+                Ok(Decoded::InSlot(total))
             }
             None => {
                 let mut v = values.zeros(SourceDType::U8, total);
-                forebay_codec::decode_into(blob, v.as_mut::<u8>()?, &mut sc).ok()?;
-                Some(Decoded::Own(v))
+                forebay_codec::decode_into(blob, v.as_mut::<u8>().expect("uint8 values"), &mut sc)
+                    .map_err(Why::decode)?;
+                Ok(Decoded::Own(v))
             }
         }
     })
@@ -918,15 +931,29 @@ async fn decode_blocking(
     blob: Option<Buf>,
     slot: Option<forebay_core::BufMut>,
     values: Arc<ValuePool>,
-) -> Option<Decoded> {
-    let _permit = slots.acquire_owned().await.ok()?;
+) -> std::result::Result<Decoded, Why> {
+    let _permit = slots.acquire_owned().await.map_err(Why::decode)?;
     tokio::task::spawn_blocking(move || {
         let bytes: &[u8] = blob.as_deref().unwrap_or(&[]);
         decode_item(&spec, bytes, slot, &*values)
     })
     .await
-    .ok()
-    .flatten()
+    .map_err(Why::decode)?
+}
+
+/// Why an item of `len` decoded bytes is not one of `spec`'s.
+fn misfit(spec: &TensorSpec, len: usize) -> Why {
+    Why::decode(format!(
+        "{len} bytes, and shape {:?} of {:?} takes {}{}",
+        spec.shape,
+        spec.dtype,
+        if spec.ragged {
+            "whole rows, at most "
+        } else {
+            ""
+        },
+        spec.bytes()
+    ))
 }
 
 /// The message for a compressed item read as `blob` (None: the read failed): to the copier for GPU
@@ -935,13 +962,13 @@ async fn compressed_msg(
     slots: Arc<tokio::sync::Semaphore>,
     spec: TensorSpec,
     at: (u64, usize, usize),
-    blob: Option<Option<Buf>>,
+    blob: std::result::Result<Option<Buf>, Why>,
     slot_buf: Option<forebay_core::BufMut>,
     values: Arc<ValuePool>,
 ) -> Msg {
     let (step, slot, col) = at;
     let blob = match blob {
-        Some(Some(buf)) if spec.gpu_decompress && !buf.is_empty() => {
+        Ok(Some(buf)) if spec.gpu_decompress && !buf.is_empty() => {
             return Msg::Compressed {
                 step,
                 slot,
@@ -949,17 +976,29 @@ async fn compressed_msg(
                 buf,
             };
         }
-        Some(b) => b,
-        None => return Msg::Fail { step, slot, col },
+        Ok(b) => b,
+        Err(why) => {
+            return Msg::Fail {
+                step,
+                slot,
+                col,
+                why,
+            };
+        }
     };
     match decode_blocking(slots, spec, blob, slot_buf, values).await {
-        Some(data) => Msg::Decoded {
+        Ok(data) => Msg::Decoded {
             step,
             slot,
             col,
             data,
         },
-        None => Msg::Fail { step, slot, col },
+        Err(why) => Msg::Fail {
+            step,
+            slot,
+            col,
+            why,
+        },
     }
 }
 
@@ -1065,7 +1104,7 @@ struct Pending {
     replaced: Vec<(usize, usize)>,
     /// Failed examples zeroed (slots; see `Copier::settle`).
     zeroed: Vec<usize>,
-    /// The error of a step that lost every example (`FailedStep::Raise`), raised when the consumer reaches it.
+    /// The error of a step that lost every example (`OnFailure::Replace`), raised when the consumer reaches it.
     lost: Option<Error>,
 }
 
@@ -1079,6 +1118,7 @@ struct Copier {
     keyed: Option<Keyed>,
     /// What a failed example becomes.
     policy: forebay_source::example::Policy,
+    log: forebay_runtime::failures::FailureLog,
     /// Copies in flight and the host memory each copies from.
     inflight: VecDeque<(CudaEvent, Held)>,
     /// Retired copies' events, recorded again for later chunks (creating and destroying an event per chunk takes
@@ -1143,18 +1183,22 @@ enum Admit {
     /// Decode it on the CPU (a filter, chunk size or frame the GPU path does not take).
     Cpu,
     /// Corrupt, or its decoded size does not fit the column.
-    Fail,
+    Fail(Why),
 }
 
 impl Copier {
     /// Where item `buf` of column `col` goes, for a slot of `bytes`. The decoded size is checked here, before
     /// anything is written: nothing a blob says can make the GPU write outside its slot.
     fn admit(&self, spec: &TensorSpec, buf: &[u8]) -> Admit {
-        let (Some(g), Ok(h)) = (&self.gpu, forebay_codec::parse(buf)) else {
-            return Admit::Fail;
+        let Some(g) = &self.gpu else {
+            return Admit::Cpu;
+        };
+        let h = match forebay_codec::parse(buf) {
+            Ok(h) => h,
+            Err(e) => return Admit::Fail(Why::decode(e)),
         };
         if !spec.fits(h.total) {
-            return Admit::Fail;
+            return Admit::Fail(misfit(spec, h.total));
         }
         // (nvCOMP can fault on a malformed frame: the CPU decodes, or fails, any that is not well formed)
         if !h
@@ -1195,7 +1239,12 @@ impl Copier {
                     col,
                     data: Decoded::InSlot(n),
                 },
-                None => Msg::Fail { step, slot, col },
+                None => Msg::Fail {
+                    step,
+                    slot,
+                    col,
+                    why: Why::decode("nvCOMP could not decompress it"),
+                },
             };
             done.extend(self.handle(m)?);
         }
@@ -1709,19 +1758,35 @@ impl Copier {
                         return Ok(None);
                     }
                     Admit::Cpu => match decode_item(&spec[col], &buf, None, &*self.values) {
-                        Some(data) => Msg::Decoded {
+                        Ok(data) => Msg::Decoded {
                             step,
                             slot,
                             col,
                             data,
                         },
-                        None => Msg::Fail { step, slot, col },
+                        Err(why) => Msg::Fail {
+                            step,
+                            slot,
+                            col,
+                            why,
+                        },
                     },
-                    Admit::Fail => Msg::Fail { step, slot, col },
+                    Admit::Fail(why) => Msg::Fail {
+                        step,
+                        slot,
+                        col,
+                        why,
+                    },
                 };
                 return self.handle(m);
             }
-            Msg::Fail { step, slot, col } => {
+            Msg::Fail {
+                step,
+                slot,
+                col,
+                why,
+            } => {
+                let log = self.log.clone();
                 let ncol = self.specs.len();
                 let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
@@ -1731,6 +1796,9 @@ impl Copier {
                     return Ok(None);
                 }
                 p.failed[k] = true;
+                if (slot as u64) < p.delivered.valid {
+                    log.record(step, p.delivered.rows[slot], why);
+                }
                 let dst = p.ptrs[col] + (slot * tb) as u64;
                 zero(cuda.as_deref(), dst, tb);
                 // A failed tensor may have delivered some chunks before failing: count the rest.
@@ -2122,6 +2190,7 @@ where
                 layouts: lays.clone(),
                 keyed: cfg.keyed.clone(),
                 policy: cfg.failures,
+                log: cfg.failure_log.clone(),
                 inflight: VecDeque::new(),
                 spare: Vec::new(),
                 steps: BTreeMap::new(),
@@ -2228,14 +2297,18 @@ where
                                     slots3.clone(),
                                     sp.clone(),
                                     (s, slot, col),
-                                    buf.map(Some),
+                                    buf.map(Some).map_err(Why::read),
                                     None,
                                     values3.clone(),
                                 ));
                                 continue;
                             }
-                            let m = match buf.filter(|b| sp.fits(b.len())) {
-                                Some(buf) => {
+                            let buf = buf.map_err(Why::read).and_then(|b| match sp.fits(b.len()) {
+                                true => Ok(b),
+                                false => Err(misfit(sp, b.len())),
+                            });
+                            let m = match buf {
+                                Ok(buf) => {
                                     if buf.len() < sp.bytes()
                                         && tx3
                                             .send(Msg::Short {
@@ -2261,7 +2334,12 @@ where
                                         buf,
                                     }
                                 }
-                                None => Msg::Fail { step: s, slot, col },
+                                Err(why) => Msg::Fail {
+                                    step: s,
+                                    slot,
+                                    col,
+                                    why,
+                                },
                             };
                             if tx3.send(m).await.is_err() {
                                 return;
@@ -2436,8 +2514,13 @@ where
                         .map(|(col, s)| {
                             let (o, off, len) = row[col];
                             if !s.stored_ok(len as usize) {
-                                return futures::stream::iter(vec![Msg::Fail { step, slot, col }])
-                                    .boxed();
+                                return futures::stream::iter(vec![Msg::Fail {
+                                    step,
+                                    slot,
+                                    col,
+                                    why: misfit(s, len as usize),
+                                }])
+                                .boxed();
                             }
                             // A compressed item: read whole, decoded on a blocking thread (into its slot
                             // of a host batch).
@@ -2457,9 +2540,9 @@ where
                                 );
                                 return futures::stream::once(async move {
                                     let blob = if len == 0 {
-                                        Some(None)
+                                        Ok(None)
                                     } else {
-                                        sched.read(read).await.ok().map(Some)
+                                        sched.read(read).await.map(Some).map_err(Why::read)
                                     };
                                     compressed_msg(
                                         slots,
@@ -2556,7 +2639,12 @@ where
                                                     at: (c.offset - off) as usize,
                                                     buf: c.buf,
                                                 },
-                                                Err(_) => Msg::Fail { step, slot, col },
+                                                Err(e) => Msg::Fail {
+                                                    step,
+                                                    slot,
+                                                    col,
+                                                    why: Why::read(e),
+                                                },
                                             })
                                             .boxed()
                                     }
@@ -2572,7 +2660,12 @@ where
                                     futures::stream::once(async move {
                                         match sched.read_into(read, dst).await {
                                             Ok(_) => Msg::Copied { step, slot, col, n },
-                                            Err(_) => Msg::Fail { step, slot, col },
+                                            Err(e) => Msg::Fail {
+                                                step,
+                                                slot,
+                                                col,
+                                                why: Why::read(e),
+                                            },
                                         }
                                     })
                                     .boxed()
@@ -2587,7 +2680,12 @@ where
                                             at: (c.offset - off) as usize,
                                             buf: c.buf,
                                         },
-                                        Err(_) => Msg::Fail { step, slot, col },
+                                        Err(e) => Msg::Fail {
+                                            step,
+                                            slot,
+                                            col,
+                                            why: Why::read(e),
+                                        },
                                     })
                                     .boxed(),
                             };
@@ -2741,7 +2839,7 @@ impl JoinPart for ReportedTensor {
     }
 
     /// `Gather` copies each failed slot of every tensor and field from its donor (in place, on the lane's stream:
-    /// a donor never failed) with its ragged lengths and identity; `ZeroAll` zeroes every real slot's tensors and
+    /// a donor never failed) with its ragged lengths and identity; `Zero` zeroes its slots' tensors and
     /// lengths.
     fn resolve(self, d: Decision<'_>, _cx: &mut Recovery) -> Result<TensorBatch> {
         use forebay_source::example::gather;
@@ -2768,15 +2866,14 @@ impl JoinPart for ReportedTensor {
                 b.epochs = gather(&b.epochs, Some(src));
                 b.replaced = moves.into_iter().filter(|&(i, _)| i < valid).collect();
             }
-            Decision::ZeroAll => {
-                let real: Vec<usize> = (0..valid).collect();
+            Decision::Zero(slots) => {
                 for (_, t) in &mut b.tensors {
-                    t.zero_slots(&real)?;
+                    t.zero_slots(slots)?;
                 }
                 for l in &mut b.ragged_lens {
-                    l.iter_mut().take(valid).for_each(|x| *x = 0);
+                    slots.iter().for_each(|&s| l[s] = 0);
                 }
-                b.zeroed = real;
+                b.zeroed = slots.to_vec();
             }
         }
         Ok(b)
@@ -3104,7 +3201,7 @@ mod codec_tests {
         slot: Option<forebay_core::BufMut>,
         values: &impl Buffers,
     ) -> Option<Decoded> {
-        decode_item(spec, blob, slot, values)
+        decode_item(spec, blob, slot, values).ok()
     }
 
     fn blob(vals: &[f32]) -> Vec<u8> {

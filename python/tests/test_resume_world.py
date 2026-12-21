@@ -44,7 +44,7 @@ def test_resume_on_another_world_size(tmp_path):
     one = _pipe(root, 1, 0)
     _rows(one, 2)
     state = one.state_dict()
-    assert {"step", "position", "ranks", "rank"} <= set(state) and state["ranks"] == 1
+    assert {"step", "ranks", "rank"} <= set(state) and state["ranks"] == 1
     for r in range(2):
         moved = _pipe(root, 2, r)
         # Saved on 1 GPU, loaded on 2.

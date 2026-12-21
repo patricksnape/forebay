@@ -47,9 +47,9 @@ data/
 ```
 
 `forebay.Dataset("data/ds")` opens the dataset by reading that manifest. Because the manifest only points at the
-images, keep them where they were when you indexed them. If an image goes missing, batches fill its place with
-another image and count it in `batch["skipped"]`. Pass `max_failures=0` to `to_numpy` or `to_torch` to raise an
-error instead.
+images, keep them where they were when you indexed them. If an image goes missing, its batch holds
+another image in its place and counts it in `batch["failures"]`. Pass `max_failures=0` to `to_numpy` or `to_torch` to
+raise an error instead.
 
 A directory holds one dataset. Indexing into a directory that already holds one replaces it: the new manifest
 becomes the dataset's next version, and jobs that open the dataset afterwards see only the new rows. Give each
