@@ -298,7 +298,7 @@ drive, and the compiled-kernel cache. Two pipelines over the same data each read
 
 
 ```text
-VRAM held by a running pipeline: A +182 MB, B +224 MB (batch 64 at 224)
+VRAM held by a running pipeline: A +182 MB, B +192 MB (batch 64 at 224)
 machine threads: 12
 A ran 6 decode threads
 B ran 6 decode threads
@@ -331,14 +331,14 @@ reports the map stages' host time.
 
 ```text
 ndarray float32 (32, 3, 64, 64)
-[speed] Map stages take 51% of the loop's wait
+[cost] Image decode is CPU-bound
 [cost] This pipeline runs on the CPU
 [speed] Measure this machine's IO knobs (forebay.tune)
 ```
 
-The first finding is about the augmentation. On the CPU, `.transform` runs in Rust over all cores on the
-consumer's side, so its time is the loop's wait, and it competes with the decode threads for the same
-cores. The levers are those of any CPU-bound pipeline: fewer and cheaper ops, a [primed copy](https://forebay.readthedocs.io/en/latest/concepts/priming/) at
+The first finding is that decode is CPU-bound. On the CPU, `.transform` runs in Rust over all cores, on a
+helper thread 2 batches ahead of the loop, so its time is not part of the loop's wait; it does compete
+with the decode threads for the same cores. The levers are those of any CPU-bound pipeline: fewer and cheaper ops, a [primed copy](https://forebay.readthedocs.io/en/latest/concepts/priming/) at
 the training size so that decode touches fewer pixels, `loader.threads` and `forebay.tune`, and more cores.
 
 [Transforms on the CPU](https://forebay.readthedocs.io/en/latest/guides/augment/#on-the-cpu) gives measured speeds of the CPU stages. For
@@ -366,19 +366,18 @@ the step faster.
 loader_bound: True | kinds: ['speed', 'cost', 'quality']
 [cost   ] gain 1.0  Image decode is CPU-bound
            do: prime at the training size (forebay.priming.prime_for: fewer pixels to decode), jpeg=foreb
-[speed  ] gain 17.7  Map stages take 94% of the loop's wait
-           do: run them on helper threads, 2 batches ahead, with identical batches: forebay.Tuning(loader
 [speed  ] gain 1.0  Measure this machine's IO knobs (forebay.tune)
            do: rep = forebay.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=forebay.Tuning
 ```
 
-Which findings a toy loop shows varies from run to run. For example, the map-stage finding appears only
-when the stage takes a third of the wait. The table lists every message the code can produce:
+Which findings a toy loop shows varies from run to run. The map-stage finding, for example, appears only
+for stages that run on the loop's own thread (a `.map` function, or any stage with
+`forebay.tuning.Loader(prefetch=0)`), and only when they take a third of the wait. The table lists every message the code can produce:
 
 | finding (kind) | source | means | fix |
 |---|---|---|---|
 | Measure this machine's IO knobs (forebay.tune) (speed) | all | the loop waits and the knobs are at their defaults | [`forebay.tune`](https://forebay.readthedocs.io/en/latest/concepts/tuning/) |
-| Map stages take N% of the loop's wait (speed) | all | `.map`, `.transform` or `forebay.Text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
+| Map stages take N% of the loop's wait (speed) | all | host time of stages that run on the loop's thread: a `.map` function, or any stage with `prefetch=0` | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
 | Cache the remote dataset locally (speed) | all | a remote dataset with no cache, and the loop waits: every epoch fetches it again | `forebay.tuning.IO(cache_mb=, cache_store=)`, sized and placed as the finding says ([Reuse](https://forebay.readthedocs.io/en/latest/concepts/reuse/#the-cache-remote-data-kept-locally)) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | `.to_torch("cuda")` if there is a GPU |
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |

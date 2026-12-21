@@ -1,26 +1,22 @@
 check: no problems found
-{'steps': 31, 'samples': 1984, 'samples_per_s': 648.95, 'wait_ms_mean': 17.86, 'wait_ms_p99': 481.85}
+{'steps': 31, 'samples': 1984, 'samples_per_s': 1588.78, 'wait_ms_mean': 8.79, 'wait_ms_p99': 251.02}
 forebay explain
 ===============
-delivered: 1920 images in 0.1 s = 18143.7/s; the training loop waited 68% of the time for batches
-decode: 2333 images (0 PNG, 0 FBZC, 2332 JPEG), 0.01 MB each; 12 decode threads 81% busy
+delivered: 1920 images in 0.0 s = 46061.5/s; the training loop waited 51% of the time for batches
+decode: 2408 images (0 PNG, 0 FBZC, 2408 JPEG), 0.01 MB each; 12 decode threads 97% busy
 verdict: loader-bound
-map stages on the consumer's thread: Augment 0.97 ms per batch (of a 2.4 ms wait per batch)
+map stages on a helper thread, 2 batches ahead: Augment 0.52 ms per batch
 ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
 tuning: Tuning(defaults) (engine defaults)
-first batch after 3.0 s (planning, engine start-up; excluded above)
+first batch after 1.2 s (planning, engine start-up; excluded above)
 
 1. Image decode is CPU-bound
-   why: the 12 decode threads (12 hardware threads here) are 81% busy at 0.44 ms per image
+   why: the 12 decode threads (12 hardware threads here) are 97% busy at 0.20 ms per image
    do:  prime at the training size (forebay.priming.prime_for: fewer pixels to decode), jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), or more CPU per GPU
 
-2. Map stages take 41% of the loop's wait (est. up to 1.7x loader throughput)
-   why: the .map / .augment stages and forebay.Text sources run on the training loop's thread after the engines deliver, so their host time (draws, launches, uploads) adds to every step even when the GPU is idle
-   do:  run them on helper threads, 2 batches ahead, with identical batches: forebay.Tuning(loader=forebay.tuning.Loader(prefetch=2)) (a .map function must be safe to call from another thread); else move per-sample Python work out of the stages (or into forebay ops), use fewer, larger stages, and tokenizer processes for forebay.Text sources (forebay.Tuning(text={forebay.keys.tokens_of(name): forebay.tuning.Text(workers=N)}))
-
-3. Measure this machine's IO knobs (forebay.tune)
+2. Measure this machine's IO knobs (forebay.tune)
    why: the loop waits for data and the IO knobs are at their defaults; their best values depend on the machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor engine went from 84% to 98% of PCIe by staging less
    do:  rep = forebay.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=forebay.Tuning.load(PATH))
 
-True 3
+True 2
 ['findings', 'hw_jpeg', 'loader_bound', 'summary']

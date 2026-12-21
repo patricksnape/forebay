@@ -190,7 +190,7 @@ resources (at most, while training):
   image device staging   gpu        19 MB  up front  (image.staging_mb)
   image output batches   gpu       193 MB  grows to  (loader.max_batches_out)
 totals:
-  host      149 MB (of which pinned 116 MB) of 17.11 GB available
+  host      149 MB (of which pinned 116 MB) of 11.35 GB available
   gpu       212 MB of 8.18 GB on the GPU (the model's own memory comes on top)
 reads per epoch: 2 MB
 - the epoch's 2 MB fits in the page cache beside the pipeline: epochs after the first read from memory
@@ -276,12 +276,12 @@ counted:
 ```text
 one batch: 73 MB ((128, 3, 224, 224) torch.float32)
 host RSS      +67 MB
-GPU (driver)  +278 MB
+GPU (driver)  +246 MB
 ```
 
 This is the pipeline on the toy data, with batches of 128 images at 224 x 224 and `Normalize` making
 float32 batches. After 30 steps, the source's staging regions, read arena and decode threads cost 67 MB of
-host memory, and its output pool, device staging and kernels cost 278 MB of GPU memory. Pool buffers are
+host memory, and its output pool, device staging and kernels cost 246 MB of GPU memory. Pool buffers are
 allocated as they are used, so a loop that returns batches promptly never reaches the cap, and the GPU figure
 differs between runs with how many were in use (180 to 410 MB over seven runs). These sizes are
 for the toy data, whose 10 KB images leave the pinned regions mostly untouched (see above), so re-measure

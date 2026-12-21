@@ -14,7 +14,7 @@ classes. Every eighth image is held out for evaluation, and both sets are indexe
 ```text
 device cuda:0, autocast torch.float16
 epoch 0: step 6 loss 0.674 val acc 0.59
-checkpoint: {'step': 10, 'position': 320, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': 'a5cca818137b30b6', 'plan_fields': {'format': '2', 'dataset': '224 rows, keys 22d263e2a4b823d103659273f5c13565', 'global_batch_size': '32', 'seed': '0', 'shuffle': '"Shuffle.GLOBAL"', 'units': '{"class":"Rows","crop":null,"jitter":[0.0,0.0],"within":null}', 'batching': 'null', 'weights': 'null', 'window': 'null', 'rule': 'null', 'where': 'null', 'rows': 'null', 'epoch_size': 'null', 'last': '"Last.WRAP"', 'order': 'null', 'draws': '"Draws.PER_USE"'}, 'data': '0b6696b5871c55b6'}
+checkpoint: {'step': 10, 'position': 320, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': '368cc3d57d76b218', 'plan_fields': {'format': '2', 'dataset': '224 rows, keys 9e80ba2ff75616951f708192ba92c650', 'global_batch_size': '32', 'seed': '0', 'shuffle': '"Shuffle.GLOBAL"', 'units': '{"class":"Rows","crop":null,"jitter":[0.0,0.0],"within":null}', 'batching': 'null', 'weights': 'null', 'window': 'null', 'rule': 'null', 'where': 'null', 'rows': 'null', 'epoch_size': 'null', 'last': '"Last.WRAP"', 'order': 'null', 'draws': '"Draws.PER_USE"'}, 'data': 'ba5d361f03a0eafa'}
 epoch 1: step 13 loss 0.628 val acc 0.75
 epoch 2: step 20 loss 0.778 val acc 0.84
 again, from the checkpoint:
@@ -25,10 +25,10 @@ steps 10..20 saw the same rows: True
 --- explain
 forebay explain
 ===============
-delivered: 640 images in 1.2 s = 514.2/s; the training loop waited 0% of the time for batches
+delivered: 640 images in 2.3 s = 282.3/s; the training loop waited 0% of the time for batches
 decode: 1056 images (0 PNG, 0 FBZC, 1056 JPEG), 0.01 MB each; 12 decode threads 1% busy
 verdict: training-bound: the loader keeps up
-map stages on the consumer's thread: Augment 0.62 ms per batch (of a 0.1 ms wait per batch)
+map stages on a helper thread, 2 batches ahead: Augment 0.65 ms per batch
 ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
 tuning: Tuning(defaults) (engine defaults)
 first batch after 0.1 s (planning, engine start-up; excluded above)

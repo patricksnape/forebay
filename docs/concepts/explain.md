@@ -62,7 +62,7 @@ What `explain` looks at depends on the source. Some findings it can give:
   videos when the sources are much larger than the output; turn on the decoded pool.
 - **Tensors and object storage:** the PCIe link binds; latency or store throughput binds; tensors are too
   small per GET; read more items at once.
-- **Every source:** map stages take a share of the wait; measure the IO knobs with `forebay.tune`.
+- **Every source:** map stages that run on the loop's thread take a share of the wait; measure the IO knobs with `forebay.tune`.
 
 `explain()` raises `RuntimeError` if the pipeline has not been iterated yet, and `NotImplementedError` for
 a pipeline that has none of the sources it covers.
@@ -87,10 +87,10 @@ is unchanged.
 ```
 
 ```text
-{'step_ms': 0.32487411983311176, 'samples_per_s': 196999.37943002934, 'batch': 64, 'with_step': True, 'maps': 0}
-0.32 ms per step = 196999 samples/s at most
-['ceiling: 196999 samples/s IO-free (your training step, 0.3 ms per batch of 64); the loader delivers 19836/s = 10% of it; at most 9.9x more from any loader change']
-0.32 ms per step in the view; estimate() trains at that step time by default
+{'step_ms': 0.3268145000038203, 'samples_per_s': 195829.74439399684, 'batch': 64, 'with_step': True, 'maps': 0}
+0.33 ms per step = 195830 samples/s at most
+['ceiling: 195830 samples/s IO-free (your training step, 0.3 ms per batch of 64); the loader delivers 55361/s = 28% of it; at most 3.5x more from any loader change']
+0.33 ms per step in the view; estimate() trains at that step time by default
 ```
 
 Once the ceiling is measured, `explain()` prints how close the loader is to it and caps every finding's
@@ -206,7 +206,7 @@ Under Nsight Systems the engine's spans appear as NVTX ranges in the `forebay` d
 ```
 
 ```text
-1355 events; image.decode.jpeg, image.item, image.upload, image.wait, plan.group, python.batch, python.export, python.per_step
+1361 events; image.decode.jpeg, image.item, image.upload, image.wait, plan.group, python.batch, python.export, python.per_step
 ```
 
 `max_events` caps the number of spans at 2,000,000 by default. Spans over the cap are dropped with a
