@@ -19,6 +19,7 @@ Every finding carries a measured number and the change that addresses it. `check
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -30,7 +31,7 @@ from forebay.options import RulePolicy, Severity
 from forebay.spec import Distinct, Homogeneous, PerBatch, Rule
 
 if TYPE_CHECKING:
-    from forebay import Pipeline
+    from forebay import Pipeline, Plan
 
 GETS_PER_SAMPLE_MAX = 0.5
 """Remote plans above this many GETs per sample are reported."""
@@ -130,9 +131,37 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
     return out
 
 
+def _rank_issues(plan: Plan) -> list[Issue]:
+    """A plan given no `world_size`, in a `torch.distributed` group of several processes."""
+    from forebay import _NotGiven
+
+    dist = sys.modules.get("torch.distributed")
+    if (
+        not isinstance(plan.world_size, _NotGiven)
+        or dist is None
+        or not dist.is_available()
+        or not dist.is_initialized()
+    ):
+        return []
+    n = dist.get_world_size()
+    if n < 2:
+        return []
+    return [
+        Issue(
+            Severity.WARNING,
+            "every process reads the same samples",
+            f"torch.distributed runs {n} processes and the plan was given no world_size",
+            "pass Plan(world_size=torch.distributed.get_world_size(), "
+            "rank=torch.distributed.get_rank()), or world_size=1 to give every process the same "
+            "samples",
+        )
+    ]
+
+
 def _spec_checks(pipe: Pipeline) -> list[Issue]:
     out: list[Issue] = _tuning_issues(pipe) if hasattr(pipe, "_text_outputs") else []
     p = pipe.plan
+    out += _rank_issues(p)
     size = p.world_size
     if p.global_batch_size % size:
         out.append(

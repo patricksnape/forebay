@@ -5663,7 +5663,10 @@ impl ImageLane {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("engine stopped".into()));
+                    return Err(match self.fatal.lock().unwrap().clone() {
+                        Some(e) => Error::Read(e),
+                        None => Error::Other("image engine stopped".into()),
+                    });
                 }
             }
         };

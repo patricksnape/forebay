@@ -35,7 +35,7 @@ The format follows the extension unless `format=` names it. Token ids are `uint1
 every batch holds them as int64, which PyTorch's embeddings and `cross_entropy` targets take.
 `forebay.Tokens(dtype=forebay.DType.INT32)` delivers int32 instead: half the bytes, and JAX's default integer.
 
-`path=forebay.index.Template(...)` reads fields from each file's path, such as the corpus in the example. They
+`fields_from_path=forebay.index.Template(...)` reads fields from each file's path, such as the corpus in the example. They
 become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
 
 ## Tokenizing a corpus

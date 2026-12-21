@@ -145,6 +145,15 @@ def read(uri: str, endpoint: str | None = None, columns: Sequence[str] | None = 
     return decode(get(uri, endpoint), columns)[0]
 
 
+def _nested(name: str, shape: tuple[int, ...] | None = None) -> ValueError:
+    held = "nested lists" if shape is None else f"arrays of shape {shape}"
+    return ValueError(
+        f"column {name}: a row holds one number, one string or one flat list of them, not {held}. "
+        "Write arrays such as boxes or keypoints with forebay.writer, as a "
+        "forebay.writer.Tensor(dtype, shape) column"
+    )
+
+
 def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
     # Nulls: the values, 0 beneath each null, and the validity.
     if isinstance(v, np.ma.MaskedArray):
@@ -157,6 +166,8 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
             raise ValueError(f"column {name}: holds nulls and is required")
         return (*_encode_column(name, v.filled(0), nullable), (~mask).astype(np.uint8).tobytes())
     if isinstance(v, np.ndarray) and v.dtype != object:
+        if v.ndim != 1:
+            raise _nested(name, v.shape[1:])
         if v.dtype.kind == "b":
             return ("num", "bool", np.ascontiguousarray(v, np.uint8).tobytes(), nullable)
         if v.dtype.kind in "iuf":
@@ -178,7 +189,14 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
         return ("strs", [None if x is None else list(x) for x in seq], nullable)
     # Lists of numbers (tags).
     if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):
-        parts = [x if isinstance(x, np.ma.MaskedArray) else np.asarray(x) for x in seq]
+        try:
+            parts = [x if isinstance(x, np.ma.MaskedArray) else np.asarray(x) for x in seq]
+        except ValueError:
+            # Lists of lists of different lengths.
+            raise _nested(name) from None
+        for p in parts:
+            if p.ndim != 1:
+                raise _nested(name, p.shape)
         # (the non-empty lists' dtype: an empty list, float64 to NumPy, widens no int64 list)
         held = [p.dtype for p in parts if p.size]
         dt = np.result_type(*held) if held else np.dtype(np.int32)

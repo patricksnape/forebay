@@ -1105,7 +1105,7 @@ class Dataset:
         t = _manifest_scalars(self)
         cols = list(t.items())
         for r in range(t.num_rows):
-            yield {c: (v[r].item() if hasattr(v[r], "item") else v[r]) for c, v in cols}
+            yield {c: (v[r].tolist() if hasattr(v[r], "tolist") else v[r]) for c, v in cols}
 
     def __getitem__(self, row: int) -> dict[str, Any]:
         """Return one row's manifest record: its `source` path or URL, label and other attributes.
@@ -1137,7 +1137,7 @@ class Dataset:
         if not -n <= row < n:
             raise IndexError(f"{self.dataset_dir}: row {row} out of range for {n} rows")
         r = row % n
-        return {c: (v[r].item() if hasattr(v[r], "item") else v[r]) for c, v in t.items()}
+        return {c: (v[r].tolist() if hasattr(v[r], "tolist") else v[r]) for c, v in t.items()}
 
     @property
     def classes(self) -> list[str]:
@@ -1443,6 +1443,13 @@ def _torch_keyword_hints[T: type](cls: T) -> T:
     return cls
 
 
+class _NotGiven(int):
+    """The default of `Plan(world_size=)`: 1, told apart from a 1 the caller passed."""
+
+
+_ONE_RANK = _NotGiven(1)
+
+
 @_torch_keyword_hints
 @dataclass(frozen=True)
 class Plan:
@@ -1484,8 +1491,10 @@ class Plan:
             and `Shuffle.NONE` keeps the storage order. [`Runs`][forebay.Runs] and
             [`Blocks`][forebay.Blocks] keep neighbouring rows together, which makes reads fewer and
             larger.
-        world_size: The number of data-parallel ranks. [`data_parallel`][forebay.data_parallel]
-            reads it from a torch `DeviceMesh`.
+        world_size: The number of data-parallel ranks, 1 by default.
+            [`data_parallel`][forebay.data_parallel] reads it from a torch `DeviceMesh`. A loop
+            started without it in a `torch.distributed` group of several processes warns that every
+            process reads the same samples; pass `world_size=1` where that is intended.
         rank: This process's data-parallel rank, from 0 to `world_size - 1`.
         units: What one sample is, and which piece of which row it reads: [`Rows`][forebay.Rows]
             (the default), [`Clips`][forebay.Clips], [`Spans`][forebay.Spans],
@@ -1526,7 +1535,7 @@ class Plan:
     global_batch_size: int = 256
     seed: int = 0
     shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL
-    world_size: int = 1
+    world_size: int = _ONE_RANK
     rank: int = 0
     units: "Rows | Clips | Spans | Boxes | Grid | TokenWindows" = field(
         default_factory=lambda: Rows()
@@ -7311,12 +7320,11 @@ class Pipeline:
         Cached per source."""
         import os
 
-        uri = getattr(self.plan.dataset, "uri", None)
-        if not uri or "://" in uri and not uri.startswith("file://"):
+        k = self.plan.dataset._root
+        if "://" in k and not k.startswith("file://"):
             return None
-        k = uri
         if k not in _DATA_BYTES:
-            man = os.path.join(uri.removeprefix("file://"), "_forebay")
+            man = os.path.join(k.removeprefix("file://"), "_forebay")
             total = None
             if os.path.isdir(man):
                 try:

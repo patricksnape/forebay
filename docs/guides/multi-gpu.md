@@ -47,6 +47,9 @@ The batch size given to `Plan` is the **global** batch. It must divide by the wo
 otherwise [`Plan.local_batch_size`][forebay.Plan.local_batch_size] raises `ValueError`. Every rank runs the same
 number of steps, so collectives never wait for a rank that ran out.
 
+A plan without `world_size=` gives every process the same samples. A loop started that way in a `torch.distributed`
+group of several processes warns; pass `world_size=1` if the processes are meant to share their samples.
+
 ### Cores per rank
 
 Every rank decodes on the CPU, so the ranks of a machine share its cores. A data-parallel GPU pipeline takes the

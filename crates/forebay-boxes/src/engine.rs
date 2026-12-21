@@ -951,7 +951,10 @@ impl BoxLane {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("box engine stopped".into()));
+                    let e = self.fatal.lock().unwrap().clone();
+                    return Err(Error::Other(
+                        e.unwrap_or_else(|| "box engine stopped".into()),
+                    ));
                 }
             }
         };

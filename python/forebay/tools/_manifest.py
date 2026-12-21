@@ -358,7 +358,11 @@ def _scalar(v: Any) -> Any:
         if any(len(x) for x in present) and all(isinstance(y, str) for x in present for y in x):
             return [None if x is None else [str(y) for y in x] for x in vals]
         # lists of numbers in the non-empty ones' dtype (an empty list would widen int64 to float64)
-        held = [a.dtype for a in (np.asarray(x) for x in present) if a.size]
+        try:
+            held = [a.dtype for a in (np.asarray(x) for x in present) if a.size]
+        except ValueError:
+            # Lists of uneven lists: the table's encoder refuses them, naming the column.
+            return vals
         dt = np.result_type(*held) if held else None
         return [np.asarray([] if x is None else x, dtype=dt) for x in vals]
     missing = [x is None for x in vals]

@@ -7,6 +7,26 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A loop started in a `torch.distributed` group of several processes warns when its `Plan` was given no `world_size`,
+  since every process then reads the same samples; `Pipeline.check()` reports it too. Pass `world_size=1` where that
+  is intended.
+
+### Fixed
+
+- Reading more local files than forebay keeps open (at most 4,096) opened them one at a time. Files open concurrently,
+  which matters most for folders of many files on a network filesystem.
+- The first batch of a large dataset hashed every row's key, although the manifest records the digest; the recorded one
+  is used. The fingerprint of a dataset without a key column identifies its data again, so a state saved by 0.1.0rc4
+  over such a dataset is refused as another dataset's.
+- `StorageWindow(pool_mb=)` larger than a local dataset is capped near the dataset's size again: a 1 GiB pool over an 84 MB
+  dataset held 4.4 GB.
+- `forebay.index.table` refuses a column whose rows hold nested lists or 2-D arrays, such as boxes, which it stored
+  corrupted.
+- Iterating or indexing a `Dataset` with a column of lists returns each row's list; it raised.
+- An image, audio or box pipeline whose reads all fail raises with the reads' error, not `engine stopped`.
+
 ## [0.1.0rc4] - 2026-12-21
 
 ### Added

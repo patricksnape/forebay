@@ -122,18 +122,16 @@ def _dataset_identity(plan: Plan) -> str:
 
     A manifest records the digest when it is written (`row_key_digest`); a manifest without row keys
     stands in its data's identity (`data_identity`); other sources hash their keys here."""
-    from forebay import row_keys
+    from forebay import Dataset, row_keys
     from forebay.annotations import _fingerprint
+    from forebay.options import SourceKind
     from forebay.tools import _manifest as M
 
-    uri = getattr(plan.dataset, "uri", None)
-    if isinstance(uri, str):
+    ds = plan.dataset
+    if isinstance(ds, Dataset) and ds.kind is SourceKind.MANIFEST:
         try:
             recorded = M.read_meta(
-                M.manifest_path(
-                    uri.rstrip("/") + "/_forebay", getattr(plan.dataset, "endpoint", None)
-                ),
-                getattr(plan.dataset, "endpoint", None),
+                M.manifest_path(ds._root.rstrip("/") + "/_forebay", ds.endpoint), ds.endpoint
             ).get("row_keys")
         except (FileNotFoundError, OSError, ValueError):
             recorded = None

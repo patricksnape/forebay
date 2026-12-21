@@ -4,6 +4,7 @@ pyarrow, pandas or polars table indexes as the same rows given as a dict of list
 import math
 from typing import Any
 
+import numpy as np
 import pytest
 
 import forebay
@@ -70,3 +71,25 @@ def test_a_column_of_an_unsupported_type_is_named(tmp_path: Any) -> None:
 def test_an_object_that_is_not_a_table_is_refused(tmp_path: Any) -> None:
     with pytest.raises(TypeError, match="__arrow_c_stream__"):
         forebay.index.table(str(tmp_path / "ds"), 42)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "boxes",
+    [
+        [[[0, 1, 2, 3]], [[4, 5, 6, 7], [8, 9, 10, 11]]],
+        [np.zeros((1, 4), np.float32), np.zeros((0, 4), np.float32)],
+        [[[0, 1, 2, 3], [4]], [[5]]],
+        np.zeros((2, 3, 4), np.float32),
+    ],
+    ids=["lists", "arrays", "uneven", "3-D"],
+)
+def test_nested_lists_are_refused(tmp_path: Any, boxes: Any) -> None:
+    with pytest.raises(ValueError, match=r"column boxes: .*forebay\.writer\.Tensor"):
+        forebay.index.table(str(tmp_path / "ds"), {"label": [0, 1], "boxes": boxes})
+
+
+def test_a_matrix_is_a_list_per_row(tmp_path: Any) -> None:
+    root = str(tmp_path / "ds")
+    forebay.index.table(root, {"box": np.arange(8, dtype=np.float32).reshape(2, 4)})
+    ds = forebay.Dataset(root)
+    assert [r["box"] for r in ds] == [[0, 1, 2, 3], [4, 5, 6, 7]] and ds[1]["box"] == [4, 5, 6, 7]

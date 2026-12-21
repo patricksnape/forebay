@@ -37,7 +37,7 @@ Every tool on this page accepts an S3 location ([Object stores](#object-stores))
 ## Files and folders
 
 [`forebay.index.files`][forebay.index.files] takes a glob, a `.txt`, `.lst` or `.list` file with one path
-per line, or a Python list. With `path=forebay.index.IMAGE_FOLDER` it adds two columns, as torchvision's
+per line, or a Python list. With `fields_from_path=forebay.index.IMAGE_FOLDER` it adds two columns, as torchvision's
 `ImageFolder` does: `class` holds each file's class, the first directory below the glob's fixed part, and
 `label` its code in the sorted names. [Fields from paths](#fields-from-paths) reads other layouts. Local JPEG, PNG
 and AVIF files also get `width` and `height`, read from each file's header. Aspect buckets and short-edge

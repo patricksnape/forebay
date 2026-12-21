@@ -3,7 +3,9 @@
 from dataclasses import dataclass, field
 
 import numpy as np
+import pytest
 
+import forebay as fb
 from forebay import StorageWindow
 from forebay.check import _rule_share, _spec_checks
 from forebay.spec import Distinct, Homogeneous, PerBatch
@@ -98,7 +100,6 @@ def test_pareto():
 
 
 def test_check_raises_on_errors_unless_told_not_to():
-    import pytest
 
     from forebay.check import CheckFailed, check
     from forebay.options import Severity
@@ -119,7 +120,6 @@ def test_check_raises_on_errors_unless_told_not_to():
 def test_rule_min_share(tmp_path):
     import os
 
-    import pytest
     from PIL import Image as PI
 
     import forebay
@@ -185,3 +185,22 @@ def test_tuning_for_a_missing_lane_is_reported(tmp_path):
     assert [i.title for i in rep] == ["tuning.video is ignored"]
     right = pipe.tuned(forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=64)))
     assert not right.check(plan=False, print_report=False, raise_on=None)
+
+
+def test_a_plan_without_world_size_in_a_process_group_is_reported(tmp_path, monkeypatch):
+    dist = pytest.importorskip("torch.distributed")
+    fb.index.table(str(tmp_path / "ds"), {"value": list(range(8))})
+    ds = fb.Dataset(str(tmp_path / "ds"))
+
+    def found(**kw):
+        pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=2, **kw), fb.Fields("value"))
+        return "every process reads the same samples" in titles(
+            pipe.check(plan=False, print_report=False, raise_on=None)
+        )
+
+    assert not found()
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda *_: 2)
+    assert found()
+    assert not found(world_size=1)
+    assert not found(world_size=2, rank=1)

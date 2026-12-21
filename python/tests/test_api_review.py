@@ -7,6 +7,7 @@ row selections."""
 
 import io
 import itertools
+import os
 import wave
 
 import numpy as np
@@ -388,6 +389,70 @@ def test_the_row_key_digest_is_recorded_when_the_manifest_is_written(ds):
     meta = M.read_meta(M.manifest_path(ds.dataset_dir + "/_forebay"))
     keys = fb.row_keys(ds)
     assert meta["row_keys"] == f"{len(keys)} rows, keys {_fingerprint(keys)}"
+
+
+def test_a_plans_identity_is_the_recorded_digest(ds, monkeypatch):
+    from forebay import _resume
+    from forebay.tools import _manifest as M
+
+    def hashed(*_a, **_k):
+        raise AssertionError("every row's key was hashed")
+
+    monkeypatch.setattr(fb, "row_keys", hashed)
+    meta = M.read_meta(M.manifest_path(ds.dataset_dir + "/_forebay"))
+    assert _resume._dataset_identity(_plan(ds)) == meta["row_keys"]
+
+
+def test_a_dataset_without_keys_is_identified_by_its_data(tmp_path):
+    from forebay import _resume
+
+    ids = []
+    for i in range(2):
+        root = str(tmp_path / str(i))
+        with fb.writer.Writer(
+            root, {"value": np.int64, "x": fb.writer.Tensor(np.float32, (2,))}
+        ) as w:
+            w.write({"value": np.arange(i, i + 4), "x": np.full((4, 2), i, np.float32)})
+        ids.append(_resume._dataset_identity(_plan(fb.Dataset(root))))
+    assert all(i.startswith("data:") for i in ids) and ids[0] != ids[1]
+
+
+def test_a_window_pool_is_capped_at_the_datasets_size(ds):
+    p = fb.Pipeline(_plan(ds, window=fb.StorageWindow(pool_mb=1024, block_mb=1)), fb.Image())
+    assert 0 < p._data_bytes() < 1 << 20
+    assert p._spec_kw()["window_pool_mb"] == 2
+
+
+@pytest.mark.parametrize("kind", ["image", "audio"])
+def test_reads_that_all_fail_raise_their_own_error(tmp_path, kind):
+    from PIL import Image
+
+    buf = io.BytesIO()
+    if kind == "image":
+        Image.new("RGB", (16, 16)).save(buf, "PNG")
+    else:
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(np.zeros(800, np.int16).tobytes())
+    paths = [str(tmp_path / f"{i}.{kind}") for i in range(16)]
+    for p in paths:
+        with open(p, "wb") as f:
+            f.write(buf.getvalue())
+    out = str(tmp_path / "ds")
+    fb.index.table(out, {kind: paths}, file_columns={kind: fb.index.File()})
+    for p in paths:
+        os.unlink(p)
+    plan = _plan(fb.Dataset(out))
+    pipe = (
+        fb.Pipeline(plan, fb.Image()).transform(fb.Resize((16, 16)))
+        if kind == "image"
+        else fb.Pipeline(plan, fb.Audio(rate=8000))
+    )
+    with pytest.raises(RuntimeError, match="fail|No such file") as e:
+        next(iter(pipe.to_numpy()))
+    assert "engine stopped" not in str(e.value)
 
 
 def test_the_planners_first_use_order_matches_the_plan_view(ds):
