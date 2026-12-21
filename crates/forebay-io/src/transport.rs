@@ -669,22 +669,37 @@ struct OpenFile {
 /// their 4 KiB-aligned body (the device DMAs into the arena; no CPU copy, no page-cache pollution);
 /// unaligned reads and the unaligned tail are read buffered. Lay datasets out on 4 KiB boundaries to
 /// make every read direct.
+///
+/// A file is opened on the IO task while opens are fast, and on the blocking pool while they are slow (a network
+/// filesystem, a cold disk): there, many open at once.
 pub struct FileTransport {
-    root: std::path::PathBuf,
-    direct: bool,
+    files: Arc<Files>,
     nowait_ok: Arc<std::sync::atomic::AtomicBool>,
-    /// Open files by object, at most `open_cap()` of them: a folder of a million images would otherwise keep a
-    /// million descriptors open. The oldest is closed first; a read in flight holds its own `Arc`, so closing it
-    /// here never closes it under the read.
-    files: std::sync::RwLock<OpenFiles>,
     stats: Arc<FileStats>,
 }
 
+/// The files under a transport's root, and the ones it holds open.
+struct Files {
+    root: std::path::PathBuf,
+    direct: bool,
+    /// Never locked while a file opens or closes, so a slow open holds up no other read.
+    open: std::sync::RwLock<OpenFiles>,
+    /// The mean time of recent opens, in nanoseconds.
+    open_ns: std::sync::atomic::AtomicU64,
+}
+
+/// Open files by object, at most `open_cap()` of them: a folder of a million images would otherwise keep a
+/// million descriptors open. The oldest is closed first; a read in flight holds its own `Arc`, so closing it
+/// here never closes it under the read.
 #[derive(Default)]
 struct OpenFiles {
     by_object: std::collections::HashMap<Arc<str>, Arc<OpenFile>>,
     order: std::collections::VecDeque<Arc<str>>,
 }
+
+/// Opens slower than this go to the blocking pool: well above a cached open (a few microseconds) and the
+/// handoff to the pool (tens).
+const SLOW_OPEN_NS: u64 = 100_000;
 
 /// The most files a transport keeps open: an eighth of the process's descriptor limit (several transports and
 /// the rest of the process share it), within 64 to 4096.
@@ -708,37 +723,48 @@ fn open_cap() -> usize {
 
 impl FileTransport {
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        Self::with(root.into(), false)
+    }
+
+    fn with(root: std::path::PathBuf, direct: bool) -> Self {
         FileTransport {
-            root: root.into(),
-            direct: false,
+            files: Arc::new(Files {
+                root,
+                direct,
+                open: Default::default(),
+                open_ns: Default::default(),
+            }),
             nowait_ok: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(
                 target_os = "linux"
             ))),
-            files: Default::default(),
             stats: Default::default(),
         }
     }
 
     /// `O_DIRECT` reads where aligned (see the type docs).
     pub fn direct(root: impl Into<std::path::PathBuf>) -> Self {
-        FileTransport {
-            direct: true,
-            ..FileTransport::new(root)
-        }
+        Self::with(root.into(), true)
     }
 
     pub fn stats(&self) -> Arc<FileStats> {
         self.stats.clone()
     }
+}
 
+impl Files {
+    /// `object`'s file, if it is held open.
+    fn held(&self, object: &Arc<str>) -> Option<Arc<OpenFile>> {
+        self.open.read().unwrap().by_object.get(object).cloned()
+    }
+
+    fn opens_are_slow(&self) -> bool {
+        self.open_ns.load(std::sync::atomic::Ordering::Relaxed) > SLOW_OPEN_NS
+    }
+
+    /// Open `object` and hold it open. Two reads that miss at once may both open it; the first is kept.
     fn open(&self, object: &Arc<str>) -> Result<Arc<OpenFile>, Error> {
-        if let Some(f) = self.files.read().unwrap().by_object.get(object) {
-            return Ok(f.clone());
-        }
-        let mut m = self.files.write().unwrap();
-        if let Some(f) = m.by_object.get(object) {
-            return Ok(f.clone());
-        }
+        use std::sync::atomic::Ordering;
+        let t0 = std::time::Instant::now();
         let path = self.root.join(&**object);
         let err = |e: std::io::Error| {
             let kind = if e.kind() == std::io::ErrorKind::NotFound {
@@ -755,11 +781,22 @@ impl FileTransport {
             None
         };
         let f = Arc::new(OpenFile { buffered, direct });
+        // (an estimate: concurrent opens may drop each other's update)
+        let (ns, mean) = (
+            t0.elapsed().as_nanos() as u64,
+            self.open_ns.load(Ordering::Relaxed),
+        );
+        self.open_ns
+            .store(mean - mean / 8 + ns / 8, Ordering::Relaxed);
+        // (declared before the lock, so the files close after it is released)
+        let mut evicted = Vec::new();
+        let mut m = self.open.write().unwrap();
+        if let Some(f) = m.by_object.get(object) {
+            return Ok(f.clone());
+        }
         while m.by_object.len() >= open_cap() {
             match m.order.pop_front() {
-                Some(old) => {
-                    m.by_object.remove(&old);
-                }
+                Some(old) => evicted.extend(m.by_object.remove(&old)),
                 None => break,
             }
         }
@@ -891,9 +928,24 @@ fn read_blocking(f: &OpenFile, dst: &mut [u8], offset: u64) -> std::io::Result<u
 impl Transport for FileTransport {
     fn get(&self, object: Arc<str>, offset: u64, mut dst: BufMut) -> BoxFuture<'static, GetResult> {
         use std::sync::atomic::Ordering;
-        let file = self.open(&object);
-        let (stats, nowait_ok, direct) = (self.stats.clone(), self.nowait_ok.clone(), self.direct);
+        let (stats, nowait_ok, direct) = (
+            self.stats.clone(),
+            self.nowait_ok.clone(),
+            self.files.direct,
+        );
+        let held = self.files.held(&object);
+        let files = self.files.clone();
         Box::pin(async move {
+            let file = match held {
+                Some(f) => Ok(f),
+                None if files.opens_are_slow() => {
+                    let object = object.clone();
+                    tokio::task::spawn_blocking(move || files.open(&object))
+                        .await
+                        .unwrap_or_else(|e| Err(Error::new(ErrorKind::Fatal, e.to_string())))
+                }
+                None => files.open(&object),
+            };
             let file = match file {
                 Ok(f) => f,
                 Err(e) => return Err(Failed::new(e, Some(dst))),
@@ -952,7 +1004,11 @@ impl Transport for FileTransport {
         })
     }
     fn name(&self) -> &str {
-        if self.direct { "file-direct" } else { "file" }
+        if self.files.direct {
+            "file-direct"
+        } else {
+            "file"
+        }
     }
     fn latency_signals_congestion(&self) -> bool {
         false
@@ -1434,9 +1490,11 @@ mod open_file_cap_tests {
         }
         let t = FileTransport::new(&dir);
         for i in 0..n {
-            t.open(&Arc::from(format!("{i}.bin").as_str())).unwrap();
+            t.files
+                .open(&Arc::from(format!("{i}.bin").as_str()))
+                .unwrap();
         }
-        let m = t.files.read().unwrap();
+        let m = t.files.open.read().unwrap();
         assert_eq!(m.by_object.len(), open_cap());
         assert_eq!(m.order.len(), open_cap());
         assert!(
@@ -1444,6 +1502,76 @@ mod open_file_cap_tests {
                 && m.by_object.contains_key(format!("{}.bin", n - 1).as_str())
         );
         drop(m);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A named pipe: opening it to read waits for a writer, as a slow filesystem's open waits.
+    #[cfg(unix)]
+    fn pipe_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("forebay-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fast.bin"), [7u8; 16]).unwrap();
+        let c = std::ffi::CString::new(dir.join("slow.bin").to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_open_holds_up_no_other() {
+        let dir = pipe_dir("slow-open");
+        let t = FileTransport::new(&dir);
+        let files = t.files.clone();
+        let slow = std::thread::spawn(move || files.open(&Arc::from("slow.bin")).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let files = t.files.clone();
+        std::thread::spawn(move || tx.send(files.open(&Arc::from("fast.bin")).map(|_| ())));
+        let fast = rx.recv_timeout(std::time::Duration::from_secs(10));
+        // (the writer lets the slow open finish, whatever the other did)
+        drop(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("slow.bin"))
+                .unwrap(),
+        );
+        slow.join().unwrap().unwrap();
+        fast.expect("the open waited for another file's").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_opens_leave_the_io_task_free() {
+        let dir = pipe_dir("slow-open-pool");
+        let t = FileTransport::new(&dir);
+        t.files
+            .open_ns
+            .store(10 * SLOW_OPEN_NS, std::sync::atomic::Ordering::Relaxed);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let arena = forebay_core::Arena::heap(1 << 20);
+            let slow =
+                tokio::spawn(t.get(Arc::from("slow.bin"), 0, arena.alloc(16).await.unwrap()));
+            tokio::task::yield_now().await;
+            // One thread runs both reads: this one ends only if the slow open is elsewhere.
+            let r = t
+                .get(Arc::from("fast.bin"), 0, arena.alloc(16).await.unwrap())
+                .await;
+            assert_eq!(&r.ok().unwrap().buf[..], &[7u8; 16]);
+            assert!(!slow.is_finished());
+            let w = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("slow.bin"))
+                .unwrap();
+            // (a pipe has no positioned reads)
+            assert!(slow.await.unwrap().is_err());
+            drop(w);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
