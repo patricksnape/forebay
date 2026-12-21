@@ -3,3 +3,6 @@
 
 # style: format python/ with ruff format at 100 columns
 881d217fbda05fb0a2ad1e1d5d530b4e6fa2de74
+
+# style: wrap python/ comments, docstrings and strings at 100 columns
+e9a5e0f772bfef38f36bec297a11dfa72c95de4a
